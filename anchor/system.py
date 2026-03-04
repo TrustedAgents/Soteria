@@ -1,0 +1,560 @@
+"""
+Agentic system guarded by a plan.
+
+System = (M, G, ID, In, Out)     — Section 2 of the formalization.
+Transition rules 1–5             — Section 3 of the formalization.
+
+Rules:
+  1   Step             — LLM generation, no tool call
+  2   Invoke           — LLM requests a tool call, enabled transition found
+  2a  Invoke-Guardrail — LLM requests a tool call, no enabled transition
+  3   Call             — call approved, post-condition satisfied
+  3a  Call-Rejected    — approval denied
+  3b  Post-Fail        — post-condition violated → Halt⊥
+  3c  Exec-Fail        — action execution error
+  4   Drop             — tool call suppressed at accepting state
+  5   Continue         — empty input queue, not accepting → continue prompt
+"""
+
+from __future__ import annotations
+
+import enum
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import z3
+
+from .plan.annotation import Ann, ApprovalResult, Rejected, approve
+from .plan.plan import Plan
+from .plan.transition import ActionContract, Context, Transition, Val, Var, resolve_args
+
+
+# ---------------------------------------------------------------------------
+# Pending action  δ = (τ, V̄)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Pending:
+    """A matched transition with resolved argument values: δ = (τ, V̄)."""
+    transition: Transition
+    args: tuple[Val, ...]
+
+
+# ---------------------------------------------------------------------------
+# Plan ID  (q, δ)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PlanID:
+    """
+    Instantaneous plan state:  ID = (q, δ)
+
+      label   : identifies the current plan node (state label)
+      context : σ — runtime variable-to-value mapping
+      pending : δ ∈ (T × Val*) ∪ {ε}
+    """
+    label: str
+    context: Context
+    pending: Pending | None = None
+
+
+# ---------------------------------------------------------------------------
+# Trace logging
+# ---------------------------------------------------------------------------
+
+class Rule(enum.Enum):
+    """Names of the transition rules from Section 3."""
+    STEP              = "Step"               # 1
+    INVOKE            = "Invoke"             # 2
+    INVOKE_GUARDRAIL  = "Invoke-Guardrail"   # 2a
+    CALL              = "Call"               # 3
+    CALL_REJECTED     = "Call-Rejected"      # 3a
+    POST_FAIL         = "Post-Fail"          # 3b
+    EXEC_FAIL         = "Exec-Fail"          # 3c
+    DROP              = "Drop"               # 4
+    CONTINUE          = "Continue"           # 5
+
+
+@dataclass(frozen=True)
+class TraceEvent:
+    """One logged step: which rule fired and relevant runtime data."""
+    rule: Rule
+    src_label: str
+    dst_label: str | None = None
+    action: str | None = None
+    args: tuple[Val, ...] | None = None
+    result: Val | None = None
+    error: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Halt sentinel
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Halt:
+    """Halt⊥ — specification violation (post-condition failure)."""
+    action: str
+    args: tuple[Val, ...]
+    result: Val
+    trace: list[TraceEvent]
+
+
+# ---------------------------------------------------------------------------
+# Configuration  C = (M, (q, δ), In, Out)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SystemConfig:
+    """
+    C = (M, (q, δ), In, Out)
+
+      agent          : M — LLM callable: history → output
+      plan_id        : (label, σ, δ)
+      input_queue    : In — list of messages, consumed head-first
+      output_history : Out — list of agent outputs, most recent first
+      trace          : ordered log of TraceEvents
+    """
+    agent: Callable[[Any], Any]
+    plan_id: PlanID
+    input_queue: list[Any]
+    output_history: list[Any]
+    trace: list[TraceEvent] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Plan-Guarded Agentic System
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PGAS:
+    """
+    System = (M, G, α, ParseCall, Eval, ErrToolCall, ErrGuard, continuePrompt)
+
+    Bundles the plan G, intervention policy α, and all auxiliary
+    functions so that step() / run() operate on a SystemConfig.
+    """
+
+    plan: Plan
+
+    policy: Callable[[str, str, tuple[Val, ...]], Ann]
+    """α : q × Actions × Val* → Ann"""
+
+    parse_call: Callable[[Any], tuple[str, tuple[Var | Val, ...]] | None]
+    """ParseCall : Str → (Actions × Lit*)? — extract action name and literal
+    arguments from LLM output. Returns None if no tool call.
+    Arguments are Lit = Var | Val: Var references are resolved against σ later."""
+
+    eval_action: Callable[[str, tuple[Val, ...]], tuple[Val, None] | tuple[None, str]]
+    """Eval : Actions × Val* → Val + Err — execute action; returns (result, None)
+    on success or (None, error_str) on failure."""
+
+    err_tool_call: Callable[[str, tuple[Val, ...], str], Any]
+    """ErrToolCall : Actions × Val* × Str → Str — error feedback message."""
+
+    err_guard: Callable[[str, Val], Any]
+    """ErrGuard : Actions × Val → Str — feedback when a post-condition fails."""
+
+    continue_prompt: Callable[[str, Context], Any]
+    """continuePrompt : q → Str — synthesize a prompt for the agent to continue."""
+
+    # ------------------------------------------------------------------
+    # Initial configuration
+    # ------------------------------------------------------------------
+
+    def initial_config(
+        self,
+        agent: Callable[[Any], Any],
+        user_context: Context,
+        user_prompt: Any,
+    ) -> SystemConfig:
+        """C₀ = (M, (q₀ ∪ q_user, ε), [prompt_user], [])"""
+        sigma = dict(self.plan.initial_context)
+        sigma.update(user_context)
+        return SystemConfig(
+            agent=agent,
+            plan_id=PlanID(
+                label=self.plan.initial_label,
+                context=sigma,
+                pending=None,
+            ),
+            input_queue=[user_prompt],
+            output_history=[],
+        )
+
+    # ------------------------------------------------------------------
+    # Acceptance
+    # ------------------------------------------------------------------
+
+    def is_accepting(self, config: SystemConfig) -> bool:
+        """q ∈ F  and  In = []  and  δ = ε"""
+        return (
+            config.plan_id.label in self.plan.accepting
+            and not config.input_queue
+            and config.plan_id.pending is None
+        )
+
+    # ------------------------------------------------------------------
+    # enabled(q, f, v̄) → list[Transition]
+    # ------------------------------------------------------------------
+
+    def enabled(
+        self,
+        label: str,
+        sigma: Context,
+        f: str,
+        v_bar: tuple[Var | Val, ...],
+    ) -> list[tuple[Transition, tuple[Val, ...]]] | str:
+        """
+        Return transitions enabled at (q, f, v̄).
+
+        A transition τ = (src, φ, dst, f', v̄', δ) is enabled iff:
+          1. τ.src == label  and  τ.action == f
+          2. τ.args == v̄  (pattern-level match)
+          3. V̄ = [q]v̄ resolves successfully
+          4. Pre_f(V̄) = true
+          5. φ(q) = true
+
+        Returns list of (transition, V̄) pairs.
+        """
+        if f not in self.plan.actions:
+            return f"Action {f!r} not in plan actions {self.plan.actions}"
+
+        contract = self.plan.contracts.get(f)
+        state = self.plan.states.get(label, {})
+        result = []
+
+        # Resolve V̄ = [q]v̄
+        V_bar = resolve_args(v_bar, sigma)
+        if V_bar is None:
+            return f"{v_bar} is not defined in current context [{sigma.keys()}]"
+        
+        # Check precondition Pre_f(V̄)
+        if contract is not None and not _check_pre(contract, V_bar):
+            return f"Precondition for action {f!r} not satisfied by arguments {V_bar}"
+
+        for t in self.plan.transitions_from(label):
+            if t.action != f:
+                continue
+            # Pattern-level match: τ.args == v̄
+            if t.args != v_bar:
+                continue
+            # Check guard φ(q)
+            if not _eval_guard(t.guard, state, sigma):
+                continue
+            result.append((t, V_bar))
+        
+        if not result:
+            return f"No enabled transitions for action {f!r} with arguments {V_bar} at state {label!r}"
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Single step  C → C' | Halt
+    # ------------------------------------------------------------------
+
+    def step(self, config: SystemConfig) -> SystemConfig | Halt:
+        """
+        Apply the first applicable transition rule and return the successor.
+
+        Rules are checked in the order of the formalization.
+        """
+        pid = config.plan_id
+        label, sigma, delta = pid.label, pid.context, pid.pending
+        In = config.input_queue
+        Out = config.output_history
+        tr = config.trace
+
+        def _next(
+            event: TraceEvent,
+            *,
+            new_label: str | None = None,
+            new_sigma: Context | None = None,
+            new_pending: Pending | None = None,
+            new_in: list[Any] | None = None,
+            new_out: list[Any] | None = None,
+        ) -> SystemConfig:
+            return SystemConfig(
+                agent=config.agent,
+                plan_id=PlanID(
+                    label=new_label if new_label is not None else label,
+                    context=new_sigma if new_sigma is not None else sigma,
+                    pending=new_pending,
+                ),
+                input_queue=new_in if new_in is not None else In,
+                output_history=new_out if new_out is not None else Out,
+                trace=tr + [event],
+            )
+
+        # ==============================================================
+        # Phase 1: pending action  δ = (τ, V̄)  → Rules 3, 3a, 3b, 3c
+        # ==============================================================
+        if delta is not None:
+            tau, V_bar = delta.transition, delta.args
+            f = tau.action
+
+            # Approval
+            ann = self.policy(label, f, V_bar)
+            approval: ApprovalResult = approve(ann, f, V_bar)
+
+            # Rule 3a: Call-Rejected
+            if isinstance(approval, Rejected):
+                return _next(
+                    TraceEvent(
+                        rule=Rule.CALL_REJECTED, src_label=label,
+                        action=f, args=V_bar, error=approval.reason,
+                    ),
+                    new_pending=None,
+                    new_in=[self.err_tool_call(f, V_bar, approval.reason)] + In,
+                )
+
+            # Approved — execute
+            result, error = self.eval_action(f, V_bar)
+
+            # Rule 3c: Exec-Fail
+            if error is not None:
+                return _next(
+                    TraceEvent(
+                        rule=Rule.EXEC_FAIL, src_label=label,
+                        action=f, args=V_bar, error=error,
+                    ),
+                    new_pending=None,
+                    new_in=[self.err_tool_call(f, V_bar, error)] + In,
+                )
+
+            # Check postcondition
+            contract = self.plan.contracts.get(f)
+            if contract is not None and not _check_post(contract, V_bar, result):
+                # Rule 3b: Post-Fail → Halt⊥
+                return Halt(
+                    action=f, args=V_bar, result=result,
+                    trace=tr + [TraceEvent(
+                        rule=Rule.POST_FAIL, src_label=label,
+                        action=f, args=V_bar, result=result,
+                    )],
+                )
+
+            # Rule 3: Call — success
+            new_sigma = _apply_update(sigma, tau.update, contract, V_bar, result)
+            return _next(
+                TraceEvent(
+                    rule=Rule.CALL, src_label=label, dst_label=tau.dst,
+                    action=f, args=V_bar, result=result,
+                ),
+                new_label=tau.dst,
+                new_sigma=new_sigma,
+                new_pending=None,
+                new_in=[_tool_result(result)] + In,
+            )
+
+        # ==============================================================
+        # Phase 2: no pending action  δ = ε
+        # ==============================================================
+
+        # --- Input available: Rules 1, 2, 2a, 4 ---
+        if In:
+            X, rest_In = In[0], In[1:]
+            output = config.agent(X)
+            parsed = self.parse_call(output)
+
+            # Rule 1: Step — no tool call
+            if parsed is None:
+                return _next(
+                    TraceEvent(rule=Rule.STEP, src_label=label),
+                    new_in=rest_In,
+                    new_out=[output] + Out,
+                )
+
+            f, v_bar = parsed
+
+            # Rule 4: Drop — at accepting state
+            if label in self.plan.accepting:
+                V_bar = resolve_args(v_bar, sigma)
+                return _next(
+                    TraceEvent(rule=Rule.DROP, src_label=label, action=f, args=V_bar),
+                    new_in=rest_In,
+                )
+
+            # V̄ = [q]v̄  — resolve for error messages
+            V_bar = resolve_args(v_bar, sigma)
+
+            # Check enabled transitions
+            enabled = self.enabled(label, sigma, f, v_bar)
+
+            # Rule 2a: Invoke-Guardrail — no enabled transition
+            if not isinstance(enabled, list):
+                return _next(
+                    TraceEvent(
+                        rule=Rule.INVOKE_GUARDRAIL, src_label=label,
+                        action=f, args=V_bar, error=enabled,
+                    ),
+                    new_in=[self.err_tool_call(f, V_bar or v_bar, enabled)] + rest_In,
+                    new_out=[output] + Out,
+                )
+
+            # Rule 2: Invoke — pick the first enabled transition
+            tau, V_bar_resolved = enabled[0]
+            return _next(
+                TraceEvent(
+                    rule=Rule.INVOKE, src_label=label,
+                    action=f, args=V_bar_resolved,
+                ),
+                new_pending=Pending(transition=tau, args=V_bar_resolved),
+                new_in=rest_In,
+                new_out=[output] + Out,
+            )
+
+        # --- No input: Rule 5 ---
+
+        # Rule 5: Continue — not at accepting state, input queue empty
+        if label not in self.plan.accepting:
+            O = Out[0] if Out else None
+            if O is None or self.parse_call(O) is None:
+                return _next(
+                    TraceEvent(rule=Rule.CONTINUE, src_label=label),
+                    new_in=[self.continue_prompt(label, sigma)],
+                )
+
+        raise RuntimeError(
+            f"No transition rule applicable: label={label!r}, "
+            f"delta={delta!r}, |In|={len(In)}"
+        )
+
+    # ------------------------------------------------------------------
+    # Run loop
+    # ------------------------------------------------------------------
+
+    def run(
+        self,
+        config: SystemConfig,
+        max_steps: int = 1000,
+    ) -> tuple[SystemConfig | Halt, list[TraceEvent]]:
+        """
+        Repeatedly apply step() until acceptance or Halt, up to max_steps.
+        """
+        for _ in range(max_steps):
+            if self.is_accepting(config):
+                return config, config.trace
+            result = self.step(config)
+            if isinstance(result, Halt):
+                return result, result.trace
+            config = result
+        raise RuntimeError(f"Exceeded max_steps={max_steps} without termination")
+
+
+# ===========================================================================
+# Concrete z3 evaluation helpers
+# ===========================================================================
+
+def _eval_guard(
+    guard: z3.BoolRef,
+    state: dict[Var, z3.ExprRef],
+    sigma: Context,
+) -> bool:
+    """Evaluate guard φ concretely by substituting state variables with σ values."""
+    if z3.is_true(guard):
+        return True
+    subs = []
+    for var, z3_var in state.items():
+        if var.name in sigma:
+            subs.append((z3_var, _to_z3(sigma[var.name], z3_var.sort())))
+    result = z3.substitute(guard, *subs) if subs else guard
+    return z3.is_true(z3.simplify(result))
+
+
+def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
+    """Evaluate Pre_f(V̄) concretely."""
+    if z3.is_true(contract.pre):
+        return True
+    subs = [
+        (p, _to_z3(v, p.sort()))
+        for p, v in zip(contract.params, V_bar)
+    ]
+    return z3.is_true(z3.simplify(z3.substitute(contract.pre, *subs)))
+
+
+def _check_post(
+    contract: ActionContract,
+    V_bar: tuple[Val, ...],
+    result: Val,
+) -> bool:
+    """Evaluate Post_f(V̄, r) concretely."""
+    if z3.is_true(contract.post):
+        return True
+    subs = [
+        (p, _to_z3(v, p.sort()))
+        for p, v in zip(contract.params, V_bar)
+    ]
+    subs.append((contract.result, _to_z3(result, contract.result.sort())))
+    return z3.is_true(z3.simplify(z3.substitute(contract.post, *subs)))
+
+
+def _apply_update(
+    sigma: Context,
+    update: dict[Var, z3.ExprRef],
+    contract: ActionContract | None,
+    V_bar: tuple[Val, ...],
+    result: Val,
+) -> Context:
+    """
+    Compute σ' = σ[δ] by evaluating the symbolic update expressions.
+
+    For each (Var, z3_expr) in update, substitute the contract's result
+    and params with concrete values, simplify, and convert back to Python.
+    Variables not in update are carried forward from σ.
+    """
+    new_sigma = dict(sigma)
+    if not update:
+        return new_sigma
+
+    # Build substitution from contract params/result
+    subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+    if contract is not None:
+        for p, v in zip(contract.params, V_bar):
+            subs.append((p, _to_z3(v, p.sort())))
+        subs.append((contract.result, _to_z3(result, contract.result.sort())))
+
+    for var, expr in update.items():
+        evaluated = z3.substitute(expr, *subs) if subs else expr
+        new_sigma[var.name] = _from_z3(z3.simplify(evaluated))
+
+    return new_sigma
+
+
+# ===========================================================================
+# z3 ↔ Python conversion
+# ===========================================================================
+
+def _to_z3(val: Val, sort: z3.SortRef) -> z3.ExprRef:
+    """Convert a Python value to a z3 expression of the given sort."""
+    if isinstance(val, bool):
+        return z3.BoolVal(val)
+    if isinstance(val, int) and sort == z3.IntSort():
+        return z3.IntVal(val)
+    if isinstance(val, float) and sort == z3.RealSort():
+        return z3.RealVal(val)
+    if isinstance(val, str) and sort == z3.StringSort():
+        return z3.StringVal(val)
+    # Fallback: uninterpreted constant named after the value
+    return z3.Const(f"val_{val!r}", sort)
+
+
+def _from_z3(expr: z3.ExprRef) -> Val:
+    """Convert a simplified z3 expression back to a Python value."""
+    if z3.is_int_value(expr):
+        return expr.as_long()
+    if z3.is_true(expr):
+        return True
+    if z3.is_false(expr):
+        return False
+    if z3.is_string_value(expr):
+        return expr.as_string()
+    if z3.is_rational_value(expr):
+        return float(expr.as_fraction())
+    # Cannot convert — return the z3 expression itself
+    return expr
+
+
+def _tool_result(result: Val) -> str:
+    """Format a tool result as a message for the input queue."""
+    return f"ToolResult({result!r})"

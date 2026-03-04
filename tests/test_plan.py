@@ -1,0 +1,475 @@
+"""Unit tests for the Plan representation."""
+
+import unittest
+
+import z3
+
+from anchor.plan import (
+    ActionContract,
+    Plan,
+    State,
+    Transition,
+    Var,
+)
+
+
+class TestVar(unittest.TestCase):
+    def test_to_z3_default_sort(self):
+        v = Var("x")
+        c = v.to_z3()
+        self.assertEqual(c.sort(), z3.IntSort())
+        self.assertEqual(str(c), "x")
+
+    def test_to_z3_custom_sort(self):
+        v = Var("y")
+        c = v.to_z3(z3.StringSort())
+        self.assertEqual(c.sort(), z3.StringSort())
+
+    def test_hashable_and_eq(self):
+        self.assertEqual(Var("x"), Var("x"))
+        self.assertNotEqual(Var("x"), Var("y"))
+        self.assertEqual(hash(Var("x")), hash(Var("x")))
+        # Can be used as dict key
+        d = {Var("a"): 1, Var("b"): 2}
+        self.assertEqual(d[Var("a")], 1)
+
+    def test_not_confused_with_string(self):
+        self.assertNotEqual(Var("x"), "x")
+
+
+class TestActionContract(unittest.TestCase):
+    def test_construction(self):
+        p = z3.Int("p")
+        r = z3.Int("r")
+        c = ActionContract(
+            params=(p,),
+            result=r,
+            pre=p > 0,
+            post=r >= p,
+        )
+        self.assertEqual(len(c.params), 1)
+        self.assertIs(c.result, r)
+
+    def test_frozen(self):
+        p = z3.Int("p")
+        r = z3.Int("r")
+        c = ActionContract(params=(p,), result=r, pre=z3.BoolVal(True), post=z3.BoolVal(True))
+        with self.assertRaises(AttributeError):
+            c.pre = z3.BoolVal(False)
+
+
+class TestTransition(unittest.TestCase):
+    def test_default_guard_and_update(self):
+        t = Transition(src="q0", dst="q1", action="f", args=(Var("x"),))
+        self.assertTrue(z3.is_true(t.guard))
+        self.assertEqual(t.update, {})
+
+    def test_z3_guard(self):
+        x = z3.Int("x")
+        t = Transition(
+            src="q0", dst="q1", action="f",
+            args=(Var("x"),),
+            guard=x > 0,
+        )
+        simplified = z3.simplify(z3.substitute(t.guard, (x, z3.IntVal(5))))
+        self.assertTrue(z3.is_true(simplified))
+
+    def test_symbolic_update(self):
+        r = z3.Int("r")
+        y = Var("y")
+        t = Transition(
+            src="q0", dst="q1", action="f",
+            args=(),
+            update={y: r},
+        )
+        self.assertIn(y, t.update)
+        self.assertIs(t.update[y], r)
+
+
+class TestPlan(unittest.TestCase):
+    def _make_plan(self) -> Plan:
+        """Build a small two-state plan for testing."""
+        ValSort = z3.DeclareSort("Val")
+        x = Var("x")
+        y = Var("y")
+        x_z3 = x.to_z3(ValSort)
+        y_z3 = y.to_z3(ValSort)
+        r = z3.Const("r", ValSort)
+
+        q0: State = {x: x_z3, y: y_z3}
+        q1: State = {x: x_z3, y: y_z3}
+
+        contract = ActionContract(
+            params=(z3.Const("p", ValSort),),
+            result=r,
+            pre=z3.BoolVal(True),
+            post=z3.BoolVal(True),
+        )
+
+        t = Transition(
+            src="q0", dst="q1", action="fetch",
+            args=(x,),
+            guard=z3.BoolVal(True),
+            update={y: r},
+        )
+
+        return Plan(
+            states={"q0": q0, "q1": q1},
+            initial_states={"q0"},
+            actions={"fetch"},
+            contracts={"fetch": contract},
+            transitions=[t],
+            accepting={"q1"},
+        )
+
+    def test_initial_label(self):
+        plan = self._make_plan()
+        self.assertEqual(plan.initial_label, "q0")
+
+    def test_initial_label_multiple_raises(self):
+        plan = self._make_plan()
+        plan.initial_states = {"q0", "q1"}
+        with self.assertRaises(ValueError):
+            _ = plan.initial_label
+
+    def test_initial_context(self):
+        plan = self._make_plan()
+        ctx = plan.initial_context
+        self.assertIn("x", ctx)
+        self.assertIn("y", ctx)
+
+    def test_transitions_from(self):
+        plan = self._make_plan()
+        self.assertEqual(len(plan.transitions_from("q0")), 1)
+        self.assertEqual(len(plan.transitions_from("q1")), 0)
+        self.assertEqual(len(plan.transitions_from("nonexistent")), 0)
+
+    def test_state_vars(self):
+        plan = self._make_plan()
+        self.assertEqual(plan.state_vars("q0"), {Var("x"), Var("y")})
+        self.assertEqual(plan.state_vars("nonexistent"), set())
+
+    def test_accepting(self):
+        plan = self._make_plan()
+        self.assertIn("q1", plan.accepting)
+        self.assertNotIn("q0", plan.accepting)
+
+    def test_actions(self):
+        plan = self._make_plan()
+        self.assertIn("fetch", plan.actions)
+
+
+class TestPopulateValueSummaries(unittest.TestCase):
+    """Tests for Plan.populate_value_summaries."""
+
+    def test_single_transition_postcondition(self):
+        """Updated variable gets the postcondition of the action."""
+        x = Var("x")
+        result = Var("result")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True),
+            post=r > p0,  # postcondition: result > param
+        )
+        plan = Plan(
+            states={
+                "q0": {x: x_z3},
+                "q1": {},  # to be populated
+            },
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(
+                    src="q0", dst="q1", action="do",
+                    args=(x,),
+                    update={result: r},
+                ),
+            ],
+            accepting={"q1"},
+        )
+        plan.populate_value_summaries()
+
+        q1 = plan.states["q1"]
+        self.assertIn(result, q1)
+        # The postcondition r > p0 with p0 substituted by x (from src state)
+        # should give r > x
+        expected = z3.substitute(r > p0, (p0, x_z3))
+        solver = z3.Solver()
+        solver.add(q1[result] != expected)
+        self.assertEqual(solver.check(), z3.unsat)
+
+    def test_carried_forward_variable(self):
+        """Variables not in δ retain the source state summary."""
+        x = Var("x")
+        y = Var("y")
+        x_z3 = x.to_z3()
+        y_z3 = y.to_z3()
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(z3.Int("p0"),), result=r,
+            pre=z3.BoolVal(True), post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={
+                "q0": {x: x_z3, y: y_z3},
+                "q1": {},
+            },
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(
+                    src="q0", dst="q1", action="do",
+                    args=(x,),
+                    update={Var("result"): r},
+                ),
+            ],
+            accepting={"q1"},
+        )
+        plan.populate_value_summaries()
+
+        q1 = plan.states["q1"]
+        # x and y should be carried forward from q0
+        self.assertIn(x, q1)
+        self.assertIn(y, q1)
+        # Their summaries should be the equality predicates from q0
+        self.assertTrue(q1[x].eq(x_z3 == x_z3))
+        self.assertTrue(q1[y].eq(y_z3 == y_z3))
+
+    def test_multiple_incoming_transitions_disjunction(self):
+        """Multiple transitions updating the same variable → disjunction."""
+        x = Var("x")
+        result = Var("result")
+        x_z3 = x.to_z3()
+
+        p0 = z3.Int("p0")
+        r = z3.Int("r")
+        contract_a = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True), post=r > 0,
+        )
+        contract_b = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True), post=r < 0,
+        )
+        plan = Plan(
+            states={
+                "q0": {x: x_z3},
+                "q1": {x: x_z3},
+                "q2": {},
+            },
+            initial_states={"q0", "q1"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": contract_b},
+            transitions=[
+                Transition(
+                    src="q0", dst="q2", action="a",
+                    args=(x,), update={result: r},
+                ),
+                Transition(
+                    src="q1", dst="q2", action="b",
+                    args=(x,), update={result: r},
+                ),
+            ],
+            accepting={"q2"},
+        )
+        plan.populate_value_summaries()
+
+        q2 = plan.states["q2"]
+        self.assertIn(result, q2)
+        # Should be Or(r > 0, r < 0) — i.e., r != 0 is a consequence
+        summary = q2[result]
+        # Verify it's a disjunction: r > 0 satisfies it, r < 0 satisfies it
+        solver = z3.Solver()
+        solver.push()
+        solver.add(z3.Not(z3.substitute(summary, (r, z3.IntVal(5)))))
+        self.assertEqual(solver.check(), z3.unsat)  # 5 > 0, so Or holds
+        solver.pop()
+
+        solver.push()
+        solver.add(z3.Not(z3.substitute(summary, (r, z3.IntVal(-3)))))
+        self.assertEqual(solver.check(), z3.unsat)  # -3 < 0, so Or holds
+        solver.pop()
+
+    def test_chain_of_transitions(self):
+        """Value summaries propagate through a chain q0 → q1 → q2."""
+        x = Var("x")
+        y = Var("y")
+        res = Var("res")
+        x_z3 = x.to_z3()
+
+        p0 = z3.Int("p0")
+        r = z3.Int("r")
+        contract_f = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True), post=r > p0,
+        )
+        contract_g = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True), post=r == p0 + 1,
+        )
+        plan = Plan(
+            states={
+                "q0": {x: x_z3},
+                "q1": {},
+                "q2": {},
+            },
+            initial_states={"q0"},
+            actions={"f", "g"},
+            contracts={"f": contract_f, "g": contract_g},
+            transitions=[
+                Transition(
+                    src="q0", dst="q1", action="f",
+                    args=(x,), update={y: r},
+                ),
+                Transition(
+                    src="q1", dst="q2", action="g",
+                    args=(x,), update={res: r},
+                ),
+            ],
+            accepting={"q2"},
+        )
+        plan.populate_value_summaries()
+
+        # q1: x carried forward, y gets post of f (r > x)
+        q1 = plan.states["q1"]
+        self.assertIn(x, q1)
+        self.assertIn(y, q1)
+
+        # q2: x carried forward from q1, y carried forward from q1,
+        #     res gets post of g (r == p0 + 1) with p0 → x_z3
+        q2 = plan.states["q2"]
+        self.assertIn(x, q2)
+        self.assertIn(y, q2)
+        self.assertIn(res, q2)
+
+    def test_initial_state_becomes_equality_predicate(self):
+        """Initial states are converted to equality predicates (v == expr)."""
+        x = Var("x")
+        x_z3 = x.to_z3()
+        r = z3.Int("r")
+
+        plan = Plan(
+            states={
+                "q0": {x: x_z3},
+                "q1": {},
+            },
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": ActionContract(
+                params=(z3.Int("p0"),), result=r,
+                pre=z3.BoolVal(True), post=z3.BoolVal(True),
+            )},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={Var("res"): r}),
+            ],
+            accepting={"q1"},
+        )
+        plan.populate_value_summaries()
+
+        q0 = plan.states["q0"]
+        self.assertIn(x, q0)
+        # Summary should be the equality predicate x == x_z3
+        self.assertTrue(q0[x].eq(x_z3 == x_z3))
+
+    def test_no_contract_defaults_to_true(self):
+        """Variable updated by action with no contract gets BoolVal(True)."""
+        x = Var("x")
+        res = Var("res")
+        x_z3 = x.to_z3()
+
+        plan = Plan(
+            states={
+                "q0": {x: x_z3},
+                "q1": {},
+            },
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={},  # no contracts
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={res: z3.Int("r")}),
+            ],
+            accepting={"q1"},
+        )
+        plan.populate_value_summaries()
+
+        q1 = plan.states["q1"]
+        self.assertIn(res, q1)
+        self.assertTrue(z3.is_true(q1[res]))
+
+
+    def test_cycle_reaches_fixpoint(self):
+        """A plan with a back-edge (cycle) should reach a fixpoint.
+
+        Models the trip-booking budget-retry pattern:
+        q0 → q1 (searchFlight) → q2 (checkBudget, pass) → q3
+                                   ↘ (checkBudget, fail) → q1 (back-edge)
+        """
+        x = Var("x")
+        fl = Var("fl")
+        fp = Var("fp")
+        x_z3 = x.to_z3()
+
+        p0, p1 = z3.Int("p0"), z3.Int("p1")
+        r = z3.Int("r")
+
+        search_contract = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True), post=r > 0,  # result is positive
+        )
+        check_contract = ActionContract(
+            params=(p0, p1), result=r,
+            pre=z3.BoolVal(True), post=z3.BoolVal(True),
+        )
+
+        plan = Plan(
+            states={
+                "q0": {x: x_z3},
+                "q1": {},
+                "q2": {},
+                "q3": {},
+            },
+            initial_states={"q0"},
+            actions={"search", "check"},
+            contracts={"search": search_contract, "check": check_contract},
+            transitions=[
+                Transition(
+                    src="q0", dst="q1", action="search",
+                    args=(x,), update={fl: r, fp: r},
+                ),
+                # Pass: q1 → q2
+                Transition(
+                    src="q1", dst="q2", action="check",
+                    args=(fp, x),
+                ),
+                # Fail: q1 → q0 (back-edge / retry)
+                Transition(
+                    src="q1", dst="q0", action="check",
+                    args=(fp, x),
+                ),
+            ],
+            accepting={"q2"},
+        )
+        plan.populate_value_summaries()
+
+        # q1 should have fl and fp (from search postcondition)
+        q1 = plan.states["q1"]
+        self.assertIn(fl, q1)
+        self.assertIn(fp, q1)
+
+        # q0 should still have x (carried back from q1 via the back-edge,
+        # plus original), and the fixpoint should converge
+        q0 = plan.states["q0"]
+        self.assertIn(x, q0)
+
+
+if __name__ == "__main__":
+    unittest.main()
