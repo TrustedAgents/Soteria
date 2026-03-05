@@ -187,7 +187,7 @@ class TestPopulateValueSummaries(unittest.TestCase):
                 Transition(
                     src="q0", dst="q1", action="do",
                     args=(x,),
-                    update={result: r},
+                    update={result: contract.result},
                 ),
             ],
             accepting={"q1"},
@@ -196,9 +196,10 @@ class TestPopulateValueSummaries(unittest.TestCase):
 
         q1 = plan.states["q1"]
         self.assertIn(result, q1)
-        # The postcondition r > p0 with p0 substituted by x (from src state)
-        # should give r > x
-        expected = z3.substitute(r > p0, (p0, x_z3))
+        # The postcondition r > p0 with p0 → x and r → result gives:
+        # result > x
+        result_z3 = result.to_z3()
+        expected = result_z3 > x_z3
         solver = z3.Solver()
         solver.add(q1[result] != expected)
         self.assertEqual(solver.check(), z3.unsat)
@@ -283,17 +284,18 @@ class TestPopulateValueSummaries(unittest.TestCase):
 
         q2 = plan.states["q2"]
         self.assertIn(result, q2)
-        # Should be Or(r > 0, r < 0) — i.e., r != 0 is a consequence
+        # Should be Or(result > 0, result < 0) after r → result substitution
+        result_z3 = result.to_z3()
         summary = q2[result]
-        # Verify it's a disjunction: r > 0 satisfies it, r < 0 satisfies it
+        # Verify it's a disjunction: result=5 satisfies it, result=-3 satisfies it
         solver = z3.Solver()
         solver.push()
-        solver.add(z3.Not(z3.substitute(summary, (r, z3.IntVal(5)))))
+        solver.add(z3.Not(z3.substitute(summary, (result_z3, z3.IntVal(5)))))
         self.assertEqual(solver.check(), z3.unsat)  # 5 > 0, so Or holds
         solver.pop()
 
         solver.push()
-        solver.add(z3.Not(z3.substitute(summary, (r, z3.IntVal(-3)))))
+        solver.add(z3.Not(z3.substitute(summary, (result_z3, z3.IntVal(-3)))))
         self.assertEqual(solver.check(), z3.unsat)  # -3 < 0, so Or holds
         solver.pop()
 
@@ -469,6 +471,112 @@ class TestPopulateValueSummaries(unittest.TestCase):
         # plus original), and the fixpoint should converge
         q0 = plan.states["q0"]
         self.assertIn(x, q0)
+
+
+    def test_idempotent(self):
+        """Calling populate_value_summaries twice gives the same result."""
+        x = Var("x")
+        result = Var("result")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True), post=r > p0,
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={result: r}),
+            ],
+            accepting={"q1"},
+        )
+
+        plan.populate_value_summaries()
+        states_after_first = {
+            label: {v: e.sexpr() for v, e in s.items()}
+            for label, s in plan.states.items()
+        }
+
+        plan.populate_value_summaries()
+        states_after_second = {
+            label: {v: e.sexpr() for v, e in s.items()}
+            for label, s in plan.states.items()
+        }
+
+        self.assertEqual(states_after_first, states_after_second)
+
+
+    def test_input_constraint_overrides_equality(self):
+        """User-provided input_constraints replace the default v == expr."""
+        x = Var("x")
+        x_z3 = x.to_z3()
+        r = z3.Int("r")
+        p0 = z3.Int("p0")
+
+        constraint = x_z3 > 0  # user says x is positive
+
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": ActionContract(
+                params=(p0,), result=r,
+                pre=z3.BoolVal(True), post=r > p0,
+            )},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={Var("res"): r}),
+            ],
+            accepting={"q1"},
+            input_constraints={x: constraint},
+        )
+        plan.populate_value_summaries()
+
+        # q0 should use the user constraint, not x == x
+        q0 = plan.states["q0"]
+        self.assertTrue(q0[x].eq(constraint))
+
+        # q1 should carry forward the constraint
+        q1 = plan.states["q1"]
+        self.assertIn(x, q1)
+        self.assertTrue(q1[x].eq(constraint))
+
+    def test_input_constraint_partial(self):
+        """Constraints on some variables; others get default equality."""
+        x = Var("x")
+        y = Var("y")
+        x_z3 = x.to_z3()
+        y_z3 = y.to_z3()
+        r = z3.Int("r")
+
+        plan = Plan(
+            states={"q0": {x: x_z3, y: y_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": ActionContract(
+                params=(z3.Int("p0"),), result=r,
+                pre=z3.BoolVal(True), post=z3.BoolVal(True),
+            )},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={Var("res"): r}),
+            ],
+            accepting={"q1"},
+            input_constraints={x: x_z3 > 0},  # only x constrained
+        )
+        plan.populate_value_summaries()
+
+        q0 = plan.states["q0"]
+        # x uses the user constraint
+        self.assertTrue(q0[x].eq(x_z3 > 0))
+        # y gets the default equality predicate
+        self.assertTrue(q0[y].eq(y_z3 == y_z3))
 
 
 if __name__ == "__main__":

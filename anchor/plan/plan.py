@@ -35,6 +35,10 @@ class Plan:
     contracts: dict[str, ActionContract]
     transitions: list[Transition]
     accepting: set[str]
+    input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
+    """User-provided constraints on input variables. Maps Var to a z3 BoolRef
+    predicate. When present, populate_value_summaries uses this instead of
+    the default equality predicate (v == expr) for initial state variables."""
 
     # -- internal index, built in __post_init__ --
     _transitions_by_src: dict[str, list[Transition]] = field(
@@ -42,6 +46,9 @@ class Plan:
     )
     _transition_by_dst: dict[str, list[Transition]] = field(
         default_factory=dict, init=False, repr=False,
+    )
+    _init_exprs: dict[str, dict[Var, z3.ExprRef]] | None = field(
+        default=None, init=False, repr=False,
     )
 
     def __post_init__(self) -> None:
@@ -104,16 +111,27 @@ class Plan:
         Initial state summaries are converted to equality predicates
         (v == expr) and serve as boundary conditions in the fixpoint.
         """
-        # Step 1: Convert initial state summaries to equality predicates.
-        # {Var("x"): x_z3} → {Var("x"): (x == x_z3)}
-        # This makes all summaries uniformly BoolRef.
+        # Step 1: Convert initial state summaries to predicates.
+        # For each variable in an initial state:
+        #   - If input_constraints has a user-provided constraint, use it.
+        #   - Otherwise, generate the default equality predicate (v == expr).
+        # Original expressions are saved on first call so that repeated
+        # calls are idempotent (we always derive from the originals).
+        if self._init_exprs is None:
+            self._init_exprs = {
+                label: dict(self.states[label])
+                for label in self.initial_states
+            }
+
         init_summaries: dict[str, State] = {}
-        for label in self.initial_states:
-            state = self.states[label]
+        for label, orig in self._init_exprs.items():
             pred_state: State = {}
-            for var, expr in state.items():
-                v = var.to_z3(expr.sort())
-                pred_state[var] = v == expr
+            for var, expr in orig.items():
+                if var in self.input_constraints:
+                    pred_state[var] = self.input_constraints[var]
+                else:
+                    v = var.to_z3(expr.sort())
+                    pred_state[var] = v == expr
             self.states[label] = pred_state
             init_summaries[label] = dict(pred_state)
 
@@ -165,6 +183,14 @@ class Plan:
                     post = contract.post
                     if subs:
                         post = z3.substitute(post, *subs)
+                    # Substitute contract result with the variable's own
+                    # z3 constant so the summary is a self-contained
+                    # predicate over state variable names.
+                    post = z3.substitute(
+                        post,
+                        (contract.result,
+                         var.to_z3(contract.result.sort())),
+                    )
                     var_formulas.setdefault(var, []).append(post)
                 else:
                     var_formulas.setdefault(var, []).append(
@@ -192,7 +218,7 @@ class Plan:
                 new_state[var] = unique[0]
             else:
                 # All must be BoolRef for disjunction
-                new_state[var] = z3.Or(*unique)
+                new_state[var] = z3.simplify(z3.Or(*unique))
         return new_state
 
     @staticmethod
