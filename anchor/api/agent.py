@@ -39,12 +39,24 @@ Usage
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import os
+from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import dspy
 
+from anchor.plan.plan import Plan
 from anchor.plan.transition import Context, Val
+from anchor.mcp.plan_builder import build_plan
+from anchor.mcp.schemas import PlanDef, TransitionDef, ToolDef
+
+DIR_PATH = Path(__file__).resolve().parent
+
+with open(os.path.join(DIR_PATH, "prompts", "expr_syntax.md")) as f:
+    EXPR_SYNTAX_PROMPT = f.read()
+with open(os.path.join(DIR_PATH, "prompts", "plan_format.md")) as f:
+    PLAN_FORMAT_PROMPT = f.read()
 
 
 # ---------------------------------------------------------------------------
@@ -91,8 +103,9 @@ class _PlanStepSignature(dspy.Signature):
     )
     tool_args_json: str = dspy.OutputField(
         desc=(
-            "JSON array of positional arguments for the tool, e.g. [\"Paris\", 500].  "
-            "Must be a valid JSON array.  Use '[]' when tool_name is '__none__'."
+            "JSON array of positional arguments for the tool, e.g., ['$x', '$y', 42], etc"
+            "*Always* refer to the variable names instead of the raw values."
+            "Please see Expression DSL Syntax for more detail."
         )
     )
     response: str = dspy.OutputField(
@@ -104,7 +117,7 @@ class _PlanStepSignature(dspy.Signature):
 # DSPy module
 # ---------------------------------------------------------------------------
 
-class DSPyPlanAgent(dspy.Module):
+class Executor(dspy.Module):
     """
     Single-step plan agent.
 
@@ -174,16 +187,17 @@ def dspy_parse_v(
     """
     ParseV implementation for DSPyPlanAgent outputs.
 
-    Each argument emitted by the LM is resolved against sigma: if the arg is
-    a string that names a variable in dom(sigma), the context value is used;
-    otherwise the arg is taken as a literal Val.
+    Arguments starting with ``$`` are treated as variable references:
+    ``"$x"`` resolves to ``sigma["x"]`` if present, otherwise kept as-is.
+    All other arguments are taken as literal Val.
     """
     if output.tool_args is None:
         return None
     resolved: list[Val] = []
     for arg in output.tool_args:
-        if isinstance(arg, str) and arg in sigma:
-            resolved.append(sigma[arg])
+        if isinstance(arg, str) and arg.startswith("$"):
+            var_name = arg[1:]
+            resolved.append(sigma[var_name] if var_name in sigma else arg)
         else:
             resolved.append(arg)
     return tuple(resolved)
@@ -237,3 +251,196 @@ class ToolRegistry:
             return result, None
         except Exception as exc:  # noqa: BLE001
             return None, str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Planner result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PlannerResult:
+    """Result of Planner.forward().
+
+    Attributes
+    ----------
+    plan : Plan | None
+        Compiled Anchor Plan, or None if an error occurred.
+    plan_def : PlanDef | None
+        Parsed PlanDef (available even when plan build fails).
+    plan_json : dict | None
+        Raw JSON dict as produced by the LM (available even when parsing fails).
+    error : str | None
+        Human-readable error message, or None on success.
+    """
+    plan: Plan | None
+    plan_def: PlanDef | None
+    plan_json: dict | None
+    error: str | None
+
+    @property
+    def ok(self) -> bool:
+        return self.plan is not None
+
+
+# ---------------------------------------------------------------------------
+# Planner signature and helpers
+# ---------------------------------------------------------------------------
+
+class _PlanSignature(dspy.Signature):
+    """Generate a PGAS plan JSON from a task description and available tools."""
+
+    task: str = dspy.InputField(
+        desc="Natural-language description of the task the agent should perform."
+    )
+    available_tools: str = dspy.InputField(
+        desc=(
+            "JSON array describing every tool the agent may use.  Each element "
+            "has: name (str), description (str), parameters (list of {name, type}), "
+            "and optionally contract ({params, result_type, pre?, post?})."
+        )
+    )
+    plan_json: str = dspy.OutputField(
+        desc=(
+            "A complete plan JSON object following the Plan Format specification.  "
+            "Output only the raw JSON object — no markdown fences, no prose."
+        )
+    )
+
+
+def _tool_defs_to_json(tool_defs: dict[str, ToolDef]) -> str:
+    """Serialise a ToolDef mapping to a compact JSON string for the planner prompt."""
+    entries = []
+    for name, td in tool_defs.items():
+        entry: dict[str, Any] = {
+            "name": name,
+            "description": td.description,
+            "parameters": [{"name": p.name, "type": p.type} for p in td.parameters],
+        }
+        if td.contract_def is not None:
+            cd = td.contract_def
+            contract: dict[str, Any] = {
+                "params": [{"name": p.name, "type": p.type} for p in cd.params],
+                "result_type": cd.result_type,
+            }
+            if cd.pre:
+                contract["pre"] = cd.pre
+            if cd.post:
+                contract["post"] = cd.post
+            entry["contract"] = contract
+        entries.append(entry)
+    return json.dumps(entries, indent=2)
+
+
+def _plan_json_to_def(plan_json: dict) -> PlanDef:
+    """Convert a raw plan dict (as produced by the LM) into a PlanDef."""
+    transitions = [
+        TransitionDef(
+            src=t["src"],
+            dst=t["dst"],
+            action=t["action"],
+            args=t.get("args", []),
+            guard=t.get("guard"),
+            update=t.get("update", {}),
+        )
+        for t in plan_json.get("transitions", [])
+    ]
+    return PlanDef(
+        states=plan_json["states"],
+        initial_state=plan_json["initial_state"],
+        accepting=plan_json["accepting"],
+        variables=plan_json.get("variables", {}),
+        transitions=transitions,
+        input_constraints=plan_json.get("input_constraints", {}),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Planner module
+# ---------------------------------------------------------------------------
+
+class Planner(dspy.Module):
+    """DSPy module that generates an Anchor Plan from a task description.
+
+    The LM is instructed with the full Plan Format and Expression DSL
+    reference (``PLAN_FORMAT_PROMPT`` + ``EXPR_SYNTAX_PROMPT``).  Its output
+    is a JSON string that is:
+
+      1. Parsed as JSON.
+      2. Converted to a ``PlanDef`` via :func:`_plan_json_to_def`.
+      3. Compiled into an Anchor ``Plan`` via
+         :func:`anchor.mcp.plan_builder.build_plan`.
+
+    Parameters
+    ----------
+    tool_defs : dict[str, ToolDef] | None
+        Default tool definitions made available to every ``forward()`` call.
+        Can be overridden per-call.
+    """
+
+    def __init__(self, tool_defs: dict[str, ToolDef] | None = None) -> None:
+        super().__init__()
+        self._tool_defs: dict[str, ToolDef] = tool_defs or {}
+        self._predict = dspy.Predict(_PlanSignature)
+        self._predict.signature = self._predict.signature.with_instructions(
+            "Generate a PGAS plan JSON for the given task.\n\n"
+            + PLAN_FORMAT_PROMPT
+            + "\n\n"
+            + EXPR_SYNTAX_PROMPT
+        )
+
+    def forward(
+        self,
+        task: str,
+        tool_defs: dict[str, ToolDef] | None = None,
+    ) -> PlannerResult:
+        """Generate a plan for *task*.
+
+        Parameters
+        ----------
+        task : str
+            Natural-language task description.
+        tool_defs : dict[str, ToolDef] | None
+            Tool definitions to use.  Falls back to those provided at
+            construction when ``None``.
+
+        Returns
+        -------
+        PlannerResult
+        """
+        effective_tools = tool_defs if tool_defs is not None else self._tool_defs
+        pred = self._predict(
+            task=task,
+            available_tools=_tool_defs_to_json(effective_tools),
+        )
+
+        # Strip markdown fences the LM may add around the JSON
+        raw = pred.plan_json.strip()
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1]          # drop opening fence line
+            raw = raw.rsplit("```", 1)[0].strip()  # drop closing fence
+
+        try:
+            plan_json = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            return PlannerResult(
+                plan=None, plan_def=None, plan_json=None,
+                error=f"JSON parse error: {exc}",
+            )
+
+        try:
+            plan_def = _plan_json_to_def(plan_json)
+        except (KeyError, TypeError, ValueError) as exc:
+            return PlannerResult(
+                plan=None, plan_def=None, plan_json=plan_json,
+                error=f"Plan schema error: {exc}",
+            )
+
+        try:
+            plan = build_plan(plan_def, effective_tools)
+        except Exception as exc:
+            return PlannerResult(
+                plan=None, plan_def=plan_def, plan_json=plan_json,
+                error=f"Plan build error: {exc}",
+            )
+
+        return PlannerResult(plan=plan, plan_def=plan_def, plan_json=plan_json, error=None)

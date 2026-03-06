@@ -25,9 +25,49 @@ from .schemas import ContractDef, PlanDef, ToolDef
 # Sort mapping
 # ---------------------------------------------------------------------------
 
-def _sort_for_type(type_str: str) -> z3.SortRef:
-    """Convert a type string to a z3 SortRef."""
-    return type_str_to_sort(type_str)
+def _sort_for_type(
+    type_str: str,
+    custom_sorts: dict[str, z3.SortRef] | None = None,
+) -> z3.SortRef:
+    """Convert a type string to a z3 SortRef, consulting *custom_sorts* first."""
+    return type_str_to_sort(type_str, custom_sorts=custom_sorts)
+
+
+# ---------------------------------------------------------------------------
+# Datatype construction
+# ---------------------------------------------------------------------------
+
+def build_datatype(
+    name: str,
+    fields: list[tuple[str, str]],
+    custom_sorts: dict[str, z3.SortRef] | None = None,
+) -> z3.DatatypeSortRef:
+    """Build a Z3 DatatypeSortRef from a list of (field_name, type_str) pairs.
+
+    Parameters
+    ----------
+    name : str
+        The name for the Z3 datatype (used as the sort name and in the
+        constructor ``mk_<name>``).
+    fields : list[tuple[str, str]]
+        Ordered ``(field_name, type_str)`` pairs describing the fields.
+        ``type_str`` may reference any built-in type or a name already present
+        in *custom_sorts*.
+    custom_sorts : dict[str, z3.SortRef] | None
+        Previously registered custom sorts for resolving nested datatype
+        field types.
+
+    Returns
+    -------
+    z3.DatatypeSortRef
+    """
+    dt = z3.Datatype(name)
+    accessors = [
+        (fname, _sort_for_type(ftype, custom_sorts))
+        for fname, ftype in fields
+    ]
+    dt.declare(f"mk_{name}", *accessors)
+    return dt.create()
 
 
 # ---------------------------------------------------------------------------
@@ -37,6 +77,7 @@ def _sort_for_type(type_str: str) -> z3.SortRef:
 def compile_contract(
     action: str,
     contract_def: ContractDef,
+    custom_sorts: dict[str, z3.SortRef] | None = None,
 ) -> ActionContract:
     """Compile a ContractDef (DSL strings) into an ActionContract (z3 expressions).
 
@@ -46,6 +87,10 @@ def compile_contract(
         The action name (used for naming z3 constants).
     contract_def : ContractDef
         The contract definition with DSL expression strings.
+    custom_sorts : dict[str, z3.SortRef] | None
+        Custom datatype sorts for resolving non-primitive type strings in
+        parameter and result type annotations, and for ``proj()`` in DSL
+        expressions.
 
     Returns
     -------
@@ -56,7 +101,7 @@ def compile_contract(
     params: list[z3.ExprRef] = []
     param_env: TypeEnv = {}
     for i, p in enumerate(contract_def.params):
-        sort = _sort_for_type(p.type)
+        sort = _sort_for_type(p.type, custom_sorts)
         name = p.name
         if sort.kind() == z3.Z3_ARRAY_SORT:
             const = z3.Array(name, sort.domain(), sort.range())
@@ -66,7 +111,7 @@ def compile_contract(
         param_env[name] = sort
 
     # Build z3 result constant
-    result_sort = _sort_for_type(contract_def.result_type)
+    result_sort = _sort_for_type(contract_def.result_type, custom_sorts)
     if result_sort.kind() == z3.Z3_ARRAY_SORT:
         result = z3.Array("$__result__", result_sort.domain(), result_sort.range())
     else:
@@ -98,6 +143,7 @@ def build_plan(
     plan_def: PlanDef,
     tool_defs: dict[str, ToolDef],
     compiled_contracts: dict[str, ActionContract] | None = None,
+    custom_sorts: dict[str, z3.SortRef] | None = None,
 ) -> Plan:
     """Build an Anchor Plan from a PlanDef and tool definitions.
 
@@ -109,6 +155,10 @@ def build_plan(
         Registered tools with optional contract definitions.
     compiled_contracts : dict[str, ActionContract] | None
         Pre-compiled contracts. If None, contracts are compiled from tool_defs.
+    custom_sorts : dict[str, z3.SortRef] | None
+        Custom datatype sorts for resolving non-primitive type strings in
+        variable declarations, contract params, and DSL expressions (guards,
+        updates, input constraints, and ``proj()`` calls).
 
     Returns
     -------
@@ -119,7 +169,7 @@ def build_plan(
     var_sorts: dict[str, z3.SortRef] = {}
     vars_by_name: dict[str, Var] = {}
     for vname, vtype in plan_def.variables.items():
-        var_sorts[vname] = _sort_for_type(vtype)
+        var_sorts[vname] = _sort_for_type(vtype, custom_sorts)
         vars_by_name[vname] = Var(vname)
 
     # 2. Build type environment for expression parsing
@@ -132,7 +182,7 @@ def build_plan(
     else:
         for tname, tdef in tool_defs.items():
             if tdef.contract_def is not None:
-                contracts[tname] = compile_contract(tname, tdef.contract_def)
+                contracts[tname] = compile_contract(tname, tdef.contract_def, custom_sorts)
 
     # Add contract param/result sorts to type_env for expression parsing
     for cname, contract in contracts.items():

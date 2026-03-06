@@ -25,6 +25,7 @@ add_expr ::= mul_expr (("+"|"-") mul_expr)*
 mul_expr ::= atom    (("*"|"/"|"%") atom)*
 atom     ::= "(" expr ")"
            | "select" "(" expr "," expr ")"
+           | "proj"   "(" expr "," IDENTIFIER ")"
            | literal
            | variable
 
@@ -33,8 +34,8 @@ literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
 variable ::= "$__result__" | IDENTIFIER
 ```
 
-Keywords (`AND`, `OR`, `NOT`, `true`, `false`, `select`) are **case-sensitive**
-and must be written in the exact casing shown.
+Keywords (`AND`, `OR`, `NOT`, `true`, `false`, `select`, `proj`) are
+**case-sensitive** and must be written in the exact casing shown.
 
 ---
 
@@ -162,6 +163,27 @@ There is no `store` (array write) function in the DSL. Array construction should
 be handled inside the tool callable; the contract can then constrain the output via
 `select`.
 
+### `proj(record, field)`
+
+Project a named field out of a variable whose type is a **custom datatype**
+(registered via `register_datatype` or built with `to_z3_datatype`):
+
+```
+proj(payment, amount)                   -- extract the 'amount' field from 'payment'
+proj(payment, source) == 'gift_card'    -- compare the 'source' field
+proj($__result__, id)                   -- access 'id' on a datatype return value
+proj(proj(order, shipping), city)       -- nested projection
+```
+
+| Argument | Type requirement |
+| -------- | ---------------- |
+| `record` | Must have a custom datatype sort (declared in the type environment) |
+| `field`  | A bare identifier — must exactly match one of the accessor names of the datatype |
+
+The field name is resolved at parse time by inspecting the sort of `record`.  If
+the sort is not a datatype, or the field name does not exist, a `SyntaxError` is
+raised with the list of available field names.
+
 ---
 
 ## Examples by context
@@ -216,6 +238,7 @@ NOT (status == 'error' OR retries >= 3)
 | `a > b`, `a < b`, `a >= b`, `a <= b` | both numeric (`int`, `real`) |
 | `a + b`, `a - b`, `a * b`, `a / b`, `a % b` | both numeric |
 | `select(a, i)` | `a` must be array/dict, `i` must match index type |
+| `proj(r, f)` | `r` must have a custom datatype sort; `f` must be a valid field name |
 
 Mixing incompatible types (e.g. `int + string`) causes a Z3 sort error at
 verification time, not at submission time.
@@ -233,3 +256,6 @@ verification time, not at submission time.
 | `select(d, 0)` on a `dict_int` | Dicts are string-keyed; use `select(d, 'key')` |
 | Chained comparisons: `0 < x < 10` | Write `x > 0 AND x < 10` |
 | `==` vs `=` for equality | Use `==` (single `=` is not valid) |
+| `proj(payment, 'amount')` (quoted field) | Field is a bare identifier: `proj(payment, amount)` |
+| `proj(balance, field)` where `balance` is `int` | `proj` only works on custom datatype variables, not primitives |
+| Field name typo in `proj` | A `SyntaxError` is raised listing the available field names |

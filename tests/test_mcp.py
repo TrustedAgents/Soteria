@@ -14,7 +14,7 @@ from typing import Any
 import z3
 
 from anchor.mcp.expr_parser import parse_expr, type_str_to_sort
-from anchor.mcp.plan_builder import build_plan, compile_contract
+from anchor.mcp.plan_builder import build_datatype, build_plan, compile_contract
 from anchor.mcp.schemas import (
     ContractDef,
     ParamDef,
@@ -28,6 +28,7 @@ from anchor.mcp.server import (
     approve_plan,
     get_execution_status,
     invoke,
+    register_datatype,
     register_tool,
     review_setup,
     start_execution,
@@ -174,6 +175,98 @@ class TestExprParser(unittest.TestCase):
         with self.assertRaises(SyntaxError):
             parse_expr("x >", {"x": z3.IntSort()})
 
+    # --- proj() tests ---
+
+    def _gift_sort(self):
+        """Build a simple GiftCard datatype sort for proj tests."""
+        import dataclasses
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        @dataclasses.dataclass
+        class GiftCard:
+            source: str
+            amount: float
+            id: str
+
+        return to_z3_datatype(GiftCard)
+
+    def test_proj_field_extraction(self):
+        """proj(payment, amount) applies the 'amount' accessor."""
+        gift_sort = self._gift_sort()
+        env = {"payment": gift_sort}
+        expr = parse_expr("proj(payment, amount) > 0", env)
+        # Verify it is a comparison; amount accessor returns Real
+        self.assertTrue(z3.is_bool(expr))
+
+    def test_proj_string_field(self):
+        """proj on a string field produces a StringRef."""
+        gift_sort = self._gift_sort()
+        env = {"payment": gift_sort}
+        expr = parse_expr("proj(payment, source) == 'gift_card'", env)
+        self.assertTrue(z3.is_bool(expr))
+
+    def test_proj_result_variable(self):
+        """proj can project fields from $__result__ when it is a datatype."""
+        gift_sort = self._gift_sort()
+        env = {"$__result__": gift_sort}
+        expr = parse_expr("proj($__result__, id) == 'abc'", env)
+        self.assertTrue(z3.is_bool(expr))
+
+    def test_proj_nested(self):
+        """proj(proj(outer, inner_field), leaf_field) nests correctly."""
+        import dataclasses
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        @dataclasses.dataclass
+        class Inner:
+            value: int
+
+        @dataclasses.dataclass
+        class Outer:
+            x: int
+            inner: Inner
+
+        inner_sort = to_z3_datatype(Inner)
+        outer_sort = to_z3_datatype(Outer, type_map={Inner: inner_sort})
+        env = {"obj": outer_sort}
+        expr = parse_expr("proj(proj(obj, inner), value) > 5", env)
+        self.assertTrue(z3.is_bool(expr))
+
+    def test_proj_z3_semantics(self):
+        """proj(payment, amount) == accessor(0,1)(payment) z3-equivalent."""
+        gift_sort = self._gift_sort()
+        payment = z3.Const("payment", gift_sort)
+        env = {"payment": gift_sort}
+        expr = parse_expr("proj(payment, amount) > 0", env)
+        expected = gift_sort.accessor(0, 1)(payment) > z3.RealVal(0)
+        solver = z3.Solver()
+        solver.add(expr != expected)
+        self.assertEqual(solver.check(), z3.unsat)
+
+    def test_proj_bad_field_raises(self):
+        """proj with an unknown field name raises SyntaxError."""
+        gift_sort = self._gift_sort()
+        env = {"payment": gift_sort}
+        with self.assertRaises(SyntaxError) as ctx:
+            parse_expr("proj(payment, nonexistent)", env)
+        self.assertIn("nonexistent", str(ctx.exception))
+        # Error message should list available fields
+        self.assertIn("amount", str(ctx.exception))
+
+    def test_proj_non_datatype_raises(self):
+        """proj on a primitive-sorted variable raises SyntaxError."""
+        env = {"balance": z3.IntSort()}
+        with self.assertRaises(SyntaxError) as ctx:
+            parse_expr("proj(balance, something)", env)
+        self.assertIn("datatype", str(ctx.exception))
+
+    def test_proj_quoted_field_raises(self):
+        """proj('field') is a SyntaxError — field must be a bare identifier."""
+        gift_sort = self._gift_sort()
+        env = {"payment": gift_sort}
+        with self.assertRaises(SyntaxError):
+            parse_expr("proj(payment, 'amount')", env)
+
 
 class TestTypeStrToSort(unittest.TestCase):
     """Test type string → z3 sort conversion."""
@@ -199,6 +292,31 @@ class TestTypeStrToSort(unittest.TestCase):
     def test_unknown_raises(self):
         with self.assertRaises(ValueError):
             type_str_to_sort("complex128")
+
+    def test_custom_sorts_lookup(self):
+        """type_str_to_sort returns a custom sort when provided in custom_sorts."""
+        import dataclasses
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        @dataclasses.dataclass
+        class Widget:
+            count: int
+
+        widget_sort = to_z3_datatype(Widget)
+        result = type_str_to_sort("Widget", custom_sorts={"Widget": widget_sort})
+        self.assertEqual(result, widget_sort)
+
+    def test_custom_sorts_does_not_affect_builtins(self):
+        """Built-in type strings still resolve normally when custom_sorts is provided."""
+        self.assertEqual(
+            type_str_to_sort("int", custom_sorts={"MyType": z3.IntSort()}),
+            z3.IntSort(),
+        )
+
+    def test_unknown_raises_even_with_custom_sorts(self):
+        """Unknown name raises ValueError even when custom_sorts is given."""
+        with self.assertRaises(ValueError):
+            type_str_to_sort("missing", custom_sorts={"other": z3.IntSort()})
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -376,6 +494,91 @@ class TestPlanBuilder(unittest.TestCase):
         t = plan.transitions[0]
         self.assertEqual(t.args, (42,))
 
+    # --- custom_sorts tests ---
+
+    def test_build_datatype_basic(self):
+        """build_datatype produces a Z3 DatatypeSortRef with correct accessors."""
+        sort = build_datatype("Point", [("x", "int"), ("y", "real")])
+        self.assertIsInstance(sort, z3.DatatypeSortRef)
+        self.assertEqual(str(sort.constructor(0)), "mk_Point")
+        self.assertEqual(sort.accessor(0, 0).range(), z3.IntSort())
+        self.assertEqual(sort.accessor(0, 1).range(), z3.RealSort())
+
+    def test_build_datatype_with_custom_sorts(self):
+        """build_datatype resolves nested field types from custom_sorts."""
+        inner = build_datatype("Inner", [("val", "int")])
+        outer = build_datatype(
+            "Outer", [("count", "int"), ("inner", "Inner")],
+            custom_sorts={"Inner": inner},
+        )
+        self.assertEqual(outer.accessor(0, 0).range(), z3.IntSort())
+        self.assertEqual(outer.accessor(0, 1).range(), inner)
+
+    def test_compile_contract_with_custom_datatype_param(self):
+        """compile_contract accepts a custom datatype as a parameter type."""
+        gift_sort = build_datatype("GiftCard", [("amount", "real"), ("source", "string")])
+        cdef = ContractDef(
+            params=[ParamDef(name="card", type="GiftCard")],
+            result_type="int",
+            pre="proj(card, amount) > 0",
+        )
+        contract = compile_contract("process", cdef, custom_sorts={"GiftCard": gift_sort})
+        self.assertEqual(len(contract.params), 1)
+        self.assertFalse(z3.is_true(contract.pre))
+
+    def test_compile_contract_with_custom_datatype_result(self):
+        """compile_contract accepts a custom datatype as result_type."""
+        gift_sort = build_datatype("GiftCard", [("amount", "real"), ("source", "string")])
+        cdef = ContractDef(
+            params=[ParamDef(name="card_id", type="string")],
+            result_type="GiftCard",
+            post="proj($__result__, amount) > 0",
+        )
+        contract = compile_contract("fetch_card", cdef, custom_sorts={"GiftCard": gift_sort})
+        self.assertFalse(z3.is_true(contract.post))
+
+    def test_build_plan_with_custom_datatype_variable(self):
+        """Plan with a custom-typed variable supports proj() in guards."""
+        gift_sort = build_datatype("GiftCard", [("amount", "real"), ("source", "string")])
+        plan_def = PlanDef(
+            states=["q0", "q1"],
+            initial_state="q0",
+            accepting=["q1"],
+            variables={"card": "GiftCard"},
+            transitions=[
+                TransitionDef(
+                    src="q0", dst="q1", action="process",
+                    args=[{"var": "card"}],
+                    guard="proj(card, amount) > 0",
+                ),
+            ],
+        )
+        tools = {"process": ToolDef(name="process", description="process card")}
+        plan = build_plan(plan_def, tools, custom_sorts={"GiftCard": gift_sort})
+        self.assertEqual(len(plan.transitions), 1)
+        # Guard is non-trivial
+        self.assertFalse(z3.is_true(plan.transitions[0].guard))
+        # Initial state contains the custom-typed variable
+        self.assertIn(Var("card"), plan.states["q0"])
+
+    def test_build_plan_custom_datatype_input_constraint(self):
+        """Plan input_constraints with proj() over a custom-typed variable."""
+        gift_sort = build_datatype("GiftCard", [("amount", "real")])
+        plan_def = PlanDef(
+            states=["q0", "q1"],
+            initial_state="q0",
+            accepting=["q1"],
+            variables={"card": "GiftCard"},
+            transitions=[
+                TransitionDef(src="q0", dst="q1", action="process", args=[{"var": "card"}]),
+            ],
+            input_constraints={"card": "proj(card, amount) > 0"},
+        )
+        tools = {"process": ToolDef(name="process", description="")}
+        plan = build_plan(plan_def, tools, custom_sorts={"GiftCard": gift_sort})
+        self.assertIn(Var("card"), plan.input_constraints)
+        self.assertFalse(z3.is_true(plan.input_constraints[Var("card")]))
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Full Workflow Tests (via MCP tool functions)
@@ -521,6 +724,118 @@ class TestMCPWorkflow(unittest.TestCase):
         })
         result = approve_plan()
         self.assertIn("ERROR", result)
+
+    # --- register_datatype tests ---
+
+    def test_register_datatype_basic(self):
+        """register_datatype stores the sort and returns a confirmation message."""
+        result = register_datatype(
+            "Point",
+            [{"name": "x", "type": "int"}, {"name": "y", "type": "real"}],
+        )
+        self.assertIn("Point", result)
+        self.assertIn("registered", result)
+        state = _get_state()
+        self.assertIn("Point", state.custom_sorts)
+        self.assertIn("Point", state.datatypes)
+        sort = state.custom_sorts["Point"]
+        self.assertIsInstance(sort, z3.DatatypeSortRef)
+        self.assertEqual(sort.accessor(0, 0).range(), z3.IntSort())
+        self.assertEqual(sort.accessor(0, 1).range(), z3.RealSort())
+
+    def test_register_datatype_duplicate_returns_error(self):
+        """Registering the same name twice returns an ERROR without overwriting."""
+        register_datatype("Point", [{"name": "x", "type": "int"}])
+        result = register_datatype("Point", [{"name": "x", "type": "int"}])
+        self.assertIn("ERROR", result)
+        # Ensure the original is still there
+        state = _get_state()
+        self.assertIn("Point", state.custom_sorts)
+
+    def test_register_datatype_nested(self):
+        """Nested datatypes resolve when the inner type is already registered."""
+        register_datatype("Inner", [{"name": "val", "type": "int"}])
+        result = register_datatype(
+            "Outer",
+            [{"name": "count", "type": "int"}, {"name": "inner", "type": "Inner"}],
+        )
+        self.assertIn("Outer", result)
+        self.assertIn("registered", result)
+        state = _get_state()
+        outer_sort = state.custom_sorts["Outer"]
+        inner_sort = state.custom_sorts["Inner"]
+        self.assertEqual(outer_sort.accessor(0, 1).range(), inner_sort)
+
+    def test_register_datatype_unknown_field_type_returns_error(self):
+        """A field with an unknown type string returns ERROR."""
+        result = register_datatype("Bad", [{"name": "x", "type": "not_a_real_type"}])
+        self.assertIn("ERROR", result)
+        state = _get_state()
+        self.assertNotIn("Bad", state.custom_sorts)
+
+    def test_register_datatype_missing_field_name_returns_error(self):
+        """A field dict missing 'name' returns ERROR."""
+        result = register_datatype("X", [{"type": "int"}])
+        self.assertIn("ERROR", result)
+
+    def test_review_setup_shows_datatypes(self):
+        """review_setup includes a Registered Datatypes section."""
+        register_datatype("Point", [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}])
+        result = review_setup()
+        self.assertIn("Registered Datatypes", result)
+        self.assertIn("Point", result)
+        self.assertIn("x", result)
+
+    def test_register_tool_with_custom_datatype_contract(self):
+        """Tool contract with a custom datatype param compiles successfully."""
+        register_datatype("GiftCard", [
+            {"name": "amount", "type": "real"},
+            {"name": "source", "type": "string"},
+        ])
+        result = register_tool(
+            "process_card", "Process a gift card",
+            parameters=[{"name": "card", "type": "GiftCard"}],
+            contract={
+                "params": [{"name": "card", "type": "GiftCard"}],
+                "result_type": "int",
+                "pre": "proj(card, amount) > 0",
+            },
+        )
+        self.assertIn("process_card", result)
+        state = _get_state()
+        self.assertIn("process_card", state.contracts)
+        contract = state.contracts["process_card"]
+        self.assertFalse(z3.is_true(contract.pre))
+
+    def test_full_workflow_with_custom_datatype(self):
+        """End-to-end: register_datatype → register_tool → submit_plan with proj guard → verify → approve."""
+        register_datatype("GiftCard", [
+            {"name": "amount", "type": "real"},
+            {"name": "source", "type": "string"},
+        ])
+        register_tool(
+            "process_card", "Process gift card",
+            contract={
+                "params": [{"name": "card", "type": "GiftCard"}],
+                "result_type": "int",
+                "pre": "proj(card, amount) > 0",
+            },
+        )
+        result = submit_plan({
+            "states": ["q0", "q1"],
+            "initial_state": "q0",
+            "accepting": ["q1"],
+            "variables": {"card": "GiftCard"},
+            "transitions": [
+                {"src": "q0", "dst": "q1", "action": "process_card",
+                 "args": [{"var": "card"}], "guard": "proj(card, amount) > 0"},
+            ],
+        })
+        self.assertIn("submitted", result.lower())
+        result = verify_plan()
+        self.assertIn("PASS", result)
+        result = approve_plan()
+        self.assertIn("approved", result.lower())
 
 
 class TestMCPExecution(unittest.TestCase):
@@ -718,6 +1033,166 @@ class TestMCPExecution(unittest.TestCase):
         # Guard x > 10 not satisfied when x=5
         result = invoke("do", ["x"])
         self.assertIn("GUARDRAIL", result)
+
+
+class TestDataModelTransformer(unittest.TestCase):
+    """Tests for to_z3_datatype: correct conversion and strict typing enforcement."""
+
+    def _make_dc(self, **fields):
+        """Create a throwaway dataclass with the given field name→type mapping."""
+        import dataclasses as dc
+        return dc.make_dataclass("_Tmp", [(k, v) for k, v in fields.items()])
+
+    # ------------------------------------------------------------------
+    # Successful conversions
+    # ------------------------------------------------------------------
+
+    def test_primitives(self):
+        import z3
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(n=int, x=float, s=str, b=bool)
+        sort = to_z3_datatype(cls)
+        expected = [z3.IntSort(), z3.RealSort(), z3.StringSort(), z3.BoolSort()]
+        for i, exp in enumerate(expected):
+            self.assertEqual(sort.accessor(0, i).range(), exp)
+
+    def test_literal_field_maps_to_string(self):
+        import z3
+        from typing import Literal
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(source=Literal["gift_card"])
+        sort = to_z3_datatype(cls)
+        self.assertEqual(sort.accessor(0, 0).range(), z3.StringSort())
+
+    def test_list_with_element_type(self):
+        import z3
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(tags=list[str])
+        sort = to_z3_datatype(cls)
+        arr = sort.accessor(0, 0).range()
+        self.assertEqual(arr.domain(), z3.IntSort())
+        self.assertEqual(arr.range(), z3.StringSort())
+
+    def test_dict_with_key_value_types(self):
+        import z3
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(scores=dict[str, int])
+        sort = to_z3_datatype(cls)
+        arr = sort.accessor(0, 0).range()
+        self.assertEqual(arr.domain(), z3.StringSort())
+        self.assertEqual(arr.range(), z3.IntSort())
+
+    def test_optional_field(self):
+        import z3
+        from typing import Optional
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(value=Optional[int])
+        sort = to_z3_datatype(cls)
+        self.assertEqual(sort.accessor(0, 0).range(), z3.IntSort())
+
+    def test_nested_model_via_type_map(self):
+        import z3
+        import dataclasses
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        @dataclasses.dataclass
+        class Inner:
+            x: int
+
+        @dataclasses.dataclass
+        class Outer:
+            count: int
+            inner: Inner
+
+        inner_sort = to_z3_datatype(Inner)
+        outer_sort = to_z3_datatype(Outer, type_map={Inner: inner_sort})
+        self.assertEqual(outer_sort.accessor(0, 0).range(), z3.IntSort())
+        self.assertEqual(outer_sort.accessor(0, 1).range(), inner_sort)
+
+    def test_constructor_name(self):
+        import dataclasses
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        @dataclasses.dataclass
+        class MyModel:
+            x: int
+
+        sort = to_z3_datatype(MyModel)
+        self.assertEqual(str(sort.constructor(0)), "mk_MyModel")
+
+    def test_pydantic_model(self):
+        try:
+            from pydantic import BaseModel, Field
+        except ImportError:
+            self.skipTest("pydantic not installed")
+        import z3
+        from typing import Literal
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        class GiftCard(BaseModel):
+            source: Literal["gift_card"] = Field(description="payment type")
+            amount: float = Field(description="amount")
+            id: str = Field(description="card id")
+
+        sort = to_z3_datatype(GiftCard)
+        self.assertEqual(sort.accessor(0, 0).range(), z3.StringSort())  # Literal
+        self.assertEqual(sort.accessor(0, 1).range(), z3.RealSort())    # float
+        self.assertEqual(sort.accessor(0, 2).range(), z3.StringSort())  # str
+
+    # ------------------------------------------------------------------
+    # Strict typing enforcement — must raise TypeError
+    # ------------------------------------------------------------------
+
+    def test_bare_list_raises(self):
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(items=list)
+        with self.assertRaises(TypeError) as ctx:
+            to_z3_datatype(cls)
+        self.assertIn("list[X]", str(ctx.exception))
+
+    def test_bare_dict_raises(self):
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(data=dict)
+        with self.assertRaises(TypeError) as ctx:
+            to_z3_datatype(cls)
+        self.assertIn("dict[K, V]", str(ctx.exception))
+
+    def test_any_annotation_raises(self):
+        from typing import Any
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(value=Any)
+        with self.assertRaises(TypeError) as ctx:
+            to_z3_datatype(cls)
+        self.assertIn("Any", str(ctx.exception))
+
+    def test_none_annotation_raises(self):
+        import dataclasses
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        @dataclasses.dataclass
+        class NoType:
+            value: None
+
+        with self.assertRaises(TypeError):
+            to_z3_datatype(NoType)
+
+    def test_multi_union_raises(self):
+        from typing import Union
+        from anchor.api.data_model_transformer import to_z3_datatype
+        cls = self._make_dc(value=Union[int, str])
+        with self.assertRaises(TypeError) as ctx:
+            to_z3_datatype(cls)
+        self.assertIn("Union", str(ctx.exception))
+
+    def test_unknown_type_raises(self):
+        from anchor.api.data_model_transformer import to_z3_datatype
+
+        class NotAModel:
+            pass
+
+        cls = self._make_dc(x=NotAModel)
+        with self.assertRaises(TypeError):
+            to_z3_datatype(cls)
 
 
 if __name__ == "__main__":

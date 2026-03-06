@@ -51,6 +51,13 @@ class VarDef:
 
 
 @dataclass
+class DatatypeDef:
+    """A registered custom Z3 datatype with named, typed fields."""
+    name: str
+    fields: list[ParamDef]  # reuses ParamDef (name + type string)
+
+
+@dataclass
 class SpecDef:
     """An extracted specification from a policy document."""
     description: str

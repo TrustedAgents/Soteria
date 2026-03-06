@@ -2,17 +2,25 @@
 Expression DSL parser: string → z3 expression.
 
 Syntax:
-    expr  ::= or_expr
-    or_expr  ::= and_expr ("OR" and_expr)*
+    expr     ::= or_expr
+    or_expr  ::= and_expr ("OR"  and_expr)*
     and_expr ::= not_expr ("AND" not_expr)*
     not_expr ::= "NOT" not_expr | cmp_expr
     cmp_expr ::= add_expr ((">" | "<" | ">=" | "<=" | "==" | "!=") add_expr)?
     add_expr ::= mul_expr (("+" | "-") mul_expr)*
-    mul_expr ::= atom (("*" | "/" | "%") atom)*
-    atom     ::= "(" expr ")" | call | literal | variable
-    call     ::= "select" "(" expr "," expr ")"
+    mul_expr ::= atom     (("*" | "/" | "%") atom)*
+    atom     ::= "(" expr ")"
+               | "select" "(" expr "," expr ")"
+               | "proj"   "(" expr "," IDENTIFIER ")"
+               | literal
+               | variable
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
-    variable ::= "$result" | IDENTIFIER
+    variable ::= "$__result__" | IDENTIFIER
+
+``proj(record, field)`` projects a named field out of a Z3 user-defined
+datatype expression.  The sort of the first argument must be a
+``z3.DatatypeSortRef``; the field name must match one of the accessor names
+declared for constructor 0.
 
 The parser takes a type environment mapping names to z3 sorts.
 """
@@ -45,7 +53,7 @@ _TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "select"}
+_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "select", "proj"}
 
 
 class _Token:
@@ -92,11 +100,45 @@ def _tokenize(text: str) -> list[_Token]:
 # ---------------------------------------------------------------------------
 
 TypeEnv = dict[str, z3.SortRef]
-"""Maps variable/parameter names to z3 sorts. '$__result__' maps the result constant."""
+"""Maps variable/parameter names to z3 sorts.
+
+Standard keys:
+  - Any plan variable name → its z3 sort (IntSort, StringSort, ArraySort, …)
+  - ``'$__result__'``      → sort of the contract return value
+
+Custom datatype support:
+  Include ``variable_name → DatatypeSortRef`` entries so that ``proj`` can
+  resolve field accessors at parse time.  Use ``to_z3_datatype()`` to build
+  the sort from a Python data model, then add it to the env:
+
+      gift_sort = to_z3_datatype(GiftCard)
+      env = {"payment": gift_sort, "$__result__": gift_sort}
+      parse_expr("proj(payment, amount) > 0", env)
+"""
 
 
-def type_str_to_sort(type_str: str) -> z3.SortRef:
-    """Convert a human-readable type string to a z3 SortRef."""
+def type_str_to_sort(
+    type_str: str,
+    custom_sorts: dict[str, z3.SortRef] | None = None,
+) -> z3.SortRef:
+    """Convert a human-readable type string to a z3 SortRef.
+
+    Parameters
+    ----------
+    type_str : str
+        One of the built-in type strings (``"int"``, ``"string"``,
+        ``"array_int"``, ``"dict_real"``, …) or a name registered in
+        *custom_sorts*.
+    custom_sorts : dict[str, z3.SortRef] | None
+        Optional mapping of custom type names to pre-built Z3 sorts (e.g.
+        DatatypeSortRef instances created via ``to_z3_datatype``).  Looked up
+        *after* the built-in types, with an exact case-sensitive match on the
+        original *type_str* (before lowercasing).
+    """
+    # Custom sorts take priority over built-ins for exact-name matches
+    if custom_sorts and type_str in custom_sorts:
+        return custom_sorts[type_str]
+
     t = type_str.lower().strip()
     if t == "int":
         return z3.IntSort()
@@ -246,6 +288,37 @@ class _Parser:
             idx = self.parse_expr()
             self.expect("PAREN", ")")
             return z3.Select(arr, idx)
+
+        # proj(record, field) — project a named field from a Z3 datatype
+        if tok.kind == "KW" and tok.value == "proj":
+            self.advance()
+            self.expect("PAREN", "(")
+            obj = self.parse_expr()
+            self.expect("OP", ",")
+            field_tok = self.peek()
+            if field_tok.kind != "ID":
+                raise SyntaxError(
+                    f"proj: expected a field name identifier, got {field_tok!r}"
+                )
+            self.advance()
+            self.expect("PAREN", ")")
+
+            sort = obj.sort()
+            if not isinstance(sort, z3.DatatypeSortRef):
+                raise SyntaxError(
+                    f"proj: first argument must have a datatype sort, got sort {sort!r}. "
+                    "Declare the variable with a custom datatype type in the type environment."
+                )
+            ctor_arity = sort.constructor(0).arity()
+            for i in range(ctor_arity):
+                acc = sort.accessor(0, i)
+                if acc.name() == field_tok.value:
+                    return acc(obj)
+            available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
+            raise SyntaxError(
+                f"proj: field {field_tok.value!r} not found in datatype {sort}. "
+                f"Available fields: {available}"
+            )
 
         # Boolean literals
         if tok.kind == "KW" and tok.value == "true":

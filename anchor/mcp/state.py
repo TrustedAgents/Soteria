@@ -6,12 +6,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import z3
+
 from anchor.api.agent import ToolRegistry
 from anchor.plan.plan import Plan
 from anchor.plan.transition import ActionContract
 from anchor.system import PGAS, SystemConfig
 
 from .schemas import (
+    DatatypeDef,
     InterventionRule,
     SpecDef,
     ToolDef,
@@ -31,6 +34,11 @@ class SessionState:
     contracts: dict[str, ActionContract] = field(default_factory=dict)
     intervention_rules: list[InterventionRule] = field(default_factory=list)
     variables: dict[str, VarDef] = field(default_factory=dict)
+    # Custom Z3 datatype sorts, keyed by their registered type-name string.
+    # Used by plan_builder and expr_parser when resolving type annotations that
+    # reference user-defined datatypes (e.g. "GiftCard", "Order").
+    custom_sorts: dict[str, z3.SortRef] = field(default_factory=dict)
+    datatypes: dict[str, DatatypeDef] = field(default_factory=dict)
 
     # Phase 2: Planning
     plan: Plan | None = None

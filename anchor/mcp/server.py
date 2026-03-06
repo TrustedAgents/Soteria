@@ -45,9 +45,10 @@ from anchor.verify.progress import (
 )
 
 from .expr_parser import parse_expr, type_str_to_sort
-from .plan_builder import build_plan, compile_contract
+from .plan_builder import build_datatype, build_plan, compile_contract
 from .schemas import (
     ContractDef,
+    DatatypeDef,
     InterventionRule,
     ParamDef,
     PlanDef,
@@ -57,6 +58,7 @@ from .schemas import (
     VerificationResult,
 )
 from .state import SessionState
+from .resources import load_resources
 
 # ---------------------------------------------------------------------------
 # Server and state
@@ -71,24 +73,42 @@ mcp = FastMCP(
     ),
 )
 
+load_resources()
+
 _state = SessionState()
 
 _CONTRACT_DOCSTRING = """
-Supported datatypes: int, float, bool, str, string, real, array_int, array_string, array_real, array_bool, dict_int, dict_string, dict_real, dict_bool.
-    Note that arrays are int-indexed and dicts are string-keyed.
+    Primitive types: int, float, bool, str/string, real,
+                     array_int, array_string, array_real, array_bool,
+                     dict_int, dict_string, dict_real, dict_bool.
+    Arrays are int-indexed; dicts are string-keyed.
+    Custom datatypes registered via register_datatype (e.g. "GiftCard") may
+    also appear as parameter or result types, and their fields are accessed
+    in DSL expressions with proj().
 
-    Grammar of contracts:
-        expr  ::= or_expr
-        or_expr  ::= and_expr ("OR" and_expr)*
+    Grammar of expression DSL:
+        expr     ::= or_expr
+        or_expr  ::= and_expr ("OR"  and_expr)*
         and_expr ::= not_expr ("AND" not_expr)*
         not_expr ::= "NOT" not_expr | cmp_expr
-        cmp_expr ::= add_expr ((">" | "<" | ">=" | "<=" | "==" | "!=") add_expr)?
-        add_expr ::= mul_expr (("+" | "-") mul_expr)*
-        mul_expr ::= atom (("*" | "/" | "%") atom)*
-        atom     ::= "(" expr ")" | call | literal | variable
-        call     ::= "select" "(" expr "," expr ")"
+        cmp_expr ::= add_expr (cmp_op add_expr)?
+        add_expr ::= mul_expr (("+"|"-") mul_expr)*
+        mul_expr ::= atom    (("*"|"/"|"%") atom)*
+        atom     ::= "(" expr ")"
+                | "select" "(" expr "," expr ")"
+                | "proj"   "(" expr "," IDENTIFIER ")"
+                | literal
+                | variable
+
+        cmp_op   ::= ">" | "<" | ">=" | "<=" | "==" | "!="
         literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
-        variable ::= "$result" | IDENTIFIER
+        variable ::= "$__result__" | IDENTIFIER
+
+    Built-in functions:
+        select(array, index)   -- read an element from an array/dict variable
+        proj(record, field)    -- project a named field from a custom datatype;
+                                  'record' must be typed as a registered datatype,
+                                  'field' is a bare identifier matching one of its fields
 """
 
 
@@ -185,6 +205,63 @@ def upload_policy(name: str, filepath: str) -> str:
 
 
 @mcp.tool
+def register_datatype(
+    name: str,
+    fields: list[dict[str, str]],
+) -> str:
+    """Register a custom Z3 datatype sort so it can be used as a variable or parameter type.
+
+    Once registered, the datatype name (e.g. "GiftCard") may appear anywhere
+    a type string is accepted: in plan variable declarations, contract param
+    types, and contract result_type. Fields of a datatype variable can be
+    accessed in DSL expressions with proj(variable, field_name).
+
+    Call register_datatype before register_tool or submit_plan whenever a tool
+    parameter, return value, or plan variable has a structured type with named fields.
+
+    Parameters
+    ----------
+    name : str
+        The type name used to reference this datatype in type strings
+        (e.g. "GiftCard"). Must be unique within the session.
+    fields : list[dict]
+        Ordered field definitions: [{"name": "amount", "type": "real"}, ...].
+        Each "type" may be a primitive type string or the name of a previously
+        registered custom datatype (for nested datatypes).
+    """
+    state = _get_state()
+
+    if name in state.custom_sorts:
+        return f"ERROR: Datatype '{name}' is already registered. Use a different name or reset the session."
+
+    # Build each field's sort, resolving nested custom types from the existing registry
+    field_pairs: list[tuple[str, str]] = []
+    for f in fields:
+        field_name = f.get("name", "")
+        field_type = f.get("type", "")
+        if not field_name or not field_type:
+            return f"ERROR: Each field must have 'name' and 'type'. Got: {f!r}"
+        if field_type not in state.custom_sorts:
+            # Will be validated by build_datatype / type_str_to_sort
+            pass
+        field_pairs.append((field_name, field_type))
+
+    try:
+        sort = build_datatype(name, field_pairs, state.custom_sorts)
+    except (ValueError, TypeError) as e:
+        return f"ERROR building datatype '{name}': {e}"
+
+    state.custom_sorts[name] = sort
+    state.datatypes[name] = DatatypeDef(
+        name=name,
+        fields=[ParamDef(name=fn, type=ft) for fn, ft in field_pairs],
+    )
+
+    field_summary = ", ".join(f"{fn}: {ft}" for fn, ft in field_pairs)
+    return f"Datatype '{name}' registered — fields: {field_summary}"
+
+
+@mcp.tool
 def register_tool(
     name: str,
     description: str,
@@ -196,22 +273,8 @@ def register_tool(
 ) -> str:
     """Register a tool (action) that the agent can invoke during plan execution.
     If the tool is not annotated with types and contract, try your best to infer them from the tool's docstring or usage examples in the policy document. The contract is used for verifying the plan and enforcing guardrails during execution.
-    Supported datatypes: int, float, bool, str, string, real, array_int, array_string, array_real, array_bool, dict_int, dict_string, dict_real, dict_bool.
-    Note that arrays are int-indexed and dicts are string-keyed. If the tool uses a complex data structure (custom dataclass) with multiple fields, look up the definition and convert the structure into a dictionary with supported datatypes.
+    For tools whose parameters or return value are complex objects with named fields, first call register_datatype to declare the corresponding custom datatype, then use its name as the parameter or result_type string here.
 
-    Grammar of contracts:
-        expr  ::= or_expr
-        or_expr  ::= and_expr ("OR" and_expr)*
-        and_expr ::= not_expr ("AND" not_expr)*
-        not_expr ::= "NOT" not_expr | cmp_expr
-        cmp_expr ::= add_expr ((">" | "<" | ">=" | "<=" | "==" | "!=") add_expr)?
-        add_expr ::= mul_expr (("+" | "-") mul_expr)*
-        mul_expr ::= atom (("*" | "/" | "%") atom)*
-        atom     ::= "(" expr ")" | call | literal | variable
-        call     ::= "select" "(" expr "," expr ")"
-        literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
-        variable ::= "$result" | IDENTIFIER
-    where $result is reserved for the tool outputs.
 
     Parameters
     ----------
@@ -223,7 +286,7 @@ def register_tool(
         Parameter definitions: [{"name": "x", "type": "int", "description": "..."}].
     contract : dict | None
         Optional contract: {{"params": [{{"name": "x", "type": "int"}}],
-        "result_type": "int", "pre": "x > 0", "post": "$result >= x"}}.
+        "result_type": "int", "pre": "x > 0", "post": "$__result__ >= x"}}.
         Pre/post are DSL expression strings.
     intervention : str
         Intervention policy: "auto", "human", or "judge".
@@ -272,7 +335,7 @@ def register_tool(
 
     # Compile contract if provided
     if contract_def is not None:
-        state.contracts[name] = compile_contract(name, contract_def)
+        state.contracts[name] = compile_contract(name, contract_def, state.custom_sorts)
 
     # Import and register callable if provided
     callable_status = "not provided"
@@ -329,27 +392,33 @@ def submit_specs(specs: list[dict[str, str]]) -> str:
 def submit_contracts(contracts: list[dict[str, Any]]) -> str:
     """Submit or update action contracts for registered tools.
     Supported datatypes: int, float, bool, str, string, real, array_int, array_string, array_real, array_bool, dict_int, dict_string, dict_real, dict_bool.
+    Custom datatypes registered via register_datatype (e.g. "GiftCard") may also appear as parameter or result_type strings.
     Note that arrays are int-indexed and dicts are string-keyed.
 
     Grammar of contracts:
-        expr  ::= or_expr
-        or_expr  ::= and_expr ("OR" and_expr)*
+        expr     ::= or_expr
+        or_expr  ::= and_expr ("OR"  and_expr)*
         and_expr ::= not_expr ("AND" not_expr)*
         not_expr ::= "NOT" not_expr | cmp_expr
-        cmp_expr ::= add_expr ((">" | "<" | ">=" | "<=" | "==" | "!=") add_expr)?
-        add_expr ::= mul_expr (("+" | "-") mul_expr)*
-        mul_expr ::= atom (("*" | "/" | "%") atom)*
-        atom     ::= "(" expr ")" | call | literal | variable
-        call     ::= "select" "(" expr "," expr ")"
+        cmp_expr ::= add_expr (cmp_op add_expr)?
+        add_expr ::= mul_expr (("+"|"-") mul_expr)*
+        mul_expr ::= atom    (("*"|"/"|"%") atom)*
+        atom     ::= "(" expr ")"
+                | "select" "(" expr "," expr ")"
+                | "proj"   "(" expr "," IDENTIFIER ")"
+                | literal
+                | variable
+        cmp_op   ::= ">" | "<" | ">=" | "<=" | "==" | "!="
         literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
-        variable ::= "$result" | IDENTIFIER
-    where $result is reserved for the tool outputs.
+        variable ::= "$__result__" | IDENTIFIER
+    where $__result__ is reserved for the tool outputs.
+    proj(record, field) projects a named field from a custom datatype parameter.
 
     Parameters
     ----------
     contracts : list[dict]
         Each: {"action": "name", "params": [{"name": "x", "type": "int"}],
-        "result_type": "int", "pre": "x > 0", "post": "$result > x"}.
+        "result_type": "int", "pre": "x > 0", "post": "$__result__ > x"}.
     """
     state = _get_state()
     for c in contracts:
@@ -364,7 +433,7 @@ def submit_contracts(contracts: list[dict[str, Any]]) -> str:
             pre=c.get("pre"),
             post=c.get("post"),
         )
-        compiled = compile_contract(action, cdef)
+        compiled = compile_contract(action, cdef, state.custom_sorts)
         state.contracts[action] = compiled
 
         # Update tool def if it exists
@@ -409,6 +478,18 @@ def review_setup() -> str:
     """Review the current setup: registered tools, contracts, intervention policies, and specs."""
     state = _get_state()
     lines: list[str] = ["# Anchor Setup Review", ""]
+
+    # --- Datatypes ---
+    lines.append(f"## Registered Datatypes ({len(state.datatypes)})")
+    if not state.datatypes:
+        lines.append("_(none)_")
+    else:
+        lines += ["", "| Name | Fields |", "| --- | --- |"]
+        for dname, ddef in state.datatypes.items():
+            fields_str = ", ".join(f"`{f.name}: {f.type}`" for f in ddef.fields)
+            lines.append(f"| `{dname}` | {fields_str} |")
+
+    lines.append("")
 
     # --- Tools ---
     lines.append(f"## Registered Tools ({len(state.tools)})")
@@ -503,7 +584,7 @@ def submit_plan(plan_json: dict[str, Any]) -> str:
     )
 
     # Build the Anchor Plan
-    plan = build_plan(plan_def, state.tools, state.contracts)
+    plan = build_plan(plan_def, state.tools, state.contracts, state.custom_sorts)
     state.plan = plan
 
     # Summary
