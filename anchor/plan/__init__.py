@@ -1,4 +1,7 @@
-from .transition import Var, Val, Context, State, ActionContract, ctx_update, resolve_args, Transition
+from .transition import (
+    Var, Val, Context, State, ActionContract, ctx_update, resolve_args, Transition,
+    array_sort, dict_sort, select, store,
+)
 from .plan import Plan
 from .annotation import (
     Approved,
@@ -16,6 +19,7 @@ from .annotation import (
 __all__ = [
     # transition
     "Var", "Val", "Context", "State", "ActionContract", "ctx_update", "resolve_args", "Transition",
+    "array_sort", "dict_sort", "select", "store",
     # plan
     "Plan",
     # annotation

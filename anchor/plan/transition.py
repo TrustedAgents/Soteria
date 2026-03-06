@@ -53,6 +53,18 @@ class Var:
             sort = z3.IntSort()
         return z3.Const(self.name, sort)
 
+    def to_z3_array(self, elem_sort: z3.SortRef = None) -> z3.ArrayRef:
+        """Create a z3 Array constant for Int-indexed arrays."""
+        if elem_sort is None:
+            elem_sort = z3.IntSort()
+        return z3.Array(self.name, z3.IntSort(), elem_sort)
+
+    def to_z3_dict(self, val_sort: z3.SortRef = None) -> z3.ArrayRef:
+        """Create a z3 Array constant for String-keyed dicts."""
+        if val_sort is None:
+            val_sort = z3.IntSort()
+        return z3.Array(self.name, z3.StringSort(), val_sort)
+
     def __repr__(self) -> str:
         return f"Var({self.name!r})"
 
@@ -140,3 +152,31 @@ class Transition:
     args: tuple[Var | Val, ...]
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
     update: dict[Var, z3.ExprRef] = field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Array / dictionary sort factories and operations
+# ---------------------------------------------------------------------------
+
+def array_sort(elem: z3.SortRef = None) -> z3.SortRef:
+    """z3 ArraySort for Int-indexed arrays with given element sort."""
+    if elem is None:
+        elem = z3.IntSort()
+    return z3.ArraySort(z3.IntSort(), elem)
+
+
+def dict_sort(val: z3.SortRef = None) -> z3.SortRef:
+    """z3 ArraySort for String-keyed dicts with given value sort."""
+    if val is None:
+        val = z3.IntSort()
+    return z3.ArraySort(z3.StringSort(), val)
+
+
+def select(arr: z3.ArrayRef, idx) -> z3.ExprRef:
+    """Shorthand for z3.Select — read arr[idx]."""
+    return z3.Select(arr, idx)
+
+
+def store(arr: z3.ArrayRef, idx, val) -> z3.ArrayRef:
+    """Shorthand for z3.Store — return new array with arr[idx] = val."""
+    return z3.Store(arr, idx, val)

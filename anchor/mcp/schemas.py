@@ -1,0 +1,113 @@
+"""
+Pydantic models for MCP tool inputs and internal data structures.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from anchor.plan.transition import Val
+
+
+# ---------------------------------------------------------------------------
+# Tool definition
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ParamDef:
+    """One parameter of a registered tool."""
+    name: str
+    type: str   # "int" | "string" | "bool" | "real" | "array_int" | "dict_int" etc.
+    description: str = ""
+
+
+@dataclass
+class ContractDef:
+    """Contract definition in DSL strings (before z3 compilation)."""
+    params: list[ParamDef]
+    result_type: str        # type string for the result
+    pre: str | None = None  # DSL expression for precondition
+    post: str | None = None  # DSL expression for postcondition
+
+
+@dataclass
+class ToolDef:
+    """A registered tool with optional contract and intervention policy."""
+    name: str
+    description: str
+    parameters: list[ParamDef] = field(default_factory=list)
+    callable: Callable[..., Val] | None = None
+    contract_def: ContractDef | None = None
+    intervention: str = "auto"  # "auto" | "human" | "judge"
+    contract_source: str | None = None  # "explicit" | "inferred" | "docstring"
+
+
+@dataclass
+class VarDef:
+    """A declared plan variable with its type."""
+    name: str
+    type: str  # "int" | "string" | "bool" | "real" | "array_int" | "dict_int" etc.
+
+
+@dataclass
+class SpecDef:
+    """An extracted specification from a policy document."""
+    description: str
+    type: str  # "constraint" | "approval_required" | "data_flow" | "ordering"
+    applies_to: str | None = None  # optional tool name
+
+
+@dataclass
+class InterventionRule:
+    """An intervention policy rule."""
+    action: str
+    policy: str  # "auto" | "human" | "judge"
+    condition: str | None = None  # optional DSL expression
+
+
+@dataclass
+class VerificationResult:
+    """Results of plan well-formedness checks."""
+    structural_reach: bool
+    guard_feasible: bool
+    guard_feasible_msg: str
+    precondition_feasible: bool
+    precondition_feasible_msg: str
+
+    @property
+    def all_passed(self) -> bool:
+        return self.structural_reach and self.guard_feasible and self.precondition_feasible
+
+
+# ---------------------------------------------------------------------------
+# Plan JSON schema types (input from client LLM)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TransitionArg:
+    """An argument in a transition: either a variable reference or a literal."""
+    var: str | None = None
+    literal: Any = None
+
+
+@dataclass
+class TransitionDef:
+    """A transition definition from the plan JSON."""
+    src: str
+    dst: str
+    action: str
+    args: list[dict[str, Any]] = field(default_factory=list)
+    guard: str | None = None  # DSL expression
+    update: dict[str, str] = field(default_factory=dict)  # var_name → "$result" or DSL expr
+
+
+@dataclass
+class PlanDef:
+    """Plan definition from client LLM JSON."""
+    states: list[str]
+    initial_state: str
+    accepting: list[str]
+    variables: dict[str, str]  # var_name → type string
+    transitions: list[TransitionDef]
+    input_constraints: dict[str, str] = field(default_factory=dict)  # var_name → DSL expr

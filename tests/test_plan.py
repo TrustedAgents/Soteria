@@ -579,5 +579,124 @@ class TestPopulateValueSummaries(unittest.TestCase):
         self.assertTrue(q0[y].eq(y_z3 == y_z3))
 
 
+# ── Array / Dictionary value summaries ─────────────────────────────────────
+
+class TestArrayDictValueSummaries(unittest.TestCase):
+    """Tests for populate_value_summaries with array and dict sorts."""
+
+    def test_array_postcondition_propagates(self):
+        """Action returns array with Select(r, 0) > 0. Summary propagates."""
+        x = Var("x")
+        arr_result = Var("arr_result")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r = z3.Array("r", z3.IntSort(), z3.IntSort())
+
+        contract = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r, 0) > 0,
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={arr_result: contract.result}),
+            ],
+            accepting={"q1"},
+        )
+        plan.populate_value_summaries()
+
+        q1 = plan.states["q1"]
+        self.assertIn(arr_result, q1)
+        # The summary should be Select(arr_result, 0) > 0
+        arr_z3 = arr_result.to_z3_array()
+        expected = z3.Select(arr_z3, 0) > 0
+        solver = z3.Solver()
+        solver.add(q1[arr_result] != expected)
+        self.assertEqual(solver.check(), z3.unsat)
+
+    def test_dict_postcondition_propagates(self):
+        """Action returns dict with Select(r, "status") == 1."""
+        x = Var("x")
+        result_var = Var("result")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r = z3.Array("r", z3.StringSort(), z3.IntSort())
+
+        contract = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r, z3.StringVal("status")) == 1,
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={result_var: contract.result}),
+            ],
+            accepting={"q1"},
+        )
+        plan.populate_value_summaries()
+
+        q1 = plan.states["q1"]
+        self.assertIn(result_var, q1)
+        # Summary: Select(result, "status") == 1
+        d_z3 = result_var.to_z3_dict()
+        expected = z3.Select(d_z3, z3.StringVal("status")) == 1
+        solver = z3.Solver()
+        solver.add(q1[result_var] != expected)
+        self.assertEqual(solver.check(), z3.unsat)
+
+    def test_array_chain_propagation(self):
+        """q0 →(a)→ q1 →(b)→ q2. a returns array, b takes array element as arg."""
+        x = Var("x")
+        arr_var = Var("arr")
+        res = Var("res")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r_arr = z3.Array("r", z3.IntSort(), z3.IntSort())
+        r_int = z3.Int("r2")
+
+        contract_a = ActionContract(
+            params=(p0,), result=r_arr,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r_arr, 0) > 10,
+        )
+        contract_b = ActionContract(
+            params=(p0,), result=r_int,
+            pre=z3.BoolVal(True),
+            post=r_int == p0 + 1,
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": contract_b},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a",
+                           args=(x,), update={arr_var: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b",
+                           args=(x,), update={res: contract_b.result}),
+            ],
+            accepting={"q2"},
+        )
+        plan.populate_value_summaries()
+
+        # q1 should have arr_var with Select(arr, 0) > 10
+        q1 = plan.states["q1"]
+        self.assertIn(arr_var, q1)
+        # q2 should have res, arr_var (carried forward), and x (carried forward)
+        q2 = plan.states["q2"]
+        self.assertIn(res, q2)
+        self.assertIn(arr_var, q2)
+
+
 if __name__ == "__main__":
     unittest.main()

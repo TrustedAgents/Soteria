@@ -535,8 +535,31 @@ def _to_z3(val: Val, sort: z3.SortRef) -> z3.ExprRef:
         return z3.RealVal(val)
     if isinstance(val, str) and sort == z3.StringSort():
         return z3.StringVal(val)
+    if isinstance(val, list) and sort.kind() == z3.Z3_ARRAY_SORT:
+        arr = z3.K(sort.domain(), _default_z3(sort.range()))
+        for i, elem in enumerate(val):
+            arr = z3.Store(arr, z3.IntVal(i), _to_z3(elem, sort.range()))
+        return arr
+    if isinstance(val, dict) and sort.kind() == z3.Z3_ARRAY_SORT:
+        arr = z3.K(sort.domain(), _default_z3(sort.range()))
+        for k, v in val.items():
+            arr = z3.Store(arr, _to_z3(k, sort.domain()), _to_z3(v, sort.range()))
+        return arr
     # Fallback: uninterpreted constant named after the value
     return z3.Const(f"val_{val!r}", sort)
+
+
+def _default_z3(sort: z3.SortRef) -> z3.ExprRef:
+    """Return a default z3 value for the given sort (used for constant arrays)."""
+    if sort == z3.IntSort():
+        return z3.IntVal(0)
+    if sort == z3.BoolSort():
+        return z3.BoolVal(False)
+    if sort == z3.RealSort():
+        return z3.RealVal(0)
+    if sort == z3.StringSort():
+        return z3.StringVal("")
+    return z3.Const("_default", sort)
 
 
 def _from_z3(expr: z3.ExprRef) -> Val:

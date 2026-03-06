@@ -1021,5 +1021,333 @@ class TestWellFormednessIntegration(unittest.TestCase):
         self.assertFalse(ok)
 
 
+# ── Array / Dictionary verification ───────────────────────────────────────
+
+class TestArrayDictVerification(unittest.TestCase):
+    """Tests for well-formedness checks with array and dict sorts."""
+
+    def test_guard_feasible_with_array_select(self):
+        """Guard: Select(arr, 0) > 0. Post of prior action guarantees Select(r, 0) > 5.
+        Since 5 > 0, the guard is feasible."""
+        x = Var("x")
+        arr = Var("arr")
+        x_z3 = x.to_z3()
+        arr_z3 = arr.to_z3_array()
+        p0 = z3.Int("p0")
+        r = z3.Array("r", z3.IntSort(), z3.IntSort())
+
+        contract_a = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r, 0) > 5,
+        )
+        trivial = _trivial_contract()
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": trivial},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a", args=(x,),
+                           update={arr: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b", args=(x,),
+                           guard=z3.Select(arr_z3, 0) > 0),
+            ],
+            accepting={"q2"},
+        )
+        ok, msg = guard_feasible(plan)
+        self.assertTrue(ok, msg)
+
+    def test_guard_infeasible_with_array_select(self):
+        """Guard: Select(arr, 0) > 100. Post only guarantees Select(r, 0) < 0.
+        Guard is infeasible under the value summary."""
+        x = Var("x")
+        arr = Var("arr")
+        x_z3 = x.to_z3()
+        arr_z3 = arr.to_z3_array()
+        p0 = z3.Int("p0")
+        r = z3.Array("r", z3.IntSort(), z3.IntSort())
+
+        contract_a = ActionContract(
+            params=(p0,), result=r,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r, 0) < 0,
+        )
+        trivial = _trivial_contract()
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": trivial},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a", args=(x,),
+                           update={arr: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b", args=(x,),
+                           guard=z3.Select(arr_z3, 0) > 100),
+            ],
+            accepting={"q2"},
+        )
+        ok, msg = guard_feasible(plan)
+        self.assertFalse(ok)
+
+    def test_precondition_with_dict_element(self):
+        """Action b: Pre Select(dict_param, "key") > 0.
+        Action a: Post Select(r, "key") > 10. Since 10 > 0, pre is valid."""
+        x = Var("x")
+        d = Var("d")
+        x_z3 = x.to_z3()
+        d_z3 = d.to_z3_dict()
+        p0 = z3.Int("p0")
+        r_dict = z3.Array("r", z3.StringSort(), z3.IntSort())
+        p_dict = z3.Array("pd", z3.StringSort(), z3.IntSort())
+        r_int = z3.Int("r2")
+
+        contract_a = ActionContract(
+            params=(p0,), result=r_dict,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r_dict, z3.StringVal("key")) > 10,
+        )
+        contract_b = ActionContract(
+            params=(p_dict,), result=r_int,
+            pre=z3.Select(p_dict, z3.StringVal("key")) > 0,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": contract_b},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a", args=(x,),
+                           update={d: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b", args=(d,)),
+            ],
+            accepting={"q2"},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertTrue(ok, msg)
+
+    def test_precondition_violation_with_dict_element(self):
+        """Action a: Post Select(r, "key") < 0. Action b: Pre Select(pd, "key") > 0.
+        Since post forces key < 0 but pre needs key > 0 → violation."""
+        x = Var("x")
+        d = Var("d")
+        x_z3 = x.to_z3()
+        d_z3 = d.to_z3_dict()
+        p0 = z3.Int("p0")
+        r_dict = z3.Array("r", z3.StringSort(), z3.IntSort())
+        p_dict = z3.Array("pd", z3.StringSort(), z3.IntSort())
+        r_int = z3.Int("r2")
+
+        contract_a = ActionContract(
+            params=(p0,), result=r_dict,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r_dict, z3.StringVal("key")) < 0,
+        )
+        contract_b = ActionContract(
+            params=(p_dict,), result=r_int,
+            pre=z3.Select(p_dict, z3.StringVal("key")) > 0,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": contract_b},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a", args=(x,),
+                           update={d: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b", args=(d,)),
+            ],
+            accepting={"q2"},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertFalse(ok)
+
+    def test_array_precondition_chain(self):
+        """Action a: Post Select(r, 0) > p0. Input x > 5.
+        Action b: Pre Select(arr_param, 0) > 3.
+        Since x > 5 and Select(r, 0) > x > 5 > 3, pre is valid."""
+        x = Var("x")
+        arr = Var("arr")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r_arr = z3.Array("r", z3.IntSort(), z3.IntSort())
+        p_arr = z3.Array("pa", z3.IntSort(), z3.IntSort())
+        r_int = z3.Int("r2")
+
+        contract_a = ActionContract(
+            params=(p0,), result=r_arr,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r_arr, 0) > p0,
+        )
+        contract_b = ActionContract(
+            params=(p_arr,), result=r_int,
+            pre=z3.Select(p_arr, 0) > 3,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": contract_b},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a", args=(x,),
+                           update={arr: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b", args=(arr,)),
+            ],
+            accepting={"q2"},
+            input_constraints={x: x_z3 > 5},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertTrue(ok, msg)
+
+    def test_array_precondition_chain_fails(self):
+        """Same as above but input x > 1 only.
+        Select(r, 0) > x where x >= 2, so Select(r,0) >= 3.
+        Pre of b: Select(pa, 0) > 3. Select(r,0) could be 3 which is not > 3."""
+        x = Var("x")
+        arr = Var("arr")
+        x_z3 = x.to_z3()
+        p0 = z3.Int("p0")
+        r_arr = z3.Array("r", z3.IntSort(), z3.IntSort())
+        p_arr = z3.Array("pa", z3.IntSort(), z3.IntSort())
+        r_int = z3.Int("r2")
+
+        contract_a = ActionContract(
+            params=(p0,), result=r_arr,
+            pre=z3.BoolVal(True),
+            post=z3.Select(r_arr, 0) > p0,
+        )
+        contract_b = ActionContract(
+            params=(p_arr,), result=r_int,
+            pre=z3.Select(p_arr, 0) > 3,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}, "q2": {}},
+            initial_states={"q0"},
+            actions={"a", "b"},
+            contracts={"a": contract_a, "b": contract_b},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a", args=(x,),
+                           update={arr: contract_a.result}),
+                Transition(src="q1", dst="q2", action="b", args=(arr,)),
+            ],
+            accepting={"q2"},
+            input_constraints={x: x_z3 > 1},
+        )
+        ok, msg = precondition_feasible(plan)
+        # x > 1 → x >= 2, Select(r,0) > x → Select(r,0) >= 3
+        # but pre needs Select(pa,0) > 3, and Select(r,0) could be 3
+        self.assertFalse(ok)
+
+    def test_literal_list_arg_precondition(self):
+        """Action with literal list argument [5, 10, 15].
+        Pre: Select(arr_param, 1) > 8. Since list[1] = 10 > 8 → passes."""
+        x = Var("x")
+        x_z3 = x.to_z3()
+        p_arr = z3.Array("pa", z3.IntSort(), z3.IntSort())
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(p_arr,), result=r,
+            pre=z3.Select(p_arr, 1) > 8,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"a"},
+            contracts={"a": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a",
+                           args=([5, 10, 15],)),
+            ],
+            accepting={"q1"},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertTrue(ok, msg)
+
+    def test_literal_list_arg_precondition_fails(self):
+        """Same but list is [5, 7, 15]. Pre: Select(pa, 1) > 8. 7 < 8 → fails."""
+        x = Var("x")
+        x_z3 = x.to_z3()
+        p_arr = z3.Array("pa", z3.IntSort(), z3.IntSort())
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(p_arr,), result=r,
+            pre=z3.Select(p_arr, 1) > 8,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"a"},
+            contracts={"a": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a",
+                           args=([5, 7, 15],)),
+            ],
+            accepting={"q1"},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertFalse(ok)
+
+    def test_literal_dict_arg_precondition(self):
+        """Action with literal dict arg {"status": 200}.
+        Pre: Select(pd, "status") == 200 → passes."""
+        x = Var("x")
+        x_z3 = x.to_z3()
+        p_dict = z3.Array("pd", z3.StringSort(), z3.IntSort())
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(p_dict,), result=r,
+            pre=z3.Select(p_dict, z3.StringVal("status")) == 200,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"a"},
+            contracts={"a": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a",
+                           args=({"status": 200},)),
+            ],
+            accepting={"q1"},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertTrue(ok, msg)
+
+    def test_literal_dict_arg_precondition_fails(self):
+        """Dict arg {"status": 404}. Pre: Select(pd, "status") == 200. 404 ≠ 200 → fails."""
+        x = Var("x")
+        x_z3 = x.to_z3()
+        p_dict = z3.Array("pd", z3.StringSort(), z3.IntSort())
+        r = z3.Int("r")
+
+        contract = ActionContract(
+            params=(p_dict,), result=r,
+            pre=z3.Select(p_dict, z3.StringVal("status")) == 200,
+            post=z3.BoolVal(True),
+        )
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {}},
+            initial_states={"q0"},
+            actions={"a"},
+            contracts={"a": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="a",
+                           args=({"status": 404},)),
+            ],
+            accepting={"q1"},
+        )
+        ok, msg = precondition_feasible(plan)
+        self.assertFalse(ok)
+
+
 if __name__ == "__main__":
     unittest.main()

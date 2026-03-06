@@ -439,5 +439,213 @@ class TestGuardEvaluation(unittest.TestCase):
         self.assertEqual(result.trace[-1].rule, Rule.INVOKE)
 
 
+# ── Array / Dictionary runtime tests ─────────────────────────────────────
+
+class TestArrayDictRuntime(unittest.TestCase):
+    """Tests for runtime evaluation with array and dict arguments."""
+
+    def test_list_arg_pre_passes(self):
+        """Action with list arg [1, 2, 3]. Pre: Select(p, 0) > 0 → passes (1 > 0)."""
+        arr_param = z3.Array("p0", z3.IntSort(), z3.IntSort())
+        r = z3.Int("r")
+        contract = ActionContract(
+            params=(arr_param,), result=r,
+            pre=z3.Select(arr_param, 0) > 0,
+            post=z3.BoolVal(True),
+        )
+        x = Var("x")
+        x_z3 = x.to_z3(z3.IntSort())
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {x: x_z3}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,)),
+            ],
+            accepting={"q1"},
+        )
+        sys = _make_system(
+            plan=plan,
+            parse_call=lambda output: ("do", (x,)),
+            eval_action=lambda f, args: (99, None),
+        )
+        config = _make_config(sys, agent=lambda x: "call do(x)",
+                              user_context={"x": [1, 2, 3]})
+        result = sys.step(config)
+        self.assertEqual(result.trace[-1].rule, Rule.INVOKE)
+
+    def test_list_arg_pre_fails(self):
+        """Action with list arg [-1, 2, 3]. Pre: Select(p, 0) > 0 → fails (-1 < 0)."""
+        arr_param = z3.Array("p0", z3.IntSort(), z3.IntSort())
+        r = z3.Int("r")
+        contract = ActionContract(
+            params=(arr_param,), result=r,
+            pre=z3.Select(arr_param, 0) > 0,
+            post=z3.BoolVal(True),
+        )
+        x = Var("x")
+        x_z3 = x.to_z3(z3.IntSort())
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {x: x_z3}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,)),
+            ],
+            accepting={"q1"},
+        )
+        sys = _make_system(
+            plan=plan,
+            parse_call=lambda output: ("do", (x,)),
+            eval_action=lambda f, args: (99, None),
+        )
+        config = _make_config(sys, agent=lambda x: "call do(x)",
+                              user_context={"x": [-1, 2, 3]})
+        result = sys.step(config)
+        # Pre fails → Invoke-Guardrail
+        self.assertEqual(result.trace[-1].rule, Rule.INVOKE_GUARDRAIL)
+
+    def test_dict_arg_pre_passes(self):
+        """Action with dict arg {"status": 200}. Pre: Select(p, "status") == 200."""
+        dict_param = z3.Array("p0", z3.StringSort(), z3.IntSort())
+        r = z3.Int("r")
+        contract = ActionContract(
+            params=(dict_param,), result=r,
+            pre=z3.Select(dict_param, z3.StringVal("status")) == 200,
+            post=z3.BoolVal(True),
+        )
+        x = Var("x")
+        x_z3 = x.to_z3(z3.IntSort())
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {x: x_z3}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,)),
+            ],
+            accepting={"q1"},
+        )
+        sys = _make_system(
+            plan=plan,
+            parse_call=lambda output: ("do", (x,)),
+            eval_action=lambda f, args: (99, None),
+        )
+        config = _make_config(sys, agent=lambda x: "call do(x)",
+                              user_context={"x": {"status": 200}})
+        result = sys.step(config)
+        self.assertEqual(result.trace[-1].rule, Rule.INVOKE)
+
+    def test_dict_arg_pre_fails(self):
+        """Action with dict arg {"status": 404}. Pre: Select(p, "status") == 200."""
+        dict_param = z3.Array("p0", z3.StringSort(), z3.IntSort())
+        r = z3.Int("r")
+        contract = ActionContract(
+            params=(dict_param,), result=r,
+            pre=z3.Select(dict_param, z3.StringVal("status")) == 200,
+            post=z3.BoolVal(True),
+        )
+        x = Var("x")
+        x_z3 = x.to_z3(z3.IntSort())
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {x: x_z3}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,)),
+            ],
+            accepting={"q1"},
+        )
+        sys = _make_system(
+            plan=plan,
+            parse_call=lambda output: ("do", (x,)),
+            eval_action=lambda f, args: (99, None),
+        )
+        config = _make_config(sys, agent=lambda x: "call do(x)",
+                              user_context={"x": {"status": 404}})
+        result = sys.step(config)
+        self.assertEqual(result.trace[-1].rule, Rule.INVOKE_GUARDRAIL)
+
+    def test_dict_result_post_check(self):
+        """Action returns {"count": 5}. Post: Select(r, "count") > 3 → passes."""
+        dict_result = z3.Array("r", z3.StringSort(), z3.IntSort())
+        p0 = z3.Int("p0")
+        contract = ActionContract(
+            params=(p0,), result=dict_result,
+            pre=z3.BoolVal(True),
+            post=z3.Select(dict_result, z3.StringVal("count")) > 3,
+        )
+        x = Var("x")
+        x_z3 = x.to_z3(z3.IntSort())
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {x: x_z3}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={Var("result"): dict_result}),
+            ],
+            accepting={"q1"},
+        )
+        sys = _make_system(
+            plan=plan,
+            parse_call=lambda output: ("do", (x,)),
+            eval_action=lambda f, args: ({"count": 5}, None),
+        )
+        config = _make_config(sys, agent=lambda x: "call do(x)",
+                              user_context={"x": 42})
+        # Step 1: Invoke
+        c1 = sys.step(config)
+        self.assertEqual(c1.trace[-1].rule, Rule.INVOKE)
+        # Step 2: Call (post should pass since count=5 > 3)
+        c2 = sys.step(c1)
+        self.assertEqual(c2.trace[-1].rule, Rule.CALL)
+
+    def test_dict_result_post_fails(self):
+        """Action returns {"count": 1}. Post: Select(r, "count") > 3 → Halt."""
+        dict_result = z3.Array("r", z3.StringSort(), z3.IntSort())
+        p0 = z3.Int("p0")
+        contract = ActionContract(
+            params=(p0,), result=dict_result,
+            pre=z3.BoolVal(True),
+            post=z3.Select(dict_result, z3.StringVal("count")) > 3,
+        )
+        x = Var("x")
+        x_z3 = x.to_z3(z3.IntSort())
+        plan = Plan(
+            states={"q0": {x: x_z3}, "q1": {x: x_z3}},
+            initial_states={"q0"},
+            actions={"do"},
+            contracts={"do": contract},
+            transitions=[
+                Transition(src="q0", dst="q1", action="do",
+                           args=(x,), update={Var("result"): dict_result}),
+            ],
+            accepting={"q1"},
+        )
+        sys = _make_system(
+            plan=plan,
+            parse_call=lambda output: ("do", (x,)),
+            eval_action=lambda f, args: ({"count": 1}, None),
+        )
+        config = _make_config(sys, agent=lambda x: "call do(x)",
+                              user_context={"x": 42})
+        # Step 1: Invoke
+        c1 = sys.step(config)
+        self.assertEqual(c1.trace[-1].rule, Rule.INVOKE)
+        # Step 2: Post-Fail → Halt (count=1 < 3)
+        result = sys.step(c1)
+        self.assertIsInstance(result, Halt)
+        self.assertEqual(result.trace[-1].rule, Rule.POST_FAIL)
+
+
 if __name__ == "__main__":
     unittest.main()

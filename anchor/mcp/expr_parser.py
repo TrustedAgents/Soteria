@@ -1,0 +1,317 @@
+"""
+Expression DSL parser: string → z3 expression.
+
+Syntax:
+    expr  ::= or_expr
+    or_expr  ::= and_expr ("OR" and_expr)*
+    and_expr ::= not_expr ("AND" not_expr)*
+    not_expr ::= "NOT" not_expr | cmp_expr
+    cmp_expr ::= add_expr ((">" | "<" | ">=" | "<=" | "==" | "!=") add_expr)?
+    add_expr ::= mul_expr (("+" | "-") mul_expr)*
+    mul_expr ::= atom (("*" | "/" | "%") atom)*
+    atom     ::= "(" expr ")" | call | literal | variable
+    call     ::= "select" "(" expr "," expr ")"
+    literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
+    variable ::= "$result" | IDENTIFIER
+
+The parser takes a type environment mapping names to z3 sorts.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import z3
+
+from anchor.plan.transition import array_sort, dict_sort
+
+
+# ---------------------------------------------------------------------------
+# Tokenizer
+# ---------------------------------------------------------------------------
+
+_TOKEN_RE = re.compile(
+    r"""
+    \s*(?:
+        (?P<STRING>'[^']*'|"[^"]*")     # string literals
+      | (?P<FLOAT>\d+\.\d+)              # float before int
+      | (?P<INT>\d+)                      # integer
+      | (?P<OP>>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators
+      | (?P<PAREN>[()])
+      | (?P<WORD>[A-Za-z_$][A-Za-z_0-9]*)  # identifiers and keywords
+    )\s*
+    """,
+    re.VERBOSE,
+)
+
+_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "select"}
+
+
+class _Token:
+    __slots__ = ("kind", "value")
+
+    def __init__(self, kind: str, value: str) -> None:
+        self.kind = kind
+        self.value = value
+
+    def __repr__(self) -> str:
+        return f"Token({self.kind}, {self.value!r})"
+
+
+def _tokenize(text: str) -> list[_Token]:
+    tokens: list[_Token] = []
+    pos = 0
+    while pos < len(text):
+        m = _TOKEN_RE.match(text, pos)
+        if m is None:
+            raise SyntaxError(f"Unexpected character at position {pos}: {text[pos:]!r}")
+        if m.group("STRING"):
+            tokens.append(_Token("STRING", m.group("STRING")[1:-1]))
+        elif m.group("FLOAT"):
+            tokens.append(_Token("FLOAT", m.group("FLOAT")))
+        elif m.group("INT"):
+            tokens.append(_Token("INT", m.group("INT")))
+        elif m.group("OP"):
+            tokens.append(_Token("OP", m.group("OP")))
+        elif m.group("PAREN"):
+            tokens.append(_Token("PAREN", m.group("PAREN")))
+        elif m.group("WORD"):
+            w = m.group("WORD")
+            if w in _KEYWORDS:
+                tokens.append(_Token("KW", w))
+            else:
+                tokens.append(_Token("ID", w))
+        pos = m.end()
+    tokens.append(_Token("EOF", ""))
+    return tokens
+
+
+# ---------------------------------------------------------------------------
+# Type environment
+# ---------------------------------------------------------------------------
+
+TypeEnv = dict[str, z3.SortRef]
+"""Maps variable/parameter names to z3 sorts. '$result' maps the result constant."""
+
+
+def type_str_to_sort(type_str: str) -> z3.SortRef:
+    """Convert a human-readable type string to a z3 SortRef."""
+    t = type_str.lower().strip()
+    if t == "int":
+        return z3.IntSort()
+    if t == "bool":
+        return z3.BoolSort()
+    if t == "real" or t == "float":
+        return z3.RealSort()
+    if t in ("string", "str"):
+        return z3.StringSort()
+    if t == "array_int":
+        return array_sort(z3.IntSort())
+    if t == "array_string":
+        return array_sort(z3.StringSort())
+    if t == "array_bool":
+        return array_sort(z3.BoolSort())
+    if t == "array_real":
+        return array_sort(z3.RealSort())
+    if t == "dict_int":
+        return dict_sort(z3.IntSort())
+    if t == "dict_string":
+        return dict_sort(z3.StringSort())
+    if t == "dict_bool":
+        return dict_sort(z3.BoolSort())
+    if t == "dict_real":
+        return dict_sort(z3.RealSort())
+    raise ValueError(f"Unknown type string: {type_str!r}")
+
+
+# ---------------------------------------------------------------------------
+# Recursive descent parser
+# ---------------------------------------------------------------------------
+
+class _Parser:
+    def __init__(self, tokens: list[_Token], env: TypeEnv) -> None:
+        self.tokens = tokens
+        self.env = env
+        self.pos = 0
+
+    def peek(self) -> _Token:
+        return self.tokens[self.pos]
+
+    def advance(self) -> _Token:
+        tok = self.tokens[self.pos]
+        self.pos += 1
+        return tok
+
+    def expect(self, kind: str, value: str | None = None) -> _Token:
+        tok = self.advance()
+        if tok.kind != kind or (value is not None and tok.value != value):
+            raise SyntaxError(f"Expected {kind} {value!r}, got {tok}")
+        return tok
+
+    # -- Grammar rules --
+
+    def parse_expr(self) -> z3.ExprRef:
+        return self.parse_or()
+
+    def parse_or(self) -> z3.ExprRef:
+        left = self.parse_and()
+        while self.peek().kind == "KW" and self.peek().value == "OR":
+            self.advance()
+            right = self.parse_and()
+            left = z3.Or(left, right)
+        return left
+
+    def parse_and(self) -> z3.ExprRef:
+        left = self.parse_not()
+        while self.peek().kind == "KW" and self.peek().value == "AND":
+            self.advance()
+            right = self.parse_not()
+            left = z3.And(left, right)
+        return left
+
+    def parse_not(self) -> z3.ExprRef:
+        if self.peek().kind == "KW" and self.peek().value == "NOT":
+            self.advance()
+            operand = self.parse_not()
+            return z3.Not(operand)
+        return self.parse_cmp()
+
+    def parse_cmp(self) -> z3.ExprRef:
+        left = self.parse_add()
+        tok = self.peek()
+        if tok.kind == "OP" and tok.value in (">", "<", ">=", "<=", "==", "!="):
+            op = self.advance().value
+            right = self.parse_add()
+            if op == ">":
+                return left > right
+            if op == "<":
+                return left < right
+            if op == ">=":
+                return left >= right
+            if op == "<=":
+                return left <= right
+            if op == "==":
+                return left == right
+            if op == "!=":
+                return left != right
+        return left
+
+    def parse_add(self) -> z3.ExprRef:
+        left = self.parse_mul()
+        while self.peek().kind == "OP" and self.peek().value in ("+", "-"):
+            op = self.advance().value
+            right = self.parse_mul()
+            if op == "+":
+                left = left + right
+            else:
+                left = left - right
+        return left
+
+    def parse_mul(self) -> z3.ExprRef:
+        left = self.parse_atom()
+        while self.peek().kind == "OP" and self.peek().value in ("*", "/", "%"):
+            op = self.advance().value
+            right = self.parse_atom()
+            if op == "*":
+                left = left * right
+            elif op == "/":
+                left = left / right
+            else:
+                left = left % right
+        return left
+
+    def parse_atom(self) -> z3.ExprRef:
+        tok = self.peek()
+
+        # Unary minus
+        if tok.kind == "OP" and tok.value == "-":
+            self.advance()
+            operand = self.parse_atom()
+            return -operand
+
+        # Parenthesized expression
+        if tok.kind == "PAREN" and tok.value == "(":
+            self.advance()
+            expr = self.parse_expr()
+            self.expect("PAREN", ")")
+            return expr
+
+        # select(arr, idx)
+        if tok.kind == "KW" and tok.value == "select":
+            self.advance()
+            self.expect("PAREN", "(")
+            arr = self.parse_expr()
+            self.expect("OP", ",")
+            idx = self.parse_expr()
+            self.expect("PAREN", ")")
+            return z3.Select(arr, idx)
+
+        # Boolean literals
+        if tok.kind == "KW" and tok.value == "true":
+            self.advance()
+            return z3.BoolVal(True)
+        if tok.kind == "KW" and tok.value == "false":
+            self.advance()
+            return z3.BoolVal(False)
+
+        # String literal
+        if tok.kind == "STRING":
+            self.advance()
+            return z3.StringVal(tok.value)
+
+        # Float literal
+        if tok.kind == "FLOAT":
+            self.advance()
+            return z3.RealVal(tok.value)
+
+        # Integer literal
+        if tok.kind == "INT":
+            self.advance()
+            return z3.IntVal(int(tok.value))
+
+        # $result
+        if tok.kind == "ID" and tok.value == "$result":
+            self.advance()
+            sort = self.env.get("$result", z3.IntSort())
+            return z3.Const("$result", sort)
+
+        # Variable / identifier
+        if tok.kind == "ID":
+            self.advance()
+            name = tok.value
+            sort = self.env.get(name)
+            if sort is None:
+                # Default to IntSort for unknown variables
+                return z3.Const(name, z3.IntSort())
+            if sort.kind() == z3.Z3_ARRAY_SORT:
+                return z3.Array(name, sort.domain(), sort.range())
+            return z3.Const(name, sort)
+
+        raise SyntaxError(f"Unexpected token: {tok}")
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def parse_expr(text: str, env: TypeEnv | None = None) -> z3.ExprRef:
+    """Parse a DSL expression string into a z3 expression.
+
+    Parameters
+    ----------
+    text : str
+        The expression string to parse.
+    env : dict[str, z3.SortRef] | None
+        Type environment mapping variable names to z3 sorts.
+        '$result' maps to the contract result sort.
+        Unknown variables default to IntSort.
+    """
+    if env is None:
+        env = {}
+    tokens = _tokenize(text)
+    parser = _Parser(tokens, env)
+    result = parser.parse_expr()
+    if parser.peek().kind != "EOF":
+        raise SyntaxError(f"Unexpected trailing tokens: {parser.peek()}")
+    return result

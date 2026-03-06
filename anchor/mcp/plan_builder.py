@@ -1,0 +1,218 @@
+"""
+Translate a PlanDef (JSON-derived) into an Anchor Plan object.
+
+Handles:
+- Variable type mapping to z3 sorts
+- Transition argument resolution (Var vs literal)
+- Guard / update / input_constraint parsing via expr_parser
+- Contract compilation from ContractDef DSL strings
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import z3
+
+from anchor.plan.plan import Plan
+from anchor.plan.transition import ActionContract, State, Transition, Var
+
+from .expr_parser import TypeEnv, parse_expr, type_str_to_sort
+from .schemas import ContractDef, PlanDef, ToolDef
+
+
+# ---------------------------------------------------------------------------
+# Sort mapping
+# ---------------------------------------------------------------------------
+
+def _sort_for_type(type_str: str) -> z3.SortRef:
+    """Convert a type string to a z3 SortRef."""
+    return type_str_to_sort(type_str)
+
+
+# ---------------------------------------------------------------------------
+# Contract compilation
+# ---------------------------------------------------------------------------
+
+def compile_contract(
+    action: str,
+    contract_def: ContractDef,
+) -> ActionContract:
+    """Compile a ContractDef (DSL strings) into an ActionContract (z3 expressions).
+
+    Parameters
+    ----------
+    action : str
+        The action name (used for naming z3 constants).
+    contract_def : ContractDef
+        The contract definition with DSL expression strings.
+
+    Returns
+    -------
+    ActionContract
+        Compiled z3 contract.
+    """
+    # Build z3 parameter constants
+    params: list[z3.ExprRef] = []
+    param_env: TypeEnv = {}
+    for i, p in enumerate(contract_def.params):
+        sort = _sort_for_type(p.type)
+        name = p.name
+        if sort.kind() == z3.Z3_ARRAY_SORT:
+            const = z3.Array(name, sort.domain(), sort.range())
+        else:
+            const = z3.Const(name, sort)
+        params.append(const)
+        param_env[name] = sort
+
+    # Build z3 result constant
+    result_sort = _sort_for_type(contract_def.result_type)
+    if result_sort.kind() == z3.Z3_ARRAY_SORT:
+        result = z3.Array("$result", result_sort.domain(), result_sort.range())
+    else:
+        result = z3.Const("$result", result_sort)
+    param_env["$result"] = result_sort
+
+    # Parse pre/post conditions
+    pre: z3.BoolRef = z3.BoolVal(True)
+    if contract_def.pre:
+        pre = parse_expr(contract_def.pre, param_env)
+
+    post: z3.BoolRef = z3.BoolVal(True)
+    if contract_def.post:
+        post = parse_expr(contract_def.post, param_env)
+
+    return ActionContract(
+        params=tuple(params),
+        result=result,
+        pre=pre,
+        post=post,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Plan building
+# ---------------------------------------------------------------------------
+
+def build_plan(
+    plan_def: PlanDef,
+    tool_defs: dict[str, ToolDef],
+    compiled_contracts: dict[str, ActionContract] | None = None,
+) -> Plan:
+    """Build an Anchor Plan from a PlanDef and tool definitions.
+
+    Parameters
+    ----------
+    plan_def : PlanDef
+        The plan definition from the client LLM.
+    tool_defs : dict[str, ToolDef]
+        Registered tools with optional contract definitions.
+    compiled_contracts : dict[str, ActionContract] | None
+        Pre-compiled contracts. If None, contracts are compiled from tool_defs.
+
+    Returns
+    -------
+    Plan
+        The Anchor Plan object, ready for verification.
+    """
+    # 1. Build variable Vars and z3 sorts
+    var_sorts: dict[str, z3.SortRef] = {}
+    vars_by_name: dict[str, Var] = {}
+    for vname, vtype in plan_def.variables.items():
+        var_sorts[vname] = _sort_for_type(vtype)
+        vars_by_name[vname] = Var(vname)
+
+    # 2. Build type environment for expression parsing
+    type_env: TypeEnv = dict(var_sorts)
+
+    # 3. Compile contracts from tool_defs if not pre-compiled
+    contracts: dict[str, ActionContract] = {}
+    if compiled_contracts:
+        contracts = dict(compiled_contracts)
+    else:
+        for tname, tdef in tool_defs.items():
+            if tdef.contract_def is not None:
+                contracts[tname] = compile_contract(tname, tdef.contract_def)
+
+    # Add contract param/result sorts to type_env for expression parsing
+    for cname, contract in contracts.items():
+        for p in contract.params:
+            if str(p) not in type_env:
+                type_env[str(p)] = p.sort()
+
+    # 4. Build states
+    states: dict[str, State] = {}
+    for label in plan_def.states:
+        if label == plan_def.initial_state:
+            # Initial state: Var → z3 constant for each variable
+            state: State = {}
+            for vname, var in vars_by_name.items():
+                sort = var_sorts[vname]
+                if sort.kind() == z3.Z3_ARRAY_SORT:
+                    state[var] = z3.Array(vname, sort.domain(), sort.range())
+                else:
+                    state[var] = z3.Const(vname, sort)
+            states[label] = state
+        else:
+            states[label] = {}
+
+    # 5. Build transitions
+    actions: set[str] = set()
+    transitions: list[Transition] = []
+
+    for tdef in plan_def.transitions:
+        actions.add(tdef.action)
+
+        # Parse args
+        args: list[Var | Any] = []
+        for arg_dict in tdef.args:
+            if isinstance(arg_dict, dict):
+                if "var" in arg_dict:
+                    args.append(vars_by_name.get(arg_dict["var"], Var(arg_dict["var"])))
+                elif "literal" in arg_dict:
+                    args.append(arg_dict["literal"])
+                else:
+                    raise ValueError(f"Invalid arg: {arg_dict}")
+            else:
+                args.append(arg_dict)
+
+        # Parse guard
+        guard: z3.BoolRef = z3.BoolVal(True)
+        if tdef.guard:
+            guard = parse_expr(tdef.guard, type_env)
+
+        # Parse update
+        update: dict[Var, z3.ExprRef] = {}
+        contract = contracts.get(tdef.action)
+        for var_name, expr_str in tdef.update.items():
+            var = vars_by_name.get(var_name, Var(var_name))
+            if expr_str == "$result" and contract is not None:
+                update[var] = contract.result
+            else:
+                update[var] = parse_expr(expr_str, type_env)
+
+        transitions.append(Transition(
+            src=tdef.src,
+            dst=tdef.dst,
+            action=tdef.action,
+            args=tuple(args),
+            guard=guard,
+            update=update,
+        ))
+
+    # 6. Parse input_constraints
+    input_constraints: dict[Var, z3.BoolRef] = {}
+    for vname, expr_str in plan_def.input_constraints.items():
+        var = vars_by_name.get(vname, Var(vname))
+        input_constraints[var] = parse_expr(expr_str, type_env)
+
+    # 7. Assemble Plan
+    return Plan(
+        states=states,
+        initial_states={plan_def.initial_state},
+        actions=actions,
+        contracts=contracts,
+        transitions=transitions,
+        accepting=set(plan_def.accepting),
+        input_constraints=input_constraints,
+    )
