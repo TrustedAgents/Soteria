@@ -137,9 +137,9 @@ class TestExprParser(unittest.TestCase):
         self.assertEqual(solver.check(), z3.unsat)
 
     def test_result_variable(self):
-        env = {"$result": z3.IntSort(), "x": z3.IntSort()}
-        expr = parse_expr("$result > x", env)
-        result = z3.Int("$result")
+        env = {"$__result__": z3.IntSort(), "x": z3.IntSort()}
+        expr = parse_expr("$__result__ > x", env)
+        result = z3.Int("$__result__")
         x = z3.Int("x")
         expected = result > x
         solver = z3.Solver()
@@ -213,7 +213,7 @@ class TestCompileContract(unittest.TestCase):
             params=[ParamDef(name="x", type="int")],
             result_type="int",
             pre="x > 0",
-            post="$result >= x",
+            post="$__result__ >= x",
         )
         contract = compile_contract("test_action", cdef)
         self.assertEqual(len(contract.params), 1)
@@ -261,7 +261,7 @@ class TestPlanBuilder(unittest.TestCase):
                 TransitionDef(
                     src="q0", dst="q1", action="do",
                     args=[{"var": "x"}],
-                    update={"y": "$result"},
+                    update={"y": "$__result__"},
                 ),
                 TransitionDef(
                     src="q1", dst="q2", action="finish",
@@ -278,7 +278,7 @@ class TestPlanBuilder(unittest.TestCase):
                     params=[ParamDef(name="p0", type="int")],
                     result_type="int",
                     pre="p0 > 0",
-                    post="$result > p0",
+                    post="$__result__ > p0",
                 ),
             ),
             "finish": ToolDef(
@@ -402,7 +402,7 @@ class TestMCPWorkflow(unittest.TestCase):
                 "params": [{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
                 "result_type": "int",
                 "pre": "a >= 0 AND b >= 0",
-                "post": "$result == a + b",
+                "post": "$__result__ == a + b",
             },
         )
         self.assertIn("Contract:", result)
@@ -443,7 +443,7 @@ class TestMCPWorkflow(unittest.TestCase):
     def test_submit_contracts(self):
         result = submit_contracts([
             {"action": "search", "params": [{"name": "q", "type": "string"}],
-             "result_type": "int", "pre": "true", "post": "$result >= 0"},
+             "result_type": "int", "pre": "true", "post": "$__result__ >= 0"},
         ])
         self.assertIn("1 contracts", result)
 
@@ -468,7 +468,7 @@ class TestMCPWorkflow(unittest.TestCase):
             contract={
                 "params": [{"name": "p0", "type": "int"}],
                 "result_type": "int",
-                "post": "$result > 0",
+                "post": "$__result__ > 0",
             },
         )
         register_tool(
@@ -488,7 +488,7 @@ class TestMCPWorkflow(unittest.TestCase):
             "variables": {"x": "int"},
             "transitions": [
                 {"src": "q0", "dst": "q1", "action": "do",
-                 "args": [{"var": "x"}], "update": {"y": "$result"}},
+                 "args": [{"var": "x"}], "update": {"y": "$__result__"}},
                 {"src": "q1", "dst": "q2", "action": "finish",
                  "args": [{"var": "y"}]},
             ],
@@ -542,7 +542,7 @@ class TestMCPExecution(unittest.TestCase):
             contract={
                 "params": [{"name": "p0", "type": "int"}],
                 "result_type": "int",
-                "post": "$result > 0",
+                "post": "$__result__ > 0",
             },
         )
         register_tool(
@@ -560,7 +560,7 @@ class TestMCPExecution(unittest.TestCase):
             "variables": {"x": "int"},
             "transitions": [
                 {"src": "q0", "dst": "q1", "action": "do",
-                 "args": [{"var": "x"}], "update": {"y": "$result"}},
+                 "args": [{"var": "x"}], "update": {"y": "$__result__"}},
                 {"src": "q1", "dst": "q2", "action": "finish",
                  "args": [{"var": "y"}]},
             ],
@@ -611,7 +611,7 @@ class TestMCPExecution(unittest.TestCase):
             contract={
                 "params": [{"name": "p0", "type": "int"}],
                 "result_type": "int",
-                "post": "$result > 0",  # postcondition requires positive
+                "post": "$__result__ > 0",  # postcondition requires positive
             },
         )
 

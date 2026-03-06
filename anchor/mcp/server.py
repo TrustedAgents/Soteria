@@ -731,11 +731,11 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
     if isinstance(enabled, str):
         # Guardrail: action not enabled
         outgoing = plan.transitions_from(label)
-        available = sorted({t.action for t in outgoing})
+        available = sorted({(t.action, t.args) for t in outgoing})
         return (
             f"GUARDRAIL: {enabled}\n"
             f"Current state: {label}\n"
-            f"Available actions: {available}"
+            f"Available actions and arguments: {[f'{a}({args})' for a, args in available]}"
         )
 
     # Pick the first enabled transition

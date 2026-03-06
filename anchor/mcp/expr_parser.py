@@ -92,7 +92,7 @@ def _tokenize(text: str) -> list[_Token]:
 # ---------------------------------------------------------------------------
 
 TypeEnv = dict[str, z3.SortRef]
-"""Maps variable/parameter names to z3 sorts. '$result' maps the result constant."""
+"""Maps variable/parameter names to z3 sorts. '$__result__' maps the result constant."""
 
 
 def type_str_to_sort(type_str: str) -> z3.SortRef:
@@ -270,11 +270,11 @@ class _Parser:
             self.advance()
             return z3.IntVal(int(tok.value))
 
-        # $result
-        if tok.kind == "ID" and tok.value == "$result":
+        # $__result__ — reserved sentinel for the action return value
+        if tok.kind == "ID" and tok.value == "$__result__":
             self.advance()
-            sort = self.env.get("$result", z3.IntSort())
-            return z3.Const("$result", sort)
+            sort = self.env.get("$__result__", z3.IntSort())
+            return z3.Const("$__result__", sort)
 
         # Variable / identifier
         if tok.kind == "ID":
@@ -304,7 +304,7 @@ def parse_expr(text: str, env: TypeEnv | None = None) -> z3.ExprRef:
         The expression string to parse.
     env : dict[str, z3.SortRef] | None
         Type environment mapping variable names to z3 sorts.
-        '$result' maps to the contract result sort.
+        '$__result__' maps to the contract result sort.
         Unknown variables default to IntSort.
     """
     if env is None:

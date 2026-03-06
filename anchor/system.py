@@ -204,16 +204,27 @@ class PGAS:
         sigma: Context,
         f: str,
         v_bar: tuple[Var | Val, ...],
+        *,
+        strict_match: bool = True,
     ) -> list[tuple[Transition, tuple[Val, ...]]] | str:
         """
         Return transitions enabled at (q, f, v̄).
 
         A transition τ = (src, φ, dst, f', v̄', δ) is enabled iff:
           1. τ.src == label  and  τ.action == f
-          2. τ.args == v̄  (pattern-level match)
+          2. τ.args == v̄  (pattern-level match, only when strict_match=True)
           3. V̄ = [q]v̄ resolves successfully
           4. Pre_f(V̄) = true
           5. φ(q) = true
+
+        Parameters
+        ----------
+        strict_match : bool
+            When True (default), condition 2 is enforced: the transition's
+            declared arg pattern must equal v̄ (used for text-based agents
+            where v̄ contains Var references).  When False, only arity is
+            checked — suitable for tool-calling agents that pass concrete
+            values directly.
 
         Returns list of (transition, V̄) pairs.
         """
@@ -228,7 +239,7 @@ class PGAS:
         V_bar = resolve_args(v_bar, sigma)
         if V_bar is None:
             return f"{v_bar} is not defined in current context [{sigma.keys()}]"
-        
+
         # Check precondition Pre_f(V̄)
         if contract is not None and not _check_pre(contract, V_bar):
             return f"Precondition for action {f!r} not satisfied by arguments {V_bar}"
@@ -236,16 +247,21 @@ class PGAS:
         for t in self.plan.transitions_from(label):
             if t.action != f:
                 continue
-            # Pattern-level match: τ.args == v̄
-            if t.args != v_bar:
+            if len(t.args) != len(v_bar):
+                continue
+            # Pattern-level match: τ.args == v̄  (skipped in arity-only mode)
+            if strict_match and not all(x == y for x, y in zip(t.args, v_bar)):
                 continue
             # Check guard φ(q)
             if not _eval_guard(t.guard, state, sigma):
                 continue
             result.append((t, V_bar))
-        
+
         if not result:
-            return f"No enabled transitions for action {f!r} with arguments {V_bar} at state {label!r}"
+            return (
+                f"No enabled transitions for action {f!r} with "
+                f"{len(v_bar)} arg(s) at state {label!r}"
+            )
 
         return result
 

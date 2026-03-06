@@ -68,10 +68,10 @@ def compile_contract(
     # Build z3 result constant
     result_sort = _sort_for_type(contract_def.result_type)
     if result_sort.kind() == z3.Z3_ARRAY_SORT:
-        result = z3.Array("$result", result_sort.domain(), result_sort.range())
+        result = z3.Array("$__result__", result_sort.domain(), result_sort.range())
     else:
-        result = z3.Const("$result", result_sort)
-    param_env["$result"] = result_sort
+        result = z3.Const("$__result__", result_sort)
+    param_env["$__result__"] = result_sort
 
     # Parse pre/post conditions
     pre: z3.BoolRef = z3.BoolVal(True)
@@ -186,7 +186,7 @@ def build_plan(
         contract = contracts.get(tdef.action)
         for var_name, expr_str in tdef.update.items():
             var = vars_by_name.get(var_name, Var(var_name))
-            if expr_str == "$result" and contract is not None:
+            if expr_str == "$__result__" and contract is not None:
                 update[var] = contract.result
             else:
                 update[var] = parse_expr(expr_str, type_env)
