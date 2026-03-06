@@ -405,15 +405,40 @@ class TestMCPWorkflow(unittest.TestCase):
                 "post": "$result == a + b",
             },
         )
-        self.assertIn("contract=yes", result.lower() if "yes" in result.lower() else result)
+        self.assertIn("Contract:", result)
+        self.assertIn("not provided", result)
         state = _get_state()
         self.assertIn("add", state.contracts)
+
+    def test_register_tool_with_callable(self):
+        import tempfile, os, textwrap
+        src = textwrap.dedent("""\
+            def my_add(a, b):
+                return a + b
+        """)
+        with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False) as f:
+            f.write(src)
+            path = f.name
+        try:
+            result = register_tool(
+                "my_add", "Add two numbers",
+                module_path=path,
+                function_name="my_add",
+            )
+            self.assertIn("my_add", result)
+            self.assertIn(path, result)
+            state = _get_state()
+            self.assertIn("my_add", state.tools)
+            self.assertIsNotNone(state.tools["my_add"].callable)
+            self.assertEqual(state.registry.eval_action("my_add", (3, 4)), (7, None))
+        finally:
+            os.unlink(path)
 
     def test_submit_specs(self):
         result = submit_specs([
             {"description": "Budget must be positive", "type": "constraint", "applies_to": "search"},
         ])
-        self.assertIn("1 specs", result)
+        self.assertIn("1 Spec", result)
 
     def test_submit_contracts(self):
         result = submit_contracts([
@@ -426,13 +451,13 @@ class TestMCPWorkflow(unittest.TestCase):
         result = submit_intervention_policy([
             {"action": "delete", "policy": "human"},
         ])
-        self.assertIn("1 intervention", result)
+        self.assertIn("1 Intervention", result)
 
     def test_review_setup(self):
         register_tool("greet", "Say hello")
         result = review_setup()
         self.assertIn("greet", result)
-        self.assertIn("REGISTERED TOOLS", result)
+        self.assertIn("Registered Tools", result)
 
     def test_full_plan_verify_cycle(self):
         """Register tools → submit plan → verify → approve."""
