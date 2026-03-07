@@ -122,26 +122,39 @@ def _reset_state() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Formatting helpers
+# JSON helpers
 # ---------------------------------------------------------------------------
 
 
-def _fmt_contract(tool_def: "ToolDef") -> list[str]:
-    """Return markdown lines for a tool's contract (from contract_def strings)."""
+def _ok(**fields) -> str:
+    """Return a JSON-encoded success response."""
+    return json.dumps({"status": "ok", **fields})
+
+
+def _err(message: str) -> str:
+    """Return a JSON-encoded error response."""
+    return json.dumps({"status": "error", "message": message})
+
+
+def _contract_dict(tool_def: "ToolDef") -> dict | None:
+    """Return a JSON-serialisable dict for a tool's contract, or None."""
     cd = tool_def.contract_def
     if cd is None:
-        return ["**Contract:** none"]
-    params_str = ", ".join(f"`{p.name}: {p.type}`" for p in cd.params)
-    lines = [
-        "**Contract:**",
-        "",
-        f"| Params | {params_str or '(none)'} |",
-        f"| --- | --- |",
-        f"| Returns | `{cd.result_type}` |",
-        f"| Pre | `{cd.pre or 'true'}` |",
-        f"| Post | `{cd.post or 'true'}` |",
-    ]
-    return lines
+        return None
+    return {
+        "params": [{"name": p.name, "type": p.type} for p in cd.params],
+        "result_type": cd.result_type,
+        "pre": cd.pre,
+        "post": cd.post,
+    }
+
+
+def _serialize_context(sigma: dict) -> dict:
+    """Convert a context dict (Var → Val) to a JSON-serialisable dict."""
+    out = {}
+    for k, v in sigma.items():
+        out[str(k)] = v if isinstance(v, (int, float, str, bool)) else str(v)
+    return out
 
 
 def _import_callable(module_path: str, function_name: str):
@@ -159,26 +172,6 @@ def _import_callable(module_path: str, function_name: str):
     else:
         mod = importlib.import_module(module_path)
     return getattr(mod, function_name)
-
-
-def _mermaid_diagram(plan_json: dict, transitions: list) -> str:
-    """Generate a Mermaid stateDiagram-v2 string for the plan."""
-    initial = plan_json["initial_state"]
-    accepting = set(plan_json.get("accepting", []))
-    lines = ["```mermaid", "stateDiagram-v2", f"    [*] --> {initial}"]
-    for t in transitions:
-        lbl = t.action
-        if t.guard:
-            # Escape brackets for mermaid
-            lbl += f"\\n[{t.guard}]"
-        if t.update:
-            assigns = ", ".join(f"{k}={v}" for k, v in t.update.items())
-            lbl += f"\\n{{{assigns}}}"
-        lines.append(f"    {t.src} --> {t.dst} : {lbl}")
-    for s in accepting:
-        lines.append(f"    {s} --> [*]")
-    lines.append("```")
-    return "\n".join(lines)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -201,7 +194,7 @@ def upload_policy(name: str, filepath: str) -> str:
     with open(filepath, "r") as f:
         content = f.read()
     state.policy_docs[name] = content
-    return f"Policy document '{name}' uploaded ({len(content)} chars). {len(state.policy_docs)} total docs."
+    return _ok(name=name, chars=len(content), total_docs=len(state.policy_docs))
 
 
 @mcp.tool
@@ -232,7 +225,7 @@ def register_datatype(
     state = _get_state()
 
     if name in state.custom_sorts:
-        return f"ERROR: Datatype '{name}' is already registered. Use a different name or reset the session."
+        return _err(f"Datatype '{name}' is already registered. Use a different name or reset the session.")
 
     # Build each field's sort, resolving nested custom types from the existing registry
     field_pairs: list[tuple[str, str]] = []
@@ -240,16 +233,13 @@ def register_datatype(
         field_name = f.get("name", "")
         field_type = f.get("type", "")
         if not field_name or not field_type:
-            return f"ERROR: Each field must have 'name' and 'type'. Got: {f!r}"
-        if field_type not in state.custom_sorts:
-            # Will be validated by build_datatype / type_str_to_sort
-            pass
+            return _err(f"Each field must have 'name' and 'type'. Got: {f!r}")
         field_pairs.append((field_name, field_type))
 
     try:
         sort = build_datatype(name, field_pairs, state.custom_sorts)
     except (ValueError, TypeError) as e:
-        return f"ERROR building datatype '{name}': {e}"
+        return _err(f"Building datatype '{name}' failed: {e}")
 
     state.custom_sorts[name] = sort
     state.datatypes[name] = DatatypeDef(
@@ -257,19 +247,18 @@ def register_datatype(
         fields=[ParamDef(name=fn, type=ft) for fn, ft in field_pairs],
     )
 
-    field_summary = ", ".join(f"{fn}: {ft}" for fn, ft in field_pairs)
-    return f"Datatype '{name}' registered — fields: {field_summary}"
+    return _ok(name=name, fields=[{"name": fn, "type": ft} for fn, ft in field_pairs])
 
 
 @mcp.tool
 def register_tool(
     name: str,
     description: str,
+    module_path: str,
+    function_name: str,
     parameters: list[dict[str, str]] | None = None,
     contract: dict[str, Any] | None = None,
     intervention: str = "auto",
-    module_path: str | None = None,
-    function_name: str | None = None,
 ) -> str:
     """Register a tool (action) that the agent can invoke during plan execution.
     If the tool is not annotated with types and contract, try your best to infer them from the tool's docstring or usage examples in the policy document. The contract is used for verifying the plan and enforcing guardrails during execution.
@@ -282,6 +271,12 @@ def register_tool(
         Tool name (must match action names used in the plan).
     description : str
         What the tool does.
+    module_path : str
+        Dotted module path (e.g. "myapp.tools") or absolute path to a .py file
+        (e.g. "/path/to/tools.py") containing the callable implementation.
+        Requires function_name.
+    function_name : str
+        Name of the function within the module or file to use as the callable.
     parameters : list[dict] | None
         Parameter definitions: [{"name": "x", "type": "int", "description": "..."}].
     contract : dict | None
@@ -290,12 +285,6 @@ def register_tool(
         Pre/post are DSL expression strings.
     intervention : str
         Intervention policy: "auto", "human", or "judge".
-    module_path : str | None
-        Dotted module path (e.g. "myapp.tools") or absolute path to a .py file
-        (e.g. "/path/to/tools.py") containing the callable implementation.
-        Requires function_name.
-    function_name : str | None
-        Name of the function within the module or file to use as the callable.
     """
     state = _get_state()
 
@@ -337,30 +326,29 @@ def register_tool(
     if contract_def is not None:
         state.contracts[name] = compile_contract(name, contract_def, state.custom_sorts)
 
-    # Import and register callable if provided
+    # Import and register callable
     callable_status = "not provided"
-    if module_path and function_name:
-        try:
-            fn = _import_callable(module_path, function_name)
-            tool_def.callable = fn
-            state.registry.register(name, fn)
-            callable_status = f"`{module_path}:{function_name}`"
-        except (ImportError, AttributeError, FileNotFoundError, OSError) as e:
-            callable_status = f"ERROR: {e}"
+    callable_error = None
+    try:
+        fn = _import_callable(module_path, function_name)
+        tool_def.callable = fn
+        state.registry.register(name, fn)
+        callable_status = f"{module_path}:{function_name}"
+    except (ImportError, AttributeError, FileNotFoundError, OSError, TypeError) as e:
+        callable_error = str(e)
 
-    lines = [f"## Tool Registered: `{name}`", "", tool_def.description, ""]
-    if param_defs:
-        lines += ["**Parameters:**", "", "| Name | Type | Description |", "| --- | --- | --- |"]
-        for p in param_defs:
-            lines.append(f"| `{p.name}` | `{p.type}` | {p.description} |")
-        lines.append("")
-    else:
-        lines += ["**Parameters:** (none)", ""]
-    lines.append(f"**Intervention:** `{intervention}`")
-    lines.append(f"**Callable:** {callable_status}")
-    lines.append("")
-    lines += _fmt_contract(tool_def)
-    return "\n".join(lines)
+    if callable_error:
+        return _err(f"Tool '{name}' registered with contract but failed to import callable: {callable_error}")
+
+    return _ok(
+        name=name,
+        description=description,
+        parameters=[{"name": p.name, "type": p.type, "description": p.description} for p in param_defs],
+        intervention=intervention,
+        callable=callable_status,
+        callable_error=callable_error,
+        contract=_contract_dict(tool_def),
+    )
 
 
 @mcp.tool
@@ -380,12 +368,12 @@ def submit_specs(specs: list[dict[str, str]]) -> str:
             type=s["type"],
             applies_to=s.get("applies_to"),
         ))
-    lines = [f"## {len(specs)} Spec(s) Submitted", ""]
-    for s in state.specs[-len(specs):]:
-        target = f" → `{s.applies_to}`" if s.applies_to else ""
-        lines.append(f"- **[{s.type}]**{target} {s.description}")
-    lines += ["", f"**Total specs:** {len(state.specs)}"]
-    return "\n".join(lines)
+    return _ok(
+        submitted=len(specs),
+        total=len(state.specs),
+        specs=[{"description": s.description, "type": s.type, "applies_to": s.applies_to}
+               for s in state.specs[-len(specs):]],
+    )
 
 
 @mcp.tool
@@ -441,7 +429,7 @@ def submit_contracts(contracts: list[dict[str, Any]]) -> str:
             state.tools[action].contract_def = cdef
             state.tools[action].contract_source = "explicit"
 
-    return f"{len(contracts)} contracts submitted. {len(state.contracts)} total."
+    return _ok(submitted=len(contracts), total=len(state.contracts))
 
 
 @mcp.tool
@@ -464,77 +452,43 @@ def submit_intervention_policy(rules: list[dict[str, str]]) -> str:
         # Also update the tool def
         if r["action"] in state.tools:
             state.tools[r["action"]].intervention = r["policy"]
-    lines = [f"## {len(rules)} Intervention Rule(s) Submitted", "",
-             "| Action | Policy | Condition |", "| --- | --- | --- |"]
-    for r in rules:
-        cond = f"`{r.get('condition')}`" if r.get("condition") else "—"
-        lines.append(f"| `{r['action']}` | `{r['policy']}` | {cond} |")
-    lines += ["", f"**Total rules:** {len(state.intervention_rules)}"]
-    return "\n".join(lines)
+    return _ok(
+        submitted=len(rules),
+        total=len(state.intervention_rules),
+        rules=[{"action": r["action"], "policy": r["policy"], "condition": r.get("condition")}
+               for r in rules],
+    )
 
 
 @mcp.tool
 def review_setup() -> str:
     """Review the current setup: registered tools, contracts, intervention policies, and specs."""
     state = _get_state()
-    lines: list[str] = ["# Anchor Setup Review", ""]
-
-    # --- Datatypes ---
-    lines.append(f"## Registered Datatypes ({len(state.datatypes)})")
-    if not state.datatypes:
-        lines.append("_(none)_")
-    else:
-        lines += ["", "| Name | Fields |", "| --- | --- |"]
-        for dname, ddef in state.datatypes.items():
-            fields_str = ", ".join(f"`{f.name}: {f.type}`" for f in ddef.fields)
-            lines.append(f"| `{dname}` | {fields_str} |")
-
-    lines.append("")
-
-    # --- Tools ---
-    lines.append(f"## Registered Tools ({len(state.tools)})")
-    if not state.tools:
-        lines.append("_(none)_")
-    for tname, t in state.tools.items():
-        lines += ["", f"### `{tname}`", "", t.description, ""]
-        if t.parameters:
-            lines += ["| Name | Type | Description |", "| --- | --- | --- |"]
-            for p in t.parameters:
-                lines.append(f"| `{p.name}` | `{p.type}` | {p.description} |")
-            lines.append("")
-        else:
-            lines += ["**Parameters:** (none)", ""]
-        lines.append(f"**Intervention:** `{t.intervention}`  ")
-        lines += _fmt_contract(t)
-
-    # --- Intervention rules ---
-    lines += ["", f"## Intervention Rules ({len(state.intervention_rules)})"]
-    if not state.intervention_rules:
-        lines.append("_(none)_")
-    else:
-        lines += ["", "| Action | Policy | Condition |", "| --- | --- | --- |"]
-        for r in state.intervention_rules:
-            cond = f"`{r.condition}`" if r.condition else "—"
-            lines.append(f"| `{r.action}` | `{r.policy}` | {cond} |")
-
-    # --- Specs ---
-    lines += ["", f"## Specifications ({len(state.specs)})"]
-    if not state.specs:
-        lines.append("_(none)_")
-    else:
-        for s in state.specs:
-            target = f" → `{s.applies_to}`" if s.applies_to else ""
-            lines.append(f"- **[{s.type}]**{target} {s.description}")
-
-    # --- Policy docs ---
-    lines += ["", f"## Policy Documents ({len(state.policy_docs)})"]
-    if not state.policy_docs:
-        lines.append("_(none)_")
-    else:
-        for dname, content in state.policy_docs.items():
-            lines.append(f"- `{dname}` ({len(content)} chars)")
-
-    return "\n".join(lines)
+    return json.dumps({
+        "datatypes": {
+            dname: {"fields": [{"name": f.name, "type": f.type} for f in ddef.fields]}
+            for dname, ddef in state.datatypes.items()
+        },
+        "tools": {
+            tname: {
+                "description": t.description,
+                "parameters": [{"name": p.name, "type": p.type, "description": p.description}
+                                for p in t.parameters],
+                "intervention": t.intervention,
+                "contract": _contract_dict(t),
+            }
+            for tname, t in state.tools.items()
+        },
+        "intervention_rules": [
+            {"action": r.action, "policy": r.policy, "condition": r.condition}
+            for r in state.intervention_rules
+        ],
+        "specs": [
+            {"description": s.description, "type": s.type, "applies_to": s.applies_to}
+            for s in state.specs
+        ],
+        "policy_docs": {dname: len(content) for dname, content in state.policy_docs.items()},
+    }, indent=2)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -555,8 +509,8 @@ def submit_plan(plan_json: dict[str, Any]) -> str:
     - input_constraints: dict mapping variable names to DSL expression strings
 
     Each transition: {src, dst, action, args: [{var: "x"} | {literal: v}],
-    guard?: "DSL expr", update?: {var_name: "$result" | "DSL expr"}}
-    where $result denotes action outputs. If the action returns a value, "update?" must
+    guard?: "DSL expr", update?: {var_name: "$__result__" | "DSL expr"}}
+    where $__result__ denotes action outputs. If the action returns a value, "update?" must
     be provided to specify how the state is updated with the action outputs.
     """
     state = _get_state()
@@ -587,27 +541,15 @@ def submit_plan(plan_json: dict[str, Any]) -> str:
     plan = build_plan(plan_def, state.tools, state.contracts, state.custom_sorts)
     state.plan = plan
 
-    # Summary
-    variables = plan_json.get("variables", {})
-    lines = [
-        "## Plan Submitted",
-        "",
-        f"| | |", "| --- | --- |",
-        f"| States | {', '.join(f'`{s}`' for s in plan_json['states'])} |",
-        f"| Initial | `{plan_json['initial_state']}` |",
-        f"| Accepting | {', '.join(f'`{s}`' for s in plan_json['accepting'])} |",
-        f"| Variables | {', '.join(f'`{k}: {v}`' for k, v in variables.items()) or '(none)'} |",
-        f"| Transitions | {len(transitions)} |",
-        f"| Actions | {', '.join(f'`{a}`' for a in sorted(plan.actions))} |",
-        f"| Contracts | {', '.join(f'`{k}`' for k in plan.contracts) or '(none)'} |",
-        "",
-        "### Transition Diagram",
-        "",
-        _mermaid_diagram(plan_json, transitions),
-        "",
-        "> Call `verify_plan` to check well-formedness.",
-    ]
-    return "\n".join(lines)
+    return _ok(
+        states=plan_json["states"],
+        initial_state=plan_json["initial_state"],
+        accepting=plan_json["accepting"],
+        variables=plan_json.get("variables", {}),
+        num_transitions=len(transitions),
+        actions=sorted(plan.actions),
+        contracts=list(plan.contracts.keys()),
+    )
 
 
 @mcp.tool
@@ -621,7 +563,7 @@ def verify_plan() -> str:
     """
     state = _get_state()
     if state.plan is None:
-        return "ERROR: No plan submitted. Call submit_plan first."
+        return _err("No plan submitted. Call submit_plan first.")
 
     plan = state.plan
 
@@ -642,28 +584,25 @@ def verify_plan() -> str:
     )
     state.verification = result
 
-    def _check(ok: bool) -> str:
-        return "**[PASS]**" if ok else "**[FAIL]**"
+    return json.dumps({
+        "status": "ok" if result.all_passed else "failed",
+        "all_passed": result.all_passed,
+        "structural_reach": sr,
+        "guard_feasible": gf_ok,
+        "guard_feasible_msg": gf_msg,
+        "precondition_feasible": pf_ok,
+        "precondition_feasible_msg": pf_msg,
+    })
 
-    lines = ["## Verification Results", ""]
-    lines.append(
-        f"- {_check(sr)} **Structural reachability** — "
-        "every reachable state can reach an accepting state."
-    )
-    lines.append(
-        f"- {_check(gf_ok)} **Guard feasibility** — "
-        "at non-accepting states, some outgoing guard is satisfiable."
-    )
-    if not gf_ok:
-        lines.append(f"  > {gf_msg}")
-    lines.append(
-        f"- {_check(pf_ok)} **Precondition validity** — "
-        "guards imply action preconditions."
-    )
-    if not pf_ok:
-        lines.append(f"  > {pf_msg}")
-    lines += ["", f"**Overall:** {'ALL PASSED — call `approve_plan` to proceed.' if result.all_passed else 'FAILED — fix the plan and resubmit.'}"]
-    return "\n".join(lines)
+@mcp.tool
+def save_plan(filepath: str) -> str:
+    """Save the submitted plan"""
+    state = _get_state()
+    if state.plan_json is None:
+        return _err("No plan submitted. Submit a plan first.")
+    with open(filepath, "w") as f:
+        json.dump(state.plan_json, f, indent=2)
+    return _ok(filepath=filepath)
 
 
 @mcp.tool
@@ -674,14 +613,14 @@ def approve_plan() -> str:
     """
     state = _get_state()
     if state.plan is None:
-        return "ERROR: No plan submitted."
+        return _err("No plan submitted.")
     if state.verification is None:
-        return "ERROR: Plan not verified. Call verify_plan first."
+        return _err("Plan not verified. Call verify_plan first.")
     if not state.verification.all_passed:
-        return "ERROR: Verification failed. Fix the plan and resubmit."
+        return _err("Verification failed. Fix the plan and resubmit.")
 
     state.plan_approved = True
-    return "Plan approved. You can now call start_execution to begin."
+    return _ok(message="Plan approved. Call start_execution to begin.")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -725,7 +664,7 @@ def start_execution(task_prompt: str, user_context: dict[str, Any] | None = None
     """
     state = _get_state()
     if not state.plan_approved:
-        return "ERROR: Plan not approved. Call approve_plan first."
+        return _err("Plan not approved. Call approve_plan first.")
 
     plan = state.plan
     policy = _build_policy(state)
@@ -758,16 +697,12 @@ def start_execution(task_prompt: str, user_context: dict[str, Any] | None = None
     outgoing = plan.transitions_from(label)
     available = sorted({t.action for t in outgoing})
 
-    lines = [
-        "Execution started.",
-        f"  Current state: {label}",
-        f"  Context: {config.plan_id.context}",
-        f"  Available actions: {available}",
-        f"  Accepting states: {plan.accepting}",
-        "",
-        "Use the 'invoke' tool to execute actions.",
-    ]
-    return "\n".join(lines)
+    return _ok(
+        state=label,
+        context=_serialize_context(config.plan_id.context),
+        available_actions=available,
+        accepting_states=sorted(plan.accepting),
+    )
 
 
 @mcp.tool
@@ -788,7 +723,7 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
     """
     state = _get_state()
     if state.pgas is None or state.config is None:
-        return "ERROR: Execution not started. Call start_execution first."
+        return _err("Execution not started. Call start_execution first.")
 
     pgas = state.pgas
     plan = pgas.plan
@@ -798,7 +733,7 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
 
     # Check if already in accepting state
     if label in plan.accepting:
-        return f"DONE: Already in accepting state '{label}'. Execution complete."
+        return json.dumps({"status": "done", "state": label})
 
     # Resolve args: strings matching context vars → Var, else literal
     raw_args = args or []
@@ -810,14 +745,14 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
     # Check enabled transitions
     enabled = pgas.enabled(label, sigma, action, v_bar)
     if isinstance(enabled, str):
-        # Guardrail: action not enabled
         outgoing = plan.transitions_from(label)
-        available = sorted({(t.action, t.args) for t in outgoing})
-        return (
-            f"GUARDRAIL: {enabled}\n"
-            f"Current state: {label}\n"
-            f"Available actions and arguments: {[f'{a}({args})' for a, args in available]}"
-        )
+        available = sorted({t.action for t in outgoing})
+        return json.dumps({
+            "status": "guardrail",
+            "reason": enabled,
+            "state": label,
+            "available_actions": available,
+        })
 
     # Pick the first enabled transition
     tau, V_bar = enabled[0]
@@ -830,7 +765,7 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
             rule=Rule.CALL_REJECTED, src_label=label,
             action=action, args=V_bar, error=approval.reason,
         ))
-        return f"REJECTED: {approval.reason}"
+        return json.dumps({"status": "rejected", "reason": approval.reason})
 
     # Execute
     result, error = pgas.eval_action(action, V_bar)
@@ -839,7 +774,7 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
             rule=Rule.EXEC_FAIL, src_label=label,
             action=action, args=V_bar, error=error,
         ))
-        return f"EXEC_ERROR: {error}"
+        return json.dumps({"status": "exec_error", "error": str(error)})
 
     # Check postcondition
     contract = plan.contracts.get(action)
@@ -848,38 +783,33 @@ def invoke(action: str, args: list[Any] | None = None) -> str:
             rule=Rule.POST_FAIL, src_label=label,
             action=action, args=V_bar, result=result,
         ))
-        return (
-            f"HALT: Postcondition violated for action '{action}' "
-            f"with args={V_bar}, result={result}"
-        )
+        return json.dumps({
+            "status": "halt",
+            "action": action,
+            "args": str(V_bar),
+            "result": str(result),
+        })
 
     # Success: advance state
     new_sigma = _apply_update(sigma, tau.update, contract, V_bar, result)
-    config.plan_id = PlanID(
-        label=tau.dst, context=new_sigma, pending=None,
-    )
+    config.plan_id = PlanID(label=tau.dst, context=new_sigma, pending=None)
     config.trace.append(TraceEvent(
         rule=Rule.CALL, src_label=label, dst_label=tau.dst,
         action=action, args=V_bar, result=result,
     ))
 
-    # Report next state info
     new_label = tau.dst
     next_outgoing = plan.transitions_from(new_label)
-    available = sorted({t.action for t in next_outgoing})
     is_accepting = new_label in plan.accepting
 
-    lines = [
-        f"OK: {result}",
-        f"  Transitioned: {label} → {new_label}",
-        f"  Context: {new_sigma}",
-    ]
-    if is_accepting:
-        lines.append(f"  Status: ACCEPTING STATE — execution complete.")
-    else:
-        lines.append(f"  Available actions: {available}")
-
-    return "\n".join(lines)
+    return json.dumps({
+        "status": "ok",
+        "result": result if isinstance(result, (int, float, str, bool)) else str(result),
+        "transition": {"from": label, "to": new_label},
+        "context": _serialize_context(new_sigma),
+        "is_accepting": is_accepting,
+        "available_actions": sorted({t.action for t in next_outgoing}) if not is_accepting else [],
+    })
 
 
 @mcp.tool
@@ -887,7 +817,7 @@ def get_execution_status() -> str:
     """Get the current execution status: plan state, context, trace, and available actions."""
     state = _get_state()
     if state.config is None:
-        return "No active execution."
+        return json.dumps({"status": "no_execution"})
 
     config = state.config
     plan = state.pgas.plan
@@ -898,27 +828,26 @@ def get_execution_status() -> str:
     outgoing = plan.transitions_from(label)
     available = sorted({t.action for t in outgoing})
 
-    lines = [
-        "=== EXECUTION STATUS ===",
-        f"  Current state: {label}",
-        f"  Accepting: {is_accepting}",
-        f"  Context: {sigma}",
-        f"  Available actions: {available}",
-        f"  Trace ({len(config.trace)} events):",
-    ]
-    for i, event in enumerate(config.trace):
-        e = f"    {i+1}. [{event.rule.value}] {event.src_label}"
+    trace = []
+    for event in config.trace:
+        entry: dict = {"rule": event.rule.value, "src": event.src_label}
         if event.dst_label:
-            e += f" → {event.dst_label}"
+            entry["dst"] = event.dst_label
         if event.action:
-            e += f" action={event.action}"
+            entry["action"] = event.action
         if event.result is not None:
-            e += f" result={event.result}"
+            entry["result"] = event.result if isinstance(event.result, (int, float, str, bool)) else str(event.result)
         if event.error:
-            e += f" error={event.error}"
-        lines.append(e)
+            entry["error"] = str(event.error)
+        trace.append(entry)
 
-    return "\n".join(lines)
+    return json.dumps({
+        "state": label,
+        "is_accepting": is_accepting,
+        "context": _serialize_context(sigma),
+        "available_actions": available,
+        "trace": trace,
+    }, indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -944,12 +873,12 @@ def register_tool_callable(name: str, module_path: str, function_name: str) -> s
         mod = importlib.import_module(module_path)
         fn = getattr(mod, function_name)
     except (ImportError, AttributeError) as e:
-        return f"ERROR: Could not import {module_path}.{function_name}: {e}"
+        return _err(f"Could not import {module_path}.{function_name}: {e}")
 
     state.registry.register(name, fn)
     if name in state.tools:
         state.tools[name].callable = fn
-    return f"Callable registered for tool '{name}': {module_path}.{function_name}"
+    return _ok(tool=name, callable=f"{module_path}.{function_name}")
 
 
 # ---------------------------------------------------------------------------

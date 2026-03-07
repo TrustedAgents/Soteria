@@ -42,6 +42,7 @@ class SessionState:
 
     # Phase 2: Planning
     plan: Plan | None = None
+    plan_json: dict | None = None  # raw JSON from the submitted plan, for debugging
     verification: VerificationResult | None = None
     plan_approved: bool = False
 

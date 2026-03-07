@@ -106,7 +106,7 @@ class TransitionDef:
     action: str
     args: list[dict[str, Any]] = field(default_factory=list)
     guard: str | None = None  # DSL expression
-    update: dict[str, str] = field(default_factory=dict)  # var_name → "$result" or DSL expr
+    update: dict[str, str] = field(default_factory=dict)  # var_name → "$__result__" or DSL expr
 
 
 @dataclass

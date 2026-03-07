@@ -8,6 +8,7 @@ Covers:
   - Guardrail rejection and postcondition halt
 """
 
+import json
 import unittest
 from typing import Any
 
@@ -36,7 +37,6 @@ from anchor.mcp.server import (
     submit_intervention_policy,
     submit_plan,
     submit_specs,
-    upload_policy,
     verify_plan,
 )
 from anchor.plan.transition import ActionContract, Var
@@ -592,14 +592,16 @@ class TestMCPWorkflow(unittest.TestCase):
         _reset_state()
 
     def test_register_tool_without_contract(self):
-        result = register_tool("greet", "Say hello", [{"name": "name", "type": "string"}])
-        self.assertIn("greet", result)
+        data = json.loads(register_tool("greet", "Say hello", "tests.dummy_tools", "some_tool",
+                                        [{"name": "name", "type": "string"}]))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["name"], "greet")
         state = _get_state()
         self.assertIn("greet", state.tools)
 
     def test_register_tool_with_contract(self):
-        result = register_tool(
-            "add", "Add numbers",
+        data = json.loads(register_tool(
+            "add", "Add numbers", "tests.dummy_tools", "some_tool",
             parameters=[{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
             contract={
                 "params": [{"name": "a", "type": "int"}, {"name": "b", "type": "int"}],
@@ -607,9 +609,10 @@ class TestMCPWorkflow(unittest.TestCase):
                 "pre": "a >= 0 AND b >= 0",
                 "post": "$__result__ == a + b",
             },
-        )
-        self.assertIn("Contract:", result)
-        self.assertIn("not provided", result)
+        ))
+        self.assertEqual(data["status"], "ok")
+        self.assertIsNotNone(data["contract"])
+        self.assertEqual(data["callable"], "tests.dummy_tools:some_tool")
         state = _get_state()
         self.assertIn("add", state.contracts)
 
@@ -623,13 +626,14 @@ class TestMCPWorkflow(unittest.TestCase):
             f.write(src)
             path = f.name
         try:
-            result = register_tool(
+            data = json.loads(register_tool(
                 "my_add", "Add two numbers",
                 module_path=path,
                 function_name="my_add",
-            )
-            self.assertIn("my_add", result)
-            self.assertIn(path, result)
+            ))
+            self.assertEqual(data["status"], "ok")
+            self.assertEqual(data["name"], "my_add")
+            self.assertIn(path, data["callable"])
             state = _get_state()
             self.assertIn("my_add", state.tools)
             self.assertIsNotNone(state.tools["my_add"].callable)
@@ -638,35 +642,37 @@ class TestMCPWorkflow(unittest.TestCase):
             os.unlink(path)
 
     def test_submit_specs(self):
-        result = submit_specs([
+        data = json.loads(submit_specs([
             {"description": "Budget must be positive", "type": "constraint", "applies_to": "search"},
-        ])
-        self.assertIn("1 Spec", result)
+        ]))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["submitted"], 1)
 
     def test_submit_contracts(self):
-        result = submit_contracts([
+        data = json.loads(submit_contracts([
             {"action": "search", "params": [{"name": "q", "type": "string"}],
              "result_type": "int", "pre": "true", "post": "$__result__ >= 0"},
-        ])
-        self.assertIn("1 contracts", result)
+        ]))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["submitted"], 1)
 
     def test_submit_intervention_policy(self):
-        result = submit_intervention_policy([
+        data = json.loads(submit_intervention_policy([
             {"action": "delete", "policy": "human"},
-        ])
-        self.assertIn("1 Intervention", result)
+        ]))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["submitted"], 1)
 
     def test_review_setup(self):
-        register_tool("greet", "Say hello")
-        result = review_setup()
-        self.assertIn("greet", result)
-        self.assertIn("Registered Tools", result)
+        register_tool("greet", "Say hello", "tests.dummy_tools", "some_tool")
+        data = json.loads(review_setup())
+        self.assertIn("greet", data["tools"])
 
     def test_full_plan_verify_cycle(self):
         """Register tools → submit plan → verify → approve."""
         # Register tools
         register_tool(
-            "do", "Do something",
+            "do", "Do something", "tests.dummy_tools", "some_tool",
             parameters=[{"name": "x", "type": "int"}],
             contract={
                 "params": [{"name": "p0", "type": "int"}],
@@ -675,7 +681,7 @@ class TestMCPWorkflow(unittest.TestCase):
             },
         )
         register_tool(
-            "finish", "Finish",
+            "finish", "Finish", "tests.dummy_tools", "some_tool",
             parameters=[{"name": "y", "type": "int"}],
             contract={
                 "params": [{"name": "p0", "type": "int"}],
@@ -696,45 +702,46 @@ class TestMCPWorkflow(unittest.TestCase):
                  "args": [{"var": "y"}]},
             ],
         }
-        result = submit_plan(plan_json)
-        self.assertIn("submitted", result.lower())
+        data = json.loads(submit_plan(plan_json))
+        self.assertEqual(data["status"], "ok")
 
         # Verify
-        result = verify_plan()
-        self.assertIn("PASS", result)
+        data = json.loads(verify_plan())
+        self.assertTrue(data["all_passed"])
 
         # Approve
-        result = approve_plan()
-        self.assertIn("approved", result.lower())
+        data = json.loads(approve_plan())
+        self.assertEqual(data["status"], "ok")
 
     def test_verify_before_submit_errors(self):
-        result = verify_plan()
-        self.assertIn("ERROR", result)
+        data = json.loads(verify_plan())
+        self.assertEqual(data["status"], "error")
 
     def test_approve_before_verify_errors(self):
-        register_tool("do", "Do")
+        register_tool("do", "Do", "tests.dummy_tools", "some_tool", parameters=[{"name": "$y", "type": "int"}])
         submit_plan({
             "states": ["q0", "q1"],
             "initial_state": "q0",
             "accepting": ["q1"],
-            "variables": {"x": "int"},
+            "variables": {"$x": "int"},
             "transitions": [
-                {"src": "q0", "dst": "q1", "action": "do", "args": [{"var": "x"}]},
+                {"src": "q0", "dst": "q1", "action": "do", "args": [{"var": "$x"}]},
             ],
         })
-        result = approve_plan()
-        self.assertIn("ERROR", result)
+        data = json.loads(approve_plan())
+        self.assertEqual(data["status"], "error")
 
     # --- register_datatype tests ---
 
     def test_register_datatype_basic(self):
         """register_datatype stores the sort and returns a confirmation message."""
-        result = register_datatype(
+        data = json.loads(register_datatype(
             "Point",
             [{"name": "x", "type": "int"}, {"name": "y", "type": "real"}],
-        )
-        self.assertIn("Point", result)
-        self.assertIn("registered", result)
+        ))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["name"], "Point")
+        self.assertEqual(data["fields"], [{"name": "x", "type": "int"}, {"name": "y", "type": "real"}])
         state = _get_state()
         self.assertIn("Point", state.custom_sorts)
         self.assertIn("Point", state.datatypes)
@@ -744,47 +751,46 @@ class TestMCPWorkflow(unittest.TestCase):
         self.assertEqual(sort.accessor(0, 1).range(), z3.RealSort())
 
     def test_register_datatype_duplicate_returns_error(self):
-        """Registering the same name twice returns an ERROR without overwriting."""
+        """Registering the same name twice returns status=error without overwriting."""
         register_datatype("Point", [{"name": "x", "type": "int"}])
-        result = register_datatype("Point", [{"name": "x", "type": "int"}])
-        self.assertIn("ERROR", result)
-        # Ensure the original is still there
+        data = json.loads(register_datatype("Point", [{"name": "x", "type": "int"}]))
+        self.assertEqual(data["status"], "error")
         state = _get_state()
         self.assertIn("Point", state.custom_sorts)
 
     def test_register_datatype_nested(self):
         """Nested datatypes resolve when the inner type is already registered."""
         register_datatype("Inner", [{"name": "val", "type": "int"}])
-        result = register_datatype(
+        data = json.loads(register_datatype(
             "Outer",
             [{"name": "count", "type": "int"}, {"name": "inner", "type": "Inner"}],
-        )
-        self.assertIn("Outer", result)
-        self.assertIn("registered", result)
+        ))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["name"], "Outer")
         state = _get_state()
         outer_sort = state.custom_sorts["Outer"]
         inner_sort = state.custom_sorts["Inner"]
         self.assertEqual(outer_sort.accessor(0, 1).range(), inner_sort)
 
     def test_register_datatype_unknown_field_type_returns_error(self):
-        """A field with an unknown type string returns ERROR."""
-        result = register_datatype("Bad", [{"name": "x", "type": "not_a_real_type"}])
-        self.assertIn("ERROR", result)
+        """A field with an unknown type string returns status=error."""
+        data = json.loads(register_datatype("Bad", [{"name": "x", "type": "not_a_real_type"}]))
+        self.assertEqual(data["status"], "error")
         state = _get_state()
         self.assertNotIn("Bad", state.custom_sorts)
 
     def test_register_datatype_missing_field_name_returns_error(self):
-        """A field dict missing 'name' returns ERROR."""
-        result = register_datatype("X", [{"type": "int"}])
-        self.assertIn("ERROR", result)
+        """A field dict missing 'name' returns status=error."""
+        data = json.loads(register_datatype("X", [{"type": "int"}]))
+        self.assertEqual(data["status"], "error")
 
     def test_review_setup_shows_datatypes(self):
-        """review_setup includes a Registered Datatypes section."""
+        """review_setup includes registered datatypes in its JSON output."""
         register_datatype("Point", [{"name": "x", "type": "int"}, {"name": "y", "type": "int"}])
-        result = review_setup()
-        self.assertIn("Registered Datatypes", result)
-        self.assertIn("Point", result)
-        self.assertIn("x", result)
+        data = json.loads(review_setup())
+        self.assertIn("Point", data["datatypes"])
+        fields = data["datatypes"]["Point"]["fields"]
+        self.assertTrue(any(f["name"] == "x" for f in fields))
 
     def test_register_tool_with_custom_datatype_contract(self):
         """Tool contract with a custom datatype param compiles successfully."""
@@ -792,16 +798,17 @@ class TestMCPWorkflow(unittest.TestCase):
             {"name": "amount", "type": "real"},
             {"name": "source", "type": "string"},
         ])
-        result = register_tool(
-            "process_card", "Process a gift card",
+        data = json.loads(register_tool(
+            "process_card", "Process a gift card", "tests.dummy_tools", "some_tool",
             parameters=[{"name": "card", "type": "GiftCard"}],
             contract={
                 "params": [{"name": "card", "type": "GiftCard"}],
                 "result_type": "int",
                 "pre": "proj(card, amount) > 0",
             },
-        )
-        self.assertIn("process_card", result)
+        ))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["name"], "process_card")
         state = _get_state()
         self.assertIn("process_card", state.contracts)
         contract = state.contracts["process_card"]
@@ -814,14 +821,14 @@ class TestMCPWorkflow(unittest.TestCase):
             {"name": "source", "type": "string"},
         ])
         register_tool(
-            "process_card", "Process gift card",
+            "process_card", "Process gift card", "tests.dummy_tools", "some_tool",
             contract={
                 "params": [{"name": "card", "type": "GiftCard"}],
                 "result_type": "int",
                 "pre": "proj(card, amount) > 0",
             },
         )
-        result = submit_plan({
+        data = json.loads(submit_plan({
             "states": ["q0", "q1"],
             "initial_state": "q0",
             "accepting": ["q1"],
@@ -830,12 +837,12 @@ class TestMCPWorkflow(unittest.TestCase):
                 {"src": "q0", "dst": "q1", "action": "process_card",
                  "args": [{"var": "card"}], "guard": "proj(card, amount) > 0"},
             ],
-        })
-        self.assertIn("submitted", result.lower())
-        result = verify_plan()
-        self.assertIn("PASS", result)
-        result = approve_plan()
-        self.assertIn("approved", result.lower())
+        }))
+        self.assertEqual(data["status"], "ok")
+        data = json.loads(verify_plan())
+        self.assertTrue(data["all_passed"])
+        data = json.loads(approve_plan())
+        self.assertEqual(data["status"], "ok")
 
 
 class TestMCPExecution(unittest.TestCase):
@@ -853,7 +860,7 @@ class TestMCPExecution(unittest.TestCase):
         state.registry.register("finish", lambda y: y + 1)
 
         register_tool(
-            "do", "Double input",
+            "do", "Double input", "tests.not_used", "not_used",
             contract={
                 "params": [{"name": "p0", "type": "int"}],
                 "result_type": "int",
@@ -861,7 +868,7 @@ class TestMCPExecution(unittest.TestCase):
             },
         )
         register_tool(
-            "finish", "Finish",
+            "finish", "Finish", "tests.not_used", "not_used",
             contract={
                 "params": [{"name": "p0", "type": "int"}],
                 "result_type": "int",
@@ -888,30 +895,31 @@ class TestMCPExecution(unittest.TestCase):
         start_execution("test", {"x": 5})
 
         # Invoke 'do' with x=5
-        result = invoke("do", ["x"])
-        self.assertIn("OK", result)
-        self.assertIn("q0 → q1", result)
+        data = json.loads(invoke("do", ["x"]))
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["transition"]["from"], "q0")
+        self.assertEqual(data["transition"]["to"], "q1")
 
         # Invoke 'finish' with y
-        result = invoke("finish", ["y"])
-        self.assertIn("OK", result)
-        self.assertIn("ACCEPTING", result)
+        data = json.loads(invoke("finish", ["y"]))
+        self.assertEqual(data["status"], "ok")
+        self.assertTrue(data["is_accepting"])
 
     def test_guardrail_wrong_action(self):
         self._setup_simple_plan()
         start_execution("test", {"x": 5})
 
         # Try to invoke 'finish' at q0 (should be 'do')
-        result = invoke("finish", ["x"])
-        self.assertIn("GUARDRAIL", result)
+        data = json.loads(invoke("finish", ["x"]))
+        self.assertEqual(data["status"], "guardrail")
 
     def test_guardrail_wrong_args(self):
         self._setup_simple_plan()
         start_execution("test", {"x": 5})
 
         # Try 'do' with wrong args (literal 42 instead of Var x)
-        result = invoke("do", [42])
-        self.assertIn("GUARDRAIL", result)
+        data = json.loads(invoke("do", [42]))
+        self.assertEqual(data["status"], "guardrail")
 
     def test_postcondition_halt(self):
         """Tool returns value violating postcondition → HALT."""
@@ -922,7 +930,7 @@ class TestMCPExecution(unittest.TestCase):
         state.registry.register("bad", lambda x: -1)
 
         register_tool(
-            "bad", "Bad tool",
+            "bad", "Bad tool", "tests.not_used", "not_used",
             contract={
                 "params": [{"name": "p0", "type": "int"}],
                 "result_type": "int",
@@ -944,8 +952,8 @@ class TestMCPExecution(unittest.TestCase):
         approve_plan()
         start_execution("test", {"x": 5})
 
-        result = invoke("bad", ["x"])
-        self.assertIn("HALT", result)
+        data = json.loads(invoke("bad", ["x"]))
+        self.assertEqual(data["status"], "halt")
 
     def test_invoke_at_accepting_state(self):
         self._setup_simple_plan()
@@ -956,28 +964,28 @@ class TestMCPExecution(unittest.TestCase):
         invoke("finish", ["y"])
 
         # Try invoke at accepting state
-        result = invoke("do", ["x"])
-        self.assertIn("DONE", result)
+        data = json.loads(invoke("do", ["x"]))
+        self.assertEqual(data["status"], "done")
 
     def test_execution_status(self):
         self._setup_simple_plan()
         start_execution("test", {"x": 5})
 
-        result = get_execution_status()
-        self.assertIn("q0", result)
-        self.assertIn("do", result)
+        data = json.loads(get_execution_status())
+        self.assertEqual(data["state"], "q0")
+        self.assertIn("do", data["available_actions"])
 
         invoke("do", ["x"])
-        result = get_execution_status()
-        self.assertIn("q1", result)
+        data = json.loads(get_execution_status())
+        self.assertEqual(data["state"], "q1")
 
     def test_start_execution_before_approve_errors(self):
-        result = start_execution("test")
-        self.assertIn("ERROR", result)
+        data = json.loads(start_execution("test"))
+        self.assertEqual(data["status"], "error")
 
     def test_invoke_before_start_errors(self):
-        result = invoke("do", ["x"])
-        self.assertIn("ERROR", result)
+        data = json.loads(invoke("do", ["x"]))
+        self.assertEqual(data["status"], "error")
 
     def test_exec_error_handling(self):
         """Tool raises exception → EXEC_ERROR."""
@@ -989,7 +997,7 @@ class TestMCPExecution(unittest.TestCase):
             raise RuntimeError("tool crashed")
         state.registry.register("fail", failing_tool)
 
-        register_tool("fail", "Failing tool")
+        register_tool("fail", "Failing tool", "tests.not_used", "not_used")
 
         submit_plan({
             "states": ["q0", "q1"],
@@ -1005,8 +1013,8 @@ class TestMCPExecution(unittest.TestCase):
         approve_plan()
         start_execution("test", {"x": 5})
 
-        result = invoke("fail", ["x"])
-        self.assertIn("EXEC_ERROR", result)
+        data = json.loads(invoke("fail", ["x"]))
+        self.assertEqual(data["status"], "exec_error")
 
     def test_guarded_plan_with_guard(self):
         """Plan with guard: x > 10. Invoke with x=5 should be guardrailed."""
@@ -1014,7 +1022,7 @@ class TestMCPExecution(unittest.TestCase):
         state = _get_state()
         state.registry.register("do", lambda x: x)
 
-        register_tool("do", "Do")
+        register_tool("do", "Do", "tests.not_used", "not_used")
 
         submit_plan({
             "states": ["q0", "q1"],
@@ -1031,8 +1039,8 @@ class TestMCPExecution(unittest.TestCase):
         start_execution("test", {"x": 5})
 
         # Guard x > 10 not satisfied when x=5
-        result = invoke("do", ["x"])
-        self.assertIn("GUARDRAIL", result)
+        data = json.loads(invoke("do", ["x"]))
+        self.assertEqual(data["status"], "guardrail")
 
 
 class TestDataModelTransformer(unittest.TestCase):
