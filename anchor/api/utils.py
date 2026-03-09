@@ -7,6 +7,7 @@ from typing import Any, Callable, List, Dict, Literal, Optional, Union, get_args
 from types import UnionType
 
 import z3
+import traceback
 
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef
@@ -66,9 +67,18 @@ class ToolRegistry:
     def __init__(self, tools: dict[str, Callable[..., Val]] | None = None, typing_ctx: dict[type, z3.SortRef] | None = None) -> None:
         self.tools: dict[str, Callable[..., Val]] = tools or {}
         self.typing_ctx: dict[type, z3.SortRef] = typing_ctx or {}
+        self.defs: dict[str, ToolDef] = {}
 
-    def register(self, name: str, fn: Callable[..., Val]) -> None:
-        self.tools[name] = fn
+    def register(self, tool_def: ToolDef) -> None:
+        self.tools[tool_def.name] = tool_def.callable
+        self.defs[tool_def.name] = tool_def
+
+    def update_typing_ctx(self, new_ctx: dict[type, z3.SortRef]) -> None:
+        self.typing_ctx.update(new_ctx)
+
+    @property
+    def tool_defs(self) -> List[ToolDef]:
+        return list(self.defs.values())
 
     def eval_action(
         self,
@@ -90,6 +100,7 @@ class ToolRegistry:
 
 def tool_def_from_callable(
     fn: Callable[..., Val],
+    tool_registry: ToolRegistry,
     *,
     name: str | None = None,
     description: str | None = None,
@@ -98,7 +109,7 @@ def tool_def_from_callable(
     pre: str | None = None,
     post: str | None = None,
     intervention: str = "auto",
-) -> tuple[ToolDef, dict[type, z3.SortRef]]:
+) -> ToolDef:
     """Build a :class:`ToolDef` from a Python callable.
 
     Type information is inferred from the callable's signature and type
@@ -221,11 +232,14 @@ def tool_def_from_callable(
         contract_source=contract_source,
     )
 
-    return tool_def, custom_sorts
+    tool_registry.register(tool_def)
+    tool_registry.update_typing_ctx(custom_sorts)
+
+    return tool_def
 
 def compile_plan(
     plan_def: PlanDef,
-    tool_defs: dict[str, ToolDef],
+    tool_defs: List[ToolDef],
     custom_sorts: dict[str, z3.SortRef] | None = None,
 ) -> Plan:
     """Build a Plan from a PlanDef with iterative type-context propagation.
@@ -271,9 +285,9 @@ def compile_plan(
     # 2. Compile contracts (ActionContract is frozen — do this once)
     # ------------------------------------------------------------------
     contracts: dict[str, ActionContract] = {}
-    for tname, tdef in tool_defs.items():
+    for tdef in tool_defs:
         if tdef.contract_def is not None:
-            contracts[tname] = compile_contract(tname, tdef.contract_def, custom_sorts)
+            contracts[tdef.name] = compile_contract(tdef.name, tdef.contract_def, custom_sorts)
 
     # ------------------------------------------------------------------
     # 3. Parse transition args: convert [{var: "x"}, {literal: 42}] → (Var, Val, ...)
@@ -332,7 +346,7 @@ def compile_plan(
     plan = Plan(
         states=states,
         initial_states={plan_def.initial_state},
-        actions={tdef.name for tdef in tool_defs.values()},
+        actions={tdef.name for tdef in tool_defs},
         contracts=contracts,
         transitions=transitions,
         accepting=set(plan_def.accepting),
@@ -396,6 +410,7 @@ def compile_plan(
                         raw_guards[idx] = None  # mark as parsed
                         changed = True
                     except Exception:
+                        traceback.print_exc()
                         pass  # retry on next iteration when more context is available
 
                 # Update
@@ -408,9 +423,10 @@ def compile_plan(
                         changed = True
                     else:
                         try:
-                            t.update[var] = parse_expr(expr_str, ctx)
+                            t.update[var] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()})
                             changed = True
                         except Exception:
+                            traceback.print_exc()
                             remaining[var_name] = expr_str
                 raw_updates[idx] = remaining
 
@@ -421,10 +437,10 @@ def compile_plan(
     # ------------------------------------------------------------------
     for idx, t in enumerate(plan.transitions):
         if raw_guards[idx] is not None:
-            raise ValueError(f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]}")
+            raise ValueError(f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]} due to use of undefined variables or sorts!")
         if raw_updates[idx]:
             raise ValueError(
-                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]}"
+                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]} due to use of undefined variables or sorts!"
             )
 
     return plan

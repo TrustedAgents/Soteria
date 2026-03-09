@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, List
 
 import dspy
 import z3
@@ -15,6 +15,7 @@ from anchor.plan.plan import Plan
 from anchor.plan.transition import Context, Val, Var
 from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.utils import compile_plan, type_to_str
+from anchor.api.data_model_transformer import _extract_fields, _is_data_model
 from anchor.mcp.schemas import PlanDef, TransitionDef, ToolDef
 from anchor.api.utils import ToolRegistry
 from loguru import logger
@@ -82,8 +83,11 @@ class _PlanStepSignature(dspy.Signature):
             "with their current values."
         )
     )
-    history: str = dspy.InputField(
+    history: dspy.History = dspy.InputField(
         desc="Full conversation / tool-result history so far."
+    )
+    system_msg: str = dspy.InputField(
+        desc="Response received from the PGAS system on the previous action, e.g., runtime errors"
     )
     available_actions: str = dspy.InputField(
         desc=(
@@ -137,19 +141,26 @@ class Executor(dspy.Module):
             _EXECUTOR_INSTRUCTIONS
         )
         self._available_actions = available_actions
+        self.history = dspy.History(messages=[])
 
     def forward(
         self,
-        history: str,
         available_actions: list[str] | None = None,
         plan_context: str = "",
     ) -> ToolCallPrediction:
         actions = available_actions or self._available_actions or []
+        current_ctx = {
+            "plan_context": plan_context,
+            "available_actions": ", ".join(actions)
+        }
         pred = self._predict(
             plan_context=plan_context,
-            history=history,
-            available_actions=", ".join(actions)
+            history=self.history,
+            available_actions=current_ctx["available_actions"]
         )
+
+        current_ctx.update({**pred})
+        self.history.messages.append(current_ctx)
 
         raw_name = pred.tool_name.strip()
 
@@ -209,6 +220,9 @@ class _PlanSignature(dspy.Signature):
     task: str = dspy.InputField(
         desc="Natural-language description of the task the agent should perform."
     )
+    verifier_msg: str = dspy.InputField(
+        desc="Error message from the verifier regarding the previous attempt."
+    )
     available_tools: str = dspy.InputField(
         desc=(
             "JSON array describing every tool the agent may use.  Each element "
@@ -216,6 +230,13 @@ class _PlanSignature(dspy.Signature):
             "and optionally contract ({params, result_type, pre?, post?})."
         )
     )
+    available_types: str = dspy.InputField(
+        desc="Types available for annotating parameters, separated by semi-colons."
+    )
+    custom_data_models: dict[str, List[str]] = dspy.InputField(
+        desc="Custom data models and their fields"
+    )
+    history: dspy.History = dspy.InputField()
     plan_json: str = dspy.OutputField(
         desc=(
             "A complete plan JSON object following the Plan Format specification.  "
@@ -224,19 +245,19 @@ class _PlanSignature(dspy.Signature):
     )
 
 
-def _tool_defs_to_json(tool_defs: dict[str, ToolDef]) -> str:
+def _tool_defs_to_json(tool_defs: List[ToolDef]) -> str:
     """Serialise a ToolDef mapping to a compact JSON string for the planner prompt."""
     entries = []
-    for name, td in tool_defs.items():
+    for td in tool_defs:
         entry: dict[str, Any] = {
-            "name": name,
+            "name": td.name,
             "description": td.description,
-            "parameters": [{"name": p.name, "type": str(p.type)} for p in td.parameters],
+            "parameters": [{"name": p.name, "type": type_to_str(p.type)} for p in td.parameters],
         }
         if td.contract_def is not None:
             cd = td.contract_def
             contract: dict[str, Any] = {
-                "result_type": str(cd.result_type),
+                "result_type": type_to_str(cd.result_type),
             }
             if cd.pre:
                 contract["pre"] = cd.pre
@@ -298,16 +319,18 @@ class Planner(dspy.Module):
         self._tool_defs: dict[str, ToolDef] = tool_defs or {}
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
         self._predict.signature = self._predict.signature.with_instructions(
-            "Generate a PGAS plan JSON for the given task.\n\n"
+            "Generate a PGAS plan JSON for the given task. You must follow the below provided format and syntax.\n\n"
             + PLAN_FORMAT_PROMPT
             + "\n\n"
             + EXPR_SYNTAX_PROMPT
         )
+        self.prev_turns = dspy.History(messages=[])
 
     def forward(
         self,
         task: str,
-        tool_defs: dict[str, ToolDef] | None = None,
+        verifier_msg: str,
+        tool_defs: List[ToolDef] | None = None,
         type_ctx: dict[type, z3.SortRef] = {}
     ) -> PlannerResult:
         """Generate a plan for *task*.
@@ -316,6 +339,10 @@ class Planner(dspy.Module):
         ----------
         task : str
             Natural-language task description.
+        verifier_msg : str
+            Message to include in the verification prompt.
+        prev_attempt : str
+            Previous attempt at generating a plan.
         tool_defs : dict[str, ToolDef] | None
             Tool definitions to use.  Falls back to those provided at
             construction when ``None``.
@@ -329,10 +356,28 @@ class Planner(dspy.Module):
             type_to_str(ty): sort
             for ty, sort in type_ctx.items()
         }
+        avail_types = "; ".join(type_to_str(ty) for ty in type_ctx.keys())
+        avail_tools = _tool_defs_to_json(effective_tools)
+        custom_data_models = {}
+        for ty in type_ctx.keys():
+            if _is_data_model(ty):
+                tname = type_to_str(ty)
+                fields = _extract_fields(ty)
+                custom_data_models[tname] = [fname for (fname, _) in fields]
         pred = self._predict(
             task=task,
-            available_tools=_tool_defs_to_json(effective_tools),
+            verifier_msg=verifier_msg,
+            history=self.prev_turns,
+            custom_data_models=custom_data_models,
+            available_tools=avail_tools,
+            available_types=avail_types,
         )
+        self.prev_turns.messages.append({
+            "task": task,
+            "verifier_msg": verifier_msg,
+            "available_tools": avail_tools,
+            **pred
+        })
 
         # Strip markdown fences the LM may add around the JSON
         raw = pred.plan_json.strip()
@@ -360,7 +405,7 @@ class Planner(dspy.Module):
 
         try:
             plan = compile_plan(plan_def, effective_tools, typing_ctx)
-            plan.actions = set(tool_defs.keys())
+            plan.actions = set([t.name for t in effective_tools])
         except Exception as exc:
             traceback.print_exc()
             return PlannerResult(
@@ -523,7 +568,6 @@ class _ExecutorAgent:
     def __init__(self, executor: Executor, plan: Plan, initial_label: str, context: Context) -> None:
         self.executor = executor
         self.plan = plan
-        self.history: list[str] = []
         self.current_label = initial_label
         self.context: Context = context
 
@@ -556,17 +600,9 @@ class _ExecutorAgent:
         available = sorted({t.action for t in outgoing})
         plan_context = self._build_plan_context()
         prediction = self.executor(
-            history="\n".join(self.history),
             available_actions=available,
             plan_context=plan_context,
         )
-        # Record the agent's action in history for subsequent turns.
-        if prediction.tool_name:
-            self.history.append(
-                f"[Action: {prediction.tool_name}({prediction.tool_args})]"
-            )
-        else:
-            self.history.append(f"[Response: {prediction.text}]")
         return prediction
 
 
@@ -660,7 +696,6 @@ class AgentLoop:
         planner: Planner | None = None,
         executor_lm: dspy.LM | None = None,
         planner_lm: dspy.LM | None = None,
-        tool_defs: dict[str, ToolDef] | None = None,
         tool_registry: ToolRegistry | None = None,
         policy: Callable[[str, str, tuple[Val, ...]], Ann] | None = None,
         specs: list[str] | None = None,
@@ -668,17 +703,11 @@ class AgentLoop:
     ) -> None:
         self.plan = plan
         self.executor = executor or Executor(lm=executor_lm)
-        self.planner = planner or (Planner(tool_defs=tool_defs, lm=planner_lm) if planner_lm else Planner(tool_defs=tool_defs))
-        self.tool_defs = tool_defs or {}
+        self.planner = planner or (Planner(tool_defs=tool_registry.tool_defs, lm=planner_lm) if planner_lm else Planner(tool_defs=tool_registry.tool_defs))
         self.tool_registry = tool_registry or ToolRegistry()
         self.policy = policy
         self.specs = specs
         self.verify = verify
-
-        # Auto-register callables from tool_defs into the registry.
-        for name, td in self.tool_defs.items():
-            if td.callable is not None and name not in self.tool_registry.tools:
-                self.tool_registry.register(name, td.callable)
 
     # ------------------------------------------------------------------
     # Public API
@@ -811,16 +840,18 @@ class AgentLoop:
             planning_task = f"Specifications:\n{specs_block}\n\nTask: {task}"
 
         result = None
+        verifier_msg = ''
         for attempt in range(num_retries):
-            result = self.planner(planning_task, self.tool_defs, type_ctx=self.tool_registry.typing_ctx)
+            result = self.planner(planning_task,
+                    verifier_msg,
+                    self.tool_registry.tool_defs,
+                    type_ctx=self.tool_registry.typing_ctx)
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): {result.error}")
-                planning_task += (
-                    f"\n\nError on attempt {attempt + 1}: {result.error}"
-                    f"\nPlease fix the plan and try again."
-                )
+                verifier_msg = (f"\n\nError on attempt {attempt + 1}: {result.error}"
+                                f"\nPlease fix the plan and try again.")
                 continue
 
             if not self.verify:
@@ -833,7 +864,7 @@ class AgentLoop:
                 return result.plan
             except RuntimeError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
-                planning_task += (
+                verifier_msg = (
                     f"\n\nVerification error on attempt {attempt + 1}: {exc}"
                     f"\nBad plan: {result.plan_json}"
                     f"\nPlease generate a corrected plan."

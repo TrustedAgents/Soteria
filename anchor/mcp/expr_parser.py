@@ -346,6 +346,7 @@ class _Parser:
         # $__result__ — reserved sentinel for the action return value
         if tok.kind == "ID" and tok.value == "$__result__":
             self.advance()
+            print("current env:", self.env)
             sort = self.env.get("$__result__", z3.IntSort())
             return z3.Const("$__result__", sort)
 

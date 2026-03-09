@@ -31,14 +31,14 @@ A plan is a finite-state machine. Output raw JSON only.
   "dst":    "s1",
   "action": "transfer",
   "args":   [{"var": "balance"}, {"literal": 100}],
-  "guard":  "balance >= 100",
+  "guard":  "approved == true",
   "update": {"balance": "$__result__"}
 }
 ```
 - `src`/`dst`: state labels (required)
 - `action`: tool name (required)
 - `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`; `{"literal": v}` passes constant `v`
-- `guard`: DSL boolean — omit for unconditional transition
+- `guard`: DSL boolean — omit for unconditional transition: guard must only be defined over **available variables** at current state.
 - `update`: maps variable names to DSL expressions computed after action; use `"$__result__"` to capture return value
 
 ## Complete example
@@ -65,6 +65,7 @@ A plan is a finite-state machine. Output raw JSON only.
 ## Common mistakes
 - State referenced in transition but missing from `states` → add it
 - `accepting` state not reachable from `initial_state` → fix transition path
+- Refering `$__result__` in `guard`; this is not allowed.
 - `"$__result__"` in `update` but no contract registered for that action → add contract
 - Action used in transition not registered as a tool → register it first
 - Variable used in guard/update but not declared in `variables` → declare it
