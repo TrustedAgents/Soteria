@@ -19,6 +19,7 @@ from anchor.plan.transition import ActionContract, State, Transition, Var
 
 from .expr_parser import TypeEnv, parse_expr, type_str_to_sort
 from .schemas import ContractDef, PlanDef, ToolDef
+from ..api.data_model_transformer import _type_to_sort
 
 
 # ---------------------------------------------------------------------------
@@ -26,8 +27,8 @@ from .schemas import ContractDef, PlanDef, ToolDef
 # ---------------------------------------------------------------------------
 
 def _sort_for_type(
-    type_str: str,
-    custom_sorts: dict[str, z3.SortRef] | None = None,
+    type_str: str | type,
+    custom_sorts: dict[str | type, z3.SortRef] | None = None,
 ) -> z3.SortRef:
     """Convert a type string to a z3 SortRef, consulting *custom_sorts* first."""
     return type_str_to_sort(type_str, custom_sorts=custom_sorts)
@@ -40,7 +41,7 @@ def _sort_for_type(
 def build_datatype(
     name: str,
     fields: list[tuple[str, str]],
-    custom_sorts: dict[str, z3.SortRef] | None = None,
+    custom_sorts: dict[str | type, z3.SortRef] | None = None,
 ) -> z3.DatatypeSortRef:
     """Build a Z3 DatatypeSortRef from a list of (field_name, type_str) pairs.
 
@@ -53,7 +54,7 @@ def build_datatype(
         Ordered ``(field_name, type_str)`` pairs describing the fields.
         ``type_str`` may reference any built-in type or a name already present
         in *custom_sorts*.
-    custom_sorts : dict[str, z3.SortRef] | None
+    custom_sorts : dict[str | type, z3.SortRef] | None
         Previously registered custom sorts for resolving nested datatype
         field types.
 
@@ -74,10 +75,18 @@ def build_datatype(
 # Contract compilation
 # ---------------------------------------------------------------------------
 
+def _resolve_type(t: str | type, custom_sorts: dict[str | type, z3.SortRef]):
+    if isinstance(t, str):
+        return _sort_for_type(t, custom_sorts)
+    elif t in custom_sorts:
+        return custom_sorts[t]
+    else:
+        return _type_to_sort(t, custom_sorts)
+
 def compile_contract(
     action: str,
     contract_def: ContractDef,
-    custom_sorts: dict[str, z3.SortRef] | None = None,
+    custom_sorts: dict[str | type, z3.SortRef] | None = None,
 ) -> ActionContract:
     """Compile a ContractDef (DSL strings) into an ActionContract (z3 expressions).
 
@@ -87,7 +96,7 @@ def compile_contract(
         The action name (used for naming z3 constants).
     contract_def : ContractDef
         The contract definition with DSL expression strings.
-    custom_sorts : dict[str, z3.SortRef] | None
+    custom_sorts : dict[str | type, z3.SortRef] | None
         Custom datatype sorts for resolving non-primitive type strings in
         parameter and result type annotations, and for ``proj()`` in DSL
         expressions.
@@ -97,11 +106,13 @@ def compile_contract(
     ActionContract
         Compiled z3 contract.
     """
+    if custom_sorts is None:
+        custom_sorts = {}
     # Build z3 parameter constants
     params: list[z3.ExprRef] = []
     param_env: TypeEnv = {}
     for i, p in enumerate(contract_def.params):
-        sort = _sort_for_type(p.type, custom_sorts)
+        sort = _resolve_type(p.type, custom_sorts)
         name = p.name
         if sort.kind() == z3.Z3_ARRAY_SORT:
             const = z3.Array(name, sort.domain(), sort.range())
@@ -111,7 +122,7 @@ def compile_contract(
         param_env[name] = sort
 
     # Build z3 result constant
-    result_sort = _sort_for_type(contract_def.result_type, custom_sorts)
+    result_sort = _resolve_type(contract_def.result_type, custom_sorts)
     if result_sort.kind() == z3.Z3_ARRAY_SORT:
         result = z3.Array("$__result__", result_sort.domain(), result_sort.range())
     else:

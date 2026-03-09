@@ -118,14 +118,14 @@ Custom datatype support:
 
 
 def type_str_to_sort(
-    type_str: str,
+    type_str: str | type,
     custom_sorts: dict[str, z3.SortRef] | None = None,
 ) -> z3.SortRef:
     """Convert a human-readable type string to a z3 SortRef.
 
     Parameters
     ----------
-    type_str : str
+    type_str : str | type
         One of the built-in type strings (``"int"``, ``"string"``,
         ``"array_int"``, ``"dict_real"``, …) or a name registered in
         *custom_sorts*.
@@ -355,8 +355,10 @@ class _Parser:
             name = tok.value
             sort = self.env.get(name)
             if sort is None:
-                # Default to IntSort for unknown variables
-                return z3.Const(name, z3.IntSort())
+                raise SyntaxError(
+                    f"Unknown variable: {name!r}. "
+                    "Make sure it's included in the type environment with a z3 sort."
+                )
             if sort.kind() == z3.Z3_ARRAY_SORT:
                 return z3.Array(name, sort.domain(), sort.range())
             return z3.Const(name, sort)

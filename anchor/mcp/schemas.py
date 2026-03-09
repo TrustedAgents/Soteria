@@ -18,7 +18,7 @@ from anchor.plan.transition import Val
 class ParamDef:
     """One parameter of a registered tool."""
     name: str
-    type: str   # "int" | "string" | "bool" | "real" | "array_int" | "dict_int" etc.
+    type: str | type   # "int" | "string" | "bool" | "real" | "array_int" | "dict_int" etc.
     description: str = ""
 
 
@@ -26,7 +26,7 @@ class ParamDef:
 class ContractDef:
     """Contract definition in DSL strings (before z3 compilation)."""
     params: list[ParamDef]
-    result_type: str        # type string for the result
+    result_type: str | type        # type string for the result
     pre: str | None = None  # DSL expression for precondition
     post: str | None = None  # DSL expression for postcondition
 

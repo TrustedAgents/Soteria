@@ -1,21 +1,26 @@
 from .agent import (
+    AgentLoop,
+    AgentResult,
     Executor,
     Planner,
     PlannerResult,
     ToolCallPrediction,
-    ToolRegistry,
-    dspy_parse_call,
-    dspy_parse_f,
-    dspy_parse_v,
+    configure_lm,
+    create_lm,
 )
+from .data_model_transformer import to_z3_datatype
+from .utils import ToolRegistry, tool_def_from_callable
 
 __all__ = [
+    "AgentLoop",
+    "AgentResult",
     "Executor",
     "Planner",
     "PlannerResult",
     "ToolCallPrediction",
     "ToolRegistry",
-    "dspy_parse_call",
-    "dspy_parse_f",
-    "dspy_parse_v",
+    "configure_lm",
+    "create_lm",
+    "to_z3_datatype",
+    "tool_def_from_callable",
 ]

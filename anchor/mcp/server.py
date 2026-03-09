@@ -15,7 +15,6 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-from anchor.api.agent import ToolRegistry
 from anchor.plan.annotation import (
     Ann,
     Approved,

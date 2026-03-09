@@ -228,8 +228,8 @@ class PGAS:
 
         Returns list of (transition, V̄) pairs.
         """
-        if f not in self.plan.actions:
-            return f"Action {f!r} not in plan actions {self.plan.actions}"
+        # if f not in self.plan.actions:
+        #     return f"Action {f!r} not in plan actions {self.plan.actions}"
 
         contract = self.plan.contracts.get(f)
         state = self.plan.states.get(label, {})
@@ -244,6 +244,7 @@ class PGAS:
         if contract is not None and not _check_pre(contract, V_bar):
             return f"Precondition for action {f!r} not satisfied by arguments {V_bar}"
 
+        # print(label, f, v_bar)
         for t in self.plan.transitions_from(label):
             if t.action != f:
                 continue

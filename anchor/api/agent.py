@@ -1,41 +1,3 @@
-"""
-DSPy-based implementations of the three auxiliary parsing/evaluation functions.
-
-Instead of the agent returning an opaque string that requires text parsing,
-DSPyPlanAgent produces a ToolCallPrediction — a structured object whose fields
-are already parsed by DSPy.  parse_f / parse_v then become trivial accessors.
-
-This is the "manual tool handling" approach: DSPy handles the LM call and
-structured output formatting, but does NOT execute the tool.  Execution is
-left to the plan guardrail in AgenticSystem.step(), which decides whether
-the requested action is permitted before calling eval_action.
-
-Usage
------
-    import dspy
-    from anchor.plan import AgenticSystem, Plan, SystemConfig
-    from anchor.dspy import DSPyPlanAgent, ToolRegistry, dspy_parse_f, dspy_parse_v
-
-    registry = ToolRegistry({
-        "lookupWeather": lookup_weather_fn,
-        "searchFlight":  search_flight_fn,
-    })
-    agent = DSPyPlanAgent()
-
-    system = AgenticSystem(
-        plan=plan,
-        policy=policy,
-        max_retries=3,
-        parse_f=dspy_parse_f,
-        parse_v=dspy_parse_v,
-        eval_action=registry.eval_action,
-        err_tool_call=...,
-        err_guard=...,
-        continue_prompt=...,
-    )
-    config = SystemConfig(agent=agent, ...)
-"""
-
 from __future__ import annotations
 
 import json
@@ -45,17 +7,23 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import dspy
+import z3
+import traceback
 
+from anchor.plan.annotation import Ann, Auto
 from anchor.plan.plan import Plan
-from anchor.plan.transition import Context, Val
-from anchor.mcp.plan_builder import build_plan
+from anchor.plan.transition import Context, Val, Var
+from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
+from anchor.api.utils import compile_plan, type_to_str
 from anchor.mcp.schemas import PlanDef, TransitionDef, ToolDef
+from anchor.api.utils import ToolRegistry
+from loguru import logger
 
 DIR_PATH = Path(__file__).resolve().parent
 
-with open(os.path.join(DIR_PATH, "prompts", "expr_syntax.md")) as f:
+with open(os.path.join(DIR_PATH, "prompts", "expr_syntax_short.md")) as f:
     EXPR_SYNTAX_PROMPT = f.read()
-with open(os.path.join(DIR_PATH, "prompts", "plan_format.md")) as f:
+with open(os.path.join(DIR_PATH, "prompts", "plan_format_short.md")) as f:
     PLAN_FORMAT_PROMPT = f.read()
 
 
@@ -81,6 +49,24 @@ class ToolCallPrediction:
 # DSPy Signature
 # ---------------------------------------------------------------------------
 
+_EXECUTOR_INSTRUCTIONS = """\
+You are an executor agent following a guarded plan. On each step you MUST:
+
+1. Choose tool_name ONLY from the available_actions list.  Never invent or use
+   an action not listed there.  If no action applies, set tool_name to '__none__'.
+
+2. For tool_args_json, pass a JSON array of positional arguments.  When a plan
+   variable holds the value you need, you MUST reference it with a '$' prefix
+   (e.g. "$balance", "$query") instead of using the raw value.  Only use literal
+   values (numbers, strings) for constants that are NOT tracked by the plan.
+
+3. Consult plan_context each step — it shows the current state, available
+   transitions (with their argument patterns and guards), and all variable
+   names with their current values.  Match your tool call to a transition
+   listed there.
+"""
+
+
 class _PlanStepSignature(dspy.Signature):
     """
     One step of an agent following a guarded plan.
@@ -89,23 +75,35 @@ class _PlanStepSignature(dspy.Signature):
     plain text response (by setting tool_name to the sentinel '__none__').
     """
 
+    plan_context: str = dspy.InputField(
+        desc=(
+            "Current plan state: state label, available transitions "
+            "(with argument patterns and guards), and all plan variables "
+            "with their current values."
+        )
+    )
     history: str = dspy.InputField(
         desc="Full conversation / tool-result history so far."
     )
     available_actions: str = dspy.InputField(
-        desc="Comma-separated list of permitted action names at this plan step."
+        desc=(
+            "Comma-separated list of permitted action names at this plan step.  "
+            "You MUST choose tool_name from this list or use '__none__'."
+        )
     )
     tool_name: str = dspy.OutputField(
         desc=(
-            "Name of the tool to call next.  "
+            "Name of the tool to call next — MUST be one of available_actions.  "
             "Use '__none__' when producing a plain text response."
         )
     )
     tool_args_json: str = dspy.OutputField(
         desc=(
-            "JSON array of positional arguments for the tool, e.g., ['$x', '$y', 42], etc"
-            "*Always* refer to the variable names instead of the raw values."
-            "Please see Expression DSL Syntax for more detail."
+            "JSON array of positional arguments for the tool.  "
+            "Use '$variable_name' (e.g. '$balance', '$query') to reference plan "
+            "variables instead of their raw values.  Use literal values only for "
+            "constants not tracked by the plan.  "
+            "Example: [\"$amount\", 10] or [\"$query\", \"$limit\"]"
         )
     )
     response: str = dspy.OutputField(
@@ -132,20 +130,25 @@ class Executor(dspy.Module):
         If None, the caller must pass available_actions= at call time.
     """
 
-    def __init__(self, available_actions: list[str] | None = None) -> None:
+    def __init__(self, available_actions: list[str] | None = None, lm=None) -> None:
         super().__init__()
-        self._predict = dspy.Predict(_PlanStepSignature)
+        self._predict = dspy.Predict(_PlanStepSignature, lm=lm)
+        self._predict.signature = self._predict.signature.with_instructions(
+            _EXECUTOR_INSTRUCTIONS
+        )
         self._available_actions = available_actions
 
     def forward(
         self,
         history: str,
         available_actions: list[str] | None = None,
+        plan_context: str = "",
     ) -> ToolCallPrediction:
         actions = available_actions or self._available_actions or []
         pred = self._predict(
+            plan_context=plan_context,
             history=history,
-            available_actions=", ".join(actions),
+            available_actions=", ".join(actions)
         )
 
         raw_name = pred.tool_name.strip()
@@ -165,92 +168,6 @@ class Executor(dspy.Module):
             return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response)
 
         return ToolCallPrediction(tool_name=raw_name, tool_args=tool_args, text=pred.response)
-
-
-# ---------------------------------------------------------------------------
-# parse_f / parse_v  implementations for AgenticSystem
-# ---------------------------------------------------------------------------
-
-def dspy_parse_f(output: ToolCallPrediction) -> str | None:
-    """
-    ParseF implementation for DSPyPlanAgent outputs.
-
-    Reads tool_name directly from the ToolCallPrediction — no text parsing.
-    """
-    return output.tool_name
-
-
-def dspy_parse_v(
-    output: ToolCallPrediction,
-    sigma: Context,
-) -> tuple[Val, ...] | None:
-    """
-    ParseV implementation for DSPyPlanAgent outputs.
-
-    Arguments starting with ``$`` are treated as variable references:
-    ``"$x"`` resolves to ``sigma["x"]`` if present, otherwise kept as-is.
-    All other arguments are taken as literal Val.
-    """
-    if output.tool_args is None:
-        return None
-    resolved: list[Val] = []
-    for arg in output.tool_args:
-        if isinstance(arg, str) and arg.startswith("$"):
-            var_name = arg[1:]
-            resolved.append(sigma[var_name] if var_name in sigma else arg)
-        else:
-            resolved.append(arg)
-    return tuple(resolved)
-
-def dspy_parse_call(
-    output: ToolCallPrediction,
-    sigma: Context,
-) -> tuple[str, tuple[Val, ...]] | None:
-    """
-    Convenience function to parse both f and v at once.
-
-    Returns (f, v) or None if no tool call was predicted.
-    """
-    f = dspy_parse_f(output)
-    if f is None:
-        return None
-    v = dspy_parse_v(output, sigma)
-    if v is None:
-        return None
-    return f, v
-
-
-# ---------------------------------------------------------------------------
-# Tool registry  (eval_action)
-# ---------------------------------------------------------------------------
-
-class ToolRegistry:
-    """
-    Maps action names to Python callables and provides eval_action.
-
-      eval_action(f, args) → (result, None)      on success
-                           → (None, error_str)   on failure
-    """
-
-    def __init__(self, tools: dict[str, Callable[..., Val]] | None = None) -> None:
-        self.tools: dict[str, Callable[..., Val]] = tools or {}
-
-    def register(self, name: str, fn: Callable[..., Val]) -> None:
-        self.tools[name] = fn
-
-    def eval_action(
-        self,
-        action: str,
-        args: tuple[Val, ...],
-    ) -> tuple[Val, None] | tuple[None, str]:
-        fn = self.tools.get(action)
-        if fn is None:
-            return None, f"Unknown action: {action!r}"
-        try:
-            result = fn(*args)
-            return result, None
-        except Exception as exc:  # noqa: BLE001
-            return None, str(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +219,7 @@ class _PlanSignature(dspy.Signature):
     plan_json: str = dspy.OutputField(
         desc=(
             "A complete plan JSON object following the Plan Format specification.  "
-            "Output only the raw JSON object — no markdown fences, no prose."
+            "Output only the raw JSON object."
         )
     )
 
@@ -314,19 +231,18 @@ def _tool_defs_to_json(tool_defs: dict[str, ToolDef]) -> str:
         entry: dict[str, Any] = {
             "name": name,
             "description": td.description,
-            "parameters": [{"name": p.name, "type": p.type} for p in td.parameters],
+            "parameters": [{"name": p.name, "type": str(p.type)} for p in td.parameters],
         }
         if td.contract_def is not None:
             cd = td.contract_def
             contract: dict[str, Any] = {
-                "params": [{"name": p.name, "type": p.type} for p in cd.params],
-                "result_type": cd.result_type,
+                "result_type": str(cd.result_type),
             }
             if cd.pre:
                 contract["pre"] = cd.pre
             if cd.post:
                 contract["post"] = cd.post
-            entry["contract"] = contract
+            entry["contract"] = str(contract)
         entries.append(entry)
     return json.dumps(entries, indent=2)
 
@@ -377,10 +293,10 @@ class Planner(dspy.Module):
         Can be overridden per-call.
     """
 
-    def __init__(self, tool_defs: dict[str, ToolDef] | None = None) -> None:
+    def __init__(self, tool_defs: dict[str, ToolDef] | None = None, lm=None) -> None:
         super().__init__()
         self._tool_defs: dict[str, ToolDef] = tool_defs or {}
-        self._predict = dspy.Predict(_PlanSignature)
+        self._predict = dspy.Predict(_PlanSignature, lm=lm)
         self._predict.signature = self._predict.signature.with_instructions(
             "Generate a PGAS plan JSON for the given task.\n\n"
             + PLAN_FORMAT_PROMPT
@@ -392,6 +308,7 @@ class Planner(dspy.Module):
         self,
         task: str,
         tool_defs: dict[str, ToolDef] | None = None,
+        type_ctx: dict[type, z3.SortRef] = {}
     ) -> PlannerResult:
         """Generate a plan for *task*.
 
@@ -408,6 +325,10 @@ class Planner(dspy.Module):
         PlannerResult
         """
         effective_tools = tool_defs if tool_defs is not None else self._tool_defs
+        typing_ctx = {
+            type_to_str(ty): sort
+            for ty, sort in type_ctx.items()
+        }
         pred = self._predict(
             task=task,
             available_tools=_tool_defs_to_json(effective_tools),
@@ -427,6 +348,8 @@ class Planner(dspy.Module):
                 error=f"JSON parse error: {exc}",
             )
 
+        print("Raw plan JSON from LM:", json.dumps(plan_json, indent=2))
+
         try:
             plan_def = _plan_json_to_def(plan_json)
         except (KeyError, TypeError, ValueError) as exc:
@@ -436,11 +359,517 @@ class Planner(dspy.Module):
             )
 
         try:
-            plan = build_plan(plan_def, effective_tools)
+            plan = compile_plan(plan_def, effective_tools, typing_ctx)
+            plan.actions = set(tool_defs.keys())
         except Exception as exc:
+            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=plan_def, plan_json=plan_json,
                 error=f"Plan build error: {exc}",
             )
 
         return PlannerResult(plan=plan, plan_def=plan_def, plan_json=plan_json, error=None)
+
+
+# ---------------------------------------------------------------------------
+# LM configuration
+# ---------------------------------------------------------------------------
+
+def load_config() -> dict[str, str]:
+    """Load LM configuration from .anchor-settings.json in the current directory."""
+    config_path = Path(__file__).parent.parent / ".anchor-settings.json"
+    if not config_path.is_file():
+        raise FileNotFoundError(
+            "LM configuration file '.anchor-settings.json' not found in the current directory."
+        )
+    with open(config_path) as f:
+        return json.load(f)
+
+def create_lm(
+    model: str | None = None,
+    api_base: str | None = None,
+    api_key: str | None = None,
+    **kwargs: Any,
+) -> dspy.LM:
+    """Create a DSPy language model instance *without* setting it as the global default.
+
+    Use this to build separate LM instances for the planner and executor.
+
+    Parameters
+    ----------
+    model : str | None
+        Model identifier.  Use ``"openai/<name>"`` for OpenAI-compatible APIs
+        (e.g. ``"openai/gpt-4o"``, ``"openai/meta-llama/Llama-3-70b"``).
+        Falls back to ``.anchor-settings.json`` when ``None``.
+    api_base : str | None
+        Base URL for the API endpoint.  Falls back to config file when ``None``.
+    api_key : str | None
+        API key.  Falls back to config file when ``None``.
+    **kwargs
+        Additional keyword arguments forwarded to ``dspy.LM``
+        (e.g. ``temperature``, ``max_tokens``).
+
+    Returns
+    -------
+    dspy.LM
+        The language model instance.
+
+    Examples
+    --------
+    >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
+    >>> executor_lm = create_lm("openai/gpt-3.5-turbo", api_key="sk-...")
+    """
+    if model is None or api_base is None or api_key is None:
+        logger.info("loading default config from .anchor-settings.json")
+        config = load_config()
+        model = model or config.get("model")
+        api_base = api_base or config.get("base_url")
+        api_key = api_key or config.get("api_key")
+        if not (model and api_base and api_key):
+            raise ValueError(
+                "Incomplete LM configuration. Please provide 'model', 'api_base', and 'api_key' either as arguments or in .anchor-settings.json."
+            )
+    lm_kwargs: dict[str, Any] = {}
+    if api_base is not None:
+        lm_kwargs["api_base"] = api_base
+    if api_key is not None:
+        lm_kwargs["api_key"] = api_key
+    lm_kwargs.update(kwargs)
+    return dspy.LM(model, **lm_kwargs)
+
+
+def configure_lm(
+    model: str | None = "openai/gpt-4o",
+    api_base: str | None = None,
+    api_key: str | None = None,
+    **kwargs: Any,
+) -> dspy.LM:
+    """Create a DSPy language model and set it as the global default.
+
+    Supports OpenAI API and OpenAI-compatible local deployments
+    (vLLM, Ollama, llama.cpp, etc.).  To create an LM *without* setting the
+    global default (e.g. for per-agent models), use :func:`create_lm`.
+
+    Parameters
+    ----------
+    model : str
+        Model identifier.  Use ``"openai/<name>"`` for OpenAI-compatible APIs
+        (e.g. ``"openai/gpt-4o"``, ``"openai/meta-llama/Llama-3-70b"``).
+    api_base : str | None
+        Base URL for the API endpoint.  Required for local deployments
+        (e.g. ``"http://localhost:8000/v1"``).
+    api_key : str | None
+        API key.  For local deployments without auth, pass any non-empty
+        string (e.g. ``"local"``).
+    **kwargs
+        Additional keyword arguments forwarded to ``dspy.LM``
+        (e.g. ``temperature``, ``max_tokens``).
+
+    Returns
+    -------
+    dspy.LM
+        The configured language model instance.
+
+    Examples
+    --------
+    >>> configure_lm("openai/gpt-4o", api_key="sk-...")
+    >>> configure_lm("openai/llama3", api_base="http://localhost:8000/v1", api_key="local")
+    """
+    lm = create_lm(model=model, api_base=api_base, api_key=api_key, **kwargs)
+    dspy.configure(lm=lm)
+    return lm
+
+
+# ---------------------------------------------------------------------------
+# Agent result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AgentResult:
+    """Result of a plan-guarded agent loop execution.
+
+    Attributes
+    ----------
+    success : bool
+        ``True`` if the agent reached an accepting state.
+    final_config : SystemConfig | None
+        Final system configuration on success, ``None`` on halt.
+    halt : Halt | None
+        Halt sentinel on postcondition violation, ``None`` on success.
+    trace : list[TraceEvent]
+        Ordered log of every transition rule that fired.
+    output_history : list
+        All outputs produced by the executor (most recent first).
+    """
+    success: bool
+    final_config: SystemConfig | None
+    halt: Halt | None
+    trace: list[TraceEvent]
+    output_history: list[Any]
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers for the agent loop
+# ---------------------------------------------------------------------------
+
+class _ExecutorAgent:
+    """Stateful wrapper making :class:`Executor` compatible with PGAS's
+    ``agent`` callable.
+
+    Accumulates conversation history and passes available actions from the
+    current plan state to the Executor on each call.
+    """
+
+    def __init__(self, executor: Executor, plan: Plan, initial_label: str, context: Context) -> None:
+        self.executor = executor
+        self.plan = plan
+        self.history: list[str] = []
+        self.current_label = initial_label
+        self.context: Context = context
+
+    def _build_plan_context(self) -> str:
+        """Build a rich plan-context string for the current step."""
+        label = self.current_label
+        outgoing = self.plan.transitions_from(label)
+        lines = [f"Current state: {label}"]
+
+        # Variable bindings
+        if self.context:
+            var_lines = [f"  ${k} = {v!r}" for k, v in self.context.items()]
+            lines.append("Variables:\n" + "\n".join(var_lines))
+
+        # Available transitions from current state
+        lines.append("Available transitions:")
+        for t in outgoing:
+            args_str = ", ".join(
+                f"${a.name}" if isinstance(a, Var) else repr(a)
+                for a in t.args
+            )
+            guard_str = f" [when {t.guard}]" if not z3.is_true(t.guard) else ""
+            lines.append(f"  {t.action}({args_str}) -> {t.dst}{guard_str}")
+
+        return "\n".join(lines)
+
+    def __call__(self, message: Any) -> ToolCallPrediction:
+        self.history.append(str(message))
+        outgoing = self.plan.transitions_from(self.current_label)
+        available = sorted({t.action for t in outgoing})
+        plan_context = self._build_plan_context()
+        prediction = self.executor(
+            history="\n".join(self.history),
+            available_actions=available,
+            plan_context=plan_context,
+        )
+        # Record the agent's action in history for subsequent turns.
+        if prediction.tool_name:
+            self.history.append(
+                f"[Action: {prediction.tool_name}({prediction.tool_args})]"
+            )
+        else:
+            self.history.append(f"[Response: {prediction.text}]")
+        return prediction
+
+
+def _var_aware_parse_call(
+    output: Any,
+) -> tuple[str, tuple[Var | Val, ...]] | None:
+    """Parse :class:`ToolCallPrediction` into ``(action, args)`` preserving
+    ``Var`` references.
+
+    String arguments starting with ``$`` are converted to ``Var`` so they
+    match the transition's declared argument pattern during the enabled-check.
+    """
+    if not isinstance(output, ToolCallPrediction) or output.tool_name is None:
+        return None
+    args: list[Var | Val] = []
+    logger.info(f"Chosen args: {output.tool_args}")
+    for arg in output.tool_args or ():
+        if isinstance(arg, str) and arg.startswith("$"):
+            args.append(Var(arg[1:]))
+        else:
+            args.append(arg)
+    return (output.tool_name, tuple(args))
+
+
+def _plan_summary(plan: Plan) -> str:
+    """Generate a concise human-readable plan summary for the executor prompt."""
+    lines = [
+        f"Initial state: {plan.initial_label}",
+        f"Accepting states: {', '.join(sorted(plan.accepting))}",
+        "Transitions:",
+    ]
+    for t in plan.transitions:
+        args_str = ", ".join(
+            f"${a.name}" if isinstance(a, Var) else repr(a)
+            for a in t.args
+        )
+        guard_str = f" [when {t.guard}]" if not z3.is_true(t.guard) else ""
+        lines.append(f"  {t.src} --{t.action}({args_str})--> {t.dst}{guard_str}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Agent loop
+# ---------------------------------------------------------------------------
+
+class AgentLoop:
+    """Plan-guarded agent loop.
+
+    Orchestrates a DSPy :class:`Executor` under :class:`PGAS` guardrails.
+    Accepts either a pre-built :class:`Plan` or generates one from a task
+    description using the :class:`Planner` module.
+
+    Parameters
+    ----------
+    plan : Plan | None
+        Pre-built plan.  If ``None``, a *planner* must be provided to
+        generate one at run time.
+    executor : Executor | None
+        DSPy executor module for single-step agent decisions.
+        Defaults to a new :class:`Executor`.
+    planner : Planner | None
+        Plan generator module.  Used when *plan* is ``None``.
+    executor_lm : dspy.LM | None
+        Language model for the executor.  Ignored when an *executor*
+        instance is provided directly.  When ``None``, the executor
+        uses the global DSPy default.
+    planner_lm : dspy.LM | None
+        Language model for the planner.  Ignored when a *planner*
+        instance is provided directly.  When ``None``, the planner
+        uses the global DSPy default.
+    tool_defs : dict[str, ToolDef] | None
+        Tool definitions (used for plan generation and contract compilation).
+    tool_registry : ToolRegistry | None
+        Registry mapping action names to Python callables for execution.
+    policy : callable | None
+        Intervention policy ``(label, action, args) -> Ann``.
+        Defaults to :class:`Auto` for all actions.
+    specs : list[str] | None
+        Specification strings (e.g. from policy documents).  Included in
+        the planning prompt when generating a plan, and shown to the
+        executor for context.
+    verify : bool
+        If ``True`` (default), run plan well-formedness checks before
+        execution.
+    """
+
+    def __init__(
+        self,
+        plan: Plan | None = None,
+        executor: Executor | None = None,
+        planner: Planner | None = None,
+        executor_lm: dspy.LM | None = None,
+        planner_lm: dspy.LM | None = None,
+        tool_defs: dict[str, ToolDef] | None = None,
+        tool_registry: ToolRegistry | None = None,
+        policy: Callable[[str, str, tuple[Val, ...]], Ann] | None = None,
+        specs: list[str] | None = None,
+        verify: bool = True,
+    ) -> None:
+        self.plan = plan
+        self.executor = executor or Executor(lm=executor_lm)
+        self.planner = planner or (Planner(tool_defs=tool_defs, lm=planner_lm) if planner_lm else Planner(tool_defs=tool_defs))
+        self.tool_defs = tool_defs or {}
+        self.tool_registry = tool_registry or ToolRegistry()
+        self.policy = policy
+        self.specs = specs
+        self.verify = verify
+
+        # Auto-register callables from tool_defs into the registry.
+        for name, td in self.tool_defs.items():
+            if td.callable is not None and name not in self.tool_registry.tools:
+                self.tool_registry.register(name, td.callable)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def run(
+        self,
+        task: str,
+        user_context: Context | None = None,
+        max_steps: int = 10,
+    ) -> AgentResult:
+        """Run the agent loop to completion.
+
+        Parameters
+        ----------
+        task : str
+            Natural-language task description for the agent.
+        user_context : dict[str, Val] | None
+            Initial variable bindings (e.g. ``{"budget": 1000}``).
+        max_steps : int
+            Maximum number of PGAS transition steps before aborting.
+
+        Returns
+        -------
+        AgentResult
+
+        Raises
+        ------
+        ValueError
+            If no plan is provided and no Planner is configured.
+        RuntimeError
+            If plan generation or verification fails, or the step limit
+            is exceeded.
+        """
+        plan = self._resolve_plan(task)
+
+        # Build enriched prompt with plan structure and specs.
+        preamble_parts: list[str] = [f"Plan:\n{_plan_summary(plan)}"]
+        if self.specs:
+            preamble_parts.append(
+                "Specifications:\n" + "\n".join(f"- {s}" for s in self.specs)
+            )
+        preamble_parts.append(f"Task: {task}")
+        enriched_task = "\n\n".join(preamble_parts)
+
+        initial_sigma = dict(plan.initial_context)
+        initial_sigma.update(user_context or {})
+        agent = _ExecutorAgent(self.executor, plan, plan.initial_label, initial_sigma)
+
+        def _available_actions_at(label: str) -> list[str]:
+            return sorted({t.action for t in plan.transitions_from(label)})
+
+        pgas = PGAS(
+            plan=plan,
+            policy=self.policy or (lambda _l, _f, _a: Auto()),
+            parse_call=_var_aware_parse_call,
+            eval_action=self.tool_registry.eval_action,
+            err_tool_call=lambda f, args, reason: (
+                f"Error calling {f}({args}): {reason}. "
+                f"Available actions at current state: "
+                f"{', '.join(_available_actions_at(agent.current_label))}. "
+                f"Plan variables: {', '.join(f'${k}' for k in agent.context)}. "
+                f"Please choose from the available actions and use $variable references."
+            ),
+            err_guard=lambda f, val: (
+                f"Postcondition violated for {f}: result={val}"
+            ),
+            continue_prompt=lambda label, sigma: (
+                f"Continue from state '{label}'. "
+                f"Available actions: {', '.join(_available_actions_at(label))}. "
+                f"Variables: {sigma}. "
+                f"Choose an available action to proceed."
+            ),
+        )
+
+        config = pgas.initial_config(agent, user_context or {}, enriched_task)
+
+        # Step loop with label tracking between the PGAS and the executor.
+        for _ in range(max_steps):
+            if pgas.is_accepting(config):
+                return AgentResult(
+                    success=True,
+                    final_config=config,
+                    halt=None,
+                    trace=config.trace,
+                    output_history=config.output_history,
+                )
+
+            result = pgas.step(config)
+
+            if isinstance(result, Halt):
+                return AgentResult(
+                    success=False,
+                    final_config=None,
+                    halt=result,
+                    trace=result.trace,
+                    output_history=config.output_history,
+                )
+
+            config = result
+            # Keep the executor agent in sync with the plan state.
+            agent.current_label = config.plan_id.label
+            agent.context = config.plan_id.context
+            print(f"After step trace: {config.trace[-1]}")
+
+        raise RuntimeError(
+            f"Agent loop exceeded {max_steps} steps without reaching "
+            f"an accepting state (current: {config.plan_id.label!r})"
+        )
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _resolve_plan(self, task: str, num_retries: int = 5) -> Plan:
+        """Return the plan, generating one via the Planner if needed."""
+        if self.plan is not None:
+            return self.plan
+
+        if self.planner is None:
+            raise ValueError(
+                "No plan provided and no Planner configured. "
+                "Supply either a Plan or a Planner to generate one."
+            )
+
+        # Incorporate specs into the planning prompt.
+        planning_task = task
+        if self.specs:
+            specs_block = "\n".join(f"- {s}" for s in self.specs)
+            planning_task = f"Specifications:\n{specs_block}\n\nTask: {task}"
+
+        result = None
+        for attempt in range(num_retries):
+            result = self.planner(planning_task, self.tool_defs, type_ctx=self.tool_registry.typing_ctx)
+
+            # Plan generation failed (JSON/schema/build error) — feed error back and retry.
+            if not result.ok:
+                logger.warning(f"Plan generation failed (attempt {attempt + 1}): {result.error}")
+                planning_task += (
+                    f"\n\nError on attempt {attempt + 1}: {result.error}"
+                    f"\nPlease fix the plan and try again."
+                )
+                continue
+
+            if not self.verify:
+                return result.plan
+
+            # Verification — feed failure back and retry.
+            try:
+                self._verify_plan(result.plan)
+                logger.info("Plan verification succeeded.")
+                return result.plan
+            except RuntimeError as exc:
+                logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
+                planning_task += (
+                    f"\n\nVerification error on attempt {attempt + 1}: {exc}"
+                    f"\nBad plan: {result.plan_json}"
+                    f"\nPlease generate a corrected plan."
+                )
+
+        last_error = result.error if (result and not result.ok) else "verification failed"
+        raise RuntimeError(
+            f"Failed to generate a valid plan after {num_retries} attempts. "
+            f"Last error: {last_error}"
+        )
+
+    @staticmethod
+    def _verify_plan(plan: Plan) -> None:
+        """Run well-formedness checks; raise on failure."""
+        from anchor.verify.progress import (
+            guard_feasible,
+            precondition_feasible,
+            structurally_reach,
+        )
+
+        for t in plan.transitions:
+            if t.action not in plan.actions:
+                raise RuntimeError(
+                    f"Transition action {t.action!r} not in plan actions {plan.actions}"
+                )
+
+        plan.populate_value_summaries()
+
+        if not structurally_reach(plan):
+            raise RuntimeError(
+                "Plan verification failed: not all reachable states "
+                "can reach an accepting state"
+            )
+        ok, msg = guard_feasible(plan)
+        if not ok:
+            raise RuntimeError(f"Plan verification failed: {msg}")
+        ok, msg = precondition_feasible(plan)
+        if not ok:
+            raise RuntimeError(f"Plan verification failed: {msg}")
