@@ -43,7 +43,7 @@ from anchor.verify.progress import (
     structurally_reach,
 )
 
-from .expr_parser import parse_expr, type_str_to_sort
+from ..verify.expr_parser import parse_expr, type_str_to_sort
 from .plan_builder import build_datatype, build_plan, compile_contract
 from .schemas import (
     ContractDef,
@@ -83,7 +83,7 @@ _CONTRACT_DOCSTRING = """
     Arrays are int-indexed; dicts are string-keyed.
     Custom datatypes registered via register_datatype (e.g. "GiftCard") may
     also appear as parameter or result types, and their fields are accessed
-    in DSL expressions with proj().
+    in DSL expressions with dot-access (e.g. ``card.amount``).
 
     Grammar of expression DSL:
         expr     ::= or_expr
@@ -92,10 +92,9 @@ _CONTRACT_DOCSTRING = """
         not_expr ::= "NOT" not_expr | cmp_expr
         cmp_expr ::= add_expr (cmp_op add_expr)?
         add_expr ::= mul_expr (("+"|"-") mul_expr)*
-        mul_expr ::= atom    (("*"|"/"|"%") atom)*
+        mul_expr ::= postfix  (("*"|"/"|"%") postfix)*
+        postfix  ::= atom ( "[" expr "]" | "." IDENTIFIER )*
         atom     ::= "(" expr ")"
-                | "select" "(" expr "," expr ")"
-                | "proj"   "(" expr "," IDENTIFIER ")"
                 | literal
                 | variable
 
@@ -103,11 +102,11 @@ _CONTRACT_DOCSTRING = """
         literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
         variable ::= "$__result__" | IDENTIFIER
 
-    Built-in functions:
-        select(array, index)   -- read an element from an array/dict variable
-        proj(record, field)    -- project a named field from a custom datatype;
-                                  'record' must be typed as a registered datatype,
-                                  'field' is a bare identifier matching one of its fields
+    Postfix operators:
+        expr[index]    -- read an element from an array/dict variable
+        expr.field     -- project a named field from a custom datatype;
+                          'expr' must be typed as a registered datatype,
+                          'field' is a bare identifier matching one of its fields
 """
 
 
@@ -206,7 +205,7 @@ def register_datatype(
     Once registered, the datatype name (e.g. "GiftCard") may appear anywhere
     a type string is accepted: in plan variable declarations, contract param
     types, and contract result_type. Fields of a datatype variable can be
-    accessed in DSL expressions with proj(variable, field_name).
+    accessed in DSL expressions with dot-access (e.g. ``variable.field_name``).
 
     Call register_datatype before register_tool or submit_plan whenever a tool
     parameter, return value, or plan variable has a structured type with named fields.
@@ -389,17 +388,17 @@ def submit_contracts(contracts: list[dict[str, Any]]) -> str:
         not_expr ::= "NOT" not_expr | cmp_expr
         cmp_expr ::= add_expr (cmp_op add_expr)?
         add_expr ::= mul_expr (("+"|"-") mul_expr)*
-        mul_expr ::= atom    (("*"|"/"|"%") atom)*
+        mul_expr ::= postfix  (("*"|"/"|"%") postfix)*
+        postfix  ::= atom ( "[" expr "]" | "." IDENTIFIER )*
         atom     ::= "(" expr ")"
-                | "select" "(" expr "," expr ")"
-                | "proj"   "(" expr "," IDENTIFIER ")"
                 | literal
                 | variable
         cmp_op   ::= ">" | "<" | ">=" | "<=" | "==" | "!="
         literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
         variable ::= "$__result__" | IDENTIFIER
     where $__result__ is reserved for the tool outputs.
-    proj(record, field) projects a named field from a custom datatype parameter.
+    expr.field projects a named field from a custom datatype parameter.
+    expr[index] reads an element from an array/dict variable.
 
     Parameters
     ----------

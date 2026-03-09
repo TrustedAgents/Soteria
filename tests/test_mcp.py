@@ -14,7 +14,7 @@ from typing import Any
 
 import z3
 
-from anchor.mcp.expr_parser import parse_expr, type_str_to_sort
+from anchor.verify.expr_parser import parse_expr, type_str_to_sort
 from anchor.mcp.plan_builder import build_datatype, build_plan, compile_contract
 from anchor.mcp.schemas import (
     ContractDef,
@@ -121,7 +121,7 @@ class TestExprParser(unittest.TestCase):
 
     def test_select_array(self):
         env = {"arr": z3.ArraySort(z3.IntSort(), z3.IntSort())}
-        expr = parse_expr("select(arr, 0) > 5", env)
+        expr = parse_expr("arr[0] > 5", env)
         arr = z3.Array("arr", z3.IntSort(), z3.IntSort())
         expected = z3.Select(arr, z3.IntVal(0)) > 5
         solver = z3.Solver()
@@ -130,7 +130,7 @@ class TestExprParser(unittest.TestCase):
 
     def test_select_dict(self):
         env = {"d": z3.ArraySort(z3.StringSort(), z3.IntSort())}
-        expr = parse_expr("select(d, 'key') > 0", env)
+        expr = parse_expr("d['key'] > 0", env)
         d = z3.Array("d", z3.StringSort(), z3.IntSort())
         expected = z3.Select(d, z3.StringVal("key")) > 0
         solver = z3.Solver()
@@ -163,22 +163,18 @@ class TestExprParser(unittest.TestCase):
         solver.add(expr != expected)
         self.assertEqual(solver.check(), z3.unsat)
 
-    def test_unknown_variable_defaults_to_int(self):
-        expr = parse_expr("unknown > 0", {})
-        # Should create z3.Int("unknown") by default
-        expected = z3.Int("unknown") > 0
-        solver = z3.Solver()
-        solver.add(expr != expected)
-        self.assertEqual(solver.check(), z3.unsat)
+    def test_unknown_variable_raises(self):
+        with self.assertRaises(SyntaxError):
+            parse_expr("unknown > 0", {})
 
     def test_syntax_error(self):
         with self.assertRaises(SyntaxError):
             parse_expr("x >", {"x": z3.IntSort()})
 
-    # --- proj() tests ---
+    # --- dot-access (projection) tests ---
 
     def _gift_sort(self):
-        """Build a simple GiftCard datatype sort for proj tests."""
+        """Build a simple GiftCard datatype sort for dot-access tests."""
         import dataclasses
         from anchor.api.data_model_transformer import to_z3_datatype
 
@@ -191,29 +187,29 @@ class TestExprParser(unittest.TestCase):
         return to_z3_datatype(GiftCard)
 
     def test_proj_field_extraction(self):
-        """proj(payment, amount) applies the 'amount' accessor."""
+        """payment.amount applies the 'amount' accessor."""
         gift_sort = self._gift_sort()
         env = {"payment": gift_sort}
-        expr = parse_expr("proj(payment, amount) > 0", env)
+        expr = parse_expr("payment.amount > 0", env)
         # Verify it is a comparison; amount accessor returns Real
         self.assertTrue(z3.is_bool(expr))
 
     def test_proj_string_field(self):
-        """proj on a string field produces a StringRef."""
+        """Dot-access on a string field produces a StringRef."""
         gift_sort = self._gift_sort()
         env = {"payment": gift_sort}
-        expr = parse_expr("proj(payment, source) == 'gift_card'", env)
+        expr = parse_expr("payment.source == 'gift_card'", env)
         self.assertTrue(z3.is_bool(expr))
 
     def test_proj_result_variable(self):
-        """proj can project fields from $__result__ when it is a datatype."""
+        """Dot-access can project fields from $__result__ when it is a datatype."""
         gift_sort = self._gift_sort()
         env = {"$__result__": gift_sort}
-        expr = parse_expr("proj($__result__, id) == 'abc'", env)
+        expr = parse_expr("$__result__.id == 'abc'", env)
         self.assertTrue(z3.is_bool(expr))
 
     def test_proj_nested(self):
-        """proj(proj(outer, inner_field), leaf_field) nests correctly."""
+        """obj.inner.value nests correctly (left-associative dot-access)."""
         import dataclasses
         from anchor.api.data_model_transformer import to_z3_datatype
 
@@ -229,43 +225,36 @@ class TestExprParser(unittest.TestCase):
         inner_sort = to_z3_datatype(Inner)
         outer_sort = to_z3_datatype(Outer, type_map={Inner: inner_sort})
         env = {"obj": outer_sort}
-        expr = parse_expr("proj(proj(obj, inner), value) > 5", env)
+        expr = parse_expr("obj.inner.value > 5", env)
         self.assertTrue(z3.is_bool(expr))
 
     def test_proj_z3_semantics(self):
-        """proj(payment, amount) == accessor(0,1)(payment) z3-equivalent."""
+        """payment.amount == accessor(0,1)(payment) z3-equivalent."""
         gift_sort = self._gift_sort()
         payment = z3.Const("payment", gift_sort)
         env = {"payment": gift_sort}
-        expr = parse_expr("proj(payment, amount) > 0", env)
+        expr = parse_expr("payment.amount > 0", env)
         expected = gift_sort.accessor(0, 1)(payment) > z3.RealVal(0)
         solver = z3.Solver()
         solver.add(expr != expected)
         self.assertEqual(solver.check(), z3.unsat)
 
     def test_proj_bad_field_raises(self):
-        """proj with an unknown field name raises SyntaxError."""
+        """Dot-access with an unknown field name raises SyntaxError."""
         gift_sort = self._gift_sort()
         env = {"payment": gift_sort}
         with self.assertRaises(SyntaxError) as ctx:
-            parse_expr("proj(payment, nonexistent)", env)
+            parse_expr("payment.nonexistent", env)
         self.assertIn("nonexistent", str(ctx.exception))
         # Error message should list available fields
         self.assertIn("amount", str(ctx.exception))
 
     def test_proj_non_datatype_raises(self):
-        """proj on a primitive-sorted variable raises SyntaxError."""
+        """Dot-access on a primitive-sorted variable raises SyntaxError."""
         env = {"balance": z3.IntSort()}
         with self.assertRaises(SyntaxError) as ctx:
-            parse_expr("proj(balance, something)", env)
+            parse_expr("balance.something", env)
         self.assertIn("datatype", str(ctx.exception))
-
-    def test_proj_quoted_field_raises(self):
-        """proj('field') is a SyntaxError — field must be a bare identifier."""
-        gift_sort = self._gift_sort()
-        env = {"payment": gift_sort}
-        with self.assertRaises(SyntaxError):
-            parse_expr("proj(payment, 'amount')", env)
 
 
 class TestTypeStrToSort(unittest.TestCase):
@@ -356,7 +345,7 @@ class TestCompileContract(unittest.TestCase):
         cdef = ContractDef(
             params=[ParamDef(name="arr", type="array_int")],
             result_type="int",
-            pre="select(arr, 0) > 0",
+            pre="arr[0] > 0",
         )
         contract = compile_contract("arr_action", cdef)
         self.assertFalse(z3.is_true(contract.pre))
@@ -520,7 +509,7 @@ class TestPlanBuilder(unittest.TestCase):
         cdef = ContractDef(
             params=[ParamDef(name="card", type="GiftCard")],
             result_type="int",
-            pre="proj(card, amount) > 0",
+            pre="card.amount > 0",
         )
         contract = compile_contract("process", cdef, custom_sorts={"GiftCard": gift_sort})
         self.assertEqual(len(contract.params), 1)
@@ -532,13 +521,13 @@ class TestPlanBuilder(unittest.TestCase):
         cdef = ContractDef(
             params=[ParamDef(name="card_id", type="string")],
             result_type="GiftCard",
-            post="proj($__result__, amount) > 0",
+            post="$__result__.amount > 0",
         )
         contract = compile_contract("fetch_card", cdef, custom_sorts={"GiftCard": gift_sort})
         self.assertFalse(z3.is_true(contract.post))
 
     def test_build_plan_with_custom_datatype_variable(self):
-        """Plan with a custom-typed variable supports proj() in guards."""
+        """Plan with a custom-typed variable supports dot-access in guards."""
         gift_sort = build_datatype("GiftCard", [("amount", "real"), ("source", "string")])
         plan_def = PlanDef(
             states=["q0", "q1"],
@@ -549,7 +538,7 @@ class TestPlanBuilder(unittest.TestCase):
                 TransitionDef(
                     src="q0", dst="q1", action="process",
                     args=[{"var": "card"}],
-                    guard="proj(card, amount) > 0",
+                    guard="card.amount > 0",
                 ),
             ],
         )
@@ -562,7 +551,7 @@ class TestPlanBuilder(unittest.TestCase):
         self.assertIn(Var("card"), plan.states["q0"])
 
     def test_build_plan_custom_datatype_input_constraint(self):
-        """Plan input_constraints with proj() over a custom-typed variable."""
+        """Plan input_constraints with dot-access over a custom-typed variable."""
         gift_sort = build_datatype("GiftCard", [("amount", "real")])
         plan_def = PlanDef(
             states=["q0", "q1"],
@@ -572,7 +561,7 @@ class TestPlanBuilder(unittest.TestCase):
             transitions=[
                 TransitionDef(src="q0", dst="q1", action="process", args=[{"var": "card"}]),
             ],
-            input_constraints={"card": "proj(card, amount) > 0"},
+            input_constraints={"card": "card.amount > 0"},
         )
         tools = {"process": ToolDef(name="process", description="")}
         plan = build_plan(plan_def, tools, custom_sorts={"GiftCard": gift_sort})
@@ -804,7 +793,7 @@ class TestMCPWorkflow(unittest.TestCase):
             contract={
                 "params": [{"name": "card", "type": "GiftCard"}],
                 "result_type": "int",
-                "pre": "proj(card, amount) > 0",
+                "pre": "card.amount > 0",
             },
         ))
         self.assertEqual(data["status"], "ok")
@@ -825,7 +814,7 @@ class TestMCPWorkflow(unittest.TestCase):
             contract={
                 "params": [{"name": "card", "type": "GiftCard"}],
                 "result_type": "int",
-                "pre": "proj(card, amount) > 0",
+                "pre": "card.amount > 0",
             },
         )
         data = json.loads(submit_plan({
@@ -835,7 +824,7 @@ class TestMCPWorkflow(unittest.TestCase):
             "variables": {"card": "GiftCard"},
             "transitions": [
                 {"src": "q0", "dst": "q1", "action": "process_card",
-                 "args": [{"var": "card"}], "guard": "proj(card, amount) > 0"},
+                 "args": [{"var": "card"}], "guard": "card.amount > 0"},
             ],
         }))
         self.assertEqual(data["status"], "ok")

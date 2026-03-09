@@ -36,6 +36,7 @@ class Plan:
     transitions: list[Transition]
     accepting: set[str]
     input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
+    typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
     """User-provided constraints on input variables. Maps Var to a z3 BoolRef
     predicate. When present, populate_value_summaries uses this instead of
     the default equality predicate (v == expr) for initial state variables."""

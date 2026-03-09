@@ -8,19 +8,19 @@ Syntax:
     not_expr ::= "NOT" not_expr | cmp_expr
     cmp_expr ::= add_expr ((">" | "<" | ">=" | "<=" | "==" | "!=") add_expr)?
     add_expr ::= mul_expr (("+" | "-") mul_expr)*
-    mul_expr ::= atom     (("*" | "/" | "%") atom)*
+    mul_expr ::= postfix  (("*" | "/" | "%") postfix)*
+    postfix  ::= atom ( "[" expr "]" | "." IDENTIFIER )*
     atom     ::= "(" expr ")"
-               | "select" "(" expr "," expr ")"
-               | "proj"   "(" expr "," IDENTIFIER ")"
                | literal
                | variable
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
     variable ::= "$__result__" | IDENTIFIER
 
-``proj(record, field)`` projects a named field out of a Z3 user-defined
-datatype expression.  The sort of the first argument must be a
-``z3.DatatypeSortRef``; the field name must match one of the accessor names
-declared for constructor 0.
+``expr.field`` projects a named field out of a Z3 user-defined datatype
+expression.  The sort of ``expr`` must be a ``z3.DatatypeSortRef``; the
+field name must match one of the accessor names declared for constructor 0.
+
+``expr[index]`` reads an element from an array or dictionary variable.
 
 The parser takes a type environment mapping names to z3 sorts.
 """
@@ -28,8 +28,6 @@ The parser takes a type environment mapping names to z3 sorts.
 from __future__ import annotations
 
 import re
-from typing import Any
-
 import z3
 
 from anchor.plan.transition import array_sort, dict_sort
@@ -47,13 +45,15 @@ _TOKEN_RE = re.compile(
       | (?P<INT>\d+)                      # integer
       | (?P<OP>>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators
       | (?P<PAREN>[()])
+      | (?P<BRACKET>[\[\]])               # square brackets
+      | (?P<DOT>\.)                       # dot accessor
       | (?P<WORD>[A-Za-z_$][A-Za-z_0-9]*)  # identifiers and keywords
     )\s*
     """,
     re.VERBOSE,
 )
 
-_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "select", "proj"}
+_KEYWORDS = {"AND", "OR", "NOT", "true", "false"}
 
 
 class _Token:
@@ -84,6 +84,10 @@ def _tokenize(text: str) -> list[_Token]:
             tokens.append(_Token("OP", m.group("OP")))
         elif m.group("PAREN"):
             tokens.append(_Token("PAREN", m.group("PAREN")))
+        elif m.group("BRACKET"):
+            tokens.append(_Token("BRACKET", m.group("BRACKET")))
+        elif m.group("DOT"):
+            tokens.append(_Token("DOT", "."))
         elif m.group("WORD"):
             w = m.group("WORD")
             if w in _KEYWORDS:
@@ -107,13 +111,13 @@ Standard keys:
   - ``'$__result__'``      → sort of the contract return value
 
 Custom datatype support:
-  Include ``variable_name → DatatypeSortRef`` entries so that ``proj`` can
-  resolve field accessors at parse time.  Use ``to_z3_datatype()`` to build
-  the sort from a Python data model, then add it to the env:
+  Include ``variable_name → DatatypeSortRef`` entries so that dot-access
+  can resolve field accessors at parse time.  Use ``to_z3_datatype()`` to
+  build the sort from a Python data model, then add it to the env:
 
       gift_sort = to_z3_datatype(GiftCard)
       env = {"payment": gift_sort, "$__result__": gift_sort}
-      parse_expr("proj(payment, amount) > 0", env)
+      parse_expr("payment.amount > 0", env)
 """
 
 
@@ -251,10 +255,10 @@ class _Parser:
         return left
 
     def parse_mul(self) -> z3.ExprRef:
-        left = self.parse_atom()
+        left = self.parse_postfix()
         while self.peek().kind == "OP" and self.peek().value in ("*", "/", "%"):
             op = self.advance().value
-            right = self.parse_atom()
+            right = self.parse_postfix()
             if op == "*":
                 left = left * right
             elif op == "/":
@@ -262,6 +266,50 @@ class _Parser:
             else:
                 left = left % right
         return left
+
+    def parse_postfix(self) -> z3.ExprRef:
+        """Parse postfix operators: expr[index] and expr.field (left-assoc)."""
+        node = self.parse_atom()
+        while True:
+            tok = self.peek()
+            # Array/dict access: expr[index]
+            if tok.kind == "BRACKET" and tok.value == "[":
+                self.advance()
+                idx = self.parse_expr()
+                self.expect("BRACKET", "]")
+                node = z3.Select(node, idx)
+            # Field projection: expr.field
+            elif tok.kind == "DOT":
+                self.advance()
+                field_tok = self.peek()
+                if field_tok.kind != "ID":
+                    raise SyntaxError(
+                        f"Expected a field name after '.', got {field_tok!r}"
+                    )
+                self.advance()
+                sort = node.sort()
+                if not isinstance(sort, z3.DatatypeSortRef):
+                    raise SyntaxError(
+                        f"Dot access requires a datatype sort, got {sort!r}. "
+                        "Declare the variable with a custom datatype type in the type environment."
+                    )
+                ctor_arity = sort.constructor(0).arity()
+                found = False
+                for i in range(ctor_arity):
+                    acc = sort.accessor(0, i)
+                    if acc.name() == field_tok.value:
+                        node = acc(node)
+                        found = True
+                        break
+                if not found:
+                    available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
+                    raise SyntaxError(
+                        f"Field {field_tok.value!r} not found in datatype {sort}. "
+                        f"Available fields: {available}"
+                    )
+            else:
+                break
+        return node
 
     def parse_atom(self) -> z3.ExprRef:
         tok = self.peek()
@@ -278,47 +326,6 @@ class _Parser:
             expr = self.parse_expr()
             self.expect("PAREN", ")")
             return expr
-
-        # select(arr, idx)
-        if tok.kind == "KW" and tok.value == "select":
-            self.advance()
-            self.expect("PAREN", "(")
-            arr = self.parse_expr()
-            self.expect("OP", ",")
-            idx = self.parse_expr()
-            self.expect("PAREN", ")")
-            return z3.Select(arr, idx)
-
-        # proj(record, field) — project a named field from a Z3 datatype
-        if tok.kind == "KW" and tok.value == "proj":
-            self.advance()
-            self.expect("PAREN", "(")
-            obj = self.parse_expr()
-            self.expect("OP", ",")
-            field_tok = self.peek()
-            if field_tok.kind != "ID":
-                raise SyntaxError(
-                    f"proj: expected a field name identifier, got {field_tok!r}"
-                )
-            self.advance()
-            self.expect("PAREN", ")")
-
-            sort = obj.sort()
-            if not isinstance(sort, z3.DatatypeSortRef):
-                raise SyntaxError(
-                    f"proj: first argument must have a datatype sort, got sort {sort!r}. "
-                    "Declare the variable with a custom datatype type in the type environment."
-                )
-            ctor_arity = sort.constructor(0).arity()
-            for i in range(ctor_arity):
-                acc = sort.accessor(0, i)
-                if acc.name() == field_tok.value:
-                    return acc(obj)
-            available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
-            raise SyntaxError(
-                f"proj: field {field_tok.value!r} not found in datatype {sort}. "
-                f"Available fields: {available}"
-            )
 
         # Boolean literals
         if tok.kind == "KW" and tok.value == "true":

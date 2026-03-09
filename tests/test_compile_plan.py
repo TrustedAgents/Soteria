@@ -76,7 +76,7 @@ class TestBasicLinearPlan(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         self.assertEqual(plan.initial_label, "q0")
         self.assertIn("q1", plan.accepting)
@@ -97,7 +97,7 @@ class TestBasicLinearPlan(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         # Initial state should contain z3 constants with correct sorts
         q0 = plan.states["q0"]
@@ -121,7 +121,7 @@ class TestBasicLinearPlan(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
         self.assertEqual(plan.transitions[0].args, (42,))
 
     def test_var_arg_is_var_object(self):
@@ -138,7 +138,7 @@ class TestBasicLinearPlan(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
         self.assertEqual(plan.transitions[0].args, (Var("x"),))
 
 
@@ -164,7 +164,7 @@ class TestGuards(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         guard = plan.transitions[0].guard
         self.assertIsInstance(guard, z3.BoolRef)
@@ -191,7 +191,7 @@ class TestGuards(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         guard = plan.transitions[0].guard
         self.assertIsInstance(guard, z3.BoolRef)
@@ -211,7 +211,7 @@ class TestGuards(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
         self.assertTrue(z3.is_true(plan.transitions[0].guard))
 
 
@@ -238,7 +238,7 @@ class TestUpdates(unittest.TestCase):
         )
         tool = _make_tool("do", [("p", "int")], result_type="int",
                           post="$__result__ > p")
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         t = plan.transitions[0]
         self.assertIn(Var("y"), t.update)
@@ -262,7 +262,7 @@ class TestUpdates(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         t = plan.transitions[0]
         update_expr = t.update[Var("y")]
@@ -294,7 +294,7 @@ class TestContracts(unittest.TestCase):
                           result_type="int",
                           pre="amount > 0",
                           post="$__result__ >= 0")
-        plan = compile_plan(plan_def, {"withdraw": tool})
+        plan = compile_plan(plan_def, [tool])
 
         self.assertIn("withdraw", plan.contracts)
         contract = plan.contracts["withdraw"]
@@ -317,7 +317,7 @@ class TestContracts(unittest.TestCase):
             ],
         )
         tool = _make_tool("noop", [("p", "int")])
-        plan = compile_plan(plan_def, {"noop": tool})
+        plan = compile_plan(plan_def, [tool])
 
         contract = plan.contracts["noop"]
         self.assertTrue(z3.is_true(contract.pre))
@@ -343,7 +343,7 @@ class TestInputConstraints(unittest.TestCase):
             input_constraints={"x": "x > 0"},
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         self.assertIn(Var("x"), plan.input_constraints)
         constraint = plan.input_constraints[Var("x")]
@@ -365,7 +365,7 @@ class TestInputConstraints(unittest.TestCase):
             input_constraints={"x": "x > 0", "y": "y <= 10"},
         )
         tool = _make_tool("do", [("p", "int")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
 
         self.assertIn(Var("x"), plan.input_constraints)
         self.assertIn(Var("y"), plan.input_constraints)
@@ -405,7 +405,7 @@ class TestMultiHopTypePropagation(unittest.TestCase):
         )
         tool1 = _make_tool("step1", [("p", "int")])
         tool2 = _make_tool("step2", [("p", "int")])
-        plan = compile_plan(plan_def, {"step1": tool1, "step2": tool2})
+        plan = compile_plan(plan_def, [tool1, tool2])
 
         # Guard at q1→q2 references 'y' which must have been propagated
         guard2 = plan.transitions[1].guard
@@ -435,11 +435,11 @@ class TestMultiHopTypePropagation(unittest.TestCase):
                               guard="c > 20"),
             ],
         )
-        tools = {
-            "f": _make_tool("f", [("p", "int")]),
-            "g": _make_tool("g", [("p", "int")]),
-            "h": _make_tool("h", [("p", "int")]),
-        }
+        tools = [
+            _make_tool("f", [("p", "int")]),
+            _make_tool("g", [("p", "int")]),
+            _make_tool("h", [("p", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         # All guards should be parsed (no ValueError from sanity check)
@@ -493,11 +493,11 @@ class TestDiamondPlan(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "path_a": _make_tool("path_a", [("p", "int")], post="$__result__ > 0"),
-            "path_b": _make_tool("path_b", [("p", "int")], post="$__result__ >= 0"),
-            "merge": _make_tool("merge", [("p", "int")]),
-        }
+        tools = [
+            _make_tool("path_a", [("p", "int")], post="$__result__ > 0"),
+            _make_tool("path_b", [("p", "int")], post="$__result__ >= 0"),
+            _make_tool("merge", [("p", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         self.assertEqual(len(plan.transitions), 4)
@@ -536,11 +536,11 @@ class TestDiamondPlan(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "approve": _make_tool("approve", [("b", "int")]),
-            "reject": _make_tool("reject", [("b", "int")]),
-            "finalize": _make_tool("finalize", [("b", "int")]),
-        }
+        tools = [
+            _make_tool("approve", [("b", "int")]),
+            _make_tool("reject", [("b", "int")]),
+            _make_tool("finalize", [("b", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         guards = [t.guard for t in plan.transitions if t.src == "q0"]
@@ -587,11 +587,11 @@ class TestCyclicPlan(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "try_action": _make_tool("try_action", [("n", "int")]),
-            "retry": _make_tool("retry", [("n", "int")]),
-            "accept": _make_tool("accept", [("r", "int")]),
-        }
+        tools = [
+            _make_tool("try_action", [("n", "int")]),
+            _make_tool("retry", [("n", "int")]),
+            _make_tool("accept", [("r", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         # All transitions should have parsed guards
@@ -623,10 +623,10 @@ class TestCyclicPlan(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "increment": _make_tool("increment", [("c", "int")]),
-            "done": _make_tool("done", [("c", "int")]),
-        }
+        tools = [
+            _make_tool("increment", [("c", "int")]),
+            _make_tool("done", [("c", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         inc_t = [t for t in plan.transitions if t.action == "increment"][0]
@@ -665,7 +665,7 @@ class TestCustomDatatypeSorts(unittest.TestCase):
         )
         tool = _make_tool("redeem", [("c", "GiftCard")], result_type="real")
         plan = compile_plan(
-            plan_def, {"redeem": tool},
+            plan_def, [tool],
             custom_sorts={"GiftCard": gift_sort},
         )
 
@@ -676,7 +676,7 @@ class TestCustomDatatypeSorts(unittest.TestCase):
         self.assertEqual(q0[card_var].sort(), gift_sort)
 
     def test_custom_sort_in_guard_with_proj(self):
-        """Guard referencing a field of a custom datatype via proj()."""
+        """Guard referencing a field of a custom datatype via dot-access."""
         gift_sort = self._make_gift_card_sort()
         plan_def = PlanDef(
             states=["q0", "q1"],
@@ -687,13 +687,13 @@ class TestCustomDatatypeSorts(unittest.TestCase):
                 TransitionDef(
                     src="q0", dst="q1", action="redeem",
                     args=[{"var": "card"}],
-                    guard="proj(card, amount) > 0.0",
+                    guard="card.amount > 0.0",
                 ),
             ],
         )
         tool = _make_tool("redeem", [("c", "GiftCard")], result_type="real")
         plan = compile_plan(
-            plan_def, {"redeem": tool},
+            plan_def, [tool],
             custom_sorts={"GiftCard": gift_sort},
         )
 
@@ -728,7 +728,7 @@ class TestCustomDatatypeSorts(unittest.TestCase):
             ),
         )
         plan = compile_plan(
-            plan_def, {"redeem": tool},
+            plan_def, [tool],
             custom_sorts={"GiftCard": gift_sort},
         )
         contract = plan.contracts["redeem"]
@@ -752,17 +752,17 @@ class TestArrayDictPlan(unittest.TestCase):
                 TransitionDef(
                     src="q0", dst="q1", action="process",
                     args=[{"var": "items"}],
-                    guard="select(items, 0) > 0",
+                    guard="items[0] > 0",
                 ),
             ],
         )
         tool = _make_tool("process", [("arr", "array_int")])
-        plan = compile_plan(plan_def, {"process": tool})
+        plan = compile_plan(plan_def, [tool])
 
         guard = plan.transitions[0].guard
         self.assertIsInstance(guard, z3.BoolRef)
 
-    def test_dict_variable_with_select(self):
+    def test_dict_variable_with_bracket_access(self):
         plan_def = PlanDef(
             states=["q0", "q1"],
             initial_state="q0",
@@ -772,12 +772,12 @@ class TestArrayDictPlan(unittest.TestCase):
                 TransitionDef(
                     src="q0", dst="q1", action="read",
                     args=[{"var": "config"}],
-                    guard="select(config, 'limit') > 0",
+                    guard="config['limit'] > 0",
                 ),
             ],
         )
         tool = _make_tool("read", [("d", "dict_int")])
-        plan = compile_plan(plan_def, {"read": tool})
+        plan = compile_plan(plan_def, [tool])
 
         guard = plan.transitions[0].guard
         self.assertIsInstance(guard, z3.BoolRef)
@@ -806,7 +806,7 @@ class TestErrorCases(unittest.TestCase):
         )
         tool = _make_tool("do", [("p", "int")])
         with self.assertRaises((ValueError, SyntaxError)):
-            compile_plan(plan_def, {"do": tool})
+            compile_plan(plan_def, [tool])
 
     def test_unparsable_update_raises(self):
         """Update referencing an unknown variable should raise ValueError."""
@@ -825,7 +825,7 @@ class TestErrorCases(unittest.TestCase):
         )
         tool = _make_tool("do", [("p", "int")])
         with self.assertRaises((ValueError, SyntaxError)):
-            compile_plan(plan_def, {"do": tool})
+            compile_plan(plan_def, [tool])
 
     def test_invalid_arg_dict_raises(self):
         """Arg dict with neither 'var' nor 'literal' should raise."""
@@ -843,7 +843,7 @@ class TestErrorCases(unittest.TestCase):
         )
         tool = _make_tool("do", [("p", "int")])
         with self.assertRaises(ValueError):
-            compile_plan(plan_def, {"do": tool})
+            compile_plan(plan_def, [tool])
 
 
 # ===========================================================================
@@ -888,19 +888,19 @@ class TestBankingWorkflow(unittest.TestCase):
                 "amount": "amount > 0",
             },
         )
-        tools = {
-            "validate": _make_tool("validate",
+        tools = [
+            _make_tool("validate",
                                     [("amt", "int"), ("bal", "int")],
                                     pre="amt > 0 AND amt <= bal"),
-            "withdraw": _make_tool("withdraw",
+            _make_tool("withdraw",
                                     [("amt", "int")],
                                     result_type="int",
                                     pre="amt > 0",
                                     post="$__result__ >= 0"),
-            "confirm": _make_tool("confirm",
+            _make_tool("confirm",
                                    [("nb", "int")],
                                    pre="nb >= 0"),
-        }
+        ]
         plan = compile_plan(plan_def, tools)
 
         # Structure
@@ -976,15 +976,15 @@ class TestMultiToolConvergence(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "search": _make_tool("search", [("q", "string")],
+        tools = [
+            _make_tool("search", [("q", "string")],
                                  result_type="real",
                                  post="$__result__ > 0.0"),
-            "lookup": _make_tool("lookup", [("q", "string")],
+            _make_tool("lookup", [("q", "string")],
                                  result_type="int",
                                  post="$__result__ >= 0"),
-            "finalize": _make_tool("finalize", [("val", "int")]),
-        }
+            _make_tool("finalize", [("val", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         # price update should reference the search contract result
@@ -1046,13 +1046,13 @@ class TestComplexCycleWithMultipleVariables(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "init": _make_tool("init", [("seed", "int")]),
-            "compute": _make_tool("compute", [("x", "int"), ("y", "int")],
-                                   post="$__result__ >= 0"),
-            "retry": _make_tool("retry", [("prev", "int")]),
-            "accept": _make_tool("accept", [("val", "int")]),
-        }
+        tools = [
+            _make_tool("init", [("seed", "int")]),
+            _make_tool("compute", [("x", "int"), ("y", "int")],
+                       post="$__result__ >= 0"),
+            _make_tool("retry", [("prev", "int")]),
+            _make_tool("accept", [("val", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         # All transitions parsed
@@ -1098,11 +1098,11 @@ class TestPopulateValueSummariesAfterCompile(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "double": _make_tool("double", [("n", "int")],
+        tools = [
+             _make_tool("double", [("n", "int")],
                                   post="$__result__ == n * 2"),
-            "check": _make_tool("check", [("v", "int")]),
-        }
+            _make_tool("check", [("v", "int")]),
+        ]
         plan = compile_plan(plan_def, tools)
         plan.populate_value_summaries()
 
@@ -1133,7 +1133,7 @@ class TestPopulateValueSummariesAfterCompile(unittest.TestCase):
             input_constraints={"x": "x >= 0 AND x < 100"},
         )
         tool = _make_tool("inc", [("n", "int")], post="$__result__ == n + 1")
-        plan = compile_plan(plan_def, {"inc": tool})
+        plan = compile_plan(plan_def, [tool])
         plan.populate_value_summaries()
 
         # q0 should use the input constraint, not default x == x
@@ -1166,7 +1166,7 @@ class TestMixedArgTypes(unittest.TestCase):
             ],
         )
         tool = _make_tool("do", [("a", "int"), ("b", "int"), ("c", "string")])
-        plan = compile_plan(plan_def, {"do": tool})
+        plan = compile_plan(plan_def, [tool])
         args = plan.transitions[0].args
         self.assertEqual(args, (Var("x"), 42, "hello"))
 
@@ -1214,12 +1214,12 @@ class TestMultipleActionsFromSameState(unittest.TestCase):
                 ),
             ],
         )
-        tools = {
-            "classify_high": _make_tool("classify_high", [("s", "int")]),
-            "classify_med": _make_tool("classify_med", [("s", "int")]),
-            "classify_low": _make_tool("classify_low", [("s", "int")]),
-            "report": _make_tool("report", [("l", "string")]),
-        }
+        tools = [
+            _make_tool("classify_high", [("s", "int")]),
+            _make_tool("classify_med", [("s", "int")]),
+            _make_tool("classify_low", [("s", "int")]),
+            _make_tool("report", [("l", "string")]),
+        ]
         plan = compile_plan(plan_def, tools)
 
         # 6 transitions total
@@ -1265,7 +1265,7 @@ class TestNoContractTool(unittest.TestCase):
             parameters=[ParamDef(name="p", type="int")],
             contract_def=None,
         )
-        plan = compile_plan(plan_def, {"noop": tool})
+        plan = compile_plan(plan_def, [tool])
         self.assertNotIn("noop", plan.contracts)
 
 
@@ -1287,7 +1287,7 @@ class TestStringVariablesInGuards(unittest.TestCase):
             ],
         )
         tool = _make_tool("proceed", [("s", "string")])
-        plan = compile_plan(plan_def, {"proceed": tool})
+        plan = compile_plan(plan_def, [tool])
 
         guard = plan.transitions[0].guard
         self.assertIsInstance(guard, z3.BoolRef)

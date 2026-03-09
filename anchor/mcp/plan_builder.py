@@ -17,7 +17,7 @@ import z3
 from anchor.plan.plan import Plan
 from anchor.plan.transition import ActionContract, State, Transition, Var
 
-from .expr_parser import TypeEnv, parse_expr, type_str_to_sort
+from ..verify.expr_parser import TypeEnv, parse_expr, type_str_to_sort
 from .schemas import ContractDef, PlanDef, ToolDef
 from ..api.data_model_transformer import _type_to_sort
 
@@ -98,7 +98,7 @@ def compile_contract(
         The contract definition with DSL expression strings.
     custom_sorts : dict[str | type, z3.SortRef] | None
         Custom datatype sorts for resolving non-primitive type strings in
-        parameter and result type annotations, and for ``proj()`` in DSL
+        parameter and result type annotations, and for dot-access in DSL
         expressions.
 
     Returns
@@ -169,7 +169,7 @@ def build_plan(
     custom_sorts : dict[str, z3.SortRef] | None
         Custom datatype sorts for resolving non-primitive type strings in
         variable declarations, contract params, and DSL expressions (guards,
-        updates, input constraints, and ``proj()`` calls).
+        updates, input constraints, and dot-access expressions).
 
     Returns
     -------

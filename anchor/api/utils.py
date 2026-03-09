@@ -11,7 +11,7 @@ import traceback
 
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef
-from anchor.mcp.expr_parser import parse_expr, type_str_to_sort
+from anchor.verify.expr_parser import parse_expr, type_str_to_sort
 from anchor.plan.transition import ActionContract, Transition, Val
 from anchor.plan import Plan
 
@@ -351,22 +351,23 @@ def compile_plan(
         transitions=transitions,
         accepting=set(plan_def.accepting),
         input_constraints=input_constraints,
+        typing_ctx={},  # populated iteratively below
     )
 
     # ------------------------------------------------------------------
     # 7. Iterative type-context propagation and expression parsing
     # ------------------------------------------------------------------
-    type_ctx: dict[str, dict[str, z3.SortRef]] = {
+    plan.typing_ctx: dict[str, dict[str, z3.SortRef]] = {
         plan.initial_label: dict(var_sorts),
     }
 
     def _update_ctx(state_label: str, var_name: str, sort: z3.SortRef) -> bool:
         """Add or update a sort in the type context; return True if changed."""
-        if state_label not in type_ctx:
-            type_ctx[state_label] = {}
-        if var_name in type_ctx[state_label] and type_ctx[state_label][var_name] == sort:
+        if state_label not in plan.typing_ctx:
+            plan.typing_ctx[state_label] = {}
+        if var_name in plan.typing_ctx[state_label] and plan.typing_ctx[state_label][var_name] == sort:
             return False
-        type_ctx[state_label][var_name] = sort
+        plan.typing_ctx[state_label][var_name] = sort
         return True
 
     changed = True
@@ -382,7 +383,7 @@ def compile_plan(
 
             # Propagate type context from incoming edges.
             for t in plan.transitions_to(s):
-                prev_ctx = type_ctx.get(t.src, {})
+                prev_ctx = plan.typing_ctx.get(t.src, {})
                 for v, sort in prev_ctx.items():
                     if _update_ctx(s, v, sort):
                         changed = True
@@ -392,11 +393,11 @@ def compile_plan(
                         if _update_ctx(s, var.name, upd.sort()):
                             changed = True
 
-            if s not in type_ctx:
+            if s not in plan.typing_ctx:
                 # Can't parse outgoing exprs yet — no type info.
                 continue
 
-            ctx = type_ctx[s]
+            ctx = plan.typing_ctx[s]
 
             # Parse guards and updates for outgoing transitions.
             for idx, t in enumerate(plan.transitions):
