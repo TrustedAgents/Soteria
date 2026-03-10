@@ -329,9 +329,11 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
         if sort.name().startswith("Union"):
             return _to_z3_either(value, sort)
         
-        # A custom data model: first check that the number of keys matches the number of constructors
+        # A custom data model: verify both type name and field count match the sort.
         if not _is_data_model(type(value)):
             raise ValueError(f"Expected a DataModel for datatype {sort.name()}, got {type(value)}")
+        if type(value).__name__ != sort.name():
+            raise TypeError(f"Python type {type(value).__name__!r} does not match Z3 sort {sort.name()!r}")
         constructor = sort.constructor(0)  # assume single constructor
         field_names = {fname for (fname, _) in _extract_fields(type(value))}
         if len(field_names) != constructor.arity():
