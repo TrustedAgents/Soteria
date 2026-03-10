@@ -27,6 +27,23 @@ import z3
 from .plan.annotation import Ann, ApprovalResult, Rejected, approve
 from .plan.plan import Plan
 from .plan.transition import ActionContract, Context, Transition, Val, Var, resolve_args
+from loguru import logger
+
+
+def _fmt(val: Any, max_len: int = 80) -> str:
+    """Compact, truncated representation of a value for log messages."""
+    s = repr(val) if not isinstance(val, str) else val
+    return s if len(s) <= max_len else s[:max_len - 3] + "..."
+
+
+def _fmt_args(args: tuple | None) -> str:
+    if not args:
+        return "()"
+    return "(" + ", ".join(_fmt(a, 40) for a in args) + ")"
+
+
+def _fmt_call(action: str, args: tuple | None) -> str:
+    return f"{action}{_fmt_args(args)}"
 
 
 # ---------------------------------------------------------------------------
@@ -158,6 +175,8 @@ class PGAS:
     continue_prompt: Callable[[str, Context], Any]
     """continuePrompt : q → Str — synthesize a prompt for the agent to continue."""
 
+    tool_registry: 'ToolRegistry'
+
     # ------------------------------------------------------------------
     # Initial configuration
     # ------------------------------------------------------------------
@@ -169,7 +188,7 @@ class PGAS:
         user_prompt: Any,
     ) -> SystemConfig:
         """C₀ = (M, (q₀ ∪ q_user, ε), [prompt_user], [])"""
-        sigma = dict(self.plan.initial_context)
+        sigma = dict(self.plan.concrete_initial_ctx)
         sigma.update(user_context)
         return SystemConfig(
             agent=agent,
@@ -282,6 +301,17 @@ class PGAS:
         Out = config.output_history
         tr = config.trace
 
+        _actions = ", ".join(sorted({t.action for t in self.plan.transitions_from(label)})) or "(none)"
+        _ctx = ", ".join(f"{k}={v!r}" for k, v in sigma.items()) or "(empty)"
+        _pending_str = _fmt_call(delta.transition.action, delta.args) if delta else "ε"
+        _trace_str = " → ".join(e.rule.value for e in tr[-6:]) if tr else "(start)"
+        logger.info(
+            f"\n--- Step ---  state={label!r}  pending={_pending_str}  queue={len(In)}"
+            f"\n  σ       : {_ctx}"
+            f"\n  trace   : {_trace_str}"
+            f"\n  actions : {_actions}"
+        )
+
         def _next(
             event: TraceEvent,
             *,
@@ -309,6 +339,7 @@ class PGAS:
         if delta is not None:
             tau, V_bar = delta.transition, delta.args
             f = tau.action
+            logger.info(f"[Rule 3] Call  {_fmt_call(f, V_bar)}")
 
             # Approval
             ann = self.policy(label, f, V_bar)
@@ -316,6 +347,7 @@ class PGAS:
 
             # Rule 3a: Call-Rejected
             if isinstance(approval, Rejected):
+                logger.warning(f"[Rule 3a] Call-Rejected  {_fmt_call(f, V_bar)}  reason={approval.reason}")
                 return _next(
                     TraceEvent(
                         rule=Rule.CALL_REJECTED, src_label=label,
@@ -330,6 +362,7 @@ class PGAS:
 
             # Rule 3c: Exec-Fail
             if error is not None:
+                logger.warning(f"[Rule 3c] Exec-Fail  {_fmt_call(f, V_bar)}  error={_fmt(error)}")
                 return _next(
                     TraceEvent(
                         rule=Rule.EXEC_FAIL, src_label=label,
@@ -343,6 +376,7 @@ class PGAS:
             contract = self.plan.contracts.get(f)
             if contract is not None and not _check_post(contract, V_bar, result):
                 # Rule 3b: Post-Fail → Halt⊥
+                logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)}  -> HALT")
                 return Halt(
                     action=f, args=V_bar, result=result,
                     trace=tr + [TraceEvent(
@@ -352,7 +386,8 @@ class PGAS:
                 )
 
             # Rule 3: Call — success
-            new_sigma = _apply_update(sigma, tau.update, contract, V_bar, result)
+            new_sigma = _apply_update(sigma, tau.update, contract, V_bar, result, self.tool_registry.nominal_pyty_ctx)
+            logger.info(f"[Rule 3] Call  {_fmt_call(f, V_bar)}  -> result={_fmt(result)}  state={label!r} -> {tau.dst!r}")
             return _next(
                 TraceEvent(
                     rule=Rule.CALL, src_label=label, dst_label=tau.dst,
@@ -376,6 +411,7 @@ class PGAS:
 
             # Rule 1: Step — no tool call
             if parsed is None:
+                logger.info(f"[Rule 1] Step  (no tool call)  output={_fmt(output)}")
                 return _next(
                     TraceEvent(rule=Rule.STEP, src_label=label),
                     new_in=rest_In,
@@ -384,9 +420,12 @@ class PGAS:
 
             f, v_bar = parsed
 
+            logger.info(f"[Rule 2] Invoke  {_fmt_call(f, v_bar)}")
+
             # Rule 4: Drop — at accepting state
             if label in self.plan.accepting:
                 V_bar = resolve_args(v_bar, sigma)
+                logger.info(f"[Rule 4] Drop  {_fmt_call(f, V_bar)}  (accepting state, suppressed)")
                 return _next(
                     TraceEvent(rule=Rule.DROP, src_label=label, action=f, args=V_bar),
                     new_in=rest_In,
@@ -400,6 +439,7 @@ class PGAS:
 
             # Rule 2a: Invoke-Guardrail — no enabled transition
             if not isinstance(enabled, list):
+                logger.warning(f"[Rule 2a] Invoke-Guardrail  {_fmt_call(f, V_bar or v_bar)}  blocked={enabled}")
                 return _next(
                     TraceEvent(
                         rule=Rule.INVOKE_GUARDRAIL, src_label=label,
@@ -411,6 +451,7 @@ class PGAS:
 
             # Rule 2: Invoke — pick the first enabled transition
             tau, V_bar_resolved = enabled[0]
+            logger.info(f"[Rule 2] Invoke  {_fmt_call(f, V_bar_resolved)}  -> δ pending")
             return _next(
                 TraceEvent(
                     rule=Rule.INVOKE, src_label=label,
@@ -425,6 +466,7 @@ class PGAS:
 
         # Rule 5: Continue — not at accepting state, input queue empty
         if label not in self.plan.accepting:
+            logger.warning(f"[Rule 5] Continue  state={label!r}  (queue empty, not accepting)")
             O = Out[0] if Out else None
             if O is None or self.parse_call(O) is None:
                 return _next(
@@ -469,22 +511,24 @@ def _eval_guard(
     sigma: Context,
 ) -> bool:
     """Evaluate guard φ concretely by substituting state variables with σ values."""
+    from .api.utils import to_z3
     if z3.is_true(guard):
         return True
     subs = []
     for var, z3_var in state.items():
         if var.name in sigma:
-            subs.append((z3_var, _to_z3(sigma[var.name], z3_var.sort())))
+            subs.append((z3_var, to_z3(sigma[var.name], z3_var.sort())))
     result = z3.substitute(guard, *subs) if subs else guard
     return z3.is_true(z3.simplify(result))
 
 
 def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
     """Evaluate Pre_f(V̄) concretely."""
+    from .api.utils import to_z3
     if z3.is_true(contract.pre):
         return True
     subs = [
-        (p, _to_z3(v, p.sort()))
+        (p, to_z3(v, p.sort()))
         for p, v in zip(contract.params, V_bar)
     ]
     return z3.is_true(z3.simplify(z3.substitute(contract.pre, *subs)))
@@ -495,14 +539,15 @@ def _check_post(
     V_bar: tuple[Val, ...],
     result: Val,
 ) -> bool:
+    from .api.utils import to_z3
     """Evaluate Post_f(V̄, r) concretely."""
     if z3.is_true(contract.post):
         return True
     subs = [
-        (p, _to_z3(v, p.sort()))
+        (p, to_z3(v, p.sort()))
         for p, v in zip(contract.params, V_bar)
     ]
-    subs.append((contract.result, _to_z3(result, contract.result.sort())))
+    subs.append((contract.result, to_z3(result, contract.result.sort())))
     return z3.is_true(z3.simplify(z3.substitute(contract.post, *subs)))
 
 
@@ -512,6 +557,7 @@ def _apply_update(
     contract: ActionContract | None,
     V_bar: tuple[Val, ...],
     result: Val,
+    pyty_ctx: dict[str, type],
 ) -> Context:
     """
     Compute σ' = σ[δ] by evaluating the symbolic update expressions.
@@ -520,6 +566,7 @@ def _apply_update(
     and params with concrete values, simplify, and convert back to Python.
     Variables not in update are carried forward from σ.
     """
+    from .api.utils import from_z3, to_z3
     new_sigma = dict(sigma)
     if not update:
         return new_sigma
@@ -528,71 +575,14 @@ def _apply_update(
     subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
     if contract is not None:
         for p, v in zip(contract.params, V_bar):
-            subs.append((p, _to_z3(v, p.sort())))
-        subs.append((contract.result, _to_z3(result, contract.result.sort())))
+            subs.append((p, to_z3(v, p.sort())))
+        subs.append((contract.result, to_z3(result, contract.result.sort())))
 
     for var, expr in update.items():
         evaluated = z3.substitute(expr, *subs) if subs else expr
-        new_sigma[var.name] = _from_z3(z3.simplify(evaluated))
+        new_sigma[var.name] = from_z3(z3.simplify(evaluated), pyty_ctx)
 
     return new_sigma
-
-
-# ===========================================================================
-# z3 ↔ Python conversion
-# ===========================================================================
-
-def _to_z3(val: Val, sort: z3.SortRef) -> z3.ExprRef:
-    """Convert a Python value to a z3 expression of the given sort."""
-    if isinstance(val, bool):
-        return z3.BoolVal(val)
-    if isinstance(val, int) and sort == z3.IntSort():
-        return z3.IntVal(val)
-    if isinstance(val, float) and sort == z3.RealSort():
-        return z3.RealVal(val)
-    if isinstance(val, str) and sort == z3.StringSort():
-        return z3.StringVal(val)
-    if isinstance(val, list) and sort.kind() == z3.Z3_ARRAY_SORT:
-        arr = z3.K(sort.domain(), _default_z3(sort.range()))
-        for i, elem in enumerate(val):
-            arr = z3.Store(arr, z3.IntVal(i), _to_z3(elem, sort.range()))
-        return arr
-    if isinstance(val, dict) and sort.kind() == z3.Z3_ARRAY_SORT:
-        arr = z3.K(sort.domain(), _default_z3(sort.range()))
-        for k, v in val.items():
-            arr = z3.Store(arr, _to_z3(k, sort.domain()), _to_z3(v, sort.range()))
-        return arr
-    # Fallback: uninterpreted constant named after the value
-    return z3.Const(f"val_{val!r}", sort)
-
-
-def _default_z3(sort: z3.SortRef) -> z3.ExprRef:
-    """Return a default z3 value for the given sort (used for constant arrays)."""
-    if sort == z3.IntSort():
-        return z3.IntVal(0)
-    if sort == z3.BoolSort():
-        return z3.BoolVal(False)
-    if sort == z3.RealSort():
-        return z3.RealVal(0)
-    if sort == z3.StringSort():
-        return z3.StringVal("")
-    return z3.Const("_default", sort)
-
-
-def _from_z3(expr: z3.ExprRef) -> Val:
-    """Convert a simplified z3 expression back to a Python value."""
-    if z3.is_int_value(expr):
-        return expr.as_long()
-    if z3.is_true(expr):
-        return True
-    if z3.is_false(expr):
-        return False
-    if z3.is_string_value(expr):
-        return expr.as_string()
-    if z3.is_rational_value(expr):
-        return float(expr.as_fraction())
-    # Cannot convert — return the z3 expression itself
-    return expr
 
 
 def _tool_result(result: Val) -> str:

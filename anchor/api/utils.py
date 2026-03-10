@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any, Callable, List, Dict, Literal, Optional, Union, get_args, get_origin, get_type_hints
+from typing import Any, Callable, List, Dict, Literal, Optional, Tuple, Union, get_args, get_origin, get_type_hints
 from types import UnionType
 
 import z3
 import traceback
 
-from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _is_data_model
+from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef
 from anchor.verify.expr_parser import parse_expr, type_str_to_sort
 from anchor.plan.transition import ActionContract, Transition, Val
@@ -45,11 +45,25 @@ def type_to_str(ty: type) -> str:
         return " | ".join(type_strs)
     elif origin is Optional:
         return f'Optional[{type_to_str(args[0])}]'
+    elif origin is tuple or origin is Tuple:
+        elem_types = args if args else (Any,)
+        elem_strs = ", ".join(type_to_str(et) for et in elem_types)
+        return f"tuple[{elem_strs}]"
+    elif origin is Literal:
+        literal_values = args if args else ()
+        literal_strs = ", ".join(repr(lv) for lv in literal_values)
+        return f"Literal[{literal_strs}]"
+    elif ty is dict:
+        return "dict"
+    elif ty is list:
+        return "list"
+    elif ty is type(None):
+        return "None"
     elif _is_data_model(ty):
         # Convert data-model type to Z3 datatype and use the datatype name as the type string.
         return ty.__name__
     else:
-        return "unknown"
+        raise ValueError(f"Unsupported type for conversion to Anchor DSL: {ty!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -75,6 +89,22 @@ class ToolRegistry:
 
     def update_typing_ctx(self, new_ctx: dict[type, z3.SortRef]) -> None:
         self.typing_ctx.update(new_ctx)
+    
+    @property
+    def nominal_ctx(self) -> dict[str, z3.SortRef]:
+        """Return a mapping of type-name strings to Z3 sorts for the current typing context."""
+        return {type_to_str(ty): sort for ty, sort in self.typing_ctx.items()}
+
+    @property
+    def nominal_pyty_ctx(self) -> dict[str, type]:
+        result = {type_to_str(ty): ty for ty in self.typing_ctx.keys()}
+        # Also key by Z3 sort name so from_z3 can resolve Union/Optional sorts
+        # by their Z3 name (e.g. "Union3_Foo_Bar_Baz") in addition to the DSL
+        # type string (e.g. "Foo | Bar | Baz").
+        for ty, sort in self.typing_ctx.items():
+            if isinstance(sort, z3.SortRef):
+                result.setdefault(sort.name(), ty)
+        return result
 
     @property
     def tool_defs(self) -> List[ToolDef]:
@@ -237,10 +267,222 @@ def tool_def_from_callable(
 
     return tool_def
 
+def _to_z3_option(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
+    if value is None:
+        return sort.constructor(0)()
+    else:
+        inner_sort = sort.constructor(1).domain(0)
+        return sort.constructor(1)(to_z3(value, inner_sort))
+
+def _to_z3_tuple(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
+    if not isinstance(value, tuple):
+        raise TypeError(f"Cannot convert {value} to Tuple type in Z3")
+    arity = sort.constructor(0).arity()
+    if len(value) != arity:
+        raise TypeError(f"{sort} expects {arity} elements, {value} gots {len(value)}")
+    field_values = [
+        to_z3(val_i, sort.constructor(0).domain(i)) for i, val_i in enumerate(value)
+    ]
+    return sort.constructor(0)(*field_values)
+
+def _to_z3_either(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
+    # Match the first successful constructor
+    for i in range(sort.num_constructors()):
+        try:
+            inner_sort = sort.accessor(i, 0).range()
+            return sort.constructor(i)(to_z3(value, inner_sort))
+        except Exception:
+            continue
+    raise TypeError(f"Cannot convert {value} to a tagged union {sort}")
+
+
+def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
+    if sort == z3.BoolSort():
+        return z3.BoolVal(bool(value))
+    elif sort == z3.IntSort():
+        return z3.IntVal(int(value))
+    elif sort == z3.RealSort():
+        return z3.RealVal(float(value))
+    elif sort == z3.StringSort():
+        return z3.StringVal(str(value))
+    elif sort.kind() == z3.Z3_ARRAY_SORT:
+        # For IntSort() domain, treat as a List
+        # otherwise treat it as a dict
+        if sort.domain() == z3.IntSort():
+            arr = z3.FreshConst(sort, prefix="arr")
+            for idx, elem in enumerate(value):
+                arr = z3.Store(arr, z3.IntVal(idx), to_z3(elem, sort.range()))
+            return z3.simplify(arr)
+        else:
+            arr = z3.FreshConst(sort, prefix="arr")
+            for k, v in value.items():
+                arr = z3.Store(arr, to_z3(k, sort.domain()), to_z3(v, sort.range()))
+            return z3.simplify(arr)
+    elif sort.kind() == z3.Z3_DATATYPE_SORT:
+        sort: z3.DatatypeSortRef
+
+        # Built-in sorts
+        if sort.name().startswith("Optional"):
+            return _to_z3_option(value, sort)
+        if sort.name().startswith("Tuple"):
+            return _to_z3_tuple(value, sort)
+        if sort.name().startswith("Union"):
+            return _to_z3_either(value, sort)
+        
+        # A custom data model: first check that the number of keys matches the number of constructors
+        if not _is_data_model(type(value)):
+            raise ValueError(f"Expected a DataModel for datatype {sort.name()}, got {type(value)}")
+        constructor = sort.constructor(0)  # assume single constructor
+        field_names = {fname for (fname, _) in _extract_fields(type(value))}
+        if len(field_names) != constructor.arity():
+            raise ValueError(f"Expected {constructor.arity()} fields for datatype {sort.name()}, got {len(field_names)}")
+        # Create a constant of the datatype by passing the field values in order
+        field_values = []
+        for i in range(constructor.arity()):
+            field_name = sort.accessor(0, i).name()
+            if field_name not in field_names:
+                raise ValueError(f"Missing field '{field_name}' for datatype {sort.name()}")
+            field_sort = constructor.domain(i)
+            field_values.append(to_z3(getattr(value, field_name), field_sort))
+        return constructor(*field_values)
+    else:
+        raise TypeError(f"Unsupported sort for value {value} conversion to sort {sort}")
+    
+def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
+    """Convert a simplified z3 expression back to a Python value."""
+    expr = z3.simplify(expr)
+    if z3.is_int_value(expr):
+        return expr.as_long()
+    if z3.is_true(expr):
+        return True
+    if z3.is_false(expr):
+        return False
+    if z3.is_string_value(expr):
+        return expr.as_string()
+    if z3.is_rational_value(expr):
+        return float(expr.as_fraction())
+    if expr.sort().kind() == z3.Z3_DATATYPE_SORT:
+        sort: z3.DatatypeSortRef = expr.sort()
+
+        if sort.name().startswith("Optional"):
+            # constructor(0) is None, constructor(1) is Some(value)
+            recognizer_none = sort.recognizer(0)
+            if z3.is_true(z3.simplify(recognizer_none(expr))):
+                return None
+            return from_z3(sort.accessor(1, 0)(expr), nominal_pyty_ctx)
+
+        if sort.name().startswith("Tuple"):
+            arity = sort.constructor(0).arity()
+            return tuple(from_z3(sort.accessor(0, i)(expr), nominal_pyty_ctx) for i in range(arity))
+
+        if sort.name().startswith("Union"):
+            # Look up the Python Union type by Z3 sort name so we can recover
+            # the concrete per-constructor Python type via get_args()[i].
+            union_py_type = nominal_pyty_ctx.get(sort.name())
+            py_args = get_args(union_py_type) if union_py_type is not None else []
+            for i in range(sort.num_constructors()):
+                if z3.is_true(z3.simplify(sort.recognizer(i)(expr))):
+                    inner_expr = z3.simplify(sort.accessor(i, 0)(expr))
+                    # When we know the concrete Python type for this constructor,
+                    # use it directly — the inner Z3 sort name may map to the
+                    # wrong Python type when multiple variants share the same sort.
+                    if i < len(py_args) and _is_data_model(py_args[i]):
+                        inner_sort: z3.DatatypeSortRef = inner_expr.sort()
+                        field_values = {}
+                        for j in range(inner_sort.constructor(0).arity()):
+                            acc = inner_sort.accessor(0, j)
+                            field_values[acc.name()] = from_z3(acc(inner_expr), nominal_pyty_ctx)
+                        return make_value_for(field_values, py_args[i])
+                    return from_z3(inner_expr, nominal_pyty_ctx)
+            raise TypeError(f"Cannot determine active constructor for Union expr {expr}")
+
+        # Custom data model
+        if sort.name() not in nominal_pyty_ctx:
+            raise TypeError(f"No Python type found for Z3 datatype {sort.name()}; available types: {', '.join(nominal_pyty_ctx.keys())}")
+        constructor = sort.constructor(0)  # single constructor for data models
+        field_values = {}
+        for i in range(constructor.arity()):
+            accessor = sort.accessor(0, i)
+            field_name = accessor.name()
+            field_expr = accessor(expr)
+            field_values[field_name] = from_z3(field_expr, nominal_pyty_ctx)
+        py_type = nominal_pyty_ctx[sort.name()]
+        assert _is_data_model(py_type), f"Expected a data model type for Z3 datatype {sort.name()}, got {py_type}"
+        # print(field_values, py_type)
+        return make_value_for(field_values, py_type)
+    if z3.is_array(expr):
+        # Traverse nested Store(base, key, val) applications to collect entries.
+        stores: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+        cur = expr
+        while z3.is_app(cur) and cur.decl().kind() == z3.Z3_OP_STORE:
+            stores.append((cur.arg(1), cur.arg(2)))
+            cur = cur.arg(0)
+        sort = expr.sort()
+        if sort.domain() == z3.IntSort():
+            index_map: dict[int, Any] = {}
+            for key_expr, val_expr in stores:
+                index_map[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
+            if not index_map:
+                return []
+            return [index_map.get(i) for i in range(max(index_map) + 1)]
+        else:
+            arr_dict: dict[Any, Any] = {}
+            for key_expr, val_expr in stores:
+                arr_dict[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
+            return arr_dict
+    raise TypeError(f"Unsupported Z3 expression type for conversion: {expr} of sort {expr.sort()}")
+    
+def make_value_for(raw_value: Val, pyty: type):
+    if _is_data_model(pyty):
+        return pyty(**raw_value)  # type: ignore
+    elif pyty in (int, float, str, bool):
+        if pyty == str:
+            assert raw_value.startswith("'") and raw_value.endswith("'"), f"String literal should begin and end with `'`"
+            raw_value = raw_value[1:-1]
+        return pyty(raw_value)
+    elif get_origin(pyty) in (list, List):
+        elem_type = get_args(pyty)[0] if get_args(pyty) else lambda x: x
+        return [elem_type(elem) for elem in raw_value]
+    elif get_origin(pyty) in (dict, Dict):
+        if get_args(pyty):
+            key_type, val_type = get_args(pyty)
+            get_k = lambda k: make_value_for(k, key_type)
+            get_v = lambda v: make_value_for(v, val_type)
+        else:
+            get_k, get_v = (lambda k: k, lambda v: v)
+        py_value = {get_k(k): get_v(v) for k, v in raw_value.items()}
+        return py_value
+    elif get_origin(pyty) in (Union, UnionType):
+        for arg in get_args(pyty):
+            try:
+                return make_value_for(raw_value, arg)
+            except Exception:
+                continue
+        raise ValueError(f"Value {raw_value!r} does not match any type in {pyty}")
+    elif get_origin(pyty) is Optional:
+        inner_type = get_args(pyty)[0]
+        if raw_value is None:
+            return None
+        return make_value_for(raw_value, inner_type)
+    elif get_origin(pyty) in (tuple, Tuple):
+        elem_types = get_args(pyty) if get_args(pyty) else ()
+        if len(elem_types) != len(raw_value):
+            raise ValueError(f"Expected {len(elem_types)} elements for tuple, got {len(raw_value)}")
+        return tuple(make_value_for(elem, et) for elem, et in zip(raw_value, elem_types))
+    elif get_origin(pyty) is Literal:
+        literal_values = get_args(pyty) if get_args(pyty) else ()
+        if raw_value not in literal_values:
+            raise ValueError(f"Expected value in {literal_values} for Literal, got {raw_value!r}")
+        return raw_value
+    else:
+        raise ValueError(f"Unsupported construction of {pyty!r} from value {raw_value}")
+
+
 def compile_plan(
     plan_def: PlanDef,
     tool_defs: List[ToolDef],
     custom_sorts: dict[str, z3.SortRef] | None = None,
+    py_custom_sorts: dict[str, type] | None = None
 ) -> Plan:
     """Build a Plan from a PlanDef with iterative type-context propagation.
 
@@ -271,14 +513,20 @@ def compile_plan(
     # 1. Resolve variable sorts from plan_def.variables
     # ------------------------------------------------------------------
     var_sorts: dict[str, z3.SortRef] = {}
+    var_py_types: dict[str, type] = {}
     vars_by_name: dict[str, _Var] = {}
     for vname, vtype in plan_def.variables.items():
         if isinstance(vtype, str):
             var_sorts[vname] = type_str_to_sort(vtype, custom_sorts)
+            if vtype not in py_custom_sorts:
+                raise ValueError(f"Missing py_type info of variable {vname}:{vtype}; available types: {', '.join(py_custom_sorts.keys())}")
+            var_py_types[vname] = py_custom_sorts[vtype]
         elif vtype in custom_sorts:
             var_sorts[vname] = custom_sorts[vtype]
+            var_py_types[vname] = vtype
         else:
             var_sorts[vname] = _type_to_sort(vtype, custom_sorts)
+            var_py_types[vname] = vtype
         vars_by_name[vname] = _Var(vname)
 
     # ------------------------------------------------------------------
@@ -333,12 +581,23 @@ def compile_plan(
     states[plan_def.initial_state] = init_state
 
     # ------------------------------------------------------------------
-    # 5. Parse input_constraints
+    # 5. Parse inputs from initial_ctx (Var → z3 ExprRef)
     # ------------------------------------------------------------------
     input_constraints: dict[_Var, z3.BoolRef] = {}
-    for vname, expr_str in plan_def.input_constraints.items():
-        var = vars_by_name.get(vname, _Var(vname))
-        input_constraints[var] = parse_expr(expr_str, var_sorts)
+    initial_ctx: dict[str, Val] = {}
+    if set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys()):
+        raise ValueError(f"Initial context contains variables not declared in plan_def.variables: {set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys())}")
+    for vname, raw_value in plan_def.initial_ctx.items():
+        # construct python literals from values
+        py_value = make_value_for(raw_value, var_py_types[vname])
+        var = vars_by_name[vname]
+        initial_ctx[vname] = py_value
+
+        # create z3 assertion for the initial value (e.g. x == 42)
+        z3_var = init_state[var]
+        sort = var_sorts[vname]
+        z3_value = to_z3(py_value, sort)
+        input_constraints[var] = (z3_var == z3_value)
 
     # ------------------------------------------------------------------
     # 6. Assemble the Plan
@@ -351,13 +610,14 @@ def compile_plan(
         transitions=transitions,
         accepting=set(plan_def.accepting),
         input_constraints=input_constraints,
+        concrete_initial_ctx=initial_ctx,
         typing_ctx={},  # populated iteratively below
     )
 
     # ------------------------------------------------------------------
     # 7. Iterative type-context propagation and expression parsing
     # ------------------------------------------------------------------
-    plan.typing_ctx: dict[str, dict[str, z3.SortRef]] = {
+    plan.typing_ctx = {
         plan.initial_label: dict(var_sorts),
     }
 

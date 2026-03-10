@@ -124,11 +124,12 @@ class Executor(dspy.Module):
             _EXECUTOR_INSTRUCTIONS
         )
         self._available_actions = available_actions
-        self.history = dspy.History(messages=[])
+        self.trace = dspy.History(messages=[])
 
     def forward(
         self,
         available_actions: list[str] | None = None,
+        system_msg: str = "",
         plan_context: str = "",
     ) -> ToolCallPrediction:
         actions = available_actions or self._available_actions or []
@@ -138,12 +139,13 @@ class Executor(dspy.Module):
         }
         pred = self._predict(
             plan_context=plan_context,
-            history=self.history,
+            history=self.trace,
+            system_msg=system_msg,
             available_actions=current_ctx["available_actions"]
         )
 
         current_ctx.update({**pred})
-        self.history.messages.append(current_ctx)
+        self.trace.messages.append(current_ctx)
 
         raw_name = pred.tool_name.strip()
 

@@ -30,6 +30,7 @@ class Plan:
     """
 
     states: dict[str, State]
+    concrete_initial_ctx: dict[str, Val]
     initial_states: set[str]
     actions: set[str]
     contracts: dict[str, ActionContract]
@@ -228,4 +229,11 @@ class Plan:
         if s1.keys() != s2.keys():
             return False
         return all(s1[v].eq(s2[v]) for v in s1)
+
+    @staticmethod
+    def from_json(plan_json: dict, tool_registry) -> Plan:
+        from ..api.utils import compile_plan
+        from anchor.api.planner import _plan_json_to_def
+        return compile_plan(_plan_json_to_def(plan_json), tool_registry.tool_defs,
+                            tool_registry.nominal_ctx, tool_registry.nominal_pyty_ctx)
 

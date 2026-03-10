@@ -53,7 +53,7 @@ def Union2(T1: type, T2: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeS
     z3.DatatypeSortRef
         A Z3 datatype sort representing the union of *T1* and *T2*.
     """
-    dt = z3.Datatype(f"Union_{T1.__name__}_{T2.__name__}")
+    dt = z3.Datatype(f"Union2_{T1.__name__}_{T2.__name__}")
     dt.declare(f"left", ("left_value", _type_to_sort(T1, type_map)))
     dt.declare(f"right", ("right_value", _type_to_sort(T2, type_map)))
     return dt.create()
@@ -85,7 +85,7 @@ def Union3(T1: type, T2: type, T3: type, type_map: dict[type, z3.SortRef]) -> z3
     z3.DatatypeSortRef
         A Z3 datatype sort representing the union of *T1*, *T2*, and *T3*.
     """
-    dt = z3.Datatype(f"Union_{T1.__name__}_{T2.__name__}_{T3.__name__}")
+    dt = z3.Datatype(f"Union3_{T1.__name__}_{T2.__name__}_{T3.__name__}")
     dt.declare(f"left", ("left_value", _type_to_sort(T1, type_map)))
     dt.declare(f"mid", ("mid_value", _type_to_sort(T2, type_map)))
     dt.declare(f"right", ("right_value", _type_to_sort(T3, type_map)))
@@ -115,7 +115,7 @@ def Z3Optional(T: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
     """
     dt = z3.Datatype(f"Optional_{T.__name__}")
     dt.declare("none")
-    dt.declare("some", ("get_some", _type_to_sort(T, type_map)))
+    dt.declare("some", ("value", _type_to_sort(T, type_map)))
     return dt.create()
 
 def Z3Tuple(*types: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
@@ -149,7 +149,7 @@ _BUILDING = object()  # sentinel for circular-reference detection
 
 def to_z3_datatype(
     DataModelCls: type,
-    type_map: dict[type, z3.SortRef] | None = None,
+    type_map: dict[type, z3.SortRef],
 ) -> z3.DatatypeSortRef:
     """Convert a Pydantic BaseModel or dataclass to a Z3 user-defined datatype.
 
@@ -223,6 +223,7 @@ def to_z3_datatype(
 
     fields = _extract_fields(DataModelCls)
     dt = z3.Datatype(DataModelCls.__name__)
+    assert all(fname != 'name' for fname, _ in fields), f"Field name 'name' is reserved for Z3 datatype {DataModelCls.__name__}@{DataModelCls.__module__} and cannot be used in the data model definition."
     accessors = [
         (fname, _type_to_sort(ftype, type_map))
         for fname, ftype in fields

@@ -194,11 +194,11 @@ class _ExecutorAgent:
         return "\n".join(lines)
 
     def __call__(self, message: Any) -> ToolCallPrediction:
-        self.history.append(str(message))
         outgoing = self.plan.transitions_from(self.current_label)
         available = sorted({t.action for t in outgoing})
         plan_context = self._build_plan_context()
         prediction = self.executor(
+            system_msg=message,
             available_actions=available,
             plan_context=plan_context,
         )
@@ -300,7 +300,7 @@ class AgentLoop:
     ) -> None:
         self.plan = plan
         self.executor = executor or Executor(lm=executor_lm)
-        self.planner = planner or (Planner(tool_defs=tool_registry.tool_defs, lm=planner_lm) if planner_lm else Planner(tool_defs=tool_registry.tool_defs))
+        self.planner = planner or (Planner(tool_registry=tool_registry, lm=planner_lm) if planner_lm else Planner(tool_registry=tool_registry))
         self.tool_registry = tool_registry or ToolRegistry()
         self.policy = policy
         self.specs = specs
@@ -339,7 +339,10 @@ class AgentLoop:
             If plan generation or verification fails, or the step limit
             is exceeded.
         """
-        plan = self._resolve_plan(task)
+        if not self.plan:
+            plan = self._resolve_plan(task)
+        else:
+            plan = self.plan
 
         # Build enriched prompt with plan structure and specs.
         preamble_parts: list[str] = [f"Plan:\n{_plan_summary(plan)}"]
@@ -378,6 +381,7 @@ class AgentLoop:
                 f"Variables: {sigma}. "
                 f"Choose an available action to proceed."
             ),
+            tool_registry=self.tool_registry
         )
 
         config = pgas.initial_config(agent, user_context or {}, enriched_task)
@@ -435,10 +439,7 @@ class AgentLoop:
         result = None
         verifier_msg = ''
         for attempt in range(num_retries):
-            result = self.planner(planning_task,
-                    verifier_msg,
-                    self.tool_registry.tool_defs,
-                    type_ctx=self.tool_registry.typing_ctx)
+            result = self.planner(planning_task, verifier_msg)
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:

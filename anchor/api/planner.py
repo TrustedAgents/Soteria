@@ -13,7 +13,7 @@ import dspy
 import z3
 
 from anchor.api.data_model_transformer import _extract_fields, _is_data_model
-from anchor.api.utils import compile_plan, type_to_str
+from anchor.api.utils import ToolRegistry, compile_plan, type_to_str
 from anchor.mcp.schemas import PlanDef, ToolDef, TransitionDef
 from anchor.plan.plan import Plan
 from loguru import logger
@@ -68,19 +68,6 @@ class _PlanSignature(dspy.Signature):
     verifier_msg: str = dspy.InputField(
         desc="Error message from the verifier regarding the previous attempt."
     )
-    available_tools: str = dspy.InputField(
-        desc=(
-            "JSON array describing every tool the agent may use.  Each element "
-            "has: name (str), description (str), parameters (list of {name, type}), "
-            "and optionally contract ({params, result_type, pre?, post?})."
-        )
-    )
-    available_types: str = dspy.InputField(
-        desc="Types available for annotating parameters, separated by semi-colons."
-    )
-    custom_data_models: dict[str, List[str]] = dspy.InputField(
-        desc="Custom data models and their fields"
-    )
     history: dspy.History = dspy.InputField()
     plan_json: str = dspy.OutputField(
         desc=(
@@ -132,7 +119,7 @@ def _plan_json_to_def(plan_json: dict) -> PlanDef:
         accepting=plan_json["accepting"],
         variables=plan_json.get("variables", {}),
         transitions=transitions,
-        input_constraints=plan_json.get("input_constraints", {}),
+        initial_ctx=plan_json.get("initial_ctx", {}),
     )
 
 
@@ -159,24 +146,48 @@ class Planner(dspy.Module):
         Can be overridden per-call.
     """
 
-    def __init__(self, tool_defs: dict[str, ToolDef] | None = None, lm=None) -> None:
+    def __init__(self, tool_registry: ToolRegistry, lm=None) -> None:
         super().__init__()
-        self._tool_defs: dict[str, ToolDef] = tool_defs or {}
+        self._tool_defs: List[ToolDef] = tool_registry.tool_defs
+        self._typing_ctx: dict[str, z3.SortRef] = tool_registry.nominal_ctx
+        self._py_typing_ctx: dict[str, type] = {
+            type_to_str(ty): ty
+            for ty in tool_registry.typing_ctx.keys()
+        }
+        custom_data_models = {}
+        for ty in tool_registry.typing_ctx.keys():
+            if _is_data_model(ty):
+                tname = type_to_str(ty)
+                fields = _extract_fields(ty)
+                custom_data_models[tname] = fields
+        avail_types = "; ".join(ty for ty in self._typing_ctx.keys())
+        avail_tools = _tool_defs_to_json(self._tool_defs)
+        data_models = "\n".join(f"{tname}: {fields}" for tname, fields in custom_data_models.items())
+
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
         self._predict.signature = self._predict.signature.with_instructions(
             "Generate a PGAS plan JSON for the given task. You must follow the below provided format and syntax.\n\n"
             + PLAN_FORMAT_PROMPT
             + "\n\n"
             + EXPR_SYNTAX_PROMPT
+            + "\n\n"
+            + "Available actions (tools), JSON array describing every tool the agent may use.  Each element"
+            "has: name (str), description (str), parameters (list of {name, type}), "
+            "and optionally contract ({params, result_type, pre?, post?}):\n"
+            + avail_tools
+            + "\n\n"
+            + "Available types:\n"
+            + avail_types
+            + "\n\n"
+            + "Custom data models (<name>: [(<field, type>)]):\n"
+            + data_models   
         )
         self.prev_turns = dspy.History(messages=[])
 
     def forward(
         self,
         task: str,
-        verifier_msg: str,
-        tool_defs: List[ToolDef] | None = None,
-        type_ctx: dict[type, z3.SortRef] = {}
+        verifier_msg: str
     ) -> PlannerResult:
         """Generate a plan for *task*.
 
@@ -196,49 +207,36 @@ class Planner(dspy.Module):
         -------
         PlannerResult
         """
-        effective_tools = tool_defs if tool_defs is not None else self._tool_defs
-        typing_ctx = {
-            type_to_str(ty): sort
-            for ty, sort in type_ctx.items()
-        }
-        avail_types = "; ".join(ty for ty in typing_ctx.keys())
-        avail_tools = _tool_defs_to_json(effective_tools)
-        custom_data_models = {}
-        for ty in type_ctx.keys():
-            if _is_data_model(ty):
-                tname = type_to_str(ty)
-                fields = _extract_fields(ty)
-                custom_data_models[tname] = [fname for (fname, _) in fields]
         pred = self._predict(
             task=task,
             verifier_msg=verifier_msg,
             history=self.prev_turns,
-            custom_data_models=custom_data_models,
-            available_tools=avail_tools,
-            available_types=avail_types,
         )
         self.prev_turns.messages.append({
             "task": task,
             "verifier_msg": verifier_msg,
-            "available_tools": avail_tools,
             **pred
         })
 
+        def _drop_fence(raw):
+            raw = raw.strip()
+            if raw.startswith("```"):
+                raw = raw.split("\n", 1)[-1]          # drop opening fence line
+                raw = raw.rsplit("```", 1)[0].strip()  # drop closing fence
+            return raw
+
         # Strip markdown fences the LM may add around the JSON
-        raw = pred.plan_json.strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1]          # drop opening fence line
-            raw = raw.rsplit("```", 1)[0].strip()  # drop closing fence
+        raw_plan_json = _drop_fence(pred.plan_json)
 
         try:
-            plan_json = json.loads(raw)
+            plan_json = json.loads(raw_plan_json)
         except json.JSONDecodeError as exc:
             return PlannerResult(
                 plan=None, plan_def=None, plan_json=None,
                 error=f"JSON parse error: {exc}",
             )
 
-        print("Raw plan JSON from LM:", json.dumps(plan_json, indent=2))
+        # print("Raw plan JSON from LM:", json.dumps(plan_json, indent=2))
 
         try:
             plan_def = _plan_json_to_def(plan_json)
@@ -249,8 +247,8 @@ class Planner(dspy.Module):
             )
 
         try:
-            plan = compile_plan(plan_def, effective_tools, typing_ctx)
-            plan.actions = set([t.name for t in effective_tools])
+            plan = compile_plan(plan_def, self._tool_defs, self._typing_ctx, self._py_typing_ctx)
+            plan.actions = set([t.name for t in self._tool_defs])
         except Exception as exc:
             traceback.print_exc()
             return PlannerResult(

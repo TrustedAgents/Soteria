@@ -290,7 +290,7 @@ class _Parser:
                 sort = node.sort()
                 if not isinstance(sort, z3.DatatypeSortRef):
                     raise SyntaxError(
-                        f"Dot access requires a datatype sort, got {sort!r}. "
+                        f"Dot access ({node}.{field_tok.value}) to requires a datatype sort, but {node} has type {sort!r}. "
                         "Declare the variable with a custom datatype type in the type environment."
                     )
                 ctor_arity = sort.constructor(0).arity()

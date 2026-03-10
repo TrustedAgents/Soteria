@@ -9,7 +9,7 @@ A plan is a finite-state machine. Output raw JSON only.
   "initial_state":     "s0",
   "accepting":         ["done"],
   "variables":         {"balance": "int", "user": "string"},
-  "input_constraints": {"balance": "balance > 0"},
+  "initial_ctx":       {"balance": 100, "user": "username1"},
   "transitions":       [ ... ]
 }
 ```
@@ -17,12 +17,12 @@ A plan is a finite-state machine. Output raw JSON only.
 - `initial_state`: start state (must be in `states`)
 - `accepting`: terminal states (must be in `states`, reachable from start)
 - `variables`: every variable used in guards/updates/constraints
-- `input_constraints`: optional DSL constraint per variable on initial value
+- `initial_ctx`: variables and its values available at initial state (inputs to the plan)
 
 ## Variable types
 `int`, `real`/`float`, `bool`, `string`/`str`,
 `array_int`, `array_real`, `array_bool`, `array_string`,
-`dict_int`, `dict_real`, `dict_bool`, `dict_string`, and pydantic data models.
+`dict_int`, `dict_real`, `dict_bool`, `dict_string`, and pydantic data models (concrete values should be represented as valid json objects).
 
 ## Transition object
 ```json
@@ -47,10 +47,11 @@ A plan is a finite-state machine. Output raw JSON only.
   "states": ["idle", "done"],
   "initial_state": "idle",
   "accepting": ["done"],
-  "variables": {"balance": "int", "amount": "int"},
-  "input_constraints": {
-    "balance": "balance > 0",
-    "amount": "amount > 0 AND amount <= balance"
+  "variables": {"balance": "int", "amount": "int", "user": "string"},
+  "initial_ctx": {
+    "balance": 100,
+    "amount": 50,
+    "user": "username1"
   },
   "transitions": [{
     "src": "idle", "dst": "done",
