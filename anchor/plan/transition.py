@@ -67,7 +67,12 @@ class Var:
 
     def __repr__(self) -> str:
         return f"Var({self.name!r})"
-
+    
+    def __str__(self) -> str:
+        return f"${self.name}"
+    
+    def __hash__(self) -> int:
+        return hash(self.name)
 
 # ---------------------------------------------------------------------------
 # Symbolic state
@@ -152,31 +157,3 @@ class Transition:
     args: tuple[Var | Val, ...]
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
     update: dict[Var, z3.ExprRef] = field(default_factory=dict)
-
-
-# ---------------------------------------------------------------------------
-# Array / dictionary sort factories and operations
-# ---------------------------------------------------------------------------
-
-def array_sort(elem: z3.SortRef = None) -> z3.SortRef:
-    """z3 ArraySort for Int-indexed arrays with given element sort."""
-    if elem is None:
-        elem = z3.IntSort()
-    return z3.ArraySort(z3.IntSort(), elem)
-
-
-def dict_sort(val: z3.SortRef = None) -> z3.SortRef:
-    """z3 ArraySort for String-keyed dicts with given value sort."""
-    if val is None:
-        val = z3.IntSort()
-    return z3.ArraySort(z3.StringSort(), val)
-
-
-def select(arr: z3.ArrayRef, idx) -> z3.ExprRef:
-    """Shorthand for z3.Select — read arr[idx]."""
-    return z3.Select(arr, idx)
-
-
-def store(arr: z3.ArrayRef, idx, val) -> z3.ArrayRef:
-    """Shorthand for z3.Store — return new array with arr[idx] = val."""
-    return z3.Store(arr, idx, val)

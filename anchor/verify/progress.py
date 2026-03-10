@@ -12,6 +12,7 @@ import z3
 
 from anchor.plan.plan import Plan
 from anchor.plan.transition import Var
+from anchor.utils import to_z3
 
 
 def structurally_reach(plan: Plan) -> bool:
@@ -103,10 +104,17 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     break
                 param = contract.params[i]
                 if isinstance(arg, Var):
-                    subs.append((param, arg.to_z3(param.sort())))
+                    subs.append((param, plan.states[s][arg]))
                 else:
-                    subs.append((param, _val_to_z3(arg, param.sort())))
-            pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
+                    subs.append((param, to_z3(arg, param.sort())))
+            try:
+                pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
+            except z3.Z3Exception as e:
+                solver.pop()
+                return False, (
+                    f"Error substituting precondition for transition "
+                    f"({t.src} → {t.dst}, action={t.action!r}): {e}"
+                )
             # Check: state_context ∧ guard ∧ ¬pre is UNSAT
             solver.push()
             solver.add(t.guard)
@@ -123,39 +131,3 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
             solver.pop()
         solver.pop()
     return True, ""
-
-
-def _val_to_z3(val, sort: z3.SortRef) -> z3.ExprRef:
-    """Convert a Python literal value to a z3 expression."""
-    if isinstance(val, bool):
-        return z3.BoolVal(val)
-    if isinstance(val, int) and sort == z3.IntSort():
-        return z3.IntVal(val)
-    if isinstance(val, float) and sort == z3.RealSort():
-        return z3.RealVal(val)
-    if isinstance(val, str) and sort == z3.StringSort():
-        return z3.StringVal(val)
-    if isinstance(val, list) and sort.kind() == z3.Z3_ARRAY_SORT:
-        arr = z3.K(sort.domain(), _default_z3(sort.range()))
-        for i, elem in enumerate(val):
-            arr = z3.Store(arr, z3.IntVal(i), _val_to_z3(elem, sort.range()))
-        return arr
-    if isinstance(val, dict) and sort.kind() == z3.Z3_ARRAY_SORT:
-        arr = z3.K(sort.domain(), _default_z3(sort.range()))
-        for k, v in val.items():
-            arr = z3.Store(arr, _val_to_z3(k, sort.domain()), _val_to_z3(v, sort.range()))
-        return arr
-    return z3.Const(str(val), sort)
-
-
-def _default_z3(sort: z3.SortRef) -> z3.ExprRef:
-    """Return a default z3 value for the given sort (used for constant arrays)."""
-    if sort == z3.IntSort():
-        return z3.IntVal(0)
-    if sort == z3.BoolSort():
-        return z3.BoolVal(False)
-    if sort == z3.RealSort():
-        return z3.RealVal(0)
-    if sort == z3.StringSort():
-        return z3.StringVal("")
-    return z3.Const("_default", sort)

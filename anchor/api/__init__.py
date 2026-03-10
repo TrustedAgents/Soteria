@@ -7,7 +7,7 @@ from .agent import (
 from .executor import Executor, ToolCallPrediction
 from .planner import Planner, PlannerResult
 from .data_model_transformer import to_z3_datatype
-from .utils import ToolRegistry, tool_def_from_callable
+from ..utils import ToolRegistry, tool_def_from_callable
 
 __all__ = [
     "AgentLoop",

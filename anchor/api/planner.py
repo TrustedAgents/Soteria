@@ -13,7 +13,7 @@ import dspy
 import z3
 
 from anchor.api.data_model_transformer import _extract_fields, _is_data_model
-from anchor.api.utils import ToolRegistry, compile_plan, type_to_str
+from anchor.utils import ToolRegistry, compile_plan, type_to_str
 from anchor.mcp.schemas import PlanDef, ToolDef, TransitionDef
 from anchor.plan.plan import Plan
 from loguru import logger
@@ -150,10 +150,7 @@ class Planner(dspy.Module):
         super().__init__()
         self._tool_defs: List[ToolDef] = tool_registry.tool_defs
         self._typing_ctx: dict[str, z3.SortRef] = tool_registry.nominal_ctx
-        self._py_typing_ctx: dict[str, type] = {
-            type_to_str(ty): ty
-            for ty in tool_registry.typing_ctx.keys()
-        }
+        self._py_typing_ctx: dict[str, type] = tool_registry.nominal_pyty_ctx
         custom_data_models = {}
         for ty in tool_registry.typing_ctx.keys():
             if _is_data_model(ty):

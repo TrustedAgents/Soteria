@@ -9,7 +9,7 @@ A plan is a finite-state machine. Output raw JSON only.
   "initial_state":     "s0",
   "accepting":         ["done"],
   "variables":         {"balance": "int", "user": "string"},
-  "initial_ctx":       {"balance": 100, "user": "username1"},
+  "initial_ctx":       {"balance": 100, "user": "'username1'"},
   "transitions":       [ ... ]
 }
 ```
@@ -37,9 +37,9 @@ A plan is a finite-state machine. Output raw JSON only.
 ```
 - `src`/`dst`: state labels (required)
 - `action`: tool name (required)
-- `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`; `{"literal": v}` passes constant `v`
+- `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`; `{"literal": v}` passes constant `v`. String literals **must** begin and end with a single quote (`'`). For example `user: "'username1'"`.  
 - `guard`: DSL boolean — omit for unconditional transition: guard must only be defined over **available variables** at current state.
-- `update`: maps variable names to DSL expressions computed after action; use `"$__result__"` to capture return value
+- `update`: maps variable names to DSL expressions computed after action; use `"$__result__"` to capture return value. Note that this is a *parallel update*. For instance `update: {"x": "$__result__", "y": "x"}` will update `x` to `$__result__` and `y` to the *old* value of `x`.
 
 ## Complete example
 ```json
@@ -51,7 +51,7 @@ A plan is a finite-state machine. Output raw JSON only.
   "initial_ctx": {
     "balance": 100,
     "amount": 50,
-    "user": "username1"
+    "user": "'username1'"
   },
   "transitions": [{
     "src": "idle", "dst": "done",

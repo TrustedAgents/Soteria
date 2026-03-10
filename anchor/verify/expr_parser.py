@@ -30,8 +30,6 @@ from __future__ import annotations
 import re
 import z3
 
-from anchor.plan.transition import array_sort, dict_sort
-
 
 # ---------------------------------------------------------------------------
 # Tokenizer
@@ -119,57 +117,6 @@ Custom datatype support:
       env = {"payment": gift_sort, "$__result__": gift_sort}
       parse_expr("payment.amount > 0", env)
 """
-
-
-def type_str_to_sort(
-    type_str: str | type,
-    custom_sorts: dict[str, z3.SortRef] | None = None,
-) -> z3.SortRef:
-    """Convert a human-readable type string to a z3 SortRef.
-
-    Parameters
-    ----------
-    type_str : str | type
-        One of the built-in type strings (``"int"``, ``"string"``,
-        ``"array_int"``, ``"dict_real"``, …) or a name registered in
-        *custom_sorts*.
-    custom_sorts : dict[str, z3.SortRef] | None
-        Optional mapping of custom type names to pre-built Z3 sorts (e.g.
-        DatatypeSortRef instances created via ``to_z3_datatype``).  Looked up
-        *after* the built-in types, with an exact case-sensitive match on the
-        original *type_str* (before lowercasing).
-    """
-    # Custom sorts take priority over built-ins for exact-name matches
-    if custom_sorts and type_str in custom_sorts:
-        return custom_sorts[type_str]
-
-    t = type_str.lower().strip()
-    if t == "int":
-        return z3.IntSort()
-    if t == "bool":
-        return z3.BoolSort()
-    if t == "real" or t == "float":
-        return z3.RealSort()
-    if t in ("string", "str"):
-        return z3.StringSort()
-    if t == "array_int":
-        return array_sort(z3.IntSort())
-    if t == "array_string":
-        return array_sort(z3.StringSort())
-    if t == "array_bool":
-        return array_sort(z3.BoolSort())
-    if t == "array_real":
-        return array_sort(z3.RealSort())
-    if t == "dict_int":
-        return dict_sort(z3.IntSort())
-    if t == "dict_string":
-        return dict_sort(z3.StringSort())
-    if t == "dict_bool":
-        return dict_sort(z3.BoolSort())
-    if t == "dict_real":
-        return dict_sort(z3.RealSort())
-    raise ValueError(f"Unknown type string: {type_str!r}")
-
 
 # ---------------------------------------------------------------------------
 # Recursive descent parser
@@ -353,7 +300,6 @@ class _Parser:
         # $__result__ — reserved sentinel for the action return value
         if tok.kind == "ID" and tok.value == "$__result__":
             self.advance()
-            print("current env:", self.env)
             sort = self.env.get("$__result__", z3.IntSort())
             return z3.Const("$__result__", sort)
 

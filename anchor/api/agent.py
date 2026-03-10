@@ -15,10 +15,16 @@ from anchor.plan.plan import Plan
 from anchor.plan.transition import Context, Val, Var
 from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.executor import Executor, ToolCallPrediction
-from anchor.api.planner import Planner
-from anchor.api.utils import ToolRegistry
+from anchor.api.planner import Planner, PlannerResult
+from anchor.utils import ToolRegistry
 from loguru import logger
 
+
+class VerificationError(Exception):
+    """Raised when a generated plan fails verification checks."""
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
 
 # ---------------------------------------------------------------------------
 # LM configuration
@@ -238,7 +244,7 @@ def _plan_summary(plan: Plan) -> str:
             f"${a.name}" if isinstance(a, Var) else repr(a)
             for a in t.args
         )
-        guard_str = f" [when {t.guard}]" if not z3.is_true(t.guard) else ""
+        guard_str = f" [when {t.guard.sexpr()}]" if not z3.is_true(t.guard) else ""
         lines.append(f"  {t.src} --{t.action}({args_str})--> {t.dst}{guard_str}")
     return "\n".join(lines)
 
@@ -305,10 +311,22 @@ class AgentLoop:
         self.policy = policy
         self.specs = specs
         self.verify = verify
+        self.plan_save_path = None
+        self._plan_cache: dict[str, list[dict[str, str]]] = None
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    def save_plan_json_to(self, path: str | Path):
+        self.plan_save_path = Path(path)
+        if not self.plan_save_path.exists():
+            import os
+            os.makedirs(self.plan_save_path.parent, exist_ok=True)
+            with open(self.plan_save_path, "w") as f:
+                json.dump({}, f)
+        with open(self.plan_save_path) as f:
+            self._plan_cache = json.load(f)
 
     def run(
         self,
@@ -340,7 +358,7 @@ class AgentLoop:
             is exceeded.
         """
         if not self.plan:
-            plan = self._resolve_plan(task)
+            plan = self.make_plan(task)
         else:
             plan = self.plan
 
@@ -418,8 +436,31 @@ class AgentLoop:
             f"Agent loop exceeded {max_steps} steps without reaching "
             f"an accepting state (current: {config.plan_id.label!r})"
         )
+    
+    def _save_plan_json(self, prompt: str, plan_result: PlannerResult) -> None:
+        """Append the generated json plan to the specified file path, if configured. The format is
+        {
+            "prompt": "<user prompt>",
+            "data": [
+                {
+                    "raw_json": "<plan json>",
+                    "verdict": "<verification error | success>"
+                }
+            ]
+        }
+        """
+        if not self._plan_cache:
+            return
+        if prompt not in self._plan_cache:
+            self._plan_cache[prompt] = []
+        self._plan_cache[prompt].append({
+            "raw_json": plan_result.plan_json,
+            "verdict": "success" if plan_result.ok else
+                       f"verification error: {plan_result.error}"
+        })
 
-    def _resolve_plan(self, task: str, num_retries: int = 5) -> Plan:
+
+    def make_plan(self, task: str, num_retries: int = 5) -> Plan:
         """Return the plan, generating one via the Planner if needed."""
         if self.plan is not None:
             return self.plan
@@ -456,13 +497,16 @@ class AgentLoop:
                 self._verify_plan(result.plan)
                 logger.info("Plan verification succeeded.")
                 return result.plan
-            except RuntimeError as exc:
+            except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
                 verifier_msg = (
                     f"\n\nVerification error on attempt {attempt + 1}: {exc}"
                     f"\nBad plan: {result.plan_json}"
                     f"\nPlease generate a corrected plan."
                 )
+            except Exception as exc:
+                logger.error(f"Unexpected error during plan verification: {exc}")
+                exit(1)
 
         last_error = result.error if (result and not result.ok) else "verification failed"
         raise RuntimeError(
@@ -481,20 +525,20 @@ class AgentLoop:
 
         for t in plan.transitions:
             if t.action not in plan.actions:
-                raise RuntimeError(
+                raise VerificationError(
                     f"Transition action {t.action!r} not in plan actions {plan.actions}"
                 )
 
         plan.populate_value_summaries()
 
         if not structurally_reach(plan):
-            raise RuntimeError(
+            raise VerificationError(
                 "Plan verification failed: not all reachable states "
                 "can reach an accepting state"
             )
         ok, msg = guard_feasible(plan)
         if not ok:
-            raise RuntimeError(f"Plan verification failed: {msg}")
+            raise VerificationError(f"Plan verification failed: {msg}")
         ok, msg = precondition_feasible(plan)
         if not ok:
-            raise RuntimeError(f"Plan verification failed: {msg}")
+            raise VerificationError(f"Plan verification failed: {msg}")

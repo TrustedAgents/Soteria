@@ -511,7 +511,7 @@ def _eval_guard(
     sigma: Context,
 ) -> bool:
     """Evaluate guard φ concretely by substituting state variables with σ values."""
-    from .api.utils import to_z3
+    from .utils import to_z3
     if z3.is_true(guard):
         return True
     subs = []
@@ -524,7 +524,7 @@ def _eval_guard(
 
 def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
     """Evaluate Pre_f(V̄) concretely."""
-    from .api.utils import to_z3
+    from .utils import to_z3
     if z3.is_true(contract.pre):
         return True
     subs = [
@@ -539,7 +539,7 @@ def _check_post(
     V_bar: tuple[Val, ...],
     result: Val,
 ) -> bool:
-    from .api.utils import to_z3
+    from .utils import to_z3
     """Evaluate Post_f(V̄, r) concretely."""
     if z3.is_true(contract.post):
         return True
@@ -566,7 +566,7 @@ def _apply_update(
     and params with concrete values, simplify, and convert back to Python.
     Variables not in update are carried forward from σ.
     """
-    from .api.utils import from_z3, to_z3
+    from .utils import from_z3, to_z3
     new_sigma = dict(sigma)
     if not update:
         return new_sigma

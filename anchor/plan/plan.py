@@ -232,7 +232,7 @@ class Plan:
 
     @staticmethod
     def from_json(plan_json: dict, tool_registry) -> Plan:
-        from ..api.utils import compile_plan
+        from ..utils import compile_plan
         from anchor.api.planner import _plan_json_to_def
         return compile_plan(_plan_json_to_def(plan_json), tool_registry.tool_defs,
                             tool_registry.nominal_ctx, tool_registry.nominal_pyty_ctx)

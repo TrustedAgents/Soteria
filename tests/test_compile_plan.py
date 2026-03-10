@@ -18,7 +18,7 @@ import unittest
 
 import z3
 
-from anchor.api.utils import compile_plan
+from anchor.utils import compile_plan
 from anchor.mcp.schemas import (
     ContractDef,
     ParamDef,

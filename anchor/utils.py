@@ -10,8 +10,8 @@ import z3
 import traceback
 
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
-from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef
-from anchor.verify.expr_parser import parse_expr, type_str_to_sort
+from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
+from anchor.verify.expr_parser import parse_expr
 from anchor.plan.transition import ActionContract, Transition, Val
 from anchor.plan import Plan
 
@@ -67,8 +67,104 @@ def type_to_str(ty: type) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Array / dictionary sort factories and operations
+# ---------------------------------------------------------------------------
+
+def array_sort(elem: z3.SortRef = None) -> z3.SortRef:
+    """z3 ArraySort for Int-indexed arrays with given element sort."""
+    if elem is None:
+        elem = z3.IntSort()
+    return z3.ArraySort(z3.IntSort(), elem)
+
+
+def dict_sort(val: z3.SortRef = None) -> z3.SortRef:
+    """z3 ArraySort for String-keyed dicts with given value sort."""
+    if val is None:
+        val = z3.IntSort()
+    return z3.ArraySort(z3.StringSort(), val)
+
+
+def select(arr: z3.ArrayRef, idx) -> z3.ExprRef:
+    """Shorthand for z3.Select — read arr[idx]."""
+    return z3.Select(arr, idx)
+
+
+def store(arr: z3.ArrayRef, idx, val) -> z3.ArrayRef:
+    """Shorthand for z3.Store — return new array with arr[idx] = val."""
+    return z3.Store(arr, idx, val)
+
+# ---------------------------------------------------------------------------
 # Tool registry  (eval_action)
 # ---------------------------------------------------------------------------
+
+_BUILTIN_TYPES_MAP = {
+    "int": z3.IntSort(),
+    "bool": z3.BoolSort(),
+    "real": z3.RealSort(),
+    "float": z3.RealSort(),
+    "string": z3.StringSort(),
+    "str": z3.StringSort(),
+    "array_int": array_sort(z3.IntSort()),
+    "array_bool": array_sort(z3.BoolSort()),
+    "array_real": array_sort(z3.RealSort()),
+    "array_float": array_sort(z3.RealSort()),
+    "array_string": array_sort(z3.StringSort()),
+    "array_str": array_sort(z3.StringSort()),
+    "dict_int": dict_sort(z3.IntSort()),
+    "dict_bool": dict_sort(z3.BoolSort()),
+    "dict_real": dict_sort(z3.RealSort()),
+    "dict_float": dict_sort(z3.RealSort()),
+    "dict_string": dict_sort(z3.StringSort()),
+    "dict_str": dict_sort(z3.StringSort()),
+}
+
+_BUILTIN_PYTYPE_MAP = {
+    "int": int,
+    "bool": bool,
+    "real": float,
+    "float": float,
+    "string": str,
+    "str": str,
+    "array_int": List[int],
+    "array_bool": List[bool],
+    "array_real": List[float],
+    "array_float": List[float],
+    "array_string": List[str],
+    "array_str": List[str],
+    "dict_int": Dict[str, int],
+    "dict_bool": Dict[str, bool],
+    "dict_real": Dict[str, float],
+    "dict_float": Dict[str, float],
+    "dict_string": Dict[str, str],
+    "dict_str": Dict[str, str],
+}
+
+def type_str_to_sort(
+    type_str: str | type,
+    custom_sorts: dict[str, z3.SortRef] | None = None,
+) -> z3.SortRef:
+    """Convert a human-readable type string to a z3 SortRef.
+
+    Parameters
+    ----------
+    type_str : str | type
+        One of the built-in type strings (``"int"``, ``"string"``,
+        ``"array_int"``, ``"dict_real"``, …) or a name registered in
+        *custom_sorts*.
+    custom_sorts : dict[str, z3.SortRef] | None
+        Optional mapping of custom type names to pre-built Z3 sorts (e.g.
+        DatatypeSortRef instances created via ``to_z3_datatype``).  Looked up
+        *after* the built-in types, with an exact case-sensitive match on the
+        original *type_str* (before lowercasing).
+    """
+    # Custom sorts take priority over built-ins for exact-name matches
+    if custom_sorts and type_str in custom_sorts:
+        return custom_sorts[type_str]
+
+    t = type_str.lower().strip()
+    if t in _BUILTIN_TYPES_MAP:
+        return _BUILTIN_TYPES_MAP[t]
+    raise ValueError(f"Unknown type string: {type_str!r}")
 
 class ToolRegistry:
     """
@@ -93,7 +189,7 @@ class ToolRegistry:
     @property
     def nominal_ctx(self) -> dict[str, z3.SortRef]:
         """Return a mapping of type-name strings to Z3 sorts for the current typing context."""
-        return {type_to_str(ty): sort for ty, sort in self.typing_ctx.items()}
+        return {type_to_str(ty): sort for ty, sort in self.typing_ctx.items()} | _BUILTIN_TYPES_MAP
 
     @property
     def nominal_pyty_ctx(self) -> dict[str, type]:
@@ -104,11 +200,29 @@ class ToolRegistry:
         for ty, sort in self.typing_ctx.items():
             if isinstance(sort, z3.SortRef):
                 result.setdefault(sort.name(), ty)
-        return result
+        return result | _BUILTIN_PYTYPE_MAP
 
     @property
     def tool_defs(self) -> List[ToolDef]:
         return list(self.defs.values())
+    
+    def update_contract(self, tool: str | Callable, contract: ContractDef):
+        """Update the contract for a registered tool."""
+        if isinstance(tool, str):
+            tool_name = tool
+        else:
+            # Look up the tool name by callable
+            matches = [name for name, fn in self.tools.items() if fn == tool]
+            if not matches:
+                raise ValueError(f"Tool {tool} is not registered")
+            elif len(matches) > 1:
+                raise ValueError(f"Multiple tools match {tool}: {matches}")
+            tool_name = matches[0]
+
+        if tool_name not in self.defs:
+            raise ValueError(f"Tool {tool_name} is not registered")
+
+        self.defs[tool_name].contract_def = contract
 
     def eval_action(
         self,
@@ -123,6 +237,77 @@ class ToolRegistry:
             return result, None
         except Exception as exc:  # noqa: BLE001
             return None, str(exc)
+        
+
+    def make_contract(
+        self,
+        fn: Callable | None = None,
+        params: list[ParamDef] | None = None,
+        result_type: str | type | None = None,
+        param_types: dict[str, type] | None = None,
+        pre: str | None = None,
+        post: str | None = None,
+    ) -> ContractDef:
+        """Build a ContractDef, inferring params and result_type from *fn* when not provided.
+
+        Parameters
+        ----------
+        fn : callable | None
+            Optional callable to infer param names/types and return type from.
+            Inference is skipped for any argument already supplied explicitly.
+        params : list[ParamDef] | None
+            Explicit parameter definitions; overrides inference entirely when provided.
+        result_type : str | type | None
+            Explicit return type; overrides inference when provided.
+        param_types : dict[str, type] | None
+            Per-parameter Python-type overrides applied during inference
+            (e.g. ``{"amount": float}``).  Ignored when *params* is explicit.
+        pre, post : str | None
+            Precondition / postcondition DSL strings.  Default to ``"true"``.
+        """
+        overrides = param_types or {}
+        if fn is not None and (params is None or result_type is None):
+            try:
+                hints = get_type_hints(fn)
+            except Exception:
+                hints = {}
+
+            sig = inspect.signature(fn)
+            type_map: dict[type, z3.SortRef] = {}
+
+            if params is None:
+                params = []
+                for pname, _param in sig.parameters.items():
+                    if pname in ("self", "cls"):
+                        continue
+                    if pname in overrides:
+                        type_map[overrides[pname]] = _type_to_sort(overrides[pname], type_map)
+                        ptype = overrides[pname]
+                    elif pname in hints:
+                        type_map[hints[pname]] = _type_to_sort(hints[pname], type_map)
+                        ptype = hints[pname]
+                    else:
+                        ptype = Any
+                    params.append(ParamDef(name=pname, type=ptype))
+
+            if result_type is None:
+                if "return" in hints:
+                    type_map[hints["return"]] = _type_to_sort(hints["return"], type_map)
+                    result_type = hints["return"]
+                else:
+                    result_type = Any
+
+            custom_sorts = {cls: sort for cls, sort in type_map.items() if isinstance(sort, z3.SortRef)}
+            self.update_typing_ctx(custom_sorts)
+
+        contract_params = [ParamDef(name=p.name, type=p.type) for p in (params or [])]
+        return ContractDef(
+            params=contract_params,
+            result_type=result_type,
+            pre=pre if pre is not None else "true",
+            post=post if post is not None else "true",
+        )
+
 
 # ---------------------------------------------------------------------------
 # tool_def_from_callable
@@ -134,8 +319,8 @@ def tool_def_from_callable(
     *,
     name: str | None = None,
     description: str | None = None,
-    param_types: dict[str, str] | None = None,
-    result_type: str | None = None,
+    param_types: dict[str, type] | None = None,
+    result_type: type | None = None,
     pre: str | None = None,
     post: str | None = None,
     intervention: str = "auto",
@@ -158,12 +343,12 @@ def tool_def_from_callable(
     description : str | None
         Tool description.  Defaults to the first line of the docstring,
         or the tool name if no docstring is available.
-    param_types : dict[str, str] | None
-        Explicit Anchor type strings keyed by parameter name, overriding
-        annotation-based inference (e.g. ``{"amount": "real"}``).
-    result_type : str | None
-        Anchor type string for the return value.  Inferred from the
-        return annotation when not provided; defaults to ``"int"``.
+    param_types : dict[str, type] | None
+        Explicit types keyed by parameter name, overriding
+        annotation-based inference (e.g. ``{"amount": int}``).
+    result_type : type | None
+        Explicit type for the return value.  Inferred from the
+        return annotation when not provided; defaults to ``int``.
     pre : str | None
         Precondition DSL expression string (e.g. ``"amount > 0"``).
     post : str | None
@@ -201,61 +386,15 @@ def tool_def_from_callable(
         doc = inspect.getdoc(fn)
         description = doc.split("\n", 1)[0].strip() if doc else tool_name
 
-    # Resolve type hints (handles forward references).
-    try:
-        hints = get_type_hints(fn)
-    except Exception:
-        hints = {}
-
-    sig = inspect.signature(fn)
-    overrides = param_types or {}
-    type_map: dict[type, z3.SortRef] = {}
-
-    # Build parameter definitions.
-    param_defs: list[ParamDef] = []
-    for pname, _param in sig.parameters.items():
-        if pname in ("self", "cls"):
-            continue
-        if pname in overrides:
-            ptype = overrides[pname]
-        elif pname in hints:
-            type_map[hints[pname]] = _type_to_sort(hints[pname], type_map) if pname in hints else None
-            ptype = hints[pname]
-        else:
-            ptype = Any
-        param_defs.append(ParamDef(name=pname, type=ptype))
-
-    # Determine return type.
-    if result_type is not None:
-        ret_type = result_type
-    elif "return" in hints:
-        type_map[hints["return"]] = _type_to_sort(hints["return"], type_map) if "return" in hints else None
-        ret_type = hints["return"]
-    else:
-        ret_type = Any
-
-    # Build contract if pre or post is provided.
-    contract_def: ContractDef | None = None
     contract_source: str = "placeholder" if not (pre or post) else "explicit"
-    contract_params = [ParamDef(name=p.name, type=p.type) for p in param_defs]
-    contract_def = ContractDef(
-        params=contract_params,
-        result_type=ret_type,
-        pre=pre if pre is not None else "true",
-        post=post if post is not None else "true",
+    contract_def = tool_registry.make_contract(
+        fn, param_types=param_types, result_type=result_type, pre=pre, post=post
     )
-
-    # Derive custom_sorts: type-name string → Z3 sort.
-    custom_sorts: dict[type, z3.SortRef] = {
-        cls: sort
-        for cls, sort in type_map.items()
-        if isinstance(sort, z3.SortRef)
-    }
 
     tool_def = ToolDef(
         name=tool_name,
         description=description,
-        parameters=param_defs,
+        parameters=contract_def.params,
         callable=fn,
         contract_def=contract_def,
         intervention=intervention,
@@ -263,8 +402,6 @@ def tool_def_from_callable(
     )
 
     tool_registry.register(tool_def)
-    tool_registry.update_typing_ctx(custom_sorts)
-
     return tool_def
 
 def _to_z3_option(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:

@@ -17,9 +17,10 @@ import z3
 from anchor.plan.plan import Plan
 from anchor.plan.transition import ActionContract, State, Transition, Var
 
-from ..verify.expr_parser import TypeEnv, parse_expr, type_str_to_sort
+from anchor.verify.expr_parser import TypeEnv, parse_expr
 from .schemas import ContractDef, PlanDef, ToolDef
-from ..api.data_model_transformer import _type_to_sort
+from anchor.api.data_model_transformer import _type_to_sort
+from anchor.utils import type_str_to_sort
 
 
 # ---------------------------------------------------------------------------
