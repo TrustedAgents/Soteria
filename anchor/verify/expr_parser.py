@@ -341,8 +341,6 @@ class _Parser:
                 )
             if sort.kind() == z3.Z3_ARRAY_SORT:
                 return z3.Array(name, sort.domain(), sort.range())
-            elif sort.kind() == z3.Z3_SEQ_SORT:
-                return z3.Empty(sort)
             return z3.Const(name, sort)
 
         raise SyntaxError(f"Unexpected token: {tok}")
