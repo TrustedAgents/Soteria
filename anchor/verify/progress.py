@@ -51,9 +51,14 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
 
     Returns (True, "") if feasible, or (False, diagnostic) if not.
     """
-    plan.populate_value_summaries()
+    plan.analyze()
     solver = z3.Solver()
+
+    # (a) Path condition must be satisfiable at each reachable state
+    # (b) One of the guards must be satisfiable at each non-accepting state under the assumption of path condition
+
     for s in plan.states:
+        solver.push()
         if s in plan.accepting:
             continue
         outgoing = plan.transitions_from(s)
@@ -65,12 +70,22 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
         # Assert state context constraints
         for val in plan.states[s].values():
             solver.add(val)
+        # Assert path condition for this state
+        solver.add(plan.path_conditions[s])
+        if solver.check() == z3.unsat:
+            solver.pop()
+            return False, (
+                f"Path condition is infeasible at state {s!r}; "
+                f"context: {plan.states[s]}; "
+                f"path condition: {plan.path_conditions[s]}"
+            )
         solver.add(z3.Not(z3.Or(*[t.guard for t in outgoing])))
         if solver.check() == z3.sat:
             solver.pop()
             return False, (
                 f"Guard can be infeasible at state {s!r}; "
                 f"context: {plan.states[s]}; "
+                f"path condition: {plan.path_conditions[s]}; "
                 f"guards: {[t.guard for t in outgoing]}"
             )
         solver.pop()
@@ -83,7 +98,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
     Checks: state_context ∧ φ ∧ ¬Pre_f is UNSAT (i.e., the implication is valid).
     Returns (True, "") if all pass, or (False, diagnostic) if not.
     """
-    plan.populate_value_summaries()
+    plan.analyze()
     solver = z3.Solver()
     for s in plan.states:
         outgoing = plan.transitions_from(s)

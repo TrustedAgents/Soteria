@@ -566,7 +566,7 @@ def verify_plan() -> str:
     plan = state.plan
 
     # Populate value summaries for symbolic analysis
-    plan.populate_value_summaries()
+    plan.analyze()
 
     # Run checks
     sr = structurally_reach(plan)

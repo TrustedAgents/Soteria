@@ -890,7 +890,7 @@ def compile_plan(
                 if arg_sort != param.sort():
                     raise TypeError(f"Type mismatch for argument {arg} of action {t.action} on transition {t.src}->{t.dst}: expected {param.sort()}, got {arg_sort}")
 
-    plan.populate_value_summaries()
+    plan.analyze()
     logger.info("Compilation succeeded...")
 
     return plan

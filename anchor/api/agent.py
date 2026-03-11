@@ -548,7 +548,7 @@ class AgentLoop:
                     f"Transition action {t.action!r} not in plan actions {plan.actions}"
                 )
 
-        plan.populate_value_summaries()
+        plan.analyze()
 
         if not structurally_reach(plan):
             raise VerificationError(

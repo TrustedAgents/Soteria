@@ -32,6 +32,7 @@ class Plan:
 
     states: dict[str, State]
     state_sym_vars: dict[str, State] = field(default_factory=defaultdict, init=False, repr=False)
+    path_conditions: dict[str, z3.BoolRef] = field(default_factory=dict, init=False, repr=False)
     concrete_initial_ctx: dict[str, Val]
     initial_states: set[str]
     actions: set[str]
@@ -56,6 +57,7 @@ class Plan:
     )
 
     def __post_init__(self) -> None:
+        self.analyzed = False
         self._transitions_by_src = {}
         for t in self.transitions:
             self._transitions_by_src.setdefault(t.src, []).append(t)
@@ -95,6 +97,29 @@ class Plan:
     def state_vars(self, label: str) -> set[Var]:
         """Return dom(q) — the set of variables defined at state *label*."""
         return set(self.states.get(label, {}).keys())
+    
+    def analyze(self):
+        if not self.analyzed:
+            self.compute_path_conditions()
+            self.populate_value_summaries()
+            self.analyzed = True
+    
+    def compute_path_conditions(self) -> None:
+        """Iteratively compute path conditions for each state until fixpoint."""
+        self.path_conditions = {
+            label: z3.BoolVal(False) for label in self.states
+        }
+        self.path_conditions[self.initial_label] = z3.BoolVal(True)
+        changed = True
+        while changed:
+            changed = False
+            for label in self.states:
+                for t in self.transitions_to(label):
+                    src_pc = self.path_conditions[t.src]
+                    new_pc = z3.simplify(z3.Or(self.path_conditions[label], z3.And(src_pc, t.guard)))
+                    if not new_pc.eq(self.path_conditions[label]):
+                        self.path_conditions[label] = new_pc
+                        changed = True
     
     # ----------------------------------------------------------------
     # Symbolic execution
@@ -249,7 +274,6 @@ class Plan:
         result: dict[Var, z3.ExprRef] = dict(base_sym_vars)
 
         for t in incoming:
-            contract = self.contracts.get(t.action)
             src_sym_vars = self.state_sym_vars.get(t.src, {})
 
             # Variables updated by this transition
