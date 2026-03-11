@@ -32,6 +32,7 @@ A plan is a finite-state machine. Output raw JSON only.
   "action": "transfer",
   "args":   [{"var": "balance"}, {"literal": 100}],
   "guard":  "approved == true",
+  "llm_extract": { ... }
   "update": {"balance": "$__result__"}
 }
 ```
@@ -40,6 +41,19 @@ A plan is a finite-state machine. Output raw JSON only.
 - `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`. This *must only* be used for a single variable (no expressions over variables); `{"literal": v}` passes constant `v` or expressions with variables and/or constants (e.g., `"balance * 2"`). String literals **must** begin and end with a single quote (`'`). For example `user: "'username1'"`.  
 - `guard`: DSL boolean — omit for unconditional transition: guard must only be defined over **available variables** at current state.
 - `update`: maps variable names to DSL expressions computed after action; use `"$__result__"` to capture return value. Note that this is a *parallel update*. For instance `update: {"x": "$__result__", "y": "x"}` will update `x` to `$__result__` and `y` to the *old* value of `x`.
+
+### llm_extract
+The schema of an LLM-extract directive is the following
+```json
+{
+  "<variable name>": {"type": "<type>", "guarantee": "<boolean expr over variable name>"} 
+  ...
+}
+```
+- `<variable name>` is the name of output variable as part of results from LLM-based information extraction
+- `type` is the type of the variable; this must be chosen from available types
+- `guarantee` is a boolean formula over expressions with the variable name, denoting the constraints on the value for the variable; `true` if unrestricted. This *must not* involve calls to any other actions, only primitive operations (e.g., addition, map, filter, etc) are allowed.
+It can involve variables available at the current state (before transition). Any reference to the variable will be resolved to the value *prior* to  performing the assignments in the `update` field.
 
 ## Complete example
 ```json
@@ -58,6 +72,9 @@ A plan is a finite-state machine. Output raw JSON only.
     "action": "charge",
     "args": [{"var": "amount"}],
     "guard": "balance >= amount",
+    "llm_extract": {
+      "llm_computed_no_tool": {"type": "int", "guarantee": "llm_computed_no_tool == balance - amount"}
+    }
     "update": {"balance": "balance - amount"}
   }]
 }

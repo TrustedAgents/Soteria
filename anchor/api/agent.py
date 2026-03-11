@@ -470,6 +470,8 @@ class AgentLoop:
             "verdict": "success" if plan_result.ok and not verifier_msg else
                        f"verification error: {verifier_msg}"
         })
+        if verifier_msg is None:
+            self._plan_cache["__last_success__"] = plan_result.plan_json
 
         with open(self.plan_save_path, "w") as f:
             json.dump(self._plan_cache, f, indent=2)
@@ -510,7 +512,6 @@ class AgentLoop:
             # Verification — feed failure back and retry.
             try:
                 self._verify_plan(result.plan)
-                logger.info("Plan verification succeeded.")
                 self._save_plan_json(planning_task, result)
                 return result.plan
             except VerificationError as exc:
@@ -518,7 +519,7 @@ class AgentLoop:
                 verifier_msg = (
                     f"\n\nVerification error on attempt {attempt + 1}: {exc}"
                     f"\nBad plan: {result.plan_json}"
-                    f"\nPlease generate a corrected plan."
+                    f"\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
                 )
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg)
             except Exception as exc:
@@ -534,6 +535,7 @@ class AgentLoop:
     @staticmethod
     def _verify_plan(plan: Plan) -> None:
         """Run well-formedness checks; raise on failure."""
+        print(_plan_summary(plan))
         from anchor.verify.progress import (
             guard_feasible,
             precondition_feasible,
@@ -559,3 +561,6 @@ class AgentLoop:
         ok, msg = precondition_feasible(plan)
         if not ok:
             raise VerificationError(f"Plan verification failed: {msg}")
+        
+        logger.info("Plan verification succeeded.")
+        exit(1)

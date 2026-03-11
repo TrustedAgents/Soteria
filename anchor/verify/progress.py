@@ -65,11 +65,11 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
         # Assert state context constraints
         for val in plan.states[s].values():
             solver.add(val)
-        solver.add(z3.Or(*[t.guard for t in outgoing]))
-        if solver.check() == z3.unsat:
+        solver.add(z3.Not(z3.Or(*[t.guard for t in outgoing])))
+        if solver.check() == z3.sat:
             solver.pop()
             return False, (
-                f"Guard infeasible at state {s!r}; "
+                f"Guard can be infeasible at state {s!r}; "
                 f"context: {plan.states[s]}; "
                 f"guards: {[t.guard for t in outgoing]}"
             )
