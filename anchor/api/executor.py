@@ -40,8 +40,8 @@ You are an executor agent following a guarded plan. On each step you MUST:
    an action not listed there.  If no action applies, set tool_name to '__none__'.
 
 2. For tool_args_json, pass a JSON array of positional arguments.  When a plan
-   variable holds the value you need, you MUST reference it with a '$' prefix
-   (e.g. "$balance", "$query") instead of using the raw value.  Only use literal
+   variable holds the value you need, you MUST reference it with its variable name
+   instead of the concrete value (e.g., `balance`). Only use literal
    values (numbers, strings) for constants that are NOT tracked by the plan.
 
 3. Consult plan_context each step — it shows the current state, available
@@ -87,10 +87,10 @@ class _PlanStepSignature(dspy.Signature):
     tool_args_json: str = dspy.OutputField(
         desc=(
             "JSON array of positional arguments for the tool.  "
-            "Use '$variable_name' (e.g. '$balance', '$query') to reference plan "
-            "variables instead of their raw values.  Use literal values only for "
-            "constants not tracked by the plan.  "
-            "Example: [\"$amount\", 10] or [\"$query\", \"$limit\"]"
+            "Use `variable_name` (e.g. `balance`, `query`) to reference plan "
+            "Remember that $__result__ is a specially reserved for tool outputs."
+            "Use literal values only for constants not tracked by the plan.  "
+            "Example: [\"amount\", 10] or [\"query\", \"limit\", 'this_is_a_string_literal']"
         )
     )
     response: str = dspy.OutputField(

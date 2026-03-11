@@ -17,6 +17,7 @@ from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
 from anchor.utils import ToolRegistry
+from anchor.verify.expr_parser import _tokenize
 from loguru import logger
 
 
@@ -184,14 +185,14 @@ class _ExecutorAgent:
 
         # Variable bindings
         if self.context:
-            var_lines = [f"  ${k} = {v!r}" for k, v in self.context.items()]
+            var_lines = [f"  {k} = {v!r}" for k, v in self.context.items()]
             lines.append("Variables:\n" + "\n".join(var_lines))
 
         # Available transitions from current state
-        lines.append("Available transitions:")
+        lines.append("Available actions:")
         for t in outgoing:
             args_str = ", ".join(
-                f"${a.name}" if isinstance(a, Var) else repr(a)
+                f"{a.name}" if isinstance(a, Var) else repr(a)
                 for a in t.args
             )
             guard_str = f" [when {t.guard}]" if not z3.is_true(t.guard) else ""
@@ -216,17 +217,21 @@ def _var_aware_parse_call(
 ) -> tuple[str, tuple[Var | Val, ...]] | None:
     """Parse :class:`ToolCallPrediction` into ``(action, args)`` preserving
     ``Var`` references.
-
-    String arguments starting with ``$`` are converted to ``Var`` so they
-    match the transition's declared argument pattern during the enabled-check.
     """
     if not isinstance(output, ToolCallPrediction) or output.tool_name is None:
         return None
     args: list[Var | Val] = []
     logger.info(f"Chosen args: {output.tool_args}")
     for arg in output.tool_args or ():
-        if isinstance(arg, str) and arg.startswith("$"):
-            args.append(Var(arg[1:]))
+        if isinstance(arg, str):
+            tokens = _tokenize(arg)
+            # Pure variable: exactly one ID token (e.g. "amount") then EOF.
+            # Expressions like "amount + 1" produce multiple tokens and are
+            # kept as literal Val strings.
+            if len(tokens) == 2 and tokens[0].kind == "ID" and tokens[1].kind == "EOF":
+                args.append(Var(tokens[0].value))
+            else:
+                args.append(arg)
         else:
             args.append(arg)
     return (output.tool_name, tuple(args))
@@ -241,7 +246,7 @@ def _plan_summary(plan: Plan) -> str:
     ]
     for t in plan.transitions:
         args_str = ", ".join(
-            f"${a.name}" if isinstance(a, Var) else repr(a)
+            f"{a.name}" if isinstance(a, Var) else repr(a)
             for a in t.args
         )
         guard_str = f" [when {t.guard.sexpr()}]" if not z3.is_true(t.guard) else ""
@@ -361,6 +366,7 @@ class AgentLoop:
             plan = self.make_plan(task)
         else:
             plan = self.plan
+            self._verify_plan(plan)
 
         # Build enriched prompt with plan structure and specs.
         preamble_parts: list[str] = [f"Plan:\n{_plan_summary(plan)}"]
@@ -371,7 +377,7 @@ class AgentLoop:
         preamble_parts.append(f"Task: {task}")
         enriched_task = "\n\n".join(preamble_parts)
 
-        initial_sigma = dict(plan.initial_context)
+        initial_sigma = dict(plan.concrete_initial_ctx)
         initial_sigma.update(user_context or {})
         agent = _ExecutorAgent(self.executor, plan, plan.initial_label, initial_sigma)
 
@@ -387,8 +393,8 @@ class AgentLoop:
                 f"Error calling {f}({args}): {reason}. "
                 f"Available actions at current state: "
                 f"{', '.join(_available_actions_at(agent.current_label))}. "
-                f"Plan variables: {', '.join(f'${k}' for k in agent.context)}. "
-                f"Please choose from the available actions and use $variable references."
+                f"Plan variables: {', '.join(f'{k}' for k in agent.context)}. "
+                f"Please choose from the available actions, referring to the names."
             ),
             err_guard=lambda f, val: (
                 f"Postcondition violated for {f}: result={val}"
@@ -437,7 +443,7 @@ class AgentLoop:
             f"an accepting state (current: {config.plan_id.label!r})"
         )
     
-    def _save_plan_json(self, prompt: str, plan_result: PlannerResult) -> None:
+    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str = None) -> None:
         """Append the generated json plan to the specified file path, if configured. The format is
         {
             "prompt": "<user prompt>",
@@ -449,15 +455,24 @@ class AgentLoop:
             ]
         }
         """
-        if not self._plan_cache:
+        if self._plan_cache is None:
             return
         if prompt not in self._plan_cache:
             self._plan_cache[prompt] = []
+        curr_hash = hash(json.dumps(plan_result.plan_json))
+        for entry in self._plan_cache[prompt]:
+            if entry["hash"] == curr_hash:
+                logger.info("Plan JSON already exists in cache, skipping save.")
+                return
         self._plan_cache[prompt].append({
             "raw_json": plan_result.plan_json,
-            "verdict": "success" if plan_result.ok else
-                       f"verification error: {plan_result.error}"
+            "hash": curr_hash,
+            "verdict": "success" if plan_result.ok and not verifier_msg else
+                       f"verification error: {verifier_msg}"
         })
+
+        with open(self.plan_save_path, "w") as f:
+            json.dump(self._plan_cache, f, indent=2)
 
 
     def make_plan(self, task: str, num_retries: int = 5) -> Plan:
@@ -496,6 +511,7 @@ class AgentLoop:
             try:
                 self._verify_plan(result.plan)
                 logger.info("Plan verification succeeded.")
+                self._save_plan_json(planning_task, result)
                 return result.plan
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
@@ -504,6 +520,7 @@ class AgentLoop:
                     f"\nBad plan: {result.plan_json}"
                     f"\nPlease generate a corrected plan."
                 )
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg)
             except Exception as exc:
                 logger.error(f"Unexpected error during plan verification: {exc}")
                 exit(1)

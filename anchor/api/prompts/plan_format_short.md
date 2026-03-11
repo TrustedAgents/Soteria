@@ -37,7 +37,7 @@ A plan is a finite-state machine. Output raw JSON only.
 ```
 - `src`/`dst`: state labels (required)
 - `action`: tool name (required)
-- `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`; `{"literal": v}` passes constant `v`. String literals **must** begin and end with a single quote (`'`). For example `user: "'username1'"`.  
+- `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`. This *must only* be used for a single variable (no expressions over variables); `{"literal": v}` passes constant `v` or expressions with variables and/or constants (e.g., `"balance * 2"`). String literals **must** begin and end with a single quote (`'`). For example `user: "'username1'"`.  
 - `guard`: DSL boolean — omit for unconditional transition: guard must only be defined over **available variables** at current state.
 - `update`: maps variable names to DSL expressions computed after action; use `"$__result__"` to capture return value. Note that this is a *parallel update*. For instance `update: {"x": "$__result__", "y": "x"}` will update `x` to `$__result__` and `y` to the *old* value of `x`.
 

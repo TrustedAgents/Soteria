@@ -9,6 +9,7 @@ variable summary (State = dict[Var, z3.ExprRef]).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections import defaultdict
 
 import z3
 
@@ -30,6 +31,7 @@ class Plan:
     """
 
     states: dict[str, State]
+    state_sym_vars: dict[str, State] = field(default_factory=defaultdict, init=False, repr=False)
     concrete_initial_ctx: dict[str, Val]
     initial_states: set[str]
     actions: set[str]
@@ -128,6 +130,7 @@ class Plan:
         init_summaries: dict[str, State] = {}
         for label, orig in self._init_exprs.items():
             pred_state: State = {}
+            self.state_sym_vars[label] = orig
             for var, expr in orig.items():
                 if var in self.input_constraints:
                     pred_state[var] = self.input_constraints[var]
@@ -150,6 +153,13 @@ class Plan:
                 new_state = self._compute_state_summary(incoming, base)
                 if not self._state_eq(self.states[label], new_state):
                     self.states[label] = new_state
+                    changed = True
+
+                base_sym_vars = self._init_exprs.get(label, {})
+                new_sym_vars = self._compute_state_sym_vars(incoming, base_sym_vars)
+                old_sym_vars = self.state_sym_vars.get(label, {})
+                if not self._state_eq(old_sym_vars, new_sym_vars):
+                    self.state_sym_vars[label] = new_sym_vars
                     changed = True
 
     def _compute_state_summary(
@@ -222,6 +232,41 @@ class Plan:
                 # All must be BoolRef for disjunction
                 new_state[var] = z3.simplify(z3.Or(*unique))
         return new_state
+
+    def _compute_state_sym_vars(
+        self,
+        incoming: list[Transition],
+        base_sym_vars: dict[Var, z3.ExprRef],
+    ) -> dict[Var, z3.ExprRef]:
+        """Compute symbolic variable representatives for a state from its incoming edges.
+
+        For variables updated by a transition, creates a z3 Const with the sort
+        derived from the contract's result (or the update expression if no contract).
+        For variables carried forward unchanged, inherits the source state's
+        symbolic representative. base_sym_vars provides the boundary conditions
+        for initial states (the original concrete expressions).
+        """
+        result: dict[Var, z3.ExprRef] = dict(base_sym_vars)
+
+        for t in incoming:
+            contract = self.contracts.get(t.action)
+            src_sym_vars = self.state_sym_vars.get(t.src, {})
+
+            # Variables updated by this transition
+            for var, update_expr in t.update.items():
+                if var in result and result[var].sort() != update_expr.sort():
+                    raise TypeError(
+                        f"Type mismatch for variable {var.name!r} at state: "
+                        f"existing sort {result[var].sort()} vs update sort {update_expr.sort()}"
+                    )
+                result[var] = var.to_z3(update_expr.sort())
+
+            # Variables carried forward from source
+            for var, sym_expr in src_sym_vars.items():
+                if var not in t.update and var not in result:
+                    result[var] = sym_expr
+
+        return result
 
     @staticmethod
     def _state_eq(s1: State, s2: State) -> bool:

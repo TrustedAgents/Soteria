@@ -255,7 +255,7 @@ class PGAS:
         result = []
 
         # Resolve V̄ = [q]v̄
-        V_bar = resolve_args(v_bar, sigma)
+        V_bar = resolve_args(v_bar, sigma, self.plan.state_sym_vars[label], self.tool_registry.nominal_pyty_ctx)
         if V_bar is None:
             return f"{v_bar} is not defined in current context [{sigma.keys()}]"
 
@@ -396,7 +396,7 @@ class PGAS:
                 new_label=tau.dst,
                 new_sigma=new_sigma,
                 new_pending=None,
-                new_in=[_tool_result(result)] + In,
+                new_in=[_tool_result(result) + f" (Successfully executed! transition to {tau.dst})"] + In,
             )
 
         # ==============================================================
@@ -424,28 +424,24 @@ class PGAS:
 
             # Rule 4: Drop — at accepting state
             if label in self.plan.accepting:
-                V_bar = resolve_args(v_bar, sigma)
-                logger.info(f"[Rule 4] Drop  {_fmt_call(f, V_bar)}  (accepting state, suppressed)")
+                logger.info(f"[Rule 4] Drop  {_fmt_call(f, v_bar)}  (accepting state, suppressed)")
                 return _next(
                     TraceEvent(rule=Rule.DROP, src_label=label, action=f, args=V_bar),
                     new_in=rest_In,
                 )
-
-            # V̄ = [q]v̄  — resolve for error messages
-            V_bar = resolve_args(v_bar, sigma)
 
             # Check enabled transitions
             enabled = self.enabled(label, sigma, f, v_bar)
 
             # Rule 2a: Invoke-Guardrail — no enabled transition
             if not isinstance(enabled, list):
-                logger.warning(f"[Rule 2a] Invoke-Guardrail  {_fmt_call(f, V_bar or v_bar)}  blocked={enabled}")
+                logger.warning(f"[Rule 2a] Invoke-Guardrail  {_fmt_call(f, v_bar)}  blocked={enabled}")
                 return _next(
                     TraceEvent(
                         rule=Rule.INVOKE_GUARDRAIL, src_label=label,
-                        action=f, args=V_bar, error=enabled,
+                        action=f, args=v_bar, error=enabled,
                     ),
-                    new_in=[self.err_tool_call(f, V_bar or v_bar, enabled)] + rest_In,
+                    new_in=[self.err_tool_call(f, v_bar, enabled)] + rest_In,
                     new_out=[output] + Out,
                 )
 

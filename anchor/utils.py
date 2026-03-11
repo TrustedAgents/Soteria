@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ast import expr
 import inspect
 from typing import Any, Callable, List, Dict, Literal, Optional, Tuple, Union, get_args, get_origin, get_type_hints
 from types import UnionType
@@ -12,7 +13,7 @@ import traceback
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
 from anchor.verify.expr_parser import parse_expr
-from anchor.plan.transition import ActionContract, Transition, Val
+from anchor.plan.transition import ActionContract, Transition, Val, State
 from anchor.plan import Plan
 
 
@@ -615,6 +616,20 @@ def make_value_for(raw_value: Val, pyty: type):
         return raw_value
     else:
         raise ValueError(f"Unsupported construction of {pyty!r} from value {raw_value}")
+    
+def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], state: State, nominal_py_ctx: dict[str, type]) -> Val:
+    """Evaluate a DSL expression string in the context of a given state."""
+    # parse the expression with the typing context
+    z3_expr = parse_expr(expr_str, {
+        v.name: elem.sort()
+        for v, elem in state.items()
+    })
+    # evaluate the expression using the current context
+    subs = []
+    for var, z3_var in state.items():
+        if var.name in concrete_ctx:
+            subs.append((z3_var, to_z3(concrete_ctx[var.name], z3_var.sort())))
+    return from_z3(z3.simplify(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
 
 
 def compile_plan(
@@ -842,5 +857,7 @@ def compile_plan(
             raise ValueError(
                 f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]} due to use of undefined variables or sorts!"
             )
+        
+    plan.populate_value_summaries()
 
     return plan

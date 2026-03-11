@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from loguru import logger
 
 import z3
 
@@ -69,7 +70,7 @@ class Var:
         return f"Var({self.name!r})"
     
     def __str__(self) -> str:
-        return f"${self.name}"
+        return f"{self.name}"
     
     def __hash__(self) -> int:
         return hash(self.name)
@@ -111,6 +112,8 @@ class ActionContract:
 def resolve_args(
     args: tuple[Var | Val, ...],
     sigma: Context,
+    state: State,
+    nominal_py_ctx: dict[str, type]
 ) -> tuple[Val, ...] | None:
     """
     Resolve a transition's argument tuple against context sigma.
@@ -121,14 +124,13 @@ def resolve_args(
 
     Returns the resolved tuple, or None if any variable is unbound.
     """
+    from anchor.utils import eval_expr
     resolved: list[Val] = []
     for a in args:
         if isinstance(a, Var):
-            if a.name not in sigma:
-                return None
             resolved.append(sigma[a.name])
         else:
-            resolved.append(a)
+            resolved.append(eval_expr(str(a), sigma, state, nominal_py_ctx))
     return tuple(resolved)
 
 

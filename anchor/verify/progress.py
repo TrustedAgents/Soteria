@@ -104,7 +104,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     break
                 param = contract.params[i]
                 if isinstance(arg, Var):
-                    subs.append((param, plan.states[s][arg]))
+                    subs.append((param, plan.state_sym_vars[s][arg]))
                 else:
                     subs.append((param, to_z3(arg, param.sort())))
             try:
@@ -113,7 +113,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                 solver.pop()
                 return False, (
                     f"Error substituting precondition for transition "
-                    f"({t.src} → {t.dst}, action={t.action!r}): {e}"
+                    f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
                 )
             # Check: state_context ∧ guard ∧ ¬pre is UNSAT
             solver.push()
