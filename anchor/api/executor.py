@@ -43,6 +43,7 @@ You are an executor agent following a guarded plan. On each step you MUST:
    variable holds the value you need, you MUST reference it with its variable name
    instead of the concrete value (e.g., `balance`). Only use literal
    values (numbers, strings) for constants that are NOT tracked by the plan.
+   Strings MUST be wrapped in single quotes to distinguish them from variable references (e.g., 'some string literals').
 
 3. Consult plan_context each step — it shows the current state, available
    transitions (with their argument patterns and guards), and all variable

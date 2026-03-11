@@ -437,7 +437,6 @@ class AgentLoop:
             # Keep the executor agent in sync with the plan state.
             agent.current_label = config.plan_id.label
             agent.context = config.plan_id.context
-            print(f"After step trace: {config.trace[-1]}")
 
         raise RuntimeError(
             f"Agent loop exceeded {max_steps} steps without reaching "

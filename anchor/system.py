@@ -280,7 +280,7 @@ class PGAS:
                 reasons[key] = f"argument mismatch (expected {t.raw_args}, got {v_bar})"
                 continue
             # Check guard φ(q)
-            if not _eval_guard(t.guard, state, sigma):
+            if not _eval_guard(t.guard, sigma, self.plan.typing_ctx[label]):
                 reasons[key] = f"guard {t.guard} not satisfied"
                 continue
             result.append((t, V_bar))
@@ -512,17 +512,19 @@ class PGAS:
 
 def _eval_guard(
     guard: z3.BoolRef,
-    state: dict[Var, z3.ExprRef],
     sigma: Context,
+    typing_ctx: dict[str, z3.SortRef],
 ) -> bool:
     """Evaluate guard φ concretely by substituting state variables with σ values."""
     from .utils import to_z3
     if z3.is_true(guard):
         return True
     subs = []
-    for var, z3_var in state.items():
-        if var.name in sigma:
-            subs.append((z3_var, to_z3(sigma[var.name], z3_var.sort())))
+    for v, val in sigma.items():
+        sort = typing_ctx[v]
+        subs.append((z3.Const(v, sort), to_z3(val, sort)))
+        # if var.name in sigma:
+        #     subs.append((z3_var, to_z3(sigma[var.name], z3_var.sort())))
     result = z3.substitute(guard, *subs) if subs else guard
     return z3.is_true(z3.simplify(result))
 
