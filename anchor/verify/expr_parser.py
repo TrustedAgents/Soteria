@@ -240,7 +240,6 @@ class _Parser:
                 self.advance()
                 idx = self.parse_expr()
                 self.expect("BRACKET", "]")
-                print(f"Parsing index access: {node}[{idx}] with node sort {node.sort()}")
                 if node.sort().kind() == z3.Z3_ARRAY_SORT:
                     node = z3.Select(node, idx)
                 elif node.sort().kind() == z3.Z3_SEQ_SORT:

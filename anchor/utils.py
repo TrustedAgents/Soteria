@@ -452,7 +452,7 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     elif sort.kind() == z3.Z3_SEQ_SORT:
         seq = z3.Empty(sort)
         for elem in value:
-            seq = z3.Concat(seq, to_z3(elem, sort.domain()))
+            seq = z3.Unit(to_z3(elem, sort.basis())) + seq
         return z3.simplify(seq)
     elif sort.kind() == z3.Z3_DATATYPE_SORT:
         sort: z3.DatatypeSortRef
@@ -562,9 +562,8 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         return arr_dict
     if z3.is_seq(expr):
         elems = []
-        for i in range(expr.num_args()):
-            elem_expr = expr.arg(i)
-            elems.append(from_z3(elem_expr, nominal_pyty_ctx))
+        for i in range(z3.simplify(z3.Length(expr)).as_long()):
+            elems.append(from_z3(expr[i], nominal_pyty_ctx))
         return elems
     raise TypeError(f"Unsupported Z3 expression type for conversion: {expr} of sort {expr.sort()}")
     
@@ -613,16 +612,13 @@ def make_value_for(raw_value: Val, pyty: type):
     else:
         raise ValueError(f"Unsupported construction of {pyty!r} from value {raw_value}")
     
-def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], state: dict[str, z3.SortRef], nominal_py_ctx: dict[str, type]) -> Val:
+def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str, z3.SortRef], nominal_py_ctx: dict[str, type]) -> Val:
     """Evaluate a DSL expression string in the context of a given state."""
     # parse the expression with the typing context
-    z3_expr = parse_expr(expr_str, {
-        v.name: elem.sort()
-        for v, elem in state.items()
-    })
+    z3_expr = parse_expr(expr_str, typing_ctx)
     # evaluate the expression using the current context
     subs = []
-    for name, ty in state.items():
+    for name, ty in typing_ctx.items():
         if name in concrete_ctx:
             subs.append((Var(name).to_z3(ty), to_z3(concrete_ctx[name], ty)))
     return from_z3(z3.simplify(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
@@ -709,7 +705,8 @@ def compile_plan(
             src=tdef.src,
             dst=tdef.dst,
             action=tdef.action,
-            args=tuple(args),
+            args=tuple(args), # compiled to Z3 below
+            raw_args=tuple(args),
             # Leave guard/update as defaults; parsed below.
         ))
 

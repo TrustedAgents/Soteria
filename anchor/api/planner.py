@@ -75,6 +75,9 @@ class _PlanSignature(dspy.Signature):
             "Output only the raw JSON object."
         )
     )
+    response: str = dspy.OutputField(
+        desc="Prose response or reasoning. Always fill this field."
+    )
 
 
 def _tool_defs_to_json(tool_defs: List[ToolDef]) -> str:
@@ -214,6 +217,8 @@ class Planner(dspy.Module):
             "verifier_msg": verifier_msg,
             **pred
         })
+
+        logger.info(f"[Planner] {pred.response}")
 
         def _drop_fence(raw):
             raw = raw.strip()

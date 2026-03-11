@@ -159,5 +159,6 @@ class Transition:
     dst: str
     action: str
     args: tuple[Var | z3.ExprRef]
+    raw_args: tuple[Var | Val]
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
     update: dict[Var, z3.ExprRef] = field(default_factory=dict)

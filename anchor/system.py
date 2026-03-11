@@ -177,6 +177,8 @@ class PGAS:
 
     tool_registry: 'ToolRegistry'
 
+    agent_output_hook: Callable[[Any], Any] = lambda x: None
+
     # ------------------------------------------------------------------
     # Initial configuration
     # ------------------------------------------------------------------
@@ -264,16 +266,22 @@ class PGAS:
             return f"Precondition for action {f!r} not satisfied by arguments {V_bar}"
 
         # print(label, f, v_bar)
+        reasons = {}
         for t in self.plan.transitions_from(label):
+            key = f"{t.src} → {t.dst} via {t.action}{t.raw_args}"
             if t.action != f:
+                reasons[key] = f"action mismatch (expected {f!r})"
                 continue
             if len(t.args) != len(v_bar):
+                reasons[key] = f"arity mismatch (expected arguments {len(t.raw_args)}, got {len(v_bar)})"
                 continue
             # Pattern-level match: τ.args == v̄  (skipped in arity-only mode)
-            if strict_match and not all(x == y for x, y in zip(t.args, v_bar)):
+            if strict_match and not all(x == y for x, y in zip(t.raw_args, v_bar)):
+                reasons[key] = f"argument mismatch (expected {t.raw_args}, got {v_bar})"
                 continue
             # Check guard φ(q)
             if not _eval_guard(t.guard, state, sigma):
+                reasons[key] = f"guard {t.guard} not satisfied"
                 continue
             result.append((t, V_bar))
 
@@ -281,6 +289,7 @@ class PGAS:
             return (
                 f"No enabled transitions for action {f!r} with "
                 f"{len(v_bar)} arg(s) at state {label!r}"
+                f"Reasons:\n  " + "\n  ".join(f"{k}: {v}" for k, v in reasons.items())
             )
 
         return result
@@ -307,7 +316,6 @@ class PGAS:
         _trace_str = " → ".join(e.rule.value for e in tr[-6:]) if tr else "(start)"
         logger.info(
             f"\n--- Step ---  state={label!r}  pending={_pending_str}  queue={len(In)}"
-            f"\n  σ       : {_ctx}"
             f"\n  trace   : {_trace_str}"
             f"\n  actions : {_actions}"
         )
@@ -386,7 +394,7 @@ class PGAS:
                 )
 
             # Rule 3: Call — success
-            new_sigma = _apply_update(sigma, tau.update, contract, V_bar, result, self.tool_registry.nominal_pyty_ctx)
+            new_sigma = _apply_update(sigma, tau.update, contract, result, self.plan.typing_ctx[label], self.tool_registry.nominal_pyty_ctx)
             logger.info(f"[Rule 3] Call  {_fmt_call(f, V_bar)}  -> result={_fmt(result)}  state={label!r} -> {tau.dst!r}")
             return _next(
                 TraceEvent(
@@ -407,6 +415,7 @@ class PGAS:
         if In:
             X, rest_In = In[0], In[1:]
             output = config.agent(X)
+            self.agent_output_hook(output)
             parsed = self.parse_call(output)
 
             # Rule 1: Step — no tool call
@@ -551,8 +560,8 @@ def _apply_update(
     sigma: Context,
     update: dict[Var, z3.ExprRef],
     contract: ActionContract | None,
-    V_bar: tuple[Val, ...],
     result: Val,
+    z3ty_ctx: dict[str, z3.SortRef],
     pyty_ctx: dict[str, type],
 ) -> Context:
     """
@@ -569,10 +578,10 @@ def _apply_update(
 
     # Build substitution from contract params/result
     subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
-    if contract is not None:
-        for p, v in zip(contract.params, V_bar):
-            subs.append((p, to_z3(v, p.sort())))
-        subs.append((contract.result, to_z3(result, contract.result.sort())))
+    for (v, val) in sigma.items():
+        sort = z3ty_ctx[v]
+        subs.append((z3.Const(v, sort), to_z3(val, sort)))
+    subs.append((Var("$__result__").to_z3(contract.result.sort()), to_z3(result, contract.result.sort())))
 
     for var, expr in update.items():
         evaluated = z3.substitute(expr, *subs) if subs else expr

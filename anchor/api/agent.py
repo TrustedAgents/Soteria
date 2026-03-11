@@ -192,8 +192,8 @@ class _ExecutorAgent:
         lines.append("Available actions:")
         for t in outgoing:
             args_str = ", ".join(
-                f"{a.name}" if isinstance(a, Var) else repr(a)
-                for a in t.args
+                f"{a.name}" if isinstance(a, Var) else a
+                for a in t.raw_args
             )
             guard_str = f" [when {t.guard}]" if not z3.is_true(t.guard) else ""
             lines.append(f"  {t.action}({args_str}) -> {t.dst}{guard_str}")
@@ -405,7 +405,8 @@ class AgentLoop:
                 f"Variables: {sigma}. "
                 f"Choose an available action to proceed."
             ),
-            tool_registry=self.tool_registry
+            tool_registry=self.tool_registry,
+            agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}")
         )
 
         config = pgas.initial_config(agent, user_context or {}, enriched_task)
@@ -563,4 +564,3 @@ class AgentLoop:
             raise VerificationError(f"Plan verification failed: {msg}")
         
         logger.info("Plan verification succeeded.")
-        exit(1)
