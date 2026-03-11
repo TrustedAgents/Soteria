@@ -7,12 +7,13 @@ import inspect
 from typing import Any, Callable, List, Dict, Literal, Optional, Tuple, Union, get_args, get_origin, get_type_hints
 from types import UnionType
 
+from loguru import logger
 import z3
 import traceback
 
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
-from anchor.verify.expr_parser import parse_expr
+from anchor.verify.expr_parser import parse_expr, IncompleteContextError
 from anchor.plan.transition import ActionContract, Transition, Val, State
 from anchor.plan import Plan
 
@@ -72,10 +73,10 @@ def type_to_str(ty: type) -> str:
 # ---------------------------------------------------------------------------
 
 def array_sort(elem: z3.SortRef = None) -> z3.SortRef:
-    """z3 ArraySort for Int-indexed arrays with given element sort."""
+    """z3 SeqSort for Int-indexed arrays with given element sort."""
     if elem is None:
         elem = z3.IntSort()
-    return z3.ArraySort(z3.IntSort(), elem)
+    return z3.SeqSort(elem)
 
 
 def dict_sort(val: z3.SortRef = None) -> z3.SortRef:
@@ -444,18 +445,15 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     elif sort == z3.StringSort():
         return z3.StringVal(str(value))
     elif sort.kind() == z3.Z3_ARRAY_SORT:
-        # For IntSort() domain, treat as a List
-        # otherwise treat it as a dict
-        if sort.domain() == z3.IntSort():
-            arr = z3.FreshConst(sort, prefix="arr")
-            for idx, elem in enumerate(value):
-                arr = z3.Store(arr, z3.IntVal(idx), to_z3(elem, sort.range()))
-            return z3.simplify(arr)
-        else:
-            arr = z3.FreshConst(sort, prefix="arr")
-            for k, v in value.items():
-                arr = z3.Store(arr, to_z3(k, sort.domain()), to_z3(v, sort.range()))
-            return z3.simplify(arr)
+        arr = z3.FreshConst(sort, prefix="arr")
+        for k, v in value.items():
+            arr = z3.Store(arr, to_z3(k, sort.domain()), to_z3(v, sort.range()))
+        return z3.simplify(arr)
+    elif sort.kind() == z3.Z3_SEQ_SORT:
+        seq = z3.Empty(sort)
+        for elem in value:
+            seq = z3.Concat(seq, to_z3(elem, sort.domain()))
+        return z3.simplify(seq)
     elif sort.kind() == z3.Z3_DATATYPE_SORT:
         sort: z3.DatatypeSortRef
 
@@ -558,18 +556,16 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
             stores.append((cur.arg(1), cur.arg(2)))
             cur = cur.arg(0)
         sort = expr.sort()
-        if sort.domain() == z3.IntSort():
-            index_map: dict[int, Any] = {}
-            for key_expr, val_expr in stores:
-                index_map[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
-            if not index_map:
-                return []
-            return [index_map.get(i) for i in range(max(index_map) + 1)]
-        else:
-            arr_dict: dict[Any, Any] = {}
-            for key_expr, val_expr in stores:
-                arr_dict[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
-            return arr_dict
+        arr_dict: dict[Any, Any] = {}
+        for key_expr, val_expr in stores:
+            arr_dict[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
+        return arr_dict
+    if z3.is_seq(expr):
+        elems = []
+        for i in range(expr.num_args()):
+            elem_expr = expr.arg(i)
+            elems.append(from_z3(elem_expr, nominal_pyty_ctx))
+        return elems
     raise TypeError(f"Unsupported Z3 expression type for conversion: {expr} of sort {expr.sort()}")
     
 def make_value_for(raw_value: Val, pyty: type):
@@ -720,6 +716,7 @@ def compile_plan(
     # Keep the raw DSL strings alongside each transition for deferred parsing.
     raw_guards: list[str | None] = [t.guard for t in plan_def.transitions]
     raw_updates: list[dict[str, str]] = [dict(t.update) for t in plan_def.transitions]
+    args_processed_transitions = set()
 
     # ------------------------------------------------------------------
     # 4. Build initial state summary (Var → z3 constant)
@@ -819,36 +816,58 @@ def compile_plan(
                     continue
 
                 # Guard
-                if raw_guards[idx] is not None and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
-                    try:
-                        t.guard = parse_expr(raw_guards[idx], ctx)
-                        raw_guards[idx] = None  # mark as parsed
-                        changed = True
-                    except Exception:
-                        traceback.print_exc()
-                        pass  # retry on next iteration when more context is available
-
-                # Update
-                remaining: dict[str, str] = {}
-                for var_name, expr_str in raw_updates[idx].items():
-                    var = vars_by_name.get(var_name, _Var(var_name))
-                    contract = contracts.get(t.action)
-                    if expr_str == "$__result__" and contract is not None:
-                        t.update[var] = contract.result
-                        changed = True
-                    else:
+                try:
+                    if raw_guards[idx] is not None and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
-                            t.update[var] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()})
+                            t.guard = parse_expr(raw_guards[idx], ctx)
+                            raw_guards[idx] = None  # mark as parsed
                             changed = True
-                        except Exception:
-                            traceback.print_exc()
-                            remaining[var_name] = expr_str
-                raw_updates[idx] = remaining
+                        except IncompleteContextError:
+                            pass  # retry on next iteration when more context is available
+
+                    # Update and args
+                    remaining: dict[str, str] = {}
+                    for var_name, expr_str in raw_updates[idx].items():
+                        var = vars_by_name.get(var_name, _Var(var_name))
+                        contract = contracts.get(t.action)
+                        if expr_str == "$__result__" and contract is not None:
+                            t.update[var] = contract.result
+                            changed = True
+                        else:
+                            try:
+                                t.update[var] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()})
+                                changed = True
+                            except IncompleteContextError:
+                                remaining[var_name] = expr_str
+                    raw_updates[idx] = remaining
+
+                    if idx not in args_processed_transitions:
+                        args_processed = True
+                        processed_args = []
+                        for arg in t.args:
+                            if isinstance(arg, _Var):
+                                processed_args.append(arg)
+                                continue
+                            try:
+                                # Try parsing the arg as an expression in the current context.
+                                # This allows args to refer to variables in the state or to contract results.
+                                processed_args.append(parse_expr(arg, ctx))
+                            except IncompleteContextError:
+                                args_processed = False
+                        if args_processed:
+                            plan.transitions[idx].args = tuple(processed_args)
+                            args_processed_transitions.add(idx)
+                except SyntaxError as exc:
+                    logger.error(f"Syntax error parsing guard/update on transition {t.src} -> {t.dst}: {exc}")
+                    raise
+                except z3.Z3Exception as exc:
+                    logger.error(f"Z3 error parsing guard/update on transition {t.src} -> {t.dst}: {exc}")
+                    raise
 
                 queue.append(t.dst)
 
     # ------------------------------------------------------------------
-    # 8. Sanity check: no DSL strings remain unparsed
+    # 8. Sanity check: no DSL strings remain unparsed; type compatible
     # ------------------------------------------------------------------
     for idx, t in enumerate(plan.transitions):
         if raw_guards[idx] is not None:
@@ -857,7 +876,21 @@ def compile_plan(
             raise ValueError(
                 f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]} due to use of undefined variables or sorts!"
             )
-        
+        if idx not in args_processed_transitions:
+            raise ValueError(f"Unprocessed args on {t.src}->{t.dst}: {t.args} due to use of undefined variables or sorts!")
+    
+        # then, check whether args match the sorts of parameters taken by the action
+        contract = contracts.get(t.action)
+        if contract is not None:
+            for arg, param in zip(t.args, contract.params):
+                if isinstance(arg, _Var):
+                    arg_sort = plan.typing_ctx[t.src][arg.name]
+                else:
+                    arg_sort = arg.sort()
+                if arg_sort != param.sort():
+                    raise TypeError(f"Type mismatch for argument {arg} of action {t.action} on transition {t.src}->{t.dst}: expected {param.sort()}, got {arg_sort}")
+
     plan.populate_value_summaries()
+    logger.info("Compilation succeeded...")
 
     return plan

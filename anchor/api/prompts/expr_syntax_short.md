@@ -5,10 +5,11 @@ Keywords are **case-sensitive**: `AND`, `OR`, `NOT`, `true`, `false`.
 
 ## Grammar
 ```
-expr  ::= atom (op atom)*  |  NOT expr  |  (expr)
-op    ::= AND | OR | > | < | >= | <= | == | != | + | - | * | / | %
+expr    ::= atom (op atom)*  |  NOT expr  |  (expr)
+op      ::= AND | OR | > | < | >= | <= | == | != | + | - | * | / | %
 postfix ::= atom ( "[" expr "]" | "." IDENTIFIER )*
-atom  ::= literal | variable
+atom    ::= literal | variable | "(" expr ")"
+          | "make_seq" "(" expr ("," expr)* ")"
 literal  ::= INTEGER | FLOAT | 'STRING' | true | false
 variable ::= IDENTIFIER | $__result__
 ```
@@ -23,6 +24,11 @@ Precedence (high→low): postfix (`[]`, `.`) → unary/parens → `*/%` → `+-`
 - `expr[idx]` — read array/dict element; `arr_*` uses int index, `dict_*` uses string key
 - `expr.field` — extract named field from a custom datatype; field is a bare identifier
 
+## Sequence literal
+- `make_seq(e1, e2, ...)` — construct a sequence from one or more expressions of the same sort; result sort is `Seq[T]` where `T` is inferred from `e1`
+- Sequences support `+` for concatenation and `[idx]` for element access
+- `make_seq` is **reserved** — do not use it as a variable name
+
 ## Examples
 ```
 balance >= amount AND status == 'active'          -- guard
@@ -32,6 +38,8 @@ $__result__[0] >= 0                               -- post with array result
 payment.amount > 0                                -- post with datatype field
 obj.inner.value > 5                               -- nested field access
 NOT (status == 'error' OR retries >= 3)           -- compound
+make_seq(1, 2, 3)[0] == 1                         -- sequence literal, index access
+make_seq('a', 'b') + make_seq('c') == result_seq  -- sequence concatenation
 ```
 
 ## Common mistakes
@@ -40,3 +48,6 @@ NOT (status == 'error' OR retries >= 3)           -- compound
 - Array index is int (`arr[0]`); dict key is string (`d['key']`)
 - Field after `.` is bare identifier, not quoted: `p.amount` not `p.'amount'`
 - Use `==` for equality, not `=`; no chained comparisons — write `x > 0 AND x < 10`
+- `make_seq` requires at least one element (sort cannot be inferred from an empty literal)
+- All elements in `make_seq(...)` must have the same sort
+- `make_seq` is reserved — do not use it as a variable name

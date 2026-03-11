@@ -246,7 +246,7 @@ def _plan_summary(plan: Plan) -> str:
     ]
     for t in plan.transitions:
         args_str = ", ".join(
-            f"{a.name}" if isinstance(a, Var) else repr(a)
+            f"{a.name}" if isinstance(a, Var) else a.sexpr()
             for a in t.args
         )
         guard_str = f" [when {t.guard.sexpr()}]" if not z3.is_true(t.guard) else ""

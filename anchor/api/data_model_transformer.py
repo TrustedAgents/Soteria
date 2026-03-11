@@ -347,9 +347,6 @@ def _type_to_sort(py_type: Any, type_map: dict[type, z3.SortRef]) -> z3.SortRef:
     if origin is Literal:
         return z3.StringSort()
 
-    if py_type is dict:
-        return z3.ArraySort(z3.StringSort(), z3.StringSort())
-
     # 4. Primitives
     if py_type is int:
         return z3.IntSort()
@@ -366,18 +363,20 @@ def _type_to_sort(py_type: Any, type_map: dict[type, z3.SortRef]) -> z3.SortRef:
             raise TypeError(
                 "Bare 'list' is not allowed; use 'list[X]' with a concrete element type."
             )
-        return z3.ArraySort(z3.IntSort(), _type_to_sort(args[0], type_map))
+        return z3.SeqSort(_type_to_sort(args[0], type_map))
 
     # 6. dict[K, V] — both key and value types are mandatory
     if origin is dict or origin is Dict:
         if len(args) < 2:
-            raise TypeError(
-                "Bare 'dict' is not allowed; use 'dict[K, V]' with concrete key and value types."
-            )
+            # fall back to string to string
+            return z3.ArraySort(z3.StringSort(), z3.StringSort())
         return z3.ArraySort(
             _type_to_sort(args[0], type_map),
             _type_to_sort(args[1], type_map),
         )
+    
+    if py_type is dict:
+        return z3.ArraySort(z3.StringSort(), z3.StringSort())
     
     if origin is tuple or origin is Tuple:
         if not args:

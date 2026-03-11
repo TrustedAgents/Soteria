@@ -11,6 +11,7 @@ Syntax:
     mul_expr ::= postfix  (("*" | "/" | "%") postfix)*
     postfix  ::= atom ( "[" expr "]" | "." IDENTIFIER )*
     atom     ::= "(" expr ")"
+               | "make_seq" "(" expr ("," expr)* ")"
                | literal
                | variable
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
@@ -21,6 +22,12 @@ expression.  The sort of ``expr`` must be a ``z3.DatatypeSortRef``; the
 field name must match one of the accessor names declared for constructor 0.
 
 ``expr[index]`` reads an element from an array or dictionary variable.
+
+``make_seq(e1, e2, ...)`` constructs a Z3 sequence literal from one or more
+expressions of the same sort.  The element sort is inferred from the first
+argument.  The result has sort ``SeqSort(elem_sort)`` and is equivalent to
+``Unit(e1) ++ Unit(e2) ++ ...``.  ``make_seq`` is reserved and may not be
+used as a variable name.
 
 The parser takes a type environment mapping names to z3 sorts.
 """
@@ -52,6 +59,12 @@ _TOKEN_RE = re.compile(
 )
 
 _KEYWORDS = {"AND", "OR", "NOT", "true", "false"}
+
+
+class IncompleteContextError(Exception):
+    def __init__(self, msg: str):
+        super().__init__(msg)
+        self.msg = msg
 
 
 class _Token:
@@ -196,7 +209,10 @@ class _Parser:
             op = self.advance().value
             right = self.parse_mul()
             if op == "+":
-                left = left + right
+                if left.sort().kind() == z3.Z3_SEQ_SORT and right.sort().kind() == z3.Z3_SEQ_SORT:
+                    left = z3.Concat(left, right)
+                else:
+                    left = left + right
             else:
                 left = left - right
         return left
@@ -224,7 +240,11 @@ class _Parser:
                 self.advance()
                 idx = self.parse_expr()
                 self.expect("BRACKET", "]")
-                node = z3.Select(node, idx)
+                print(f"Parsing index access: {node}[{idx}] with node sort {node.sort()}")
+                if node.sort().kind() == z3.Z3_ARRAY_SORT:
+                    node = z3.Select(node, idx)
+                elif node.sort().kind() == z3.Z3_SEQ_SORT:
+                    node = node[idx]
             # Field projection: expr.field
             elif tok.kind == "DOT":
                 self.advance()
@@ -297,6 +317,12 @@ class _Parser:
             self.advance()
             return z3.IntVal(int(tok.value))
 
+        # make_seq(e1, e2, ...) — sequence literal
+        if tok.kind == "ID" and tok.value == "make_seq":
+            self.advance()
+            self.expect("PAREN", "(")
+            return self._parse_make_seq()
+
         # $__result__ — reserved sentinel for the action return value
         if tok.kind == "ID" and tok.value == "$__result__":
             self.advance()
@@ -309,15 +335,40 @@ class _Parser:
             name = tok.value
             sort = self.env.get(name)
             if sort is None:
-                raise SyntaxError(
+                raise IncompleteContextError(
                     f"Unknown variable: {name!r}. "
                     "Make sure it's included in the type environment with a z3 sort."
                 )
             if sort.kind() == z3.Z3_ARRAY_SORT:
                 return z3.Array(name, sort.domain(), sort.range())
+            elif sort.kind() == z3.Z3_SEQ_SORT:
+                return z3.Empty(sort)
             return z3.Const(name, sort)
 
         raise SyntaxError(f"Unexpected token: {tok}")
+
+    def _parse_make_seq(self) -> z3.ExprRef:
+        """make_seq(e1, e2, ...) — called after '(' consumed."""
+        if self.peek().kind == "PAREN" and self.peek().value == ")":
+            raise SyntaxError(
+                "make_seq requires at least one element to infer the element sort"
+            )
+        elems = [self.parse_expr()]
+        while self.peek().kind == "OP" and self.peek().value == ",":
+            self.advance()
+            elems.append(self.parse_expr())
+        self.expect("PAREN", ")")
+
+        elem_sort = elems[0].sort()
+        result = z3.Unit(elems[0])
+        for e in elems[1:]:
+            if e.sort() != elem_sort:
+                raise SyntaxError(
+                    f"make_seq: all elements must have the same sort; "
+                    f"expected {elem_sort}, got {e.sort()}"
+                )
+            result = z3.Concat(result, z3.Unit(e))
+        return result
 
 
 # ---------------------------------------------------------------------------
