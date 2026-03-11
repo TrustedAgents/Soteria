@@ -255,7 +255,7 @@ class PGAS:
         result = []
 
         # Resolve V̄ = [q]v̄
-        V_bar = resolve_args(v_bar, sigma, self.plan.state_sym_vars[label], self.tool_registry.nominal_pyty_ctx)
+        V_bar = resolve_args(v_bar, sigma, self.plan.typing_ctx[label], self.tool_registry.nominal_pyty_ctx)
         if V_bar is None:
             return f"{v_bar} is not defined in current context [{sigma.keys()}]"
 

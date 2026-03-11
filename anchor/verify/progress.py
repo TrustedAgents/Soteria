@@ -119,7 +119,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     break
                 param = contract.params[i]
                 if isinstance(arg, Var):
-                    subs.append((param, plan.state_sym_vars[s][arg]))
+                    subs.append((param, arg.to_z3(plan.get_type(s, arg))))
                 else:
                     subs.append((param, to_z3(arg, param.sort())))
             try:

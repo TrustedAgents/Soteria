@@ -14,7 +14,7 @@ import traceback
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
 from anchor.verify.expr_parser import parse_expr, IncompleteContextError
-from anchor.plan.transition import ActionContract, Transition, Val, State
+from anchor.plan.transition import ActionContract, Transition, Val, State, Var
 from anchor.plan import Plan
 
 
@@ -613,7 +613,7 @@ def make_value_for(raw_value: Val, pyty: type):
     else:
         raise ValueError(f"Unsupported construction of {pyty!r} from value {raw_value}")
     
-def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], state: State, nominal_py_ctx: dict[str, type]) -> Val:
+def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], state: dict[str, z3.SortRef], nominal_py_ctx: dict[str, type]) -> Val:
     """Evaluate a DSL expression string in the context of a given state."""
     # parse the expression with the typing context
     z3_expr = parse_expr(expr_str, {
@@ -622,9 +622,9 @@ def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], state: State, nominal
     })
     # evaluate the expression using the current context
     subs = []
-    for var, z3_var in state.items():
-        if var.name in concrete_ctx:
-            subs.append((z3_var, to_z3(concrete_ctx[var.name], z3_var.sort())))
+    for name, ty in state.items():
+        if name in concrete_ctx:
+            subs.append((Var(name).to_z3(ty), to_z3(concrete_ctx[name], ty)))
     return from_z3(z3.simplify(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
 
 

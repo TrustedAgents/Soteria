@@ -13,6 +13,8 @@ from loguru import logger
 
 import z3
 
+from anchor.verify.expr_parser import TypeEnv
+
 # ---------------------------------------------------------------------------
 # Core types
 # ---------------------------------------------------------------------------
@@ -112,7 +114,7 @@ class ActionContract:
 def resolve_args(
     args: tuple[Var | Val, ...],
     sigma: Context,
-    state: State,
+    state: TypeEnv,
     nominal_py_ctx: dict[str, type]
 ) -> tuple[Val, ...] | None:
     """
