@@ -43,7 +43,6 @@ You are an executor agent following a guarded plan. On each step you MUST:
    variable holds the value you need, you MUST reference it with its variable name
    instead of the concrete value (e.g., `balance`). Only use literal
    values (numbers, strings) for constants that are NOT tracked by the plan.
-   Strings MUST be wrapped in single quotes to distinguish them from variable references (e.g., 'some string literals').
 
 3. Consult plan_context each step — it shows the current state, available
    transitions (with their argument patterns and guards), and all variable
@@ -88,10 +87,11 @@ class _PlanStepSignature(dspy.Signature):
     tool_args_json: str = dspy.OutputField(
         desc=(
             "JSON array of positional arguments for the tool.  "
-            "Use `variable_name` (e.g. `balance`, `query`) to reference plan "
-            "Remember that $__result__ is a specially reserved for tool outputs."
-            "Use literal values only for constants not tracked by the plan.  "
-            "Example: [\"amount\", 10] or [\"query\", \"limit\", 'this_is_a_string_literal']"
+            "Use string of variable names (e.g. \"balance\", \"query\") to reference variables in the plan "
+            "Remember that \"$__result__\" is a specially reserved for tool outputs."
+            "String literals in arguments must be enclosed in an additional pair of single quotes to distinguish them from variable references."
+            "Expressions must be put into a single string. Please see the following example"
+            "Example: [\"amount\", 10] or [\"query\", \"limit\", \"'this_is_a_string_literal'\", \"'string2' + variable1 + 'string2'\"]"
         )
     )
     response: str = dspy.OutputField(

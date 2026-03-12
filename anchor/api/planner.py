@@ -207,6 +207,7 @@ class Planner(dspy.Module):
         -------
         PlannerResult
         """
+        logger.info(f"[Planner] Generating plan for task: {task}")
         pred = self._predict(
             task=task,
             verifier_msg=verifier_msg,

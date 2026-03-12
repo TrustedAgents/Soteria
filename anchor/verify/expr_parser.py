@@ -12,8 +12,22 @@ Syntax:
     postfix  ::= atom ( "[" expr "]" | "." IDENTIFIER )*
     atom     ::= "(" expr ")"
                | "make_seq" "(" expr ("," expr)* ")"
+               | seq_atoms
                | literal
                | variable
+    seq_atoms ::=
+               | "seq_len"        "(" expr ")"
+               | "seq_at"         "(" expr "," expr ")"
+               | "seq_extract"    "(" expr "," expr "," expr ")"
+               | "seq_indexof"    "(" expr "," expr "," expr ")"
+               | "seq_contains"   "(" expr "," expr ")"
+               | "seq_prefixof"   "(" expr "," expr ")"
+               | "seq_suffixof"   "(" expr "," expr ")"
+               | "seq_replace"    "(" expr "," expr "," expr ")"
+               | "seq_map"        "(" IDENTIFIER "|->" expr "," expr ")"
+               | "seq_mapi"       "(" IDENTIFIER "," IDENTIFIER "|->" expr "," expr ")"
+               | "seq_fold_left"  "(" IDENTIFIER "," IDENTIFIER "|->" expr "," expr "," expr ")"
+               | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "|->" expr "," expr "," expr ")"
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
     variable ::= "$__result__" | IDENTIFIER
 
@@ -22,12 +36,16 @@ expression.  The sort of ``expr`` must be a ``z3.DatatypeSortRef``; the
 field name must match one of the accessor names declared for constructor 0.
 
 ``expr[index]`` reads an element from an array or dictionary variable.
+For seq sorts, ``s[i]`` is ``seq.nth`` (returns the element, not a sub-seq).
 
 ``make_seq(e1, e2, ...)`` constructs a Z3 sequence literal from one or more
-expressions of the same sort.  The element sort is inferred from the first
-argument.  The result has sort ``SeqSort(elem_sort)`` and is equivalent to
-``Unit(e1) ++ Unit(e2) ++ ...``.  ``make_seq`` is reserved and may not be
-used as a variable name.
+expressions of the same sort.  ``make_seq`` is reserved.
+
+Sequence builtins (``seq_*``) map directly to Z3 sequence operations.
+For higher-order ops (``seq_map``, ``seq_mapi``, ``seq_fold_left``,
+``seq_fold_lefti``), binder sorts are inferred from the sequence and init
+arguments, which are parsed first internally even though they appear last
+in the source text.
 
 The parser takes a type environment mapping names to z3 sorts.
 """
@@ -48,7 +66,7 @@ _TOKEN_RE = re.compile(
         (?P<STRING>'[^']*'|"[^"]*")     # string literals
       | (?P<FLOAT>\d+\.\d+)              # float before int
       | (?P<INT>\d+)                      # integer
-      | (?P<OP>>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators
+      | (?P<OP>\|->|>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators (|-> must precede |)
       | (?P<PAREN>[()])
       | (?P<BRACKET>[\[\]])               # square brackets
       | (?P<DOT>\.)                       # dot accessor
@@ -59,6 +77,12 @@ _TOKEN_RE = re.compile(
 )
 
 _KEYWORDS = {"AND", "OR", "NOT", "true", "false"}
+
+_SEQ_BUILTINS = frozenset({
+    "seq_len", "seq_at", "seq_extract", "seq_indexof",
+    "seq_contains", "seq_prefixof", "seq_suffixof", "seq_replace",
+    "seq_map", "seq_mapi", "seq_fold_left", "seq_fold_lefti",
+})
 
 
 class IncompleteContextError(Exception):
@@ -209,10 +233,15 @@ class _Parser:
             op = self.advance().value
             right = self.parse_mul()
             if op == "+":
-                if left.sort().kind() == z3.Z3_SEQ_SORT and right.sort().kind() == z3.Z3_SEQ_SORT:
-                    left = z3.Concat(left, right)
-                else:
-                    left = left + right
+                if left.sort().kind() == z3.Z3_SEQ_SORT and left.sort() != z3.StringSort():
+                    if right.sort() == left.sort().basis() and right.sort() != z3.StringSort():
+                        left = z3.Concat(left, z3.Unit(right))
+                        return left
+                if right.sort().kind() == z3.Z3_SEQ_SORT and right.sort() != z3.StringSort():
+                    if left.sort() == right.sort().basis() and left.sort() != z3.StringSort():
+                        left = z3.Concat(z3.Unit(left), right)
+                        return left
+                left = left + right
             else:
                 left = left - right
         return left
@@ -322,6 +351,12 @@ class _Parser:
             self.expect("PAREN", "(")
             return self._parse_make_seq()
 
+        # seq_* builtin functions
+        if tok.kind == "ID" and tok.value in _SEQ_BUILTINS:
+            self.advance()
+            self.expect("PAREN", "(")
+            return self._parse_seq_builtin(tok.value)
+
         # $__result__ — reserved sentinel for the action return value
         if tok.kind == "ID" and tok.value == "$__result__":
             self.advance()
@@ -343,6 +378,8 @@ class _Parser:
             return z3.Const(name, sort)
 
         raise SyntaxError(f"Unexpected token: {tok}")
+
+    # -- Sequence helpers --
 
     def _parse_make_seq(self) -> z3.ExprRef:
         """make_seq(e1, e2, ...) — called after '(' consumed."""
@@ -366,6 +403,209 @@ class _Parser:
                 )
             result = z3.Concat(result, z3.Unit(e))
         return result
+
+    def _scan_to_comma_or_close(self) -> int:
+        """Return index of the next ',' or ')' token at nesting depth 0.
+
+        Starts scanning from self.pos.  Parentheses and square brackets both
+        contribute to depth so that nested calls and index expressions are
+        skipped correctly.
+        """
+        depth = 0
+        pos = self.pos
+        while True:
+            tok = self.tokens[pos]
+            if tok.kind == "EOF":
+                raise SyntaxError("Unterminated expression inside seq operation")
+            if tok.kind == "PAREN":
+                if tok.value == "(":
+                    depth += 1
+                elif tok.value == ")":
+                    if depth == 0:
+                        return pos
+                    depth -= 1
+            elif tok.kind == "BRACKET":
+                if tok.value == "[":
+                    depth += 1
+                elif tok.value == "]":
+                    if depth == 0:
+                        return pos  # malformed, but stop here
+                    depth -= 1
+            elif tok.kind == "OP" and tok.value == "," and depth == 0:
+                return pos
+            pos += 1
+
+    def _parse_seq_builtin(self, fn: str) -> z3.ExprRef:
+        """Parse a seq_* call body (called after '(' is consumed)."""
+
+        def comma() -> None:
+            self.expect("OP", ",")
+
+        def close() -> None:
+            self.expect("PAREN", ")")
+
+        # ---- non-higher-order ops ----
+
+        if fn == "seq_len":
+            s = self.parse_expr(); close()
+            return z3.Length(s)
+
+        if fn == "seq_at":
+            s = self.parse_expr(); comma()
+            i = self.parse_expr(); close()
+            return s.at(i)
+
+        if fn == "seq_extract":
+            s = self.parse_expr(); comma()
+            offset = self.parse_expr(); comma()
+            length = self.parse_expr(); close()
+            return z3.SubSeq(s, offset, length)
+
+        if fn == "seq_indexof":
+            s = self.parse_expr(); comma()
+            sub = self.parse_expr(); comma()
+            offset = self.parse_expr(); close()
+            return z3.IndexOf(s, sub, offset)
+
+        if fn == "seq_contains":
+            s = self.parse_expr(); comma()
+            sub = self.parse_expr(); close()
+            return z3.Contains(s, sub)
+
+        if fn == "seq_prefixof":
+            pre = self.parse_expr(); comma()
+            s = self.parse_expr(); close()
+            return z3.PrefixOf(pre, s)
+
+        if fn == "seq_suffixof":
+            suf = self.parse_expr(); comma()
+            s = self.parse_expr(); close()
+            return z3.SuffixOf(suf, s)
+
+        if fn == "seq_replace":
+            s = self.parse_expr(); comma()
+            src = self.parse_expr(); comma()
+            dst = self.parse_expr(); close()
+            return z3.Replace(s, src, dst)
+
+        # ---- higher-order ops ----
+        # Parse binder names first (as raw identifiers), then delegate to
+        # _parse_seq_hof_body which scans ahead to resolve binder sorts from
+        # the sequence/init arguments that appear later in the source text.
+
+        if fn == "seq_map":
+            x = self.expect("ID").value
+            self.expect("OP", "|->")
+            return self._parse_seq_hof_body(fn, [x])
+
+        if fn == "seq_mapi":
+            i = self.expect("ID").value; comma()
+            x = self.expect("ID").value
+            self.expect("OP", "|->")
+            return self._parse_seq_hof_body(fn, [i, x])
+
+        if fn == "seq_fold_left":
+            acc = self.expect("ID").value; comma()
+            x = self.expect("ID").value
+            self.expect("OP", "|->")
+            return self._parse_seq_hof_body(fn, [acc, x])
+
+        if fn == "seq_fold_lefti":
+            i = self.expect("ID").value; comma()
+            acc = self.expect("ID").value; comma()
+            x = self.expect("ID").value
+            self.expect("OP", "|->")
+            return self._parse_seq_hof_body(fn, [i, acc, x])
+
+        raise SyntaxError(f"Unknown seq builtin: {fn!r}")
+
+    def _parse_seq_hof_body(self, fn: str, binder_names: list[str]) -> z3.ExprRef:
+        """Parse body + remaining args for a higher-order seq operation.
+
+        Called with self.pos pointing at the start of the body expression,
+        after all binder names and ``|->`` have been consumed.
+
+        Strategy: scan past the body to parse the sequence (and init, for
+        folds) first — this gives us the binder sorts.  Then re-parse the
+        body with an augmented env that maps each binder name to its sort.
+        """
+        body_start = self.pos
+
+        # Locate end of body (first top-level comma).
+        comma_pos = self._scan_to_comma_or_close()
+        if self.tokens[comma_pos].value != ",":
+            raise SyntaxError(f"{fn}: expected ',' after body expression")
+
+        # Skip past body and parse the remaining positional args.
+        self.pos = comma_pos + 1
+        is_fold = fn in ("seq_fold_left", "seq_fold_lefti")
+        if is_fold:
+            init = self.parse_expr()
+            self.expect("OP", ",")
+            s = self.parse_expr()
+        else:
+            init = None
+            s = self.parse_expr()
+        self.expect("PAREN", ")")
+        end_pos = self.pos
+
+        # Resolve binder sorts.
+        if s.sort().kind() != z3.Z3_SEQ_SORT:
+            raise SyntaxError(
+                f"{fn}: last argument must be a sequence, got sort {s.sort()}"
+            )
+        elem_sort = s.sort().basis()
+
+        if fn == "seq_map":
+            (x_name,) = binder_names
+            binder_env = {x_name: elem_sort}
+            binder_vars = [z3.Const(x_name, elem_sort)]
+
+        elif fn == "seq_mapi":
+            i_name, x_name = binder_names
+            binder_env = {i_name: z3.IntSort(), x_name: elem_sort}
+            binder_vars = [z3.Const(i_name, z3.IntSort()), z3.Const(x_name, elem_sort)]
+
+        elif fn == "seq_fold_left":
+            acc_name, x_name = binder_names
+            acc_sort = init.sort()
+            binder_env = {acc_name: acc_sort, x_name: elem_sort}
+            binder_vars = [z3.Const(acc_name, acc_sort), z3.Const(x_name, elem_sort)]
+
+        elif fn == "seq_fold_lefti":
+            i_name, acc_name, x_name = binder_names
+            acc_sort = init.sort()
+            binder_env = {
+                i_name: z3.IntSort(),
+                acc_name: acc_sort,
+                x_name: elem_sort,
+            }
+            binder_vars = [
+                z3.Const(i_name, z3.IntSort()),
+                z3.Const(acc_name, acc_sort),
+                z3.Const(x_name, elem_sort),
+            ]
+
+        else:
+            raise SyntaxError(f"Unhandled HOF: {fn!r}")
+
+        # Re-parse body with binders in scope.
+        saved_env = self.env
+        self.env = {**self.env, **binder_env}
+        self.pos = body_start
+        body = self.parse_expr()
+        self.env = saved_env
+        self.pos = end_pos
+
+        lam = z3.Lambda(binder_vars, body)
+        if fn == "seq_map":
+            return z3.SeqMap(lam, s)
+        if fn == "seq_mapi":
+            return z3.SeqMapi(lam, s)
+        if fn == "seq_fold_left":
+            return z3.SeqFoldLeft(lam, init, s)
+        # seq_fold_lefti
+        return z3.SeqFoldLeftI(lam, init, s)
 
 
 # ---------------------------------------------------------------------------

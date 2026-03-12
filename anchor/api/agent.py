@@ -403,7 +403,7 @@ class AgentLoop:
                 f"Continue from state '{label}'. "
                 f"Available actions: {', '.join(_available_actions_at(label))}. "
                 f"Variables: {sigma}. "
-                f"Choose an available action to proceed."
+                f"You *must* choose an available action to proceed."
             ),
             tool_registry=self.tool_registry,
             agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}")

@@ -347,7 +347,6 @@ class PGAS:
         if delta is not None:
             tau, V_bar = delta.transition, delta.args
             f = tau.action
-            logger.info(f"[Rule 3] Call  {_fmt_call(f, V_bar)}")
 
             # Approval
             ann = self.policy(label, f, V_bar)
@@ -428,8 +427,6 @@ class PGAS:
                 )
 
             f, v_bar = parsed
-
-            logger.info(f"[Rule 2] Invoke  {_fmt_call(f, v_bar)}")
 
             # Rule 4: Drop — at accepting state
             if label in self.plan.accepting:
