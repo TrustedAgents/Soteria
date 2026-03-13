@@ -13,7 +13,7 @@ from typing import Any, List
 import dspy
 import z3
 
-from anchor.api.data_model_transformer import _extract_fields, _is_data_model, DatatypeTag
+from anchor.data_model_transformer import _extract_fields, _is_data_model, DatatypeTag
 from anchor.utils import ToolRegistry, compile_plan, type_to_str
 from anchor.mcp.schemas import PlanDef, ToolDef, TransitionDef
 from anchor.plan.plan import Plan

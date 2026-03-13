@@ -176,7 +176,7 @@ class TestExprParser(unittest.TestCase):
     def _gift_sort(self):
         """Build a simple GiftCard datatype sort for dot-access tests."""
         import dataclasses
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         @dataclasses.dataclass
         class GiftCard:
@@ -211,7 +211,7 @@ class TestExprParser(unittest.TestCase):
     def test_proj_nested(self):
         """obj.inner.value nests correctly (left-associative dot-access)."""
         import dataclasses
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         @dataclasses.dataclass
         class Inner:
@@ -285,7 +285,7 @@ class TestTypeStrToSort(unittest.TestCase):
     def test_custom_sorts_lookup(self):
         """type_str_to_sort returns a custom sort when provided in custom_sorts."""
         import dataclasses
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         @dataclasses.dataclass
         class Widget:
@@ -1046,7 +1046,7 @@ class TestDataModelTransformer(unittest.TestCase):
 
     def test_primitives(self):
         import z3
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(n=int, x=float, s=str, b=bool)
         sort = to_z3_datatype(cls)
         expected = [z3.IntSort(), z3.RealSort(), z3.StringSort(), z3.BoolSort()]
@@ -1056,14 +1056,14 @@ class TestDataModelTransformer(unittest.TestCase):
     def test_literal_field_maps_to_string(self):
         import z3
         from typing import Literal
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(source=Literal["gift_card"])
         sort = to_z3_datatype(cls)
         self.assertEqual(sort.accessor(0, 0).range(), z3.StringSort())
 
     def test_list_with_element_type(self):
         import z3
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(tags=list[str])
         sort = to_z3_datatype(cls)
         arr = sort.accessor(0, 0).range()
@@ -1072,7 +1072,7 @@ class TestDataModelTransformer(unittest.TestCase):
 
     def test_dict_with_key_value_types(self):
         import z3
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(scores=dict[str, int])
         sort = to_z3_datatype(cls)
         arr = sort.accessor(0, 0).range()
@@ -1082,7 +1082,7 @@ class TestDataModelTransformer(unittest.TestCase):
     def test_optional_field(self):
         import z3
         from typing import Optional
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(value=Optional[int])
         sort = to_z3_datatype(cls)
         self.assertEqual(sort.accessor(0, 0).range(), z3.IntSort())
@@ -1090,7 +1090,7 @@ class TestDataModelTransformer(unittest.TestCase):
     def test_nested_model_via_type_map(self):
         import z3
         import dataclasses
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         @dataclasses.dataclass
         class Inner:
@@ -1108,7 +1108,7 @@ class TestDataModelTransformer(unittest.TestCase):
 
     def test_constructor_name(self):
         import dataclasses
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         @dataclasses.dataclass
         class MyModel:
@@ -1124,7 +1124,7 @@ class TestDataModelTransformer(unittest.TestCase):
             self.skipTest("pydantic not installed")
         import z3
         from typing import Literal
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         class GiftCard(BaseModel):
             source: Literal["gift_card"] = Field(description="payment type")
@@ -1141,14 +1141,14 @@ class TestDataModelTransformer(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_bare_list_raises(self):
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(items=list)
         with self.assertRaises(TypeError) as ctx:
             to_z3_datatype(cls)
         self.assertIn("list[X]", str(ctx.exception))
 
     def test_bare_dict_raises(self):
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(data=dict)
         with self.assertRaises(TypeError) as ctx:
             to_z3_datatype(cls)
@@ -1156,7 +1156,7 @@ class TestDataModelTransformer(unittest.TestCase):
 
     def test_any_annotation_raises(self):
         from typing import Any
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(value=Any)
         with self.assertRaises(TypeError) as ctx:
             to_z3_datatype(cls)
@@ -1164,7 +1164,7 @@ class TestDataModelTransformer(unittest.TestCase):
 
     def test_none_annotation_raises(self):
         import dataclasses
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         @dataclasses.dataclass
         class NoType:
@@ -1175,14 +1175,14 @@ class TestDataModelTransformer(unittest.TestCase):
 
     def test_multi_union_raises(self):
         from typing import Union
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
         cls = self._make_dc(value=Union[int, str])
         with self.assertRaises(TypeError) as ctx:
             to_z3_datatype(cls)
         self.assertIn("Union", str(ctx.exception))
 
     def test_unknown_type_raises(self):
-        from anchor.api.data_model_transformer import to_z3_datatype
+        from anchor.data_model_transformer import to_z3_datatype
 
         class NotAModel:
             pass

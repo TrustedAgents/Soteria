@@ -8,7 +8,7 @@ Keywords are **case-sensitive**: `AND`, `OR`, `NOT`, `true`, `false`.
 expr    ::= atom (op atom)*  |  NOT expr  |  (expr)
 op      ::= AND | OR | > | < | >= | <= | == | != | + | - | * | / | %
 postfix ::= atom ( "[" expr "]" | "." IDENTIFIER )*
-atom    ::= literal | variable | "(" expr ")" | seq_atoms | custom_data
+atom    ::= literal | variable | "(" expr ")" | seq_atoms | custom_data | "ite" "(" expr "," expr "," expr ")"
 custom_data ::= IDENTIFIER "." IDENTIFIER "(" (expr ("," expr)*)? ")"
 seq_atoms ::= "make_seq"        "(" expr ("," expr)* ")"
             | "seq_len"         "(" expr ")"
@@ -92,6 +92,7 @@ seq_contains(result_seq, make_seq('a'))                -- containment
 seq_extract(result_seq, 0, 2) == make_seq('a', 'b')   -- sub-sequence
 seq_map(x -> x + 1, nums)                            -- map: increment each element
 seq_fold_left(acc, x -> acc + x, 0, nums)            -- fold: sum of sequence
+ite(balance >= 0, balance, 0)                         -- conditional: clamp to zero
 Money.make(100, 'USD')                                     -- construct custom data instance
 Money.make(100, 'USD').amount                              -- field access on constructed value (postfix)
 Optional_Int.some(100)                                     -- makes a some of Optional type

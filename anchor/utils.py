@@ -11,11 +11,27 @@ from loguru import logger
 import z3
 import traceback
 
-from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
+from anchor.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
 from anchor.verify.expr_parser import parse_expr, IncompleteContextError
 from anchor.plan.transition import AbsState, ActionContract, Transition, Val, Var
 from anchor.plan import Plan
+
+_solver = z3.Solver()
+
+class SolverWrapper:
+    def __enter__(self):
+        _solver.push()
+        return _solver
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        _solver.pop()
+        if exc_type is not None:
+            return False
+        return True
+
+def get_solver():
+    return SolverWrapper()
 
 
 def type_to_str(ty: type) -> str:
@@ -426,6 +442,24 @@ def _to_z3_either(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
             continue
     raise TypeError(f"Cannot convert {value} to a tagged union {sort}")
 
+def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
+    expr = z3.simplify(expr)
+    v = z3.Const("$__val__", expr.sort())
+    with get_solver() as s:
+        s.add(v == expr)
+        if s.check() == z3.sat:
+            return s.model()[v]
+        raise ValueError(f"Cannot solve for a value for {expr}")
+
+def check_tauto(expr: z3.ExprRef) -> bool:
+    if expr.sort() != z3.BoolSort():
+        raise TypeError(f"Expression {expr} should have a boolean type, but got {expr.sort()}")
+    expr = z3.simplify(expr)
+    if z3.is_true(expr):
+        return True
+    with get_solver() as s:
+        s.add(z3.Not(expr))
+        return s.check() == z3.unsat
 
 def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     if sort == z3.BoolSort():
@@ -480,7 +514,7 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     
 def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
     """Convert a simplified z3 expression back to a Python value."""
-    expr = z3.simplify(expr)
+    expr = solve_for_value(expr)
     if z3.is_int_value(expr):
         return expr.as_long()
     if z3.is_true(expr):
@@ -497,7 +531,7 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         if sort.name().startswith("Optional"):
             # constructor(0) is None, constructor(1) is Some(value)
             recognizer_none = sort.recognizer(0)
-            if z3.is_true(z3.simplify(recognizer_none(expr))):
+            if check_tauto(recognizer_none(expr)):
                 return None
             return from_z3(sort.accessor(1, 0)(expr), nominal_pyty_ctx)
 
@@ -511,8 +545,8 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
             union_py_type = nominal_pyty_ctx.get(sort.name())
             py_args = get_args(union_py_type) if union_py_type is not None else []
             for i in range(sort.num_constructors()):
-                if z3.is_true(z3.simplify(sort.recognizer(i)(expr))):
-                    inner_expr = z3.simplify(sort.accessor(i, 0)(expr))
+                if check_tauto(sort.recognizer(i)(expr)):
+                    inner_expr = solve_for_value(sort.accessor(i, 0)(expr))
                     # When we know the concrete Python type for this constructor,
                     # use it directly — the inner Z3 sort name may map to the
                     # wrong Python type when multiple variants share the same sort.
@@ -554,7 +588,7 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         return arr_dict
     if z3.is_seq(expr):
         elems = []
-        for i in range(z3.simplify(z3.Length(expr)).as_long()):
+        for i in range(solve_for_value(z3.Length(expr)).as_long()):
             elems.append(from_z3(expr[i], nominal_pyty_ctx))
         return elems
     raise TypeError(f"Unsupported Z3 expression type for conversion: {expr} of sort {expr.sort()}")
@@ -613,7 +647,7 @@ def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str,
     for name, ty in typing_ctx.items():
         if name in concrete_ctx:
             subs.append((Var.z3_var(name, ty), to_z3(concrete_ctx[name], ty)))
-    return from_z3(z3.simplify(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
+    return from_z3(solve_for_value(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
 
 
 def compile_plan(

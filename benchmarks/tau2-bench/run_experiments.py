@@ -3,7 +3,8 @@ import json
 from pathlib import Path
 import dspy
 import anchor
-from anchor.api import ToolRegistry, AgentLoop, configure_lm, Planner
+from anchor.api import AgentLoop, configure_lm, Planner
+from anchor.utils import ToolRegistry
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

@@ -381,6 +381,18 @@ class _Parser:
             self.advance()
             return z3.IntVal(int(tok.value))
 
+        # ite(c, e1, e2) — conditional (z3.If)
+        if tok.kind == "ID" and tok.value == "ite":
+            self.advance()
+            self.expect("PAREN", "(")
+            cond = self.parse_expr()
+            self.expect("OP", ",")
+            then_ = self.parse_expr()
+            self.expect("OP", ",")
+            else_ = self.parse_expr()
+            self.expect("PAREN", ")")
+            return z3.If(cond, then_, else_)
+
         # make_seq(e1, e2, ...) — sequence literal
         if tok.kind == "ID" and tok.value == "make_seq":
             self.advance()

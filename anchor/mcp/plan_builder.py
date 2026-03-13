@@ -19,7 +19,7 @@ from anchor.plan.transition import AbsState, ActionContract, Transition, Var
 
 from anchor.verify.expr_parser import TypeEnv, parse_expr
 from .schemas import ContractDef, PlanDef, ToolDef
-from anchor.api.data_model_transformer import _type_to_sort
+from anchor.data_model_transformer import _type_to_sort
 from anchor.utils import type_str_to_sort
 
 

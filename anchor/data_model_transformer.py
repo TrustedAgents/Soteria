@@ -4,7 +4,7 @@ to Z3 user-defined datatypes.
 
 Usage
 -----
-    from anchor.api.data_model_transformer import to_z3_datatype
+    from anchor.data_model_transformer import to_z3_datatype
 
     # Simple model — no type_map needed
     GiftCardSort = to_z3_datatype(GiftCard)

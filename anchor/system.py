@@ -513,29 +513,26 @@ def _eval_guard(
     typing_ctx: dict[str, z3.SortRef],
 ) -> bool:
     """Evaluate guard φ concretely by substituting state variables with σ values."""
-    from .utils import to_z3
+    from .utils import to_z3, check_tauto
     if z3.is_true(guard):
         return True
     subs = []
     for v, val in sigma.items():
         sort = typing_ctx[v]
         subs.append((z3.Const(v, sort), to_z3(val, sort)))
-        # if var.name in sigma:
-        #     subs.append((z3_var, to_z3(sigma[var.name], z3_var.sort())))
-    result = z3.substitute(guard, *subs) if subs else guard
-    return z3.is_true(z3.simplify(result))
+    return check_tauto(z3.substitute(guard, *subs) if subs else guard)
 
 
 def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
     """Evaluate Pre_f(V̄) concretely."""
-    from .utils import to_z3
+    from .utils import to_z3, check_tauto
     if z3.is_true(contract.pre):
         return True
     subs = [
         (p, to_z3(v, p.sort()))
         for p, v in zip(contract.params, V_bar)
     ]
-    return z3.is_true(z3.simplify(z3.substitute(contract.pre, *subs)))
+    return check_tauto(z3.substitute(contract.pre, *subs))
 
 
 def _check_post(
@@ -543,7 +540,7 @@ def _check_post(
     V_bar: tuple[Val, ...],
     result: Val,
 ) -> bool:
-    from .utils import to_z3
+    from .utils import to_z3, check_tauto
     """Evaluate Post_f(V̄, r) concretely."""
     if z3.is_true(contract.post):
         return True
@@ -552,7 +549,7 @@ def _check_post(
         for p, v in zip(contract.params, V_bar)
     ]
     subs.append((contract.result, to_z3(result, contract.result.sort())))
-    return z3.is_true(z3.simplify(z3.substitute(contract.post, *subs)))
+    return check_tauto(z3.substitute(contract.post, *subs))
 
 
 def _apply_update(
