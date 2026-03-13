@@ -2081,24 +2081,21 @@
   "__last_success__": {
     "states": [
       "s0",
-      "got_user",
-      "fetched_res",
-      "cancelled",
-      "escalated"
+      "s1",
+      "s2",
+      "s3",
+      "done"
     ],
     "initial_state": "s0",
     "accepting": [
-      "cancelled",
-      "escalated"
+      "done"
     ],
     "variables": {
       "user_id": "string",
       "origin": "string",
       "destination": "string",
-      "user_details": "User",
-      "reservation": "Reservation",
-      "cancel_result": "Reservation",
-      "transfer_result": "str"
+      "user": "User",
+      "reservation_res": "Reservation"
     },
     "initial_ctx": {
       "user_id": "'raj_sanchez_7340'",
@@ -2108,7 +2105,7 @@
     "transitions": [
       {
         "src": "s0",
-        "dst": "got_user",
+        "dst": "s1",
         "action": "get_user_details",
         "args": [
           {
@@ -2116,49 +2113,53 @@
           }
         ],
         "update": {
-          "user_details": "$__result__"
+          "user": "$__result__"
         }
       },
       {
-        "src": "got_user",
-        "dst": "fetched_res",
+        "src": "s1",
+        "dst": "s2",
         "action": "get_reservation_details",
         "args": [
           {
-            "literal": "user_details.reservations[0]"
+            "literal": "user.reservations[0]"
           }
         ],
+        "guard": "seq_len(user.reservations) > 0",
         "update": {
-          "reservation": "$__result__"
+          "reservation_res": "$__result__"
         }
       },
       {
-        "src": "fetched_res",
-        "dst": "cancelled",
+        "src": "s1",
+        "dst": "done",
+        "action": "noop",
+        "guard": "seq_len(user.reservations) == 0"
+      },
+      {
+        "src": "s2",
+        "dst": "s3",
         "action": "cancel_reservation",
         "args": [
           {
-            "literal": "reservation.reservation_id"
+            "literal": "reservation_res.reservation_id"
           }
         ],
-        "guard": "reservation.origin == origin AND reservation.destination == destination",
+        "guard": "reservation_res.origin == origin AND reservation_res.destination == destination",
         "update": {
-          "cancel_result": "$__result__"
+          "reservation_res": "$__result__"
         }
       },
       {
-        "src": "fetched_res",
-        "dst": "escalated",
-        "action": "transfer_to_human_agents",
-        "args": [
-          {
-            "literal": "'User requested cancellation but reservation not found matching Philadelphia -> LaGuardia for user raj_sanchez_7340'"
-          }
-        ],
-        "guard": "NOT (reservation.origin == origin AND reservation.destination == destination)",
-        "update": {
-          "transfer_result": "$__result__"
-        }
+        "src": "s2",
+        "dst": "done",
+        "action": "noop",
+        "guard": "NOT (reservation_res.origin == origin AND reservation_res.destination == destination)"
+      },
+      {
+        "src": "s3",
+        "dst": "done",
+        "action": "noop"
       }
     ]
   },
@@ -2744,6 +2745,184 @@
         ]
       },
       "hash": -233158047799439210,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservation_res": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s1",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "s2",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "user.reservations[0]"
+              }
+            ],
+            "guard": "seq_len(user.reservations) > 0",
+            "update": {
+              "reservation_res": "$__result__"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "done",
+            "action": "noop",
+            "guard": "seq_len(user.reservations) == 0"
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "reservation_res.reservation_id"
+              }
+            ],
+            "guard": "reservation_res.origin == origin AND reservation_res.destination == destination",
+            "update": {
+              "reservation_res": "$__result__"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "done",
+            "action": "noop",
+            "guard": "NOT (reservation_res.origin == origin AND reservation_res.destination == destination)"
+          },
+          {
+            "src": "s3",
+            "dst": "done",
+            "action": "noop"
+          }
+        ]
+      },
+      "hash": -6041875970642242752,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservation_res": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s1",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "s2",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "user.reservations[0]"
+              }
+            ],
+            "guard": "seq_len(user.reservations) > 0",
+            "update": {
+              "reservation_res": "$__result__"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "done",
+            "action": "noop",
+            "guard": "seq_len(user.reservations) == 0"
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "reservation_res.reservation_id"
+              }
+            ],
+            "guard": "reservation_res.origin == origin AND reservation_res.destination == destination",
+            "update": {
+              "reservation_res": "$__result__"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "done",
+            "action": "noop",
+            "guard": "NOT (reservation_res.origin == origin AND reservation_res.destination == destination)"
+          },
+          {
+            "src": "s3",
+            "dst": "done",
+            "action": "noop"
+          }
+        ]
+      },
+      "hash": 5840593529859326175,
       "verdict": "success"
     }
   ],
@@ -4746,6 +4925,2607 @@
         ]
       },
       "hash": -5129801368382301929,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": 1248624947092026857,
+      "verdict": "verification error: \n\nVerification error on attempt 2: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'empty'"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] == ''"
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": -324776428855647113,
+      "verdict": "verification error: \n\nVerification error on attempt 3: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) == \"\"), And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'empty'\"}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] == ''\"}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": -4739613104600096648,
+      "verdict": "verification error: \n\nVerification error on attempt 2: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'empty'"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] == ''"
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": 499192089726766928,
+      "verdict": "verification error: \n\nVerification error on attempt 3: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) == \"\"), And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'empty'\"}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] == ''\"}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": 3934760447391477792,
+      "verdict": "verification error: \n\nVerification error on attempt 2: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'empty'"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] == ''"
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": -4056300444355340941,
+      "verdict": "verification error: \n\nVerification error on attempt 3: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) == \"\"), And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'empty'\"}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] == ''\"}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": 3476821072922226487,
+      "verdict": "verification error: \n\nVerification error on attempt 2: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'empty'"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] == ''"
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": -4700132834156262164,
+      "verdict": "verification error: \n\nVerification error on attempt 3: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) == \"\"), And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'empty'\"}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] == ''\"}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": 455244030709337739,
+      "verdict": "verification error: \n\nVerification error on attempt 2: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "got_user",
+          "inspect_reservation",
+          "cancel",
+          "done",
+          "no_match"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done",
+          "no_match"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "reservations": "array_string",
+          "idx": "int",
+          "found": "bool",
+          "target": "string",
+          "current_reservation": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'",
+          "reservations": "make_seq('')",
+          "idx": 0,
+          "found": false,
+          "target": "''",
+          "current_reservation": {
+            "reservation_id": "empty",
+            "user_id": "raj_sanchez_7340",
+            "origin": "unknown",
+            "destination": "unknown",
+            "flight_type": "one_way",
+            "cabin": "economy",
+            "flights": [],
+            "passengers": [],
+            "payment_history": [],
+            "created_at": "1970-01-01",
+            "total_baggages": 0,
+            "nonfree_baggages": 0,
+            "insurance": "no",
+            "status": null
+          }
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "got_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "reservations": "$__result__.reservations",
+              "idx": "0",
+              "found": "false",
+              "target": "''"
+            }
+          },
+          {
+            "src": "got_user",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'empty'"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] == ''"
+          },
+          {
+            "src": "got_user",
+            "dst": "inspect_reservation",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "found == false AND seq_len(reservations) > idx AND reservations[idx] != ''",
+            "update": {
+              "current_reservation": "$__result__"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "cancel",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'noop'"
+              }
+            ],
+            "guard": "found == false AND current_reservation.origin == origin AND current_reservation.destination == destination",
+            "update": {
+              "target": "current_reservation.reservation_id",
+              "found": "true"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "got_user",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'inc'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1",
+            "update": {
+              "idx": "idx + 1"
+            }
+          },
+          {
+            "src": "inspect_reservation",
+            "dst": "no_match",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'nomatch'"
+              }
+            ],
+            "guard": "found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1"
+          },
+          {
+            "src": "cancel",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "target"
+              }
+            ],
+            "guard": "found == true",
+            "update": {
+              "target": "$__result__.reservation_id"
+            }
+          }
+        ]
+      },
+      "hash": -3299451797929408091,
+      "verdict": "verification error: \n\nVerification error on attempt 3: Plan verification failed: Guard can be infeasible at state 'got_user'; context: {Var('reservations'): True, Var('idx'): True, Var('found'): True, Var('target'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation'): True}; path condition: True; guards: [And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) == \"\"), And(And(found == False, Length(reservations) > idx),\n    Nth(reservations, idx) != \"\")]\nBad plan: {'states': ['start', 'got_user', 'inspect_reservation', 'cancel', 'done', 'no_match'], 'initial_state': 'start', 'accepting': ['done', 'no_match'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'reservations': 'array_string', 'idx': 'int', 'found': 'bool', 'target': 'string', 'current_reservation': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\", 'reservations': \"make_seq('')\", 'idx': 0, 'found': False, 'target': \"''\", 'current_reservation': {'reservation_id': 'empty', 'user_id': 'raj_sanchez_7340', 'origin': 'unknown', 'destination': 'unknown', 'flight_type': 'one_way', 'cabin': 'economy', 'flights': [], 'passengers': [], 'payment_history': [], 'created_at': '1970-01-01', 'total_baggages': 0, 'nonfree_baggages': 0, 'insurance': 'no', 'status': None}}, 'transitions': [{'src': 'start', 'dst': 'got_user', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'reservations': '$__result__.reservations', 'idx': '0', 'found': 'false', 'target': \"''\"}}, {'src': 'got_user', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'empty'\"}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] == ''\"}, {'src': 'got_user', 'dst': 'inspect_reservation', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': \"found == false AND seq_len(reservations) > idx AND reservations[idx] != ''\", 'update': {'current_reservation': '$__result__'}}, {'src': 'inspect_reservation', 'dst': 'cancel', 'action': 'calculate', 'args': [{'literal': \"'noop'\"}], 'guard': 'found == false AND current_reservation.origin == origin AND current_reservation.destination == destination', 'update': {'target': 'current_reservation.reservation_id', 'found': 'true'}}, {'src': 'inspect_reservation', 'dst': 'got_user', 'action': 'calculate', 'args': [{'literal': \"'inc'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx < seq_len(reservations) - 1', 'update': {'idx': 'idx + 1'}}, {'src': 'inspect_reservation', 'dst': 'no_match', 'action': 'calculate', 'args': [{'literal': \"'nomatch'\"}], 'guard': 'found == false AND NOT (current_reservation.origin == origin AND current_reservation.destination == destination) AND idx >= seq_len(reservations) - 1'}, {'src': 'cancel', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'target'}], 'guard': 'found == true', 'update': {'target': '$__result__.reservation_id'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user'"
+              }
+            ],
+            "guard": "seq_len(reservations) == 0"
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": 1307119719138452537,
+      "verdict": "verification error: \n\nVerification error on attempt 1: Plan verification failed: Guard can be infeasible at state 'iter'; context: {Var('user'): True, Var('reservations'): True, Var('idx'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation_id'): True, Var('reservation_details'): True}; path condition: True; guards: [0 == Length(reservations), idx < Length(reservations)]\nBad plan: {'states': ['start', 'iter', 'checked', 'done'], 'initial_state': 'start', 'accepting': ['done'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'user': 'User', 'reservations': 'array_string', 'idx': 'int', 'current_reservation_id': 'string', 'reservation_details': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\"}, 'transitions': [{'src': 'start', 'dst': 'iter', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'user': '$__result__', 'reservations': '$__result__.reservations', 'idx': '0'}}, {'src': 'iter', 'dst': 'done', 'action': 'transfer_to_human_agents', 'args': [{'literal': \"'Cancellation request: no matching reservation found for user'\"}], 'guard': 'seq_len(reservations) == 0'}, {'src': 'iter', 'dst': 'checked', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': 'idx < seq_len(reservations)', 'update': {'reservation_details': '$__result__', 'current_reservation_id': 'reservations[idx]'}}, {'src': 'checked', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'current_reservation_id'}], 'guard': \"reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'\", 'update': {'reservation_details': '$__result__'}}, {'src': 'checked', 'dst': 'iter', 'action': 'calculate', 'args': [{'literal': \"'no-op'\"}], 'guard': \"NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')\", 'update': {'idx': 'idx + 1'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user raj_sanchez_7340'"
+              }
+            ],
+            "guard": "idx >= seq_len(reservations)"
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": -7598821212047834658,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user'"
+              }
+            ],
+            "guard": "seq_len(reservations) == 0"
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": 4470389063534611726,
+      "verdict": "verification error: \n\nVerification error on attempt 1: Plan verification failed: Guard can be infeasible at state 'iter'; context: {Var('user'): True, Var('reservations'): True, Var('idx'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation_id'): True, Var('reservation_details'): True}; path condition: True; guards: [0 == Length(reservations), idx < Length(reservations)]\nBad plan: {'states': ['start', 'iter', 'checked', 'done'], 'initial_state': 'start', 'accepting': ['done'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'user': 'User', 'reservations': 'array_string', 'idx': 'int', 'current_reservation_id': 'string', 'reservation_details': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\"}, 'transitions': [{'src': 'start', 'dst': 'iter', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'user': '$__result__', 'reservations': '$__result__.reservations', 'idx': '0'}}, {'src': 'iter', 'dst': 'done', 'action': 'transfer_to_human_agents', 'args': [{'literal': \"'Cancellation request: no matching reservation found for user'\"}], 'guard': 'seq_len(reservations) == 0'}, {'src': 'iter', 'dst': 'checked', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': 'idx < seq_len(reservations)', 'update': {'reservation_details': '$__result__', 'current_reservation_id': 'reservations[idx]'}}, {'src': 'checked', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'current_reservation_id'}], 'guard': \"reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'\", 'update': {'reservation_details': '$__result__'}}, {'src': 'checked', 'dst': 'iter', 'action': 'calculate', 'args': [{'literal': \"'no-op'\"}], 'guard': \"NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')\", 'update': {'idx': 'idx + 1'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user raj_sanchez_7340'"
+              }
+            ],
+            "guard": "idx >= seq_len(reservations)"
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": -2806193795733915314,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user'"
+              }
+            ],
+            "guard": "seq_len(reservations) == 0"
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": -5529506894102393873,
+      "verdict": "verification error: \n\nVerification error on attempt 1: Plan verification failed: Guard can be infeasible at state 'iter'; context: {Var('user'): True, Var('reservations'): True, Var('idx'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation_id'): True, Var('reservation_details'): True}; path condition: True; guards: [0 == Length(reservations), idx < Length(reservations)]\nBad plan: {'states': ['start', 'iter', 'checked', 'done'], 'initial_state': 'start', 'accepting': ['done'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'user': 'User', 'reservations': 'array_string', 'idx': 'int', 'current_reservation_id': 'string', 'reservation_details': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\"}, 'transitions': [{'src': 'start', 'dst': 'iter', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'user': '$__result__', 'reservations': '$__result__.reservations', 'idx': '0'}}, {'src': 'iter', 'dst': 'done', 'action': 'transfer_to_human_agents', 'args': [{'literal': \"'Cancellation request: no matching reservation found for user'\"}], 'guard': 'seq_len(reservations) == 0'}, {'src': 'iter', 'dst': 'checked', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': 'idx < seq_len(reservations)', 'update': {'reservation_details': '$__result__', 'current_reservation_id': 'reservations[idx]'}}, {'src': 'checked', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'current_reservation_id'}], 'guard': \"reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'\", 'update': {'reservation_details': '$__result__'}}, {'src': 'checked', 'dst': 'iter', 'action': 'calculate', 'args': [{'literal': \"'no-op'\"}], 'guard': \"NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')\", 'update': {'idx': 'idx + 1'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user raj_sanchez_7340'"
+              }
+            ],
+            "guard": "idx >= seq_len(reservations)"
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": 5553911113971920500,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user'"
+              }
+            ],
+            "guard": "seq_len(reservations) == 0"
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": -5215057975019410504,
+      "verdict": "verification error: \n\nVerification error on attempt 1: Plan verification failed: Guard can be infeasible at state 'iter'; context: {Var('user'): True, Var('reservations'): True, Var('idx'): True, Var('user_id'): user_id == \"raj_sanchez_7340\", Var('origin'): origin == \"Philadelphia\", Var('destination'): destination == \"LaGuardia\", Var('current_reservation_id'): True, Var('reservation_details'): True}; path condition: True; guards: [0 == Length(reservations), idx < Length(reservations)]\nBad plan: {'states': ['start', 'iter', 'checked', 'done'], 'initial_state': 'start', 'accepting': ['done'], 'variables': {'user_id': 'string', 'origin': 'string', 'destination': 'string', 'user': 'User', 'reservations': 'array_string', 'idx': 'int', 'current_reservation_id': 'string', 'reservation_details': 'Reservation'}, 'initial_ctx': {'user_id': \"'raj_sanchez_7340'\", 'origin': \"'Philadelphia'\", 'destination': \"'LaGuardia'\"}, 'transitions': [{'src': 'start', 'dst': 'iter', 'action': 'get_user_details', 'args': [{'var': 'user_id'}], 'update': {'user': '$__result__', 'reservations': '$__result__.reservations', 'idx': '0'}}, {'src': 'iter', 'dst': 'done', 'action': 'transfer_to_human_agents', 'args': [{'literal': \"'Cancellation request: no matching reservation found for user'\"}], 'guard': 'seq_len(reservations) == 0'}, {'src': 'iter', 'dst': 'checked', 'action': 'get_reservation_details', 'args': [{'literal': 'reservations[idx]'}], 'guard': 'idx < seq_len(reservations)', 'update': {'reservation_details': '$__result__', 'current_reservation_id': 'reservations[idx]'}}, {'src': 'checked', 'dst': 'done', 'action': 'cancel_reservation', 'args': [{'var': 'current_reservation_id'}], 'guard': \"reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'\", 'update': {'reservation_details': '$__result__'}}, {'src': 'checked', 'dst': 'iter', 'action': 'calculate', 'args': [{'literal': \"'no-op'\"}], 'guard': \"NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')\", 'update': {'idx': 'idx + 1'}}]}\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+    },
+    {
+      "raw_json": {
+        "states": [
+          "start",
+          "iter",
+          "checked",
+          "done"
+        ],
+        "initial_state": "start",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "origin": "string",
+          "destination": "string",
+          "user": "User",
+          "reservations": "array_string",
+          "idx": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "origin": "'Philadelphia'",
+          "destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "start",
+            "dst": "iter",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__",
+              "reservations": "$__result__.reservations",
+              "idx": "0"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "checked",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[idx]"
+              }
+            ],
+            "guard": "idx < seq_len(reservations)",
+            "update": {
+              "reservation_details": "$__result__",
+              "current_reservation_id": "reservations[idx]"
+            }
+          },
+          {
+            "src": "iter",
+            "dst": "done",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Cancellation request: no matching reservation found for user raj_sanchez_7340'"
+              }
+            ],
+            "guard": "idx >= seq_len(reservations)"
+          },
+          {
+            "src": "checked",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia'",
+            "update": {
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "checked",
+            "dst": "iter",
+            "action": "calculate",
+            "args": [
+              {
+                "literal": "'no-op'"
+              }
+            ],
+            "guard": "NOT (reservation_details.origin == 'Philadelphia' AND reservation_details.destination == 'LaGuardia')",
+            "update": {
+              "idx": "idx + 1"
+            }
+          }
+        ]
+      },
+      "hash": -3598461625444137093,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "target_origin": "string",
+          "target_destination": "string",
+          "user_details": "User",
+          "reservations": "array_string",
+          "current_index": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation",
+          "canceled_reservation": "Reservation",
+          "match_found": "bool"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "target_origin": "'Philadelphia'",
+          "target_destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s1",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user_details": "$__result__",
+              "reservations": "$__result__.reservations"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "s2",
+            "action": "noop",
+            "args": [],
+            "update": {
+              "current_index": "0",
+              "match_found": "false"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[current_index]"
+              }
+            ],
+            "guard": "current_index < seq_len(reservations)",
+            "update": {
+              "current_reservation_id": "$__result__.reservation_id",
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "done",
+            "action": "noop",
+            "args": [],
+            "guard": "current_index >= seq_len(reservations)",
+            "update": {
+              "match_found": "false"
+            }
+          },
+          {
+            "src": "s3",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == target_origin AND reservation_details.destination == target_destination",
+            "update": {
+              "canceled_reservation": "$__result__",
+              "match_found": "true"
+            }
+          },
+          {
+            "src": "s3",
+            "dst": "s2",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (reservation_details.origin == target_origin AND reservation_details.destination == target_destination)",
+            "update": {
+              "current_index": "current_index + 1"
+            }
+          }
+        ]
+      },
+      "hash": -3884420097324405661,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "target_origin": "string",
+          "target_destination": "string",
+          "user_details": "User",
+          "reservations": "array_string",
+          "current_index": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation",
+          "canceled_reservation": "Reservation",
+          "match_found": "bool"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "target_origin": "'Philadelphia'",
+          "target_destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s1",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user_details": "$__result__",
+              "reservations": "$__result__.reservations"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "s2",
+            "action": "noop",
+            "args": [],
+            "update": {
+              "current_index": "0",
+              "match_found": "false"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[current_index]"
+              }
+            ],
+            "guard": "current_index < seq_len(reservations)",
+            "update": {
+              "current_reservation_id": "$__result__.reservation_id",
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "done",
+            "action": "noop",
+            "args": [],
+            "guard": "current_index >= seq_len(reservations)",
+            "update": {
+              "match_found": "false"
+            }
+          },
+          {
+            "src": "s3",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == target_origin AND reservation_details.destination == target_destination",
+            "update": {
+              "canceled_reservation": "$__result__",
+              "match_found": "true"
+            }
+          },
+          {
+            "src": "s3",
+            "dst": "s2",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (reservation_details.origin == target_origin AND reservation_details.destination == target_destination)",
+            "update": {
+              "current_index": "current_index + 1"
+            }
+          }
+        ]
+      },
+      "hash": 4005202514203237329,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "target_origin": "string",
+          "target_destination": "string",
+          "user_details": "User",
+          "reservations": "array_string",
+          "current_index": "int",
+          "current_reservation_id": "string",
+          "reservation_details": "Reservation",
+          "canceled_reservation": "Reservation",
+          "match_found": "bool"
+        },
+        "initial_ctx": {
+          "user_id": "'raj_sanchez_7340'",
+          "target_origin": "'Philadelphia'",
+          "target_destination": "'LaGuardia'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s1",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user_details": "$__result__",
+              "reservations": "$__result__.reservations"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "s2",
+            "action": "noop",
+            "args": [],
+            "update": {
+              "current_index": "0",
+              "match_found": "false"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservations[current_index]"
+              }
+            ],
+            "guard": "current_index < seq_len(reservations)",
+            "update": {
+              "current_reservation_id": "$__result__.reservation_id",
+              "reservation_details": "$__result__"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "done",
+            "action": "noop",
+            "args": [],
+            "guard": "current_index >= seq_len(reservations)",
+            "update": {
+              "match_found": "false"
+            }
+          },
+          {
+            "src": "s3",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "current_reservation_id"
+              }
+            ],
+            "guard": "reservation_details.origin == target_origin AND reservation_details.destination == target_destination",
+            "update": {
+              "canceled_reservation": "$__result__",
+              "match_found": "true"
+            }
+          },
+          {
+            "src": "s3",
+            "dst": "s2",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (reservation_details.origin == target_origin AND reservation_details.destination == target_destination)",
+            "update": {
+              "current_index": "current_index + 1"
+            }
+          }
+        ]
+      },
+      "hash": -7930472768918285184,
       "verdict": "success"
     }
   ]

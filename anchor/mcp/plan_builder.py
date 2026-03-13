@@ -15,7 +15,7 @@ from typing import Any
 import z3
 
 from anchor.plan.plan import Plan
-from anchor.plan.transition import ActionContract, State, Transition, Var
+from anchor.plan.transition import AbsState, ActionContract, Transition, Var
 
 from anchor.verify.expr_parser import TypeEnv, parse_expr
 from .schemas import ContractDef, PlanDef, ToolDef
@@ -203,17 +203,17 @@ def build_plan(
                 type_env[str(p)] = p.sort()
 
     # 4. Build states
-    states: dict[str, State] = {}
+    states: dict[str, AbsState] = {}
     for label in plan_def.states:
         if label == plan_def.initial_state:
-            # Initial state: Var → z3 constant for each variable
-            state: State = {}
+            # Initial state: str → z3 constant for each variable
+            state: AbsState = {}
             for vname, var in vars_by_name.items():
                 sort = var_sorts[vname]
                 if sort.kind() == z3.Z3_ARRAY_SORT:
-                    state[var] = z3.Array(vname, sort.domain(), sort.range())
+                    state[vname] = z3.Array(vname, sort.domain(), sort.range())
                 else:
-                    state[var] = z3.Const(vname, sort)
+                    state[vname] = z3.Const(vname, sort)
             states[label] = state
         else:
             states[label] = {}
@@ -244,14 +244,13 @@ def build_plan(
             guard = parse_expr(tdef.guard, type_env)
 
         # Parse update
-        update: dict[Var, z3.ExprRef] = {}
+        update: dict[str, z3.ExprRef] = {}
         contract = contracts.get(tdef.action)
         for var_name, expr_str in tdef.update.items():
-            var = vars_by_name.get(var_name, Var(var_name))
             if expr_str == "$__result__" and contract is not None:
-                update[var] = contract.result
+                update[var_name] = contract.result
             else:
-                update[var] = parse_expr(expr_str, type_env)
+                update[var_name] = parse_expr(expr_str, type_env)
 
         transitions.append(Transition(
             src=tdef.src,

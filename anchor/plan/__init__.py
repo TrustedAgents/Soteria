@@ -1,5 +1,5 @@
 from .transition import (
-    Var, Val, Context, State, ActionContract, ctx_update, resolve_args, Transition
+    Var, Val, ConcreteState, AbsState, ActionContract, ctx_update, resolve_args, Transition
 )
 from .plan import Plan
 from .annotation import (
@@ -17,7 +17,7 @@ from .annotation import (
 
 __all__ = [
     # transition
-    "Var", "Val", "Context", "State", "ActionContract", "ctx_update", "resolve_args", "Transition",
+    "Var", "Val", "ConcreteState", "AbsState", "ActionContract", "ctx_update", "resolve_args", "Transition",
     # plan
     "Plan",
     # annotation

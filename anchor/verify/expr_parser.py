@@ -24,10 +24,10 @@ Syntax:
                | "seq_prefixof"   "(" expr "," expr ")"
                | "seq_suffixof"   "(" expr "," expr ")"
                | "seq_replace"    "(" expr "," expr "," expr ")"
-               | "seq_map"        "(" IDENTIFIER "|->" expr "," expr ")"
-               | "seq_mapi"       "(" IDENTIFIER "," IDENTIFIER "|->" expr "," expr ")"
-               | "seq_fold_left"  "(" IDENTIFIER "," IDENTIFIER "|->" expr "," expr "," expr ")"
-               | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "|->" expr "," expr "," expr ")"
+               | "seq_map"        "(" IDENTIFIER "->" expr "," expr ")"
+               | "seq_mapi"       "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr ")"
+               | "seq_fold_left"  "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
+               | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
     variable ::= "$__result__" | IDENTIFIER
 
@@ -66,7 +66,7 @@ _TOKEN_RE = re.compile(
         (?P<STRING>'[^']*'|"[^"]*")     # string literals
       | (?P<FLOAT>\d+\.\d+)              # float before int
       | (?P<INT>\d+)                      # integer
-      | (?P<OP>\|->|>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators (|-> must precede |)
+      | (?P<OP>->|>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators (-> must precede |)
       | (?P<PAREN>[()])
       | (?P<BRACKET>[\[\]])               # square brackets
       | (?P<DOT>\.)                       # dot accessor
@@ -495,26 +495,26 @@ class _Parser:
 
         if fn == "seq_map":
             x = self.expect("ID").value
-            self.expect("OP", "|->")
+            self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [x])
 
         if fn == "seq_mapi":
             i = self.expect("ID").value; comma()
             x = self.expect("ID").value
-            self.expect("OP", "|->")
+            self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [i, x])
 
         if fn == "seq_fold_left":
             acc = self.expect("ID").value; comma()
             x = self.expect("ID").value
-            self.expect("OP", "|->")
+            self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [acc, x])
 
         if fn == "seq_fold_lefti":
             i = self.expect("ID").value; comma()
             acc = self.expect("ID").value; comma()
             x = self.expect("ID").value
-            self.expect("OP", "|->")
+            self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [i, acc, x])
 
         raise SyntaxError(f"Unknown seq builtin: {fn!r}")
@@ -523,7 +523,7 @@ class _Parser:
         """Parse body + remaining args for a higher-order seq operation.
 
         Called with self.pos pointing at the start of the body expression,
-        after all binder names and ``|->`` have been consumed.
+        after all binder names and ``->`` have been consumed.
 
         Strategy: scan past the body to parse the sequence (and init, for
         folds) first — this gives us the binder sorts.  Then re-parse the
@@ -601,7 +601,7 @@ class _Parser:
         if fn == "seq_map":
             return z3.SeqMap(lam, s)
         if fn == "seq_mapi":
-            return z3.SeqMapi(lam, s)
+            return z3.SeqMapI(lam, s)
         if fn == "seq_fold_left":
             return z3.SeqFoldLeft(lam, init, s)
         # seq_fold_lefti

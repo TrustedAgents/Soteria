@@ -12,7 +12,7 @@ import z3
 
 from anchor.plan.annotation import Ann, Auto
 from anchor.plan.plan import Plan
-from anchor.plan.transition import Context, Val, Var
+from anchor.plan.transition import ConcreteState, Val, Var
 from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
@@ -171,11 +171,11 @@ class _ExecutorAgent:
     current plan state to the Executor on each call.
     """
 
-    def __init__(self, executor: Executor, plan: Plan, initial_label: str, context: Context) -> None:
+    def __init__(self, executor: Executor, plan: Plan, initial_label: str, context: ConcreteState) -> None:
         self.executor = executor
         self.plan = plan
         self.current_label = initial_label
-        self.context: Context = context
+        self.context: ConcreteState = context
 
     def _build_plan_context(self) -> str:
         """Build a rich plan-context string for the current step."""
@@ -336,7 +336,7 @@ class AgentLoop:
     def run(
         self,
         task: str,
-        user_context: Context | None = None,
+        user_context: ConcreteState | None = None,
         max_steps: int = 10,
     ) -> AgentResult:
         """Run the agent loop to completion.

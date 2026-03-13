@@ -158,11 +158,10 @@ class Planner(dspy.Module):
         for ty in tool_registry.typing_ctx.keys():
             if _is_data_model(ty):
                 tname = type_to_str(ty)
-                fields = _extract_fields(ty)
-                custom_data_models[tname] = fields
+                custom_data_models[tname] = ty
         avail_types = "; ".join(ty for ty in self._typing_ctx.keys())
-        avail_tools = _tool_defs_to_json(self._tool_defs)
-        data_models = "\n".join(f"{tname}: {fields}" for tname, fields in custom_data_models.items())
+        avail_tools = _tool_defs_to_json(tool_registry.tool_defs)
+        data_models = "\n".join(f"{tname}: {ty.model_json_schema()}" for tname, ty in custom_data_models.items())
 
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
         self._predict.signature = self._predict.signature.with_instructions(
@@ -179,7 +178,7 @@ class Planner(dspy.Module):
             + "Available types:\n"
             + avail_types
             + "\n\n"
-            + "Custom data models (<name>: [(<field, type>)]):\n"
+            + "Custom data models (<name>: <schema>):\n"
             + data_models   
         )
         self.prev_turns = dspy.History(messages=[])

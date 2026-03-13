@@ -18,10 +18,10 @@ seq_atoms ::= "make_seq"        "(" expr ("," expr)* ")"
             | "seq_prefixof"    "(" expr "," expr ")"
             | "seq_suffixof"    "(" expr "," expr ")"
             | "seq_replace"     "(" expr "," expr "," expr ")"
-            | "seq_map"         "(" IDENTIFIER "|->" expr "," expr ")"
-            | "seq_mapi"        "(" IDENTIFIER "," IDENTIFIER "|->" expr "," expr ")"
-            | "seq_fold_left"   "(" IDENTIFIER "," IDENTIFIER "|->" expr "," expr "," expr ")"
-            | "seq_fold_lefti"  "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "|->" expr "," expr "," expr ")"
+            | "seq_map"         "(" IDENTIFIER "->" expr "," expr ")"
+            | "seq_mapi"        "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr ")"
+            | "seq_fold_left"   "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
+            | "seq_fold_lefti"  "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
             
 literal  ::= INTEGER | FLOAT | 'STRING' | true | false
 variable ::= IDENTIFIER | $__result__
@@ -49,10 +49,10 @@ Precedence (high→low): postfix (`[]`, `.`) → unary/parens → `*/%` → `+-`
 - `seq_prefixof(pre, s)` — boolean: is `pre` a prefix of `s`? (`seq.prefixof`)
 - `seq_suffixof(suf, s)` — boolean: is `suf` a suffix of `s`? (`seq.suffixof`)
 - `seq_replace(s, src, dst)` — replace first occurrence of `src` with `dst` (`seq.replace`)
-- `seq_map(x |-> body, s)` — map `body` (with bound element `x`) over `s`
-- `seq_mapi(i, x |-> body, s)` — map with index `i` and element `x`
-- `seq_fold_left(acc, x |-> body, init, s)` — left fold with accumulator `acc` and element `x`
-- `seq_fold_lefti(i, acc, x |-> body, init, s)` — left fold with index `i`, accumulator `acc`, element `x`
+- `seq_map(x -> body, s)` — map `body` (with bound element `x`) over `s`
+- `seq_mapi(i, x -> body, s)` — map with index `i` and element `x`
+- `seq_fold_left(acc, x -> body, init, s)` — left fold with accumulator `acc` and element `x`
+- `seq_fold_lefti(i, acc, x -> body, init, s)` — left fold with index `i`, accumulator `acc`, element `x`
 - All `seq_*` names are **reserved** — do not use them as variable names
 - Note that it does not perform string formatting, i.e., you cannot write expressions such as `'string' + 0`
 
@@ -70,8 +70,8 @@ make_seq('a', 'b') + make_seq('c') == result_seq       -- sequence concatenation
 seq_len(result_seq) >= 1                               -- length check
 seq_contains(result_seq, make_seq('a'))                -- containment
 seq_extract(result_seq, 0, 2) == make_seq('a', 'b')   -- sub-sequence
-seq_map(x |-> x + 1, nums)                            -- map: increment each element
-seq_fold_left(acc, x |-> acc + x, 0, nums)            -- fold: sum of sequence
+seq_map(x -> x + 1, nums)                            -- map: increment each element
+seq_fold_left(acc, x -> acc + x, 0, nums)            -- fold: sum of sequence
 ```
 
 ## Common mistakes

@@ -14,7 +14,7 @@ import traceback
 from anchor.api.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
 from anchor.verify.expr_parser import parse_expr, IncompleteContextError
-from anchor.plan.transition import ActionContract, Transition, Val, State, Var
+from anchor.plan.transition import AbsState, ActionContract, Transition, Val, Var
 from anchor.plan import Plan
 
 
@@ -181,12 +181,19 @@ class ToolRegistry:
         self.typing_ctx: dict[type, z3.SortRef] = typing_ctx or {}
         self.defs: dict[str, ToolDef] = {}
 
+        def noop() -> int:
+            """A no-op tool that returns 0."""
+            return 0
+        noop_tool = tool_def_from_callable(noop, self, description="A no-op tool that always returns 0.")
+        self.tools["noop"] = noop_tool.callable
+        self.defs["noop"] = noop_tool
+
     def register(self, tool_def: ToolDef) -> None:
         self.tools[tool_def.name] = tool_def.callable
         self.defs[tool_def.name] = tool_def
 
     def update_typing_ctx(self, new_ctx: dict[type, z3.SortRef]) -> None:
-        self.typing_ctx.update(new_ctx)
+        self.typing_ctx.update(new_ctx)        
     
     @property
     def nominal_ctx(self) -> dict[str, z3.SortRef]:
@@ -620,7 +627,7 @@ def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str,
     subs = []
     for name, ty in typing_ctx.items():
         if name in concrete_ctx:
-            subs.append((Var(name).to_z3(ty), to_z3(concrete_ctx[name], ty)))
+            subs.append((Var.z3_var(name, ty), to_z3(concrete_ctx[name], ty)))
     return from_z3(z3.simplify(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
 
 
@@ -719,19 +726,19 @@ def compile_plan(
     # 4. Build initial state summary (Var → z3 constant)
     # ------------------------------------------------------------------
     states: dict[str, dict] = {s: {} for s in plan_def.states}
-    init_state: dict[_Var, z3.ExprRef] = {}
+    init_state: dict[str, z3.ExprRef] = {}
     for vname, var in vars_by_name.items():
         sort = var_sorts[vname]
         if sort.kind() == z3.Z3_ARRAY_SORT:
-            init_state[var] = z3.Array(vname, sort.domain(), sort.range())
+            init_state[vname] = z3.Array(vname, sort.domain(), sort.range())
         else:
-            init_state[var] = z3.Const(vname, sort)
+            init_state[vname] = z3.Const(vname, sort)
     states[plan_def.initial_state] = init_state
 
     # ------------------------------------------------------------------
     # 5. Parse inputs from initial_ctx (Var → z3 ExprRef)
     # ------------------------------------------------------------------
-    input_constraints: dict[_Var, z3.BoolRef] = {}
+    input_constraints: dict[str, z3.BoolRef] = {}
     initial_ctx: dict[str, Val] = {}
     if set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys()):
         raise ValueError(f"Initial context contains variables not declared in plan_def.variables: {set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys())}")
@@ -742,10 +749,10 @@ def compile_plan(
         initial_ctx[vname] = py_value
 
         # create z3 assertion for the initial value (e.g. x == 42)
-        z3_var = init_state[var]
+        z3_var = init_state[vname]
         sort = var_sorts[vname]
         z3_value = to_z3(py_value, sort)
-        input_constraints[var] = (z3_var == z3_value)
+        input_constraints[vname] = (z3_var == z3_value)
 
     # ------------------------------------------------------------------
     # 6. Assemble the Plan
@@ -825,14 +832,13 @@ def compile_plan(
                     # Update and args
                     remaining: dict[str, str] = {}
                     for var_name, expr_str in raw_updates[idx].items():
-                        var = vars_by_name.get(var_name, _Var(var_name))
                         contract = contracts.get(t.action)
                         if expr_str == "$__result__" and contract is not None:
-                            t.update[var] = contract.result
+                            t.update[var_name] = contract.result
                             changed = True
                         else:
                             try:
-                                t.update[var] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()})
+                                t.update[var_name] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()})
                                 changed = True
                             except IncompleteContextError:
                                 remaining[var_name] = expr_str

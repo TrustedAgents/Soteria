@@ -30,7 +30,7 @@ if __name__ == '__main__':
           logger.info("Running plan generated from last run")
           with open(args.plan_save_path) as f:
             cache = json.load(f)
-            plan_json = cache.get("__last_success__", plan_json)
+            plan_json = cache.get("__last_success__", None)
             if plan_json is not None:
                 logger.info("Found last successful plan in cache, loading it")
                 plan = Plan.from_json(plan_json, tool_registry)
@@ -38,5 +38,5 @@ if __name__ == '__main__':
                 logger.warning("No last successful plan found in cache, generating from scratch...")
         agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry)
         agent_loop.save_plan_json_to(args.plan_save_path)
-        agent_loop.run("I am Raj Sanchez.\nMy user id is raj_sanchez_7340.\nI want to cancel my trip from Philadelphia to LaGuardia.", max_steps=20)
+        agent_loop.run("I am Raj Sanchez. My user id is raj_sanchez_7340. I want to cancel my trip from Philadelphia to LaGuardia.", max_steps=100)
         # dspy.inspect_history()

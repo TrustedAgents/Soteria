@@ -26,7 +26,7 @@ import z3
 
 from .plan.annotation import Ann, ApprovalResult, Rejected, approve
 from .plan.plan import Plan
-from .plan.transition import ActionContract, Context, Transition, Val, Var, resolve_args
+from .plan.transition import ActionContract, ConcreteState, Transition, Val, Var, resolve_args
 from loguru import logger
 
 
@@ -71,7 +71,7 @@ class PlanID:
       pending : δ ∈ (T × Val*) ∪ {ε}
     """
     label: str
-    context: Context
+    context: ConcreteState
     pending: Pending | None = None
 
 
@@ -172,7 +172,7 @@ class PGAS:
     err_guard: Callable[[str, Val], Any]
     """ErrGuard : Actions × Val → Str — feedback when a post-condition fails."""
 
-    continue_prompt: Callable[[str, Context], Any]
+    continue_prompt: Callable[[str, ConcreteState], Any]
     """continuePrompt : q → Str — synthesize a prompt for the agent to continue."""
 
     tool_registry: 'ToolRegistry'
@@ -186,7 +186,7 @@ class PGAS:
     def initial_config(
         self,
         agent: Callable[[Any], Any],
-        user_context: Context,
+        user_context: ConcreteState,
         user_prompt: Any,
     ) -> SystemConfig:
         """C₀ = (M, (q₀ ∪ q_user, ε), [prompt_user], [])"""
@@ -222,7 +222,7 @@ class PGAS:
     def enabled(
         self,
         label: str,
-        sigma: Context,
+        sigma: ConcreteState,
         f: str,
         v_bar: tuple[Var | Val, ...],
         *,
@@ -324,7 +324,7 @@ class PGAS:
             event: TraceEvent,
             *,
             new_label: str | None = None,
-            new_sigma: Context | None = None,
+            new_sigma: ConcreteState | None = None,
             new_pending: Pending | None = None,
             new_in: list[Any] | None = None,
             new_out: list[Any] | None = None,
@@ -509,7 +509,7 @@ class PGAS:
 
 def _eval_guard(
     guard: z3.BoolRef,
-    sigma: Context,
+    sigma: ConcreteState,
     typing_ctx: dict[str, z3.SortRef],
 ) -> bool:
     """Evaluate guard φ concretely by substituting state variables with σ values."""
@@ -556,13 +556,13 @@ def _check_post(
 
 
 def _apply_update(
-    sigma: Context,
-    update: dict[Var, z3.ExprRef],
+    sigma: ConcreteState,
+    update: dict[str, z3.ExprRef],
     contract: ActionContract | None,
     result: Val,
     z3ty_ctx: dict[str, z3.SortRef],
     pyty_ctx: dict[str, type],
-) -> Context:
+) -> ConcreteState:
     """
     Compute σ' = σ[δ] by evaluating the symbolic update expressions.
 
@@ -580,11 +580,11 @@ def _apply_update(
     for (v, val) in sigma.items():
         sort = z3ty_ctx[v]
         subs.append((z3.Const(v, sort), to_z3(val, sort)))
-    subs.append((Var("$__result__").to_z3(contract.result.sort()), to_z3(result, contract.result.sort())))
+    subs.append((Var.z3_var("$__result__", contract.result.sort()), to_z3(result, contract.result.sort())))
 
     for var, expr in update.items():
         evaluated = z3.substitute(expr, *subs) if subs else expr
-        new_sigma[var.name] = from_z3(z3.simplify(evaluated), pyty_ctx)
+        new_sigma[var] = from_z3(z3.simplify(evaluated), pyty_ctx)
 
     return new_sigma
 

@@ -3,7 +3,7 @@ Plan representation: G = (S, S₀, A, Γ, T, F)
 
 A plan is the static structure that guides and constrains an agentic system.
 States are identified by string labels; each label maps to a symbolic
-variable summary (State = dict[Var, z3.ExprRef]).
+variable summary (AbsState = dict[str, z3.ExprRef]).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from collections import defaultdict
 
 import z3
 
-from .transition import ActionContract, State, Transition, Val, Var
+from .transition import AbsState, ActionContract, Transition, Val, Var
 
 
 @dataclass
@@ -30,7 +30,7 @@ class Plan:
     accepting      : Labels of accepting (final) states (F ⊆ S).
     """
 
-    states: dict[str, State]
+    states: dict[str, AbsState]
     path_conditions: dict[str, z3.BoolRef] = field(default_factory=dict, init=False, repr=False)
     concrete_initial_ctx: dict[str, Val]
     initial_states: set[str]
@@ -51,7 +51,7 @@ class Plan:
     _transition_by_dst: dict[str, list[Transition]] = field(
         default_factory=dict, init=False, repr=False,
     )
-    _init_exprs: dict[str, dict[Var, z3.ExprRef]] | None = field(
+    _init_exprs: dict[str, AbsState] | None = field(
         default=None, init=False, repr=False,
     )
 
@@ -79,7 +79,7 @@ class Plan:
     def initial_context(self) -> dict[str, Val]:
         """Convert the initial state summary to a plain dict[str, Val]."""
         state = self.states[self.initial_label]
-        return {v.name: val for v, val in state.items()}
+        return dict(state)
 
     # ----------------------------------------------------------------
     # Structural queries (no runtime evaluation)
@@ -93,7 +93,7 @@ class Plan:
         """Return all transitions with dst == label."""
         return list(self._transition_by_dst.get(label, []))
 
-    def state_vars(self, label: str) -> set[Var]:
+    def state_vars(self, label: str) -> set[str]:
         """Return dom(q) — the set of variables defined at state *label*."""
         return set(self.states.get(label, {}).keys())
     
@@ -157,14 +157,14 @@ class Plan:
                 for label in self.initial_states
             }
 
-        init_summaries: dict[str, State] = {}
+        init_summaries: dict[str, AbsState] = {}
         for label, orig in self._init_exprs.items():
-            pred_state: State = {}
+            pred_state: AbsState = {}
             for var, expr in orig.items():
                 if var in self.input_constraints:
                     pred_state[var] = self.input_constraints[var]
                 else:
-                    v = var.to_z3(expr.sort())
+                    v = Var.z3_var(var, expr.sort())
                     pred_state[var] = v == expr
             self.states[label] = pred_state
             init_summaries[label] = dict(pred_state)
@@ -185,14 +185,14 @@ class Plan:
                     changed = True
 
     def _compute_state_summary(
-        self, incoming: list[Transition], base: State,
-    ) -> State:
+        self, incoming: list[Transition], base: AbsState,
+    ) -> AbsState:
         """Compute the value summary for a state from its incoming edges.
 
         base contains the boundary condition for initial states (equality
         predicates from the initial context). These are always included.
         """
-        var_formulas: dict[Var, list[z3.ExprRef]] = {}
+        var_formulas: dict[str, list[z3.ExprRef]] = {}
 
         # Include boundary conditions from initial state
         for var, pred in base.items():
@@ -223,7 +223,7 @@ class Plan:
                     post = z3.substitute(
                         post,
                         (contract.result,
-                         var.to_z3(contract.result.sort())),
+                         Var.z3_var(var, contract.result.sort())),
                     )
                     var_formulas.setdefault(var, []).append(post)
                 else:
@@ -237,7 +237,7 @@ class Plan:
                     var_formulas.setdefault(var, []).append(summary)
 
         # Combine: single formula kept as-is, multiple → disjunction
-        new_state: State = {}
+        new_state: AbsState = {}
         for var, formulas in var_formulas.items():
             # Deduplicate structurally identical z3 expressions
             unique: list[z3.ExprRef] = []
@@ -256,7 +256,7 @@ class Plan:
         return new_state
 
     @staticmethod
-    def _state_eq(s1: State, s2: State) -> bool:
+    def _state_eq(s1: AbsState, s2: AbsState) -> bool:
         """Check if two state summaries are structurally identical."""
         if s1.keys() != s2.keys():
             return False

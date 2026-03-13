@@ -22,12 +22,12 @@ from anchor.verify.expr_parser import TypeEnv
 # A value: any Python object (constant c, or structured f(v1,...,vn)).
 Val = Any
 
-# Context: partial map from variable name (str) to Val.
+# ConcreteState: partial map from variable name (str) to Val.
 # Absence of a key means the variable is not in the domain.
-Context = dict[str, Val]
+ConcreteState = dict[str, Val]
 
 
-def ctx_update(sigma: Context, delta: Context) -> Context:
+def ctx_update(sigma: ConcreteState, delta: ConcreteState) -> ConcreteState:
     """Return σ[δ] — new context with delta merged on top of sigma."""
     result = dict(sigma)
     result.update(delta)
@@ -67,12 +67,19 @@ class Var:
         if val_sort is None:
             val_sort = z3.IntSort()
         return z3.Array(self.name, z3.StringSort(), val_sort)
+    
+    @staticmethod
+    def z3_var(name: str, sort: z3.SortRef = None) -> z3.ExprRef:
+        """Create a z3 constant for the given variable name and sort."""
+        if sort is None:
+            sort = z3.IntSort()
+        return z3.Const(name, sort)
 
     def __repr__(self) -> str:
         return f"Var({self.name!r})"
     
     def __str__(self) -> str:
-        return f"{self.name}"
+        return f"${self.name}"
     
     def __hash__(self) -> int:
         return hash(self.name)
@@ -81,9 +88,9 @@ class Var:
 # Symbolic state
 # ---------------------------------------------------------------------------
 
-# A symbolic state: mapping from Var to z3 expressions.
+# A symbolic state: mapping from variable names to z3 expressions.
 # Represents the variable summary at a plan node.
-State = dict[Var, z3.ExprRef]
+AbsState = dict[str, z3.ExprRef]
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +120,7 @@ class ActionContract:
 
 def resolve_args(
     args: tuple[Var | Val, ...],
-    sigma: Context,
+    sigma: ConcreteState,
     state: TypeEnv,
     nominal_py_ctx: dict[str, type]
 ) -> tuple[Val, ...] | None:
@@ -161,4 +168,4 @@ class Transition:
     args: tuple[Var | z3.ExprRef]
     raw_args: tuple[Var | Val]
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
-    update: dict[Var, z3.ExprRef] = field(default_factory=dict)
+    update: dict[str, z3.ExprRef] = field(default_factory=dict)
