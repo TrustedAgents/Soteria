@@ -133,11 +133,11 @@ def compile_contract(
     # Parse pre/post conditions
     pre: z3.BoolRef = z3.BoolVal(True)
     if contract_def.pre:
-        pre = parse_expr(contract_def.pre, param_env)
+        pre = parse_expr(contract_def.pre, param_env, custom_sorts)
 
     post: z3.BoolRef = z3.BoolVal(True)
     if contract_def.post:
-        post = parse_expr(contract_def.post, param_env)
+        post = parse_expr(contract_def.post, param_env, custom_sorts)
 
     return ActionContract(
         params=tuple(params),
@@ -241,7 +241,7 @@ def build_plan(
         # Parse guard
         guard: z3.BoolRef = z3.BoolVal(True)
         if tdef.guard:
-            guard = parse_expr(tdef.guard, type_env)
+            guard = parse_expr(tdef.guard, type_env, custom_sorts)
 
         # Parse update
         update: dict[str, z3.ExprRef] = {}
@@ -250,7 +250,7 @@ def build_plan(
             if expr_str == "$__result__" and contract is not None:
                 update[var_name] = contract.result
             else:
-                update[var_name] = parse_expr(expr_str, type_env)
+                update[var_name] = parse_expr(expr_str, type_env, custom_sorts)
 
         transitions.append(Transition(
             src=tdef.src,
@@ -265,7 +265,7 @@ def build_plan(
     input_constraints: dict[Var, z3.BoolRef] = {}
     for vname, expr_str in plan_def.input_constraints.items():
         var = vars_by_name.get(vname, Var(vname))
-        input_constraints[var] = parse_expr(expr_str, type_env)
+        input_constraints[var] = parse_expr(expr_str, type_env, custom_sorts)
 
     # 7. Assemble Plan
     return Plan(

@@ -106,18 +106,10 @@ _BUILTIN_TYPES_MAP = {
     "float": z3.RealSort(),
     "string": z3.StringSort(),
     "str": z3.StringSort(),
-    "array_int": array_sort(z3.IntSort()),
-    "array_bool": array_sort(z3.BoolSort()),
-    "array_real": array_sort(z3.RealSort()),
-    "array_float": array_sort(z3.RealSort()),
-    "array_string": array_sort(z3.StringSort()),
-    "array_str": array_sort(z3.StringSort()),
-    "dict_int": dict_sort(z3.IntSort()),
-    "dict_bool": dict_sort(z3.BoolSort()),
-    "dict_real": dict_sort(z3.RealSort()),
-    "dict_float": dict_sort(z3.RealSort()),
-    "dict_string": dict_sort(z3.StringSort()),
-    "dict_str": dict_sort(z3.StringSort()),
+    "list[int]": array_sort(z3.IntSort()),
+    "list[bool]": array_sort(z3.BoolSort()),
+    "list[float]": array_sort(z3.RealSort()),
+    "list[str]": array_sort(z3.StringSort()),
 }
 
 _BUILTIN_PYTYPE_MAP = {
@@ -127,18 +119,10 @@ _BUILTIN_PYTYPE_MAP = {
     "float": float,
     "string": str,
     "str": str,
-    "array_int": List[int],
-    "array_bool": List[bool],
-    "array_real": List[float],
-    "array_float": List[float],
-    "array_string": List[str],
-    "array_str": List[str],
-    "dict_int": Dict[str, int],
-    "dict_bool": Dict[str, bool],
-    "dict_real": Dict[str, float],
-    "dict_float": Dict[str, float],
-    "dict_string": Dict[str, str],
-    "dict_str": Dict[str, str],
+    "list[int]": List[int],
+    "list[bool]": List[bool],
+    "list[float]": List[float],
+    "list[str]": List[str],
 }
 
 def type_str_to_sort(
@@ -238,6 +222,7 @@ class ToolRegistry:
         action: str,
         args: tuple[Val, ...],
     ) -> tuple[Val, None] | tuple[None, str]:
+        logger.info(f"Evaluating action {action} with arguments {args}")
         fn = self.tools.get(action)
         if fn is None:
             return None, f"Unknown action: {action!r}"
@@ -619,10 +604,10 @@ def make_value_for(raw_value: Val, pyty: type):
     else:
         raise ValueError(f"Unsupported construction of {pyty!r} from value {raw_value}")
     
-def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str, z3.SortRef], nominal_py_ctx: dict[str, type]) -> Val:
+def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str, z3.SortRef], nominal_py_ctx: dict[str, type], sort_ctx: dict[str, z3.SortRef]) -> Val:
     """Evaluate a DSL expression string in the context of a given state."""
     # parse the expression with the typing context
-    z3_expr = parse_expr(expr_str, typing_ctx)
+    z3_expr = parse_expr(expr_str, typing_ctx, sort_ctx)
     # evaluate the expression using the current context
     subs = []
     for name, ty in typing_ctx.items():
@@ -728,6 +713,8 @@ def compile_plan(
     states: dict[str, dict] = {s: {} for s in plan_def.states}
     init_state: dict[str, z3.ExprRef] = {}
     for vname, var in vars_by_name.items():
+        if vname not in plan_def.initial_ctx:
+            continue
         sort = var_sorts[vname]
         if sort.kind() == z3.Z3_ARRAY_SORT:
             init_state[vname] = z3.Array(vname, sort.domain(), sort.range())
@@ -766,6 +753,7 @@ def compile_plan(
         accepting=set(plan_def.accepting),
         input_constraints=input_constraints,
         concrete_initial_ctx=initial_ctx,
+        sort_ctx=custom_sorts,
         typing_ctx={},  # populated iteratively below
     )
 
@@ -773,7 +761,7 @@ def compile_plan(
     # 7. Iterative type-context propagation and expression parsing
     # ------------------------------------------------------------------
     plan.typing_ctx = {
-        plan.initial_label: dict(var_sorts),
+        plan.initial_label: {vname: var_sorts[vname] for vname in initial_ctx.keys()}
     }
 
     def _update_ctx(state_label: str, var_name: str, sort: z3.SortRef) -> bool:
@@ -792,6 +780,7 @@ def compile_plan(
         visited: set[str] = set()
         while queue:
             s = queue.pop(0)
+            # print(f"Processing state {s} with typing context: {plan.typing_ctx.get(s)}")
             if s in visited:
                 continue
             visited.add(s)
@@ -801,11 +790,13 @@ def compile_plan(
                 prev_ctx = plan.typing_ctx.get(t.src, {})
                 for v, sort in prev_ctx.items():
                     if _update_ctx(s, v, sort):
+                        # print(f"Propagated {v}:{sort} from {t.src} to {s}")
                         changed = True
                 # Sorts introduced by already-parsed updates.
                 for var, upd in t.update.items():
-                    if isinstance(var, _Var) and isinstance(upd, z3.ExprRef):
-                        if _update_ctx(s, var.name, upd.sort()):
+                    if isinstance(upd, z3.ExprRef):
+                        if _update_ctx(s, var, upd.sort()):
+                            # print(f"Updated {s} ({t.src} -- {s}) ctx with {var}: {upd.sort()}")
                             changed = True
 
             if s not in plan.typing_ctx:
@@ -823,10 +814,11 @@ def compile_plan(
                 try:
                     if raw_guards[idx] is not None and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
-                            t.guard = parse_expr(raw_guards[idx], ctx)
+                            t.guard = parse_expr(raw_guards[idx], ctx, custom_sorts)
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
-                        except IncompleteContextError:
+                        except IncompleteContextError as exc:
+                            # print(f"Cannot parse guard on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
                             pass  # retry on next iteration when more context is available
 
                     # Update and args
@@ -834,13 +826,15 @@ def compile_plan(
                     for var_name, expr_str in raw_updates[idx].items():
                         contract = contracts.get(t.action)
                         if expr_str == "$__result__" and contract is not None:
+                            # print(f"Using contract result sort for update of {var_name} on {t.src}->{t.dst}: {contract.result.sort()}")
                             t.update[var_name] = contract.result
                             changed = True
                         else:
                             try:
-                                t.update[var_name] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()})
+                                t.update[var_name] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
-                            except IncompleteContextError:
+                            except IncompleteContextError as exc:
+                                # print(f"Cannot parse update for variable '{var_name}' on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
                                 remaining[var_name] = expr_str
                     raw_updates[idx] = remaining
 
@@ -854,7 +848,7 @@ def compile_plan(
                             try:
                                 # Try parsing the arg as an expression in the current context.
                                 # This allows args to refer to variables in the state or to contract results.
-                                processed_args.append(parse_expr(arg, ctx))
+                                processed_args.append(parse_expr(arg, ctx, custom_sorts))
                             except IncompleteContextError:
                                 args_processed = False
                         if args_processed:

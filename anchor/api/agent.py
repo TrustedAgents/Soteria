@@ -337,7 +337,7 @@ class AgentLoop:
         self,
         task: str,
         user_context: ConcreteState | None = None,
-        max_steps: int = 10,
+        max_steps: int = 100,
     ) -> AgentResult:
         """Run the agent loop to completion.
 

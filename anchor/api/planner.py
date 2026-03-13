@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import anchor
 import json
 import os
 import traceback
@@ -12,7 +13,7 @@ from typing import Any, List
 import dspy
 import z3
 
-from anchor.api.data_model_transformer import _extract_fields, _is_data_model
+from anchor.api.data_model_transformer import _extract_fields, _is_data_model, DatatypeTag
 from anchor.utils import ToolRegistry, compile_plan, type_to_str
 from anchor.mcp.schemas import PlanDef, ToolDef, TransitionDef
 from anchor.plan.plan import Plan
@@ -163,6 +164,14 @@ class Planner(dspy.Module):
         avail_tools = _tool_defs_to_json(tool_registry.tool_defs)
         data_models = "\n".join(f"{tname}: {ty.model_json_schema()}" for tname, ty in custom_data_models.items())
 
+        z3_types = {}
+        for ty in self._typing_ctx.values():
+            if hasattr(ty, anchor.ANCHOR_DT_TAG):
+                z3_types[ty.name()] = [(ty.constructor(i).name(),
+                                           [f"{ty.accessor(i, j)}"
+                                                for j in range(ty.constructor(i).arity())])
+                                        for i in range(ty.num_constructors())]
+
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
         self._predict.signature = self._predict.signature.with_instructions(
             "Generate a PGAS plan JSON for the given task. You must follow the below provided format and syntax.\n\n"
@@ -178,8 +187,11 @@ class Planner(dspy.Module):
             + "Available types:\n"
             + avail_types
             + "\n\n"
-            + "Custom data models (<name>: <schema>):\n"
-            + data_models   
+            + "Custom data model (<name>: <schema>):\n"
+            + data_models
+            + "\n\n"
+            + "Constructor names for calling `make_model(...; <type>.<ctor>)` (<name>: [(<constructor_name>, <parameters>)]):\n"
+            + "\t\n".join(f"{name}: {ctors}" for name, ctors in z3_types.items())   
         )
         self.prev_turns = dspy.History(messages=[])
 

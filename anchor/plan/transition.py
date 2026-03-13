@@ -122,6 +122,7 @@ def resolve_args(
     args: tuple[Var | Val, ...],
     sigma: ConcreteState,
     state: TypeEnv,
+    sort_ctx: dict[str, z3.SortRef],
     nominal_py_ctx: dict[str, type]
 ) -> tuple[Val, ...] | None:
     """
@@ -139,7 +140,7 @@ def resolve_args(
         if isinstance(a, Var):
             resolved.append(sigma[a.name])
         else:
-            resolved.append(eval_expr(str(a), sigma, state, nominal_py_ctx))
+            resolved.append(eval_expr(str(a), sigma, state, nominal_py_ctx, sort_ctx))
     return tuple(resolved)
 
 

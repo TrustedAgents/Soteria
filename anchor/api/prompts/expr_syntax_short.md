@@ -8,7 +8,8 @@ Keywords are **case-sensitive**: `AND`, `OR`, `NOT`, `true`, `false`.
 expr    ::= atom (op atom)*  |  NOT expr  |  (expr)
 op      ::= AND | OR | > | < | >= | <= | == | != | + | - | * | / | %
 postfix ::= atom ( "[" expr "]" | "." IDENTIFIER )*
-atom    ::= literal | variable | "(" expr ")" | seq_atoms
+atom    ::= literal | variable | "(" expr ")" | seq_atoms | custom_data
+custom_data ::= IDENTIFIER "." IDENTIFIER "(" (expr ("," expr)*)? ")"
 seq_atoms ::= "make_seq"        "(" expr ("," expr)* ")"
             | "seq_len"         "(" expr ")"
             | "seq_at"          "(" expr "," expr ")"
@@ -56,6 +57,25 @@ Precedence (high→low): postfix (`[]`, `.`) → unary/parens → `*/%` → `+-`
 - All `seq_*` names are **reserved** — do not use them as variable names
 - Note that it does not perform string formatting, i.e., you cannot write expressions such as `'string' + 0`
 
+## Custom data
+Suppose `Type` has a constructor `ctor` that takes `(x, Int), (y, Int)` as arguments (they also serve as accessors, see below).
+
+**Construction** — project into the type to obtain the constructor, then call it with positional arguments:
+- `Type.ctor(e1, e2)` — construct an instance of `Type`; arguments are positional, matching the constructor's parameter order
+- `Type` and `ctor` are bare identifiers; arguments are arbitrary expressions
+- Zero-argument constructors are called with an empty argument list: `Type.ctor()`
+
+**Recognition** — check which constructor was used:
+- `Type.is_ctor(v)` — returns `true` if `v` was constructed with `ctor`, `false` otherwise
+
+**Accessors** — retrieve a field value using postfix dot:
+- `v.x` — returns the value bound to parameter `x` when `v` was constructed
+
+For example, suppose `v = Type.ctor(1, 2)` where `ctor` takes `(x, y)`. Then `v.x` yields `1` and `v.y` yields `2`.
+
+## Conditionals
+`ite(c, e1, e2)` creates a conditional, where `c` is a boolean-typed expression; `e1`, `e2` must have the same type. It evaluates to `e1` when `c` is true; `e2` otherwise.
+
 ## Examples
 ```
 balance >= amount AND status == 'active'          -- guard
@@ -72,6 +92,13 @@ seq_contains(result_seq, make_seq('a'))                -- containment
 seq_extract(result_seq, 0, 2) == make_seq('a', 'b')   -- sub-sequence
 seq_map(x -> x + 1, nums)                            -- map: increment each element
 seq_fold_left(acc, x -> acc + x, 0, nums)            -- fold: sum of sequence
+Money.make(100, 'USD')                                     -- construct custom data instance
+Money.make(100, 'USD').amount                              -- field access on constructed value (postfix)
+Optional_Int.some(100)                                     -- makes a some of Optional type
+Optional_Int.none()                                        -- makes a `none` of Optional type
+Optional_Int.is_some(Optional_Int.some(100))               -- recognition: true
+Optional_Int.is_none(Optional_Int.some(100))               -- recognition: false
+$__result__.status == 'ok'                                 -- field access on returned custom data
 ```
 
 ## Common mistakes
@@ -80,7 +107,12 @@ seq_fold_left(acc, x -> acc + x, 0, nums)            -- fold: sum of sequence
 - Array index is int (`arr[0]`); dict key is string (`d['key']`)
 - Field after `.` is bare identifier, not quoted: `p.amount` not `p.'amount'`
 - Use `==` for equality, not `=`; no chained comparisons — write `x > 0 AND x < 10`
+- Sequence literals created using `[1, 2, 3]` instead of `make_seq(1, 2, 3)`
 - `make_seq` requires at least one element (sort cannot be inferred from an empty literal)
 - All elements in `make_seq(...)` must have the same sort
 - `seq_at(s, i)` returns a one-element `Seq[T]`, not `T`; use `s[i]` to get the element
 - All `seq_*` function names are reserved — do not use them as variable names
+- Constructor arguments are **positional**, not named: `Point.make(1, 2)` not `Point.make(x=1, y=2)`
+- `Type` and `ctor` in `Type.ctor(...)` are bare identifiers, not strings
+- Recognizer is `Type.is_ctor(v)`, not `v.is_ctor` or `is_ctor(v, Type)`
+- Field access uses postfix dot only: `v.x` not `Type.x(v)`

@@ -38,5 +38,6 @@ if __name__ == '__main__':
                 logger.warning("No last successful plan found in cache, generating from scratch...")
         agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry)
         agent_loop.save_plan_json_to(args.plan_save_path)
-        agent_loop.run("I am Raj Sanchez. My user id is raj_sanchez_7340. I want to cancel my trip from Philadelphia to LaGuardia.", max_steps=100)
+        # agent_loop.run("I am Raj Sanchez. My user id is raj_sanchez_7340. I want to cancel my trip from Philadelphia to LaGuardia.", max_steps=100)
+        agent_loop.run("The current time is 2024-05-15 15:00:00 EST. Cancel my upcoming flights for reservation IDs XEHM4B and 59XX6W. My user ID is daiki_muller_1116. If either reservation is basic economy, upgrade it to regular economy before canceling. After that, tell me my upcoming reservations not just reservation IDs.")
         # dspy.inspect_history()

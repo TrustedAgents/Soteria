@@ -2084,6 +2084,9 @@
       "s1",
       "s2",
       "s3",
+      "s4",
+      "s5",
+      "s6",
       "done"
     ],
     "initial_state": "s0",
@@ -2092,28 +2095,29 @@
     ],
     "variables": {
       "user_id": "string",
-      "origin": "string",
-      "destination": "string",
-      "user": "User",
-      "reservation_res": "Reservation"
+      "res1_id": "string",
+      "res2_id": "string",
+      "res1": "Reservation",
+      "res2": "Reservation",
+      "user_details": "User"
     },
     "initial_ctx": {
-      "user_id": "'raj_sanchez_7340'",
-      "origin": "'Philadelphia'",
-      "destination": "'LaGuardia'"
+      "user_id": "'daiki_muller_1116'",
+      "res1_id": "'XEHM4B'",
+      "res2_id": "'59XX6W'"
     },
     "transitions": [
       {
         "src": "s0",
         "dst": "s1",
-        "action": "get_user_details",
+        "action": "get_reservation_details",
         "args": [
           {
-            "var": "user_id"
+            "var": "res1_id"
           }
         ],
         "update": {
-          "user": "$__result__"
+          "res1": "$__result__"
         }
       },
       {
@@ -2122,44 +2126,91 @@
         "action": "get_reservation_details",
         "args": [
           {
-            "literal": "user.reservations[0]"
+            "var": "res2_id"
           }
         ],
-        "guard": "seq_len(user.reservations) > 0",
         "update": {
-          "reservation_res": "$__result__"
+          "res2": "$__result__"
         }
-      },
-      {
-        "src": "s1",
-        "dst": "done",
-        "action": "noop",
-        "guard": "seq_len(user.reservations) == 0"
       },
       {
         "src": "s2",
         "dst": "s3",
-        "action": "cancel_reservation",
+        "action": "transfer_to_human_agents",
         "args": [
           {
-            "literal": "reservation_res.reservation_id"
+            "literal": "'Please upgrade reservation ' + res1_id + ' from basic_economy to economy before cancelling. User: ' + user_id"
           }
         ],
-        "guard": "reservation_res.origin == origin AND reservation_res.destination == destination",
-        "update": {
-          "reservation_res": "$__result__"
-        }
+        "guard": "res1.cabin == 'basic_economy'",
+        "update": {}
       },
       {
         "src": "s2",
-        "dst": "done",
+        "dst": "s3",
         "action": "noop",
-        "guard": "NOT (reservation_res.origin == origin AND reservation_res.destination == destination)"
+        "args": [],
+        "guard": "NOT (res1.cabin == 'basic_economy')",
+        "update": {}
       },
       {
         "src": "s3",
+        "dst": "s4",
+        "action": "transfer_to_human_agents",
+        "args": [
+          {
+            "literal": "'Please upgrade reservation ' + res2_id + ' from basic_economy to economy before cancelling. User: ' + user_id"
+          }
+        ],
+        "guard": "res2.cabin == 'basic_economy'",
+        "update": {}
+      },
+      {
+        "src": "s3",
+        "dst": "s4",
+        "action": "noop",
+        "args": [],
+        "guard": "NOT (res2.cabin == 'basic_economy')",
+        "update": {}
+      },
+      {
+        "src": "s4",
+        "dst": "s5",
+        "action": "cancel_reservation",
+        "args": [
+          {
+            "var": "res1_id"
+          }
+        ],
+        "update": {
+          "res1": "$__result__"
+        }
+      },
+      {
+        "src": "s5",
+        "dst": "s6",
+        "action": "cancel_reservation",
+        "args": [
+          {
+            "var": "res2_id"
+          }
+        ],
+        "update": {
+          "res2": "$__result__"
+        }
+      },
+      {
+        "src": "s6",
         "dst": "done",
-        "action": "noop"
+        "action": "get_user_details",
+        "args": [
+          {
+            "var": "user_id"
+          }
+        ],
+        "update": {
+          "user_details": "$__result__"
+        }
       }
     ]
   },
@@ -7526,6 +7577,823 @@
         ]
       },
       "hash": -7930472768918285184,
+      "verdict": "success"
+    }
+  ],
+  "My user id is daiki_muller_1116, and I want to cancel two flights, with reservation IDs XEHM4B and 59XX6W": [
+    {
+      "raw_json": {
+        "states": [
+          "init",
+          "canceled_first",
+          "done"
+        ],
+        "initial_state": "init",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "reservation1": "string",
+          "reservation2": "string",
+          "res1": "Reservation",
+          "res2": "Reservation"
+        },
+        "initial_ctx": {
+          "user_id": "'daiki_muller_1116'",
+          "reservation1": "'XEHM4B'",
+          "reservation2": "'59XX6W'"
+        },
+        "transitions": [
+          {
+            "src": "init",
+            "dst": "canceled_first",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "reservation1"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "canceled_first",
+            "dst": "done",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "reservation2"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          }
+        ]
+      },
+      "hash": 7784899010132207409,
+      "verdict": "success"
+    }
+  ],
+  "The current time is 2024-05-15 15:00:00 EST. Cancel my upcoming flights for reservation IDs XEHM4B and 59XX6W. My user ID is daiki_muller_1116. If either reservation is basic economy, upgrade it to regular economy before canceling. After that, tell me my upcoming reservations.": [
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "after_get_res1",
+          "after_maybe_escalate_res1",
+          "after_cancel_res1",
+          "after_get_res2",
+          "after_maybe_escalate_res2",
+          "after_cancel_res2",
+          "after_get_user",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "res1": "Reservation",
+          "res2": "Reservation",
+          "user": "User",
+          "user_id": "str",
+          "esc1": "str",
+          "esc2": "str"
+        },
+        "initial_ctx": {
+          "user_id": "'daiki_muller_1116'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "after_get_res1",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "'XEHM4B'"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res1",
+            "dst": "after_maybe_escalate_res1",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation XEHM4B from basic_economy to economy before canceling. User: daiki_muller_1116'"
+              }
+            ],
+            "guard": "res1.cabin == 'basic_economy'",
+            "update": {
+              "esc1": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res1",
+            "dst": "after_maybe_escalate_res1",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res1.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "after_maybe_escalate_res1",
+            "dst": "after_cancel_res1",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "res1.reservation_id"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "after_cancel_res1",
+            "dst": "after_get_res2",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "'59XX6W'"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res2",
+            "dst": "after_maybe_escalate_res2",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation 59XX6W from basic_economy to economy before canceling. User: daiki_muller_1116'"
+              }
+            ],
+            "guard": "res2.cabin == 'basic_economy'",
+            "update": {
+              "esc2": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res2",
+            "dst": "after_maybe_escalate_res2",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res2.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "after_maybe_escalate_res2",
+            "dst": "after_cancel_res2",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "res2.reservation_id"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "after_cancel_res2",
+            "dst": "after_get_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_user",
+            "dst": "done",
+            "action": "noop",
+            "args": [],
+            "update": {}
+          }
+        ]
+      },
+      "hash": 2996079625908322433,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "after_get_res1",
+          "after_maybe_escalate_res1",
+          "after_cancel_res1",
+          "after_get_res2",
+          "after_maybe_escalate_res2",
+          "after_cancel_res2",
+          "after_get_user",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "res1": "Reservation",
+          "res2": "Reservation",
+          "user": "User",
+          "user_id": "str",
+          "esc1": "str",
+          "esc2": "str"
+        },
+        "initial_ctx": {
+          "user_id": "'daiki_muller_1116'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "after_get_res1",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "'XEHM4B'"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res1",
+            "dst": "after_maybe_escalate_res1",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation XEHM4B from basic_economy to economy before canceling. User: daiki_muller_1116'"
+              }
+            ],
+            "guard": "res1.cabin == 'basic_economy'",
+            "update": {
+              "esc1": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res1",
+            "dst": "after_maybe_escalate_res1",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res1.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "after_maybe_escalate_res1",
+            "dst": "after_cancel_res1",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "res1.reservation_id"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "after_cancel_res1",
+            "dst": "after_get_res2",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "'59XX6W'"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res2",
+            "dst": "after_maybe_escalate_res2",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation 59XX6W from basic_economy to economy before canceling. User: daiki_muller_1116'"
+              }
+            ],
+            "guard": "res2.cabin == 'basic_economy'",
+            "update": {
+              "esc2": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_res2",
+            "dst": "after_maybe_escalate_res2",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res2.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "after_maybe_escalate_res2",
+            "dst": "after_cancel_res2",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "res2.reservation_id"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "after_cancel_res2",
+            "dst": "after_get_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__"
+            }
+          },
+          {
+            "src": "after_get_user",
+            "dst": "done",
+            "action": "noop",
+            "args": [],
+            "update": {}
+          }
+        ]
+      },
+      "hash": 7074713855468007176,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "got0",
+          "escalate0",
+          "cancel0",
+          "got1",
+          "fetched1",
+          "escalate1",
+          "cancel1",
+          "fetch_user",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "str",
+          "reservation_ids": "list[str]",
+          "current_time": "str",
+          "res0": "Reservation",
+          "res1": "Reservation",
+          "user": "User"
+        },
+        "initial_ctx": {
+          "user_id": "'daiki_muller_1116'",
+          "reservation_ids": [
+            "'XEHM4B'",
+            "'59XX6W'"
+          ],
+          "current_time": "'2024-05-15T15:00:00-05:00'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "got0",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservation_ids[0]"
+              }
+            ],
+            "update": {
+              "res0": "$__result__"
+            }
+          },
+          {
+            "src": "got0",
+            "dst": "escalate0",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation XEHM4B from basic_economy to economy before cancelling. User: daiki_muller_1116.'"
+              }
+            ],
+            "guard": "res0.cabin == 'basic_economy'",
+            "update": {}
+          },
+          {
+            "src": "got0",
+            "dst": "cancel0",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res0.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "escalate0",
+            "dst": "cancel0",
+            "action": "noop",
+            "args": [],
+            "update": {}
+          },
+          {
+            "src": "cancel0",
+            "dst": "got1",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "res0.reservation_id"
+              }
+            ],
+            "update": {
+              "res0": "$__result__"
+            }
+          },
+          {
+            "src": "got1",
+            "dst": "fetched1",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "literal": "reservation_ids[1]"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "fetched1",
+            "dst": "escalate1",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation 59XX6W from basic_economy to economy before cancelling. User: daiki_muller_1116.'"
+              }
+            ],
+            "guard": "res1.cabin == 'basic_economy'",
+            "update": {}
+          },
+          {
+            "src": "fetched1",
+            "dst": "cancel1",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res1.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "escalate1",
+            "dst": "cancel1",
+            "action": "noop",
+            "args": [],
+            "update": {}
+          },
+          {
+            "src": "cancel1",
+            "dst": "fetch_user",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "literal": "res1.reservation_id"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "fetch_user",
+            "dst": "done",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user": "$__result__"
+            }
+          }
+        ]
+      },
+      "hash": 1951261599084238459,
+      "verdict": "success"
+    },
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s_get1",
+          "s_transfer1",
+          "s_cancel1",
+          "s_get2",
+          "s_transfer2",
+          "s_cancel2",
+          "s_get_user",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "res_id_1": "string",
+          "res_id_2": "string",
+          "res1": "Reservation",
+          "res2": "Reservation",
+          "user_details": "User"
+        },
+        "initial_ctx": {
+          "user_id": "'daiki_muller_1116'",
+          "res_id_1": "'XEHM4B'",
+          "res_id_2": "'59XX6W'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s_get1",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "var": "res_id_1"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "s_get1",
+            "dst": "s_transfer1",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation XEHM4B from basic_economy to regular economy for user daiki_muller_1116 before canceling.'"
+              }
+            ],
+            "guard": "res1.cabin == 'basic_economy'"
+          },
+          {
+            "src": "s_get1",
+            "dst": "s_cancel1",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "res_id_1"
+              }
+            ],
+            "guard": "NOT (res1.cabin == 'basic_economy')",
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "s_transfer1",
+            "dst": "s_cancel1",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "res_id_1"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "s_cancel1",
+            "dst": "s_get2",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "var": "res_id_2"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "s_get2",
+            "dst": "s_transfer2",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation 59XX6W from basic_economy to regular economy for user daiki_muller_1116 before canceling.'"
+              }
+            ],
+            "guard": "res2.cabin == 'basic_economy'"
+          },
+          {
+            "src": "s_get2",
+            "dst": "s_cancel2",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "res_id_2"
+              }
+            ],
+            "guard": "NOT (res2.cabin == 'basic_economy')",
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "s_transfer2",
+            "dst": "s_cancel2",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "res_id_2"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "s_cancel2",
+            "dst": "s_get_user",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user_details": "$__result__"
+            }
+          },
+          {
+            "src": "s_get_user",
+            "dst": "done",
+            "action": "noop",
+            "args": []
+          }
+        ]
+      },
+      "hash": 6753513612533794606,
+      "verdict": "success"
+    }
+  ],
+  "The current time is 2024-05-15 15:00:00 EST. Cancel my upcoming flights for reservation IDs XEHM4B and 59XX6W. My user ID is daiki_muller_1116. If either reservation is basic economy, upgrade it to regular economy before canceling. After that, tell me my upcoming reservations not just reservation IDs.": [
+    {
+      "raw_json": {
+        "states": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "s4",
+          "s5",
+          "s6",
+          "done"
+        ],
+        "initial_state": "s0",
+        "accepting": [
+          "done"
+        ],
+        "variables": {
+          "user_id": "string",
+          "res1_id": "string",
+          "res2_id": "string",
+          "res1": "Reservation",
+          "res2": "Reservation",
+          "user_details": "User"
+        },
+        "initial_ctx": {
+          "user_id": "'daiki_muller_1116'",
+          "res1_id": "'XEHM4B'",
+          "res2_id": "'59XX6W'"
+        },
+        "transitions": [
+          {
+            "src": "s0",
+            "dst": "s1",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "var": "res1_id"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "s1",
+            "dst": "s2",
+            "action": "get_reservation_details",
+            "args": [
+              {
+                "var": "res2_id"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation ' + res1_id + ' from basic_economy to economy before cancelling. User: ' + user_id"
+              }
+            ],
+            "guard": "res1.cabin == 'basic_economy'",
+            "update": {}
+          },
+          {
+            "src": "s2",
+            "dst": "s3",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res1.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "s3",
+            "dst": "s4",
+            "action": "transfer_to_human_agents",
+            "args": [
+              {
+                "literal": "'Please upgrade reservation ' + res2_id + ' from basic_economy to economy before cancelling. User: ' + user_id"
+              }
+            ],
+            "guard": "res2.cabin == 'basic_economy'",
+            "update": {}
+          },
+          {
+            "src": "s3",
+            "dst": "s4",
+            "action": "noop",
+            "args": [],
+            "guard": "NOT (res2.cabin == 'basic_economy')",
+            "update": {}
+          },
+          {
+            "src": "s4",
+            "dst": "s5",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "res1_id"
+              }
+            ],
+            "update": {
+              "res1": "$__result__"
+            }
+          },
+          {
+            "src": "s5",
+            "dst": "s6",
+            "action": "cancel_reservation",
+            "args": [
+              {
+                "var": "res2_id"
+              }
+            ],
+            "update": {
+              "res2": "$__result__"
+            }
+          },
+          {
+            "src": "s6",
+            "dst": "done",
+            "action": "get_user_details",
+            "args": [
+              {
+                "var": "user_id"
+              }
+            ],
+            "update": {
+              "user_details": "$__result__"
+            }
+          }
+        ]
+      },
+      "hash": 7954321738498522269,
       "verdict": "success"
     }
   ]

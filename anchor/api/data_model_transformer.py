@@ -17,11 +17,14 @@ Usage
 """
 from __future__ import annotations
 
+import anchor
 import dataclasses
+import enum
 import inspect
 import typing
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union, get_args, get_origin
 from types import UnionType
+from functools import wraps
 
 import z3
 
@@ -29,6 +32,23 @@ import z3
 # Public API
 # ---------------------------------------------------------------------------
 
+class DatatypeTag(enum.Enum):
+    UNION = enum.auto()
+    OPTION = enum.auto()
+    TUPLE = enum.auto()
+    CUSTOM = enum.auto()
+
+def attach_tag(tag: DatatypeTag):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            z3_ty = func(*args, **kwargs)
+            setattr(z3_ty, anchor.ANCHOR_DT_TAG, tag)
+            return z3_ty
+        return wrapper
+    return decorator
+
+@attach_tag(DatatypeTag.UNION)
 def Union2(T1: type, T2: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
     """Create a Z3 datatype representing the union of two types.
 
@@ -58,6 +78,7 @@ def Union2(T1: type, T2: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeS
     dt.declare(f"right", ("right_value", _type_to_sort(T2, type_map)))
     return dt.create()
 
+@attach_tag(DatatypeTag.UNION)
 def Union3(T1: type, T2: type, T3: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
     """Create a Z3 datatype representing the union of three types.
 
@@ -91,6 +112,7 @@ def Union3(T1: type, T2: type, T3: type, type_map: dict[type, z3.SortRef]) -> z3
     dt.declare(f"right", ("right_value", _type_to_sort(T3, type_map)))
     return dt.create()
 
+@attach_tag(DatatypeTag.OPTION)
 def Z3Optional(T: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
     """Create a Z3 datatype representing an optional value of type T.
 
@@ -118,6 +140,7 @@ def Z3Optional(T: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
     dt.declare("some", ("value", _type_to_sort(T, type_map)))
     return dt.create()
 
+@attach_tag(DatatypeTag.TUPLE)
 def Z3Tuple(*types: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRef:
     """Create a Z3 datatype representing a tuple of the given types.
 
@@ -146,7 +169,7 @@ def Z3Tuple(*types: type, type_map: dict[type, z3.SortRef]) -> z3.DatatypeSortRe
 
 _BUILDING = object()  # sentinel for circular-reference detection
 
-
+@attach_tag(DatatypeTag.CUSTOM)
 def to_z3_datatype(
     DataModelCls: type,
     type_map: dict[type, z3.SortRef],
@@ -228,7 +251,7 @@ def to_z3_datatype(
         (fname, _type_to_sort(ftype, type_map))
         for fname, ftype in fields
     ]
-    dt.declare(f"mk_{DataModelCls.__name__}", *accessors)
+    dt.declare(f"make", *accessors)
     result = dt.create()
 
     # Cache the finished sort for downstream / sibling references.
@@ -363,18 +386,20 @@ def _type_to_sort(py_type: Any, type_map: dict[type, z3.SortRef]) -> z3.SortRef:
             raise TypeError(
                 "Bare 'list' is not allowed; use 'list[X]' with a concrete element type."
             )
-        return z3.SeqSort(_type_to_sort(args[0], type_map))
+        type_map[py_type] = z3.SeqSort(_type_to_sort(args[0], type_map))
+        return type_map[py_type]
 
     # 6. dict[K, V] — both key and value types are mandatory
     if origin is dict or origin is Dict:
         if len(args) < 2:
             # fall back to string to string
             return z3.ArraySort(z3.StringSort(), z3.StringSort())
-        return z3.ArraySort(
+        type_map[py_type] = z3.ArraySort(
             _type_to_sort(args[0], type_map),
             _type_to_sort(args[1], type_map),
         )
-    
+        return type_map[py_type]
+
     if py_type is dict:
         return z3.ArraySort(z3.StringSort(), z3.StringSort())
     
@@ -383,7 +408,8 @@ def _type_to_sort(py_type: Any, type_map: dict[type, z3.SortRef]) -> z3.SortRef:
             raise TypeError(
                 "Bare 'tuple' is not allowed; use 'tuple[X, Y, ...]' with concrete element types."
             )
-        return Z3Tuple(*args, type_map=type_map)
+        type_map[py_type] = Z3Tuple(*args, type_map=type_map)
+        return type_map[py_type]
 
     # 7. Nested data model — recurse
     if inspect.isclass(py_type) and _is_data_model(py_type):

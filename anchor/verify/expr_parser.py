@@ -12,9 +12,11 @@ Syntax:
     postfix  ::= atom ( "[" expr "]" | "." IDENTIFIER )*
     atom     ::= "(" expr ")"
                | "make_seq" "(" expr ("," expr)* ")"
+               | custom_data
                | seq_atoms
                | literal
                | variable
+    custom_data ::= IDENTIFIER "." IDENTIFIER "(" (expr ("," expr)*)? ")"
     seq_atoms ::=
                | "seq_len"        "(" expr ")"
                | "seq_at"         "(" expr "," expr ")"
@@ -32,8 +34,8 @@ Syntax:
     variable ::= "$__result__" | IDENTIFIER
 
 ``expr.field`` projects a named field out of a Z3 user-defined datatype
-expression.  The sort of ``expr`` must be a ``z3.DatatypeSortRef``; the
-field name must match one of the accessor names declared for constructor 0.
+expression (postfix accessor shorthand).  The sort of ``expr`` must be a
+``z3.DatatypeSortRef``; the field name must match one of the accessor names.
 
 ``expr[index]`` reads an element from an array or dictionary variable.
 For seq sorts, ``s[i]`` is ``seq.nth`` (returns the element, not a sub-seq).
@@ -41,19 +43,39 @@ For seq sorts, ``s[i]`` is ``seq.nth`` (returns the element, not a sub-seq).
 ``make_seq(e1, e2, ...)`` constructs a Z3 sequence literal from one or more
 expressions of the same sort.  ``make_seq`` is reserved.
 
+Custom datatype operations use the ``IDENTIFIER "." IDENTIFIER "(" args ")"``
+form, where the first identifier is the type name (looked up in ``sort_env``)
+and the second identifies the operation:
+
+  ``Type.ctor(e1, e2, ...)``  — construction: call constructor ``ctor`` with
+      positional arguments in declaration order.  Zero-argument constructors
+      use ``Type.ctor()``.
+
+  ``Type.is_ctor(v)``         — recognition: returns ``true`` if ``v`` was
+      built with constructor ``ctor``.  The prefix ``is_`` is mandatory.
+
+
 Sequence builtins (``seq_*``) map directly to Z3 sequence operations.
 For higher-order ops (``seq_map``, ``seq_mapi``, ``seq_fold_left``,
 ``seq_fold_lefti``), binder sorts are inferred from the sequence and init
 arguments, which are parsed first internally even though they appear last
 in the source text.
 
-The parser takes a type environment mapping names to z3 sorts.
+The parser takes two environments:
+  env      — maps variable/parameter names to z3 sorts
+  sort_env — maps type-name strings to DatatypeSortRef instances
 """
 
 from __future__ import annotations
 
 import re
 import z3
+
+
+class ParserError(Exception):
+    def __init__(self, msg: str):
+        super().__init__(msg)
+        self.msg = msg
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +88,7 @@ _TOKEN_RE = re.compile(
         (?P<STRING>'[^']*'|"[^"]*")     # string literals
       | (?P<FLOAT>\d+\.\d+)              # float before int
       | (?P<INT>\d+)                      # integer
-      | (?P<OP>->|>=|<=|==|!=|>|<|\+|-|\*|/|%|,)  # operators (-> must precede |)
+      | (?P<OP>->|>=|<=|==|!=|>|<|\+|-|\*|/|%|,)        # operators (-> and == must precede >=/<=)
       | (?P<PAREN>[()])
       | (?P<BRACKET>[\[\]])               # square brackets
       | (?P<DOT>\.)                       # dot accessor
@@ -86,9 +108,10 @@ _SEQ_BUILTINS = frozenset({
 
 
 class IncompleteContextError(Exception):
-    def __init__(self, msg: str):
+    def __init__(self, msg: str, missing_var: str):
         super().__init__(msg)
         self.msg = msg
+        self.missing_vars = missing_var
 
 
 class _Token:
@@ -160,9 +183,10 @@ Custom datatype support:
 # ---------------------------------------------------------------------------
 
 class _Parser:
-    def __init__(self, tokens: list[_Token], env: TypeEnv) -> None:
+    def __init__(self, tokens: list[_Token], env: TypeEnv, sort_env: dict[str, z3.SortRef]) -> None:
         self.tokens = tokens
         self.env = env
+        self.sort_env = sort_env
         self.pos = 0
 
     def peek(self) -> _Token:
@@ -204,7 +228,10 @@ class _Parser:
         if self.peek().kind == "KW" and self.peek().value == "NOT":
             self.advance()
             operand = self.parse_not()
-            return z3.Not(operand)
+            try:
+                return z3.Not(operand)
+            except z3.z3types.Z3Exception as exc:
+                raise ParserError(f"Error applying operator NOT to operand of sort {operand.sort()}: {exc}")
         return self.parse_cmp()
 
     def parse_cmp(self) -> z3.ExprRef:
@@ -213,18 +240,21 @@ class _Parser:
         if tok.kind == "OP" and tok.value in (">", "<", ">=", "<=", "==", "!="):
             op = self.advance().value
             right = self.parse_add()
-            if op == ">":
-                return left > right
-            if op == "<":
-                return left < right
-            if op == ">=":
-                return left >= right
-            if op == "<=":
-                return left <= right
-            if op == "==":
-                return left == right
-            if op == "!=":
-                return left != right
+            try:
+                if op == ">":
+                    return left > right
+                if op == "<":
+                    return left < right
+                if op == ">=":
+                    return left >= right
+                if op == "<=":
+                    return left <= right
+                if op == "==":
+                    return left == right
+                if op == "!=":
+                    return left != right
+            except z3.z3types.Z3Exception as exc:
+                raise ParserError(f"Error applying operator {op} to operands {left} of type {left.sort()} and {right} of type {right.sort()}: {exc}")
         return left
 
     def parse_add(self) -> z3.ExprRef:
@@ -232,18 +262,21 @@ class _Parser:
         while self.peek().kind == "OP" and self.peek().value in ("+", "-"):
             op = self.advance().value
             right = self.parse_mul()
-            if op == "+":
-                if left.sort().kind() == z3.Z3_SEQ_SORT and left.sort() != z3.StringSort():
-                    if right.sort() == left.sort().basis() and right.sort() != z3.StringSort():
-                        left = z3.Concat(left, z3.Unit(right))
-                        return left
-                if right.sort().kind() == z3.Z3_SEQ_SORT and right.sort() != z3.StringSort():
-                    if left.sort() == right.sort().basis() and left.sort() != z3.StringSort():
-                        left = z3.Concat(z3.Unit(left), right)
-                        return left
-                left = left + right
-            else:
-                left = left - right
+            try:
+                if op == "+":
+                    if left.sort().kind() == z3.Z3_SEQ_SORT and left.sort() != z3.StringSort():
+                        if right.sort() == left.sort().basis() and right.sort() != z3.StringSort():
+                            left = z3.Concat(left, z3.Unit(right))
+                            return left
+                    if right.sort().kind() == z3.Z3_SEQ_SORT and right.sort() != z3.StringSort():
+                        if left.sort() == right.sort().basis() and left.sort() != z3.StringSort():
+                            left = z3.Concat(z3.Unit(left), right)
+                            return left
+                    left = left + right
+                else:
+                    left = left - right
+            except z3.z3types.Z3Exception as exc:
+                raise ParserError(f"Error applying operator {op} to operands {left} of type {left.sort()} and {right} of type {right.sort()}: {exc}")
         return left
 
     def parse_mul(self) -> z3.ExprRef:
@@ -251,12 +284,15 @@ class _Parser:
         while self.peek().kind == "OP" and self.peek().value in ("*", "/", "%"):
             op = self.advance().value
             right = self.parse_postfix()
-            if op == "*":
-                left = left * right
-            elif op == "/":
-                left = left / right
-            else:
-                left = left % right
+            try:
+                if op == "*":
+                    left = left * right
+                elif op == "/":
+                    left = left / right
+                else:
+                    left = left % right
+            except z3.z3types.Z3Exception as exc:
+                raise ParserError(f"Error applying operator {op} to operands {left} of type {left.sort()} and {right} of type {right.sort()}: {exc}")
         return left
 
     def parse_postfix(self) -> z3.ExprRef:
@@ -284,7 +320,7 @@ class _Parser:
                 self.advance()
                 sort = node.sort()
                 if not isinstance(sort, z3.DatatypeSortRef):
-                    raise SyntaxError(
+                    raise TypeError(
                         f"Dot access ({node}.{field_tok.value}) to requires a datatype sort, but {node} has type {sort!r}. "
                         "Declare the variable with a custom datatype type in the type environment."
                     )
@@ -298,7 +334,7 @@ class _Parser:
                         break
                 if not found:
                     available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
-                    raise SyntaxError(
+                    raise ParserError(
                         f"Field {field_tok.value!r} not found in datatype {sort}. "
                         f"Available fields: {available}"
                     )
@@ -351,6 +387,16 @@ class _Parser:
             self.expect("PAREN", "(")
             return self._parse_make_seq()
 
+        # custom_data: Type.ctor(...) / Type.is_ctor(...) / Type.accessor(...)
+        if tok.kind == "ID" and tok.value in self.sort_env:
+            next_tok = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else _Token("EOF", "")
+            if next_tok.kind == "DOT":
+                self.advance()          # consume Type
+                self.advance()          # consume .
+                fn_tok = self.expect("ID")
+                self.expect("PAREN", "(")
+                return self._parse_custom_data_call(tok.value, fn_tok.value)
+
         # seq_* builtin functions
         if tok.kind == "ID" and tok.value in _SEQ_BUILTINS:
             self.advance()
@@ -371,7 +417,8 @@ class _Parser:
             if sort is None:
                 raise IncompleteContextError(
                     f"Unknown variable: {name!r}. "
-                    "Make sure it's included in the type environment with a z3 sort."
+                    "Make sure it's included in the type environment with a z3 sort.",
+                    name
                 )
             if sort.kind() == z3.Z3_ARRAY_SORT:
                 return z3.Array(name, sort.domain(), sort.range())
@@ -403,6 +450,87 @@ class _Parser:
                 )
             result = z3.Concat(result, z3.Unit(e))
         return result
+
+    def _parse_custom_data_call(self, type_name: str, fn_name: str) -> z3.ExprRef:
+        """Parse ``Type.fn(args)`` after ``(`` is consumed.
+
+        Dispatches to one of three operations based on *fn_name*:
+
+        * **Construction** — *fn_name* matches a constructor name:
+          ``Type.ctor(e1, e2, ...)`` calls the constructor with positional args.
+        * **Recognition** — *fn_name* is ``is_<ctor_name>``:
+          ``Type.is_ctor(v)`` returns a boolean Z3 expression.
+        """
+        sort = self.sort_env.get(type_name)
+        if sort is None:
+            raise ParserError(
+                f"Unknown type {type_name!r}. "
+                "Make sure it is registered in the sort environment."
+            )
+        if not isinstance(sort, z3.DatatypeSortRef):
+            raise ParserError(
+                f"{type_name!r} is not a datatype sort (got {sort!r})."
+            )
+        num_ctors = sort.num_constructors()
+
+        # Parse positional arguments (zero or more).
+        args: list[z3.ExprRef] = []
+        if not (self.peek().kind == "PAREN" and self.peek().value == ")"):
+            args.append(self.parse_expr())
+            while self.peek().kind == "OP" and self.peek().value == ",":
+                self.advance()
+                args.append(self.parse_expr())
+        self.expect("PAREN", ")")
+
+        # 1. Recognition: fn_name == "is_<ctor_name>"
+        if fn_name.startswith("is_"):
+            ctor_name = fn_name[3:]
+            for i in range(num_ctors):
+                if sort.constructor(i).name() == ctor_name:
+                    if len(args) != 1:
+                        raise ParserError(
+                            f"{type_name}.{fn_name}: recognizer takes exactly 1 argument, "
+                            f"got {len(args)}"
+                        )
+                    try:
+                        return sort.recognizer(i)(args[0])
+                    except z3.z3types.Z3Exception as exc:
+                        raise ParserError(f"{type_name}.{fn_name}: Z3 error: {exc}")
+            available = [sort.constructor(i).name() for i in range(num_ctors)]
+            raise ParserError(
+                f"{type_name}.{fn_name}: no constructor named {ctor_name!r}. "
+                f"Available constructors: {available}"
+            )
+
+        # 2. Construction: fn_name is a constructor name
+        for i in range(num_ctors):
+            ctor = sort.constructor(i)
+            if ctor.name() == fn_name:
+                if len(args) != ctor.arity():
+                    raise ParserError(
+                        f"{type_name}.{fn_name}: constructor takes {ctor.arity()} "
+                        f"argument(s), got {len(args)}"
+                    )
+                mismatches = [
+                    f"arg {j}: expected {ctor.domain(j)}, got {args[j].sort()}"
+                    for j in range(ctor.arity())
+                    if args[j].sort() != ctor.domain(j)
+                ]
+                if mismatches:
+                    raise ParserError(
+                        f"{type_name}.{fn_name}: sort mismatch — {'; '.join(mismatches)}"
+                    )
+                try:
+                    return ctor(*args)
+                except z3.z3types.Z3Exception as exc:
+                    raise ParserError(f"{type_name}.{fn_name}: Z3 error: {exc}")
+
+        ctors = [sort.constructor(i).name() for i in range(num_ctors)]
+        raise ParserError(
+            f"{type_name}.{fn_name!r}: unknown function. "
+            f"Available constructors: {ctors}, "
+            f"recognizers: {['is_' + c for c in ctors]}"
+        )
 
     def _scan_to_comma_or_close(self) -> int:
         """Return index of the next ',' or ')' token at nesting depth 0.
@@ -612,7 +740,7 @@ class _Parser:
 # Public API
 # ---------------------------------------------------------------------------
 
-def parse_expr(text: str, env: TypeEnv | None = None) -> z3.ExprRef:
+def parse_expr(text: str, env: TypeEnv | None = None, sort_env: dict[str, z3.SortRef] | None = None) -> z3.ExprRef:
     """Parse a DSL expression string into a z3 expression.
 
     Parameters
@@ -620,14 +748,19 @@ def parse_expr(text: str, env: TypeEnv | None = None) -> z3.ExprRef:
     text : str
         The expression string to parse.
     env : dict[str, z3.SortRef] | None
-        Type environment mapping variable names to z3 sorts.
-        '$__result__' maps to the contract result sort.
-        Unknown variables default to IntSort.
+        Maps variable/parameter names to z3 sorts.
+        ``'$__result__'`` maps to the contract return sort.
+    sort_env : dict[str, z3.SortRef] | None
+        Maps type-name strings to ``DatatypeSortRef`` instances.
+        Required for ``Type.ctor(...)``, ``Type.is_ctor(...)``, and
+        ``Type.accessor(...)`` expressions.
     """
     if env is None:
         env = {}
+    if sort_env is None:
+        sort_env = {}
     tokens = _tokenize(text)
-    parser = _Parser(tokens, env)
+    parser = _Parser(tokens, env, sort_env)
     result = parser.parse_expr()
     if parser.peek().kind != "EOF":
         raise SyntaxError(f"Unexpected trailing tokens: {parser.peek()}")

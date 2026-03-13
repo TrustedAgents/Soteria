@@ -17,12 +17,11 @@ A plan is a finite-state machine. Output raw JSON only.
 - `initial_state`: start state (must be in `states`)
 - `accepting`: terminal states (must be in `states`, reachable from start)
 - `variables`: every variable used in guards/updates/constraints
-- `initial_ctx`: variables and its values available at initial state (inputs to the plan)
+- `initial_ctx`: variables and its values available at initial state (inputs to the plan). It *must only* include user-provided inputs.
 
 ## Variable types
-`int`, `real`/`float`, `bool`, `string`/`str`,
-`array_int`, `array_real`, `array_bool`, `array_string`,
-`dict_int`, `dict_real`, `dict_bool`, `dict_string`, and pydantic data models (concrete values should be represented as valid json objects).
+`int`, `real`/`float`, `bool`, `string`/`str`, etc., and pydantic data models (concrete values should be represented as valid json objects).
+Please refer to the plan-specific instructions for more detail.
 
 ## Transition object
 ```json

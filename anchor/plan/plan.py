@@ -14,6 +14,7 @@ from collections import defaultdict
 import z3
 
 from .transition import AbsState, ActionContract, Transition, Val, Var
+from loguru import logger
 
 
 @dataclass
@@ -40,6 +41,7 @@ class Plan:
     accepting: set[str]
     input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
     typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
+    sort_ctx: dict[str, z3.SortRef] = field(default_factory=dict)
     """User-provided constraints on input variables. Maps Var to a z3 BoolRef
     predicate. When present, populate_value_summaries uses this instead of
     the default equality predicate (v == expr) for initial state variables."""
@@ -183,6 +185,12 @@ class Plan:
                 if not self._state_eq(self.states[label], new_state):
                     self.states[label] = new_state
                     changed = True
+        if self.typing_ctx.keys() != self.states.keys():
+            logger.error("Typing context must be defined for all states after populating value summaries.")
+            exit(1)
+        if any(self.typing_ctx[k].keys() != self.states[k].keys() for k in self.typing_ctx.keys()):
+            logger.error("Typing context variables must match state summary variables for each state after populating value summaries.")
+            exit(1)
 
     def _compute_state_summary(
         self, incoming: list[Transition], base: AbsState,
