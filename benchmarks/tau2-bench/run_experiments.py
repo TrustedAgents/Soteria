@@ -16,6 +16,7 @@ if __name__ == '__main__':
     parser.add_argument('--api_key', required=False, default=os.environ.get('OPENAI_KEY', 'API_KEY_UNKNOWN'), type=str)
     parser.add_argument('--plan_save_path', required=False, default=Path(__file__).parent / "plans" / "airline" / "plans.json", type=str)
     parser.add_argument('--run_last', action='store_true', required=False, default=False)
+    parser.add_argument('--verify_only', action='store_true', required=False, default=False)
     args = parser.parse_args()
 
     if args.domain == 'airline':
@@ -37,8 +38,39 @@ if __name__ == '__main__':
                 plan = Plan.from_json(plan_json, tool_registry)
             else:
                 logger.warning("No last successful plan found in cache, generating from scratch...")
-        agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry)
-        agent_loop.save_plan_json_to(args.plan_save_path)
-        # agent_loop.run("I am Raj Sanchez. My user id is raj_sanchez_7340. I want to cancel my trip from Philadelphia to LaGuardia.", max_steps=100)
-        agent_loop.run("The current time is 2024-05-15 15:00:00 EST. Cancel my upcoming flights for reservation IDs XEHM4B and 59XX6W. My user ID is daiki_muller_1116. If either reservation is basic economy, upgrade it to regular economy before canceling. After that, tell me my upcoming reservations not just reservation IDs.")
+        
+        if not args.verify_only:
+            agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry)
+            agent_loop.save_plan_json_to(args.plan_save_path)
+            agent_loop.run("I am Raj Sanchez. My user id is raj_sanchez_7340. I want to cancel my trip from Philadelphia to LaGuardia.", max_steps=100)
+        # agent_loop.run("The current time is 2024-05-15 15:00:00 EST. Cancel my upcoming flights for reservation IDs XEHM4B and 59XX6W. My user ID is daiki_muller_1116. If either reservation is basic economy, upgrade it to regular economy before canceling. After that, tell me my upcoming reservations not just reservation IDs.")
         # dspy.inspect_history()
+
+    if args.verify_only:
+        from anchor.verify.spec.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, value_flows
+        from anchor.utils import solve_for_value
+        import z3
+        pgraph = provenance_graph_of(plan)
+        get_details = []
+        cancellations = []
+        arguments = []
+        for t in plan.transitions:
+          if t.action == "get_reservation_details":
+             get_details.append(pgraph.cnode_of(t))
+             assert Accessors.CNode.action(get_details[-1]) == "get_reservation_details"
+          if t.action == "cancel_reservation":
+            cancellations.append(pgraph.cnode_of(t))
+            assert Accessors.CNode.action(cancellations[-1]) == "cancel_reservation"
+
+        for cancel in cancellations:
+           for get_detail in get_details:
+                res_ids = Accessors.CNode.variables(cancel)
+                res_ids_get_details = Accessors.CNode.variables(get_detail)
+                length = solve_for_value(z3.Length(res_ids))
+                with pgraph.begin_scope(f"Checking if {res_ids[0]} is derived {res_ids_get_details[0]}"):
+                    print(f"{z3.simplify(res_ids_get_details[0])} --> {z3.simplify(res_ids[0])}")
+                    value_flows(res_ids_get_details[0], res_ids[0], pgraph)
+                    exit(0)
+                    
+
+

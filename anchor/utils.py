@@ -447,9 +447,14 @@ def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
     v = z3.Const("$__val__", expr.sort())
     with get_solver() as s:
         s.add(v == expr)
+        if s.check() == z3.unsat:
+            raise ValueError(f"Cannot solve for a value for {expr}")
+        now_val = s.model()[v]
+        # check duplicate
+        s.add(v != now_val)
         if s.check() == z3.sat:
-            return s.model()[v]
-        raise ValueError(f"Cannot solve for a value for {expr}")
+            raise ValueError(f"Expression {expr} is not fully solved; multiple possible values found: {now_val} and {s.model()[v]}")
+        return now_val
 
 def check_tauto(expr: z3.ExprRef) -> bool:
     if expr.sort() != z3.BoolSort():
@@ -478,7 +483,7 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     elif sort.kind() == z3.Z3_SEQ_SORT:
         seq = z3.Empty(sort)
         for elem in value:
-            seq = z3.Unit(to_z3(elem, sort.basis())) + seq
+            seq = seq + z3.Unit(to_z3(elem, sort.basis()))
         return z3.simplify(seq)
     elif sort.kind() == z3.Z3_DATATYPE_SORT:
         sort: z3.DatatypeSortRef
