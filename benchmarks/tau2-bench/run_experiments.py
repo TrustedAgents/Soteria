@@ -47,7 +47,7 @@ if __name__ == '__main__':
         # dspy.inspect_history()
 
     if args.verify_only:
-        from anchor.verify.spec.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, value_flows
+        from anchor.verify.spec.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, Use, IsAction, Path, value_flows
         from anchor.utils import solve_for_value
         import z3
         pgraph = provenance_graph_of(plan)
@@ -62,15 +62,24 @@ if __name__ == '__main__':
             cancellations.append(pgraph.cnode_of(t))
             assert Accessors.CNode.action(cancellations[-1]) == "cancel_reservation"
 
-        for cancel in cancellations:
-           for get_detail in get_details:
-                res_ids = Accessors.CNode.variables(cancel)
-                res_ids_get_details = Accessors.CNode.variables(get_detail)
-                length = solve_for_value(z3.Length(res_ids))
-                with pgraph.begin_scope(f"Checking if {res_ids[0]} is derived {res_ids_get_details[0]}"):
-                    print(f"{z3.simplify(res_ids_get_details[0])} --> {z3.simplify(res_ids[0])}")
-                    value_flows(res_ids_get_details[0], res_ids[0], pgraph)
-                    exit(0)
+        # for cancel in cancellations:
+        #     res_ids = Accessors.CNode.variables(cancel)
+        #     _id = res_ids[0]
+        #     print(_id)
+        #     v = z3.Const(f"other_id", z3.IntSort())
+        #     c = z3.Const(f"call", z3.IntSort())
+        #     action = z3.StringVal("get_reservation_details")
+        #     result = pgraph._fp.query(
+        #         z3.Exists([v, c], Path(v, Accessors.Variable.id(_id)) & IsAction(c, action) & Use(v, c))
+        #     )
+        #    for get_detail in get_details:
+        #         res_ids = Accessors.CNode.variables(cancel)
+        #         res_ids_get_details = Accessors.CNode.variables(get_detail)
+        #         length = solve_for_value(z3.Length(res_ids))
+        #         with pgraph.begin_scope(f"Checking if {res_ids[0]} is derived {res_ids_get_details[0]}"):
+        #             print(f"{z3.simplify(res_ids_get_details[0])} --> {z3.simplify(res_ids[0])}")
+        #             value_flows(res_ids_get_details[0], res_ids[0], pgraph)
+        #             exit(0)
                     
 
 

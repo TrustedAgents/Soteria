@@ -246,10 +246,6 @@ class ProvGraph:
         self.ctx.build()
         # for reachability queries
         self._fp = z3.Fixedpoint(ctx=self._solver.ctx)
-        # self._fp.set(engine="pdr")
-        flow_axioms(self._fp)
-        action_axioms(self._fp, {Accessors.CNode.id(c) : Accessors.CNode.action(c) for c in self.ctx._cnodes.values()})
-        execution_axioms(self._fp)
 
         # Classify edges via DFS from initial states into ForwardEdge / BackEdge
         self._classify_edges()
@@ -287,6 +283,9 @@ class ProvGraph:
                     for name in _free_vars(arg):
                         var_node = self.vnode_of(name, t.src)
                         fact(Use(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
+        action_axioms(self._fp, {Accessors.CNode.id(c) : Accessors.CNode.action(c) for c in self.ctx._cnodes.values()})
+        execution_axioms(self._fp)
+        flow_axioms(self._fp)
 
     def get_state_node(self, label: str) -> StateNode:
         return self.ctx._state_map[label]

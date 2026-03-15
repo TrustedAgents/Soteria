@@ -21,6 +21,7 @@ Example
 >>> ok, results = v.check_all()
 """
 import z3
+import abc
 from loguru import logger
 from abc import ABC, abstractmethod
 
@@ -390,6 +391,12 @@ def _is_reachable(call: CallNode, pgraph: ProvGraph) -> bool:
 # ---------------------------------------------------------------------------
 # Verifier
 # ---------------------------------------------------------------------------
+
+class Spec(ABC):
+    def __init__(self, name: str): ...
+    @abc.abstractmethod
+    def compile(self, pgraph: ProvGraph) -> z3.BoolRef: ...
+
 
 class Verifier:
     def __init__(self, plan: Plan):

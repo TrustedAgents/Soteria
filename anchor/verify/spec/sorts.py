@@ -49,93 +49,99 @@ Path = z3.Function("Path", z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # d=1: derivation requires a back-edge (cyclic witness)
 Happened = z3.Function("Happened", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
 
-def check_sort(sort: z3.DatatypeSortRef):
+def check_sort(sort: z3.DatatypeSortRef, eval_func=lambda x: x):
         def decorator(func):
             @functools.wraps(func)
-            def wrapper(v: z3.DatatypeRef):
+            def wrapper(v: z3.DatatypeRef, **kwargs):
                 if v.sort() != sort:
                     raise TypeError(f"Expected {sort.name()}, got {v.sort().name()}")
-                return func(v)
+                return eval_func(func(v)) if 'raw' not in kwargs else func(v)
             return wrapper
         return decorator
+
+def _to_int(expr):
+    return solve_for_value(expr).as_long()
+
+def _to_str(expr):
+    return solve_for_value(expr).as_string()
 
 class Accessors:
     class Variable:
         @staticmethod
-        @check_sort(Variable)
-        def id(v: z3.DatatypeRef) -> int:
-            return solve_for_value(Variable.accessor(0, 0)(v)).as_string()
+        @check_sort(Variable, _to_int)
+        def id(v: z3.DatatypeRef, **kwargs) -> int:
+            return Variable.accessor(0, 0)(v)
+
+        @staticmethod
+        @check_sort(Variable, _to_int)
+        def at_state(v: z3.DatatypeRef, **kwargs) -> int:
+            return Variable.accessor(0, 1)(v)
+
+        @staticmethod
+        @check_sort(Variable, _to_str)
+        def name(v: z3.DatatypeRef, **kwargs) -> str:
+            return Variable.accessor(0, 2)(v)
 
         @staticmethod
         @check_sort(Variable)
-        def at_state(v: z3.DatatypeRef) -> int:
-            return solve_for_value(Variable.accessor(0, 1)(v)).as_string()
-
-        @staticmethod
-        @check_sort(Variable)
-        def name(v: z3.DatatypeRef) -> str:
-            return solve_for_value(Variable.accessor(0, 2)(v)).as_string()
-
-        @staticmethod
-        @check_sort(Variable)
-        def constraint(v: z3.DatatypeRef) -> z3.BoolRef:
+        def constraint(v: z3.DatatypeRef, **kwargs) -> z3.BoolRef:
             return Variable.accessor(0, 3)(v)
 
     class CNode:
         @staticmethod
-        @check_sort(CNode)
-        def id(v: z3.DatatypeRef) -> int:
-            return solve_for_value(CNode.accessor(0, 0)(v)).as_long()
+        @check_sort(CNode, _to_int)
+        def id(v: z3.DatatypeRef, **kwargs) -> int:
+            return CNode.accessor(0, 0)(v)
+
+        @staticmethod
+        @check_sort(CNode, _to_int)
+        def src(v: z3.DatatypeRef, **kwargs) -> int:
+            return CNode.accessor(0, 1)(v)
+
+        @staticmethod
+        @check_sort(CNode, _to_str)
+        def action(v: z3.DatatypeRef, **kwargs) -> str:
+            return CNode.accessor(0, 2)(v)
 
         @staticmethod
         @check_sort(CNode)
-        def src(v: z3.DatatypeRef) -> int:
-            return solve_for_value(CNode.accessor(0, 1)(v)).as_long()
-
-        @staticmethod
-        @check_sort(CNode)
-        def action(v: z3.DatatypeRef) -> str:
-            return solve_for_value(CNode.accessor(0, 2)(v)).as_string()
-
-        @staticmethod
-        @check_sort(CNode)
-        def variables(v: z3.DatatypeRef) -> z3.ExprRef:
+        def variables(v: z3.DatatypeRef, **kwargs) -> z3.ExprRef:
             return CNode.accessor(0, 3)(v)
 
         @staticmethod
         @check_sort(CNode)
-        def guard(v: z3.DatatypeRef) -> z3.BoolRef:
+        def guard(v: z3.DatatypeRef, **kwargs) -> z3.BoolRef:
             return CNode.accessor(0, 4)(v)
 
         @staticmethod
-        @check_sort(CNode)
-        def dst(v: z3.DatatypeRef) -> int:
-            return solve_for_value(CNode.accessor(0, 5)(v)).as_long()
+        @check_sort(CNode, _to_int)
+        def dst(v: z3.DatatypeRef, **kwargs) -> int:
+            return CNode.accessor(0, 5)(v)
 
     class SNode:
         @staticmethod
-        @check_sort(SNode)
-        def id(v: z3.DatatypeRef) -> int:
-            return solve_for_value(SNode.accessor(0, 0)(v)).as_long()
+        @check_sort(SNode, _to_int)
+        def id(v: z3.DatatypeRef, **kwargs) -> int:
+            return SNode.accessor(0, 0)(v)
+
+        @staticmethod
+        @check_sort(SNode, _to_str)
+        def label(v: z3.DatatypeRef, **kwargs) -> str:
+            return SNode.accessor(0, 1)(v)
 
         @staticmethod
         @check_sort(SNode)
-        def label(v: z3.DatatypeRef) -> str:
-            return solve_for_value(SNode.accessor(0, 1)(v)).as_string()
-
-        @staticmethod
-        @check_sort(SNode)
-        def path_condition(v: z3.DatatypeRef) -> z3.BoolRef:
+        def path_condition(v: z3.DatatypeRef, **kwargs) -> z3.BoolRef:
             return SNode.accessor(0, 2)(v)
 
         @staticmethod
         @check_sort(SNode)
-        def constraints(v: z3.DatatypeRef) -> z3.ExprRef:
+        def constraints(v: z3.DatatypeRef, **kwargs) -> z3.ExprRef:
             return SNode.accessor(0, 3)(v)
 
         @staticmethod
         @check_sort(SNode)
-        def transitions(v: z3.DatatypeRef) -> z3.ExprRef:
+        def transitions(v: z3.DatatypeRef, **kwargs) -> z3.ExprRef:
             return SNode.accessor(0, 4)(v)
         
 __all__ = ["Variable", "Constraints", "CNode", "Transitions", "SNode",
