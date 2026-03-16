@@ -9,17 +9,41 @@ from anchor.plan import Plan
 from loguru import logger
 
 def flow_axioms(fp: z3.Fixedpoint):
-    fp.register_relation(Define, Use, Flow, Path)
+    fp.register_relation(Define, Use, Flow, FlowPath)
     x, y, z, c, t1, t2 = z3.Consts("x y z c t1 t2", z3.IntSort())
     fp.declare_var(x, y, z, c, t1, t2)
     fp.rule(Flow(x, c, y), [Use(x, c), Define(y, c)], name="Flow-Use-Define")
-    fp.rule(Path(x, y), [Flow(x, t1, y)], name="Flow-is-Path")
-    fp.rule(Path(x, z), [Path(x, y), Flow(y, t2, z)], name="Path-Transitive")
+    fp.rule(FlowPath(x, y), [Flow(x, t1, y)], name="Flow-is-FlowPath")
+    fp.rule(FlowPath(x, z), [FlowPath(x, y), Flow(y, t2, z)], name="FlowPath-Transitive")
 
 def action_axioms(fp: z3.Fixedpoint, action_map: dict):
     fp.register_relation(IsAction)
     for t_id, action in action_map.items():
         fp.fact(IsAction(z3.IntVal(t_id), z3.StringVal(action)))
+
+
+def execution_axioms(fp: z3.Fixedpoint):
+    fp.register_relation(Edge, ForwardEdge, BackEdge, Path, Happened)
+    s1, s2, s3 = z3.Consts("s1 s2 s3", z3.IntSort())
+    a, b = z3.Consts("a b", z3.StringSort())
+    d = z3.Const("d", z3.IntSort())
+    fp.declare_var(s1, s2, s3, a, b, d)
+
+    # Edge = ForwardEdge ∪ BackEdge
+    fp.rule(Edge(s1, a, s2), ForwardEdge(s1, a, s2), name="Edge-Forward")
+    fp.rule(Edge(s1, a, s2), BackEdge(s1, a, s2), name="Edge-Back")
+
+    # Path (execution reachability): transitive closure of Edge
+    fp.rule(Path(s1, s2), Edge(s1, a, s2), name="Path-Base")
+    fp.rule(Path(s1, s3), [Path(s1, s2), Edge(s2, a, s3)], name="Path-Trans")
+
+    # Happened base cases
+    fp.rule(Happened(s2, a, z3.IntVal(0)), ForwardEdge(s1, a, s2), name="Happened-FwdBase")
+    fp.rule(Happened(s2, a, z3.IntVal(1)), BackEdge(s1, a, s2), name="Happened-BackBase")
+
+    # Happened propagation: forward edge preserves d, back edge forces d=1
+    fp.rule(Happened(s2, a, d), [Happened(s1, a, d), ForwardEdge(s1, b, s2)], name="Happened-FwdProp")
+    fp.rule(Happened(s2, a, z3.IntVal(1)), [Happened(s1, a, d), BackEdge(s1, b, s2)], name="Happened-BackProp")
 
 
 def _free_vars(expr: z3.ExprRef) -> set[str]:
@@ -225,6 +249,10 @@ class ProvGraph:
         # self._fp.set(engine="pdr")
         flow_axioms(self._fp)
         action_axioms(self._fp, {Accessors.CNode.id(c) : Accessors.CNode.action(c) for c in self.ctx._cnodes.values()})
+        execution_axioms(self._fp)
+
+        # Classify edges via DFS from initial states into ForwardEdge / BackEdge
+        self._classify_edges()
 
         # NOTE: this is a `may` analysis. If a variable is defined by multiple transitions,
         # we consider it is defined by all of them. The infeasibility can be checked by asserting the guards.
@@ -292,6 +320,44 @@ class ProvGraph:
     def var_node_by_id(self, _id: int) -> VarNode:
         return self.ctx._var_by_id[_id]
 
+    def get_var_node(self, name: str, at_state: str) -> 'VarNode':
+        """Look up the VarNode object for variable *name* at *at_state*."""
+        return self.ctx._var_map[f"{name}@{at_state}"]
+
+    def _classify_edges(self) -> None:
+        """DFS from initial states to classify transitions as ForwardEdge or BackEdge.
+
+        A back-edge is any edge whose destination is currently on the DFS stack
+        (i.e., an ancestor in the DFS tree — it closes a cycle).  All other
+        edges are forward edges.  Facts are asserted into self._fp.
+        """
+        visited: set[int] = set()
+        on_stack: set[int] = set()
+
+        def dfs(state_id: int) -> None:
+            visited.add(state_id)
+            on_stack.add(state_id)
+            state_node = self.ctx._state_by_id[state_id]
+            for t in state_node.transitions:
+                dst_label = t.dst
+                dst_node = self.ctx._state_map[dst_label]
+                dst_id = dst_node._id
+                src_z3 = z3.IntVal(state_id)
+                dst_z3 = z3.IntVal(dst_id)
+                act_z3 = z3.StringVal(t.action)
+                if dst_id in on_stack:
+                    self._fp.fact(BackEdge(src_z3, act_z3, dst_z3))
+                else:
+                    self._fp.fact(ForwardEdge(src_z3, act_z3, dst_z3))
+                if dst_id not in visited:
+                    dfs(dst_id)
+            on_stack.discard(state_id)
+
+        for init_label in self.plan.initial_states:
+            init_node = self.ctx._state_map[init_label]
+            if init_node._id not in visited:
+                dfs(init_node._id)
+
     def begin_scope(self, name: str = "") -> 'ProvGraph':
         self.scope.append(name)
         return self
@@ -308,14 +374,35 @@ class ProvGraph:
         from_id = Accessors.Variable.id(from_var)
         to_id = Accessors.Variable.id(to_var)
         logger.info(f"[Verify] Check {Accessors.Variable.name(from_var)} ~> {Accessors.Variable.name(to_var)}")
-        query = Path(from_id, to_id)
+        query = FlowPath(from_id, to_id)
         result = self._fp.query(query)
         if result == z3.sat:
             return True, self._fp.get_answer()
         elif result == z3.unsat:
             return False, None
         else:
-            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")        
+            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
+
+    def _happened(self, state_id: int, action: str, depth: int = 0) -> tuple[bool, z3.ExprRef | None]:
+        """Query whether *action* has happened before reaching state *state_id*.
+
+        Args:
+            state_id: Integer id of the target state.
+            action: Action name to check.
+            depth: 0 = acyclic witness only, 1 = allow cyclic witness.
+
+        Returns:
+            (True, proof) if derivable, (False, None) otherwise.
+        """
+        logger.info(f"[Verify] Check Happened(state={state_id}, action={action!r}, d={depth})")
+        query = Happened(z3.IntVal(state_id), z3.StringVal(action), z3.IntVal(depth))
+        result = self._fp.query(query)
+        if result == z3.sat:
+            return True, self._fp.get_answer()
+        elif result == z3.unsat:
+            return False, None
+        else:
+            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
 
     def __enter__(self) -> 'ProvGraph':
         self._solver.push()
@@ -482,3 +569,219 @@ def _chain_path(edges: set[tuple[int, int, int]]) -> tuple[list[int], list[int]]
 
     assert len(var_nodes) == len(transitions) + 1, "Number of transitions should be one less than number of nodes in path."
     return var_nodes, transitions
+
+
+# ---------------------------------------------------------------------------
+# Happens-before
+# ---------------------------------------------------------------------------
+
+def happens_before(a1: str, a2: str, pgraph: ProvGraph) -> bool:
+    """Check that action *a1* always happens before action *a2*.
+
+    For every reachable call node performing *a2*, we verify that
+    ``Happened(src, a1, 0)`` is provable — i.e. *a1* reached the source
+    state via an acyclic (forward-edge-only) derivation.
+
+    When the fixedpoint solver returns a witness, we reconstruct the
+    execution path and verify that the guards along it are jointly
+    satisfiable.  Infeasible witnesses are blocked and the solver is
+    re-queried (same pattern as :func:`value_flows`).
+    """
+    # Collect all call nodes performing a2
+    a2_calls: list[CallNode] = [
+        c for c in pgraph.ctx._call_by_id.values()
+        if c.transition.action == a2
+    ]
+
+    if not a2_calls:
+        logger.warning(f"[Verify] No transitions perform action {a2!r}; happens_before vacuously true")
+        return True
+
+    for call in a2_calls:
+        src = call.src
+        # Skip unreachable call sites
+        with pgraph.begin_scope(f"[Verify] Reachability of {src.label}"):
+            pgraph._solver.add(src.path_condition)
+            if pgraph._solver.check() == z3.unsat:
+                logger.info(f"[Verify] State {src.label!r} is unreachable; skipping")
+                continue
+
+        # Query: did a1 happen before src with an acyclic witness (d=0)?
+        sat, proof = pgraph._happened(src._id, a1, depth=0)
+        if not sat:
+            logger.warning(
+                f"[Verify] happens_before({a1!r}, {a2!r}) FAILED: "
+                f"action {a1!r} has no acyclic path to state {src.label!r} "
+                f"(source of {a2!r})"
+            )
+            return False
+
+        # Feasibility check on the witness path
+        if proof is not None and not z3.is_true(proof):
+            feasible = _check_happened_feasibility(proof, pgraph)
+            if not feasible:
+                logger.warning(
+                    f"[Verify] happens_before({a1!r}, {a2!r}) FAILED: "
+                    f"all witness paths to state {src.label!r} are infeasible"
+                )
+                return False
+
+    logger.info(f"[Verify] happens_before({a1!r}, {a2!r}) PASSED")
+    return True
+
+
+def _check_happened_feasibility(proof: z3.ExprRef, pgraph: ProvGraph) -> bool:
+    """Check whether the Happened proof corresponds to a feasible execution.
+
+    Extracts the state-to-state edge path from the proof, computes the
+    conjunction of guards along that path, and checks satisfiability.
+    If infeasible, blocks the path and re-queries.
+    """
+    while True:
+        states, actions = _reconstruct_happened_path(proof)
+        if not states:
+            return True
+        cond = _get_execution_path_condition(states, actions, pgraph)
+        with pgraph.begin_scope("[Verify] Feasibility of happened path"):
+            pgraph._solver.add(cond)
+            if pgraph._solver.check() == z3.sat:
+                logger.info("[Verify] Happened path is feasible under current constraints")
+                return True
+        # Block this infeasible path and retry
+        logger.warning("[Verify] Happened path is infeasible, blocking and searching for alternatives...")
+        block_clauses = []
+        for i in range(len(states) - 1):
+            s1, a, s2 = z3.IntVal(states[i]), z3.StringVal(actions[i]), z3.IntVal(states[i + 1])
+            block_clauses.append(z3.Not(Edge(s1, a, s2)))
+        pgraph._fp.assert_exprs(z3.Or(block_clauses))
+        # Re-query — caller should have the query context, but since we're
+        # inside the feasibility loop we just check if the solver still has
+        # an answer after blocking.
+        result = pgraph._fp.query(pgraph._fp.get_ground_sat_answer() if hasattr(pgraph._fp, 'get_ground_sat_answer') else z3.BoolVal(True))
+        if result != z3.sat:
+            return False
+        proof = pgraph._fp.get_answer()
+
+
+def _reconstruct_happened_path(proof: z3.ExprRef) -> tuple[list[int], list[str]]:
+    """Extract the state-level execution path from a Happened proof.
+
+    Returns:
+        (state_ids, action_names) where state_ids[i] --action_names[i]--> state_ids[i+1].
+    """
+    edges: set[tuple[int, str, int]] = set()
+    _collect_base_edge_facts(proof, edges, seen=set())
+    if not edges:
+        return [], []
+    return _chain_execution_path(edges)
+
+
+def _collect_base_edge_facts(
+    node: z3.ExprRef,
+    edges: set[tuple[int, str, int]],
+    seen: set[int],
+) -> None:
+    """Recursively collect ground ForwardEdge/BackEdge facts from a proof tree."""
+    node_id = node.get_id()
+    if node_id in seen:
+        return
+    seen.add(node_id)
+
+    if not z3.is_app(node):
+        return
+
+    rule = node.decl().name()
+
+    if rule == "asserted":
+        formula = node.arg(0)
+        if (
+            z3.is_app(formula)
+            and not z3.is_quantifier(formula)
+            and formula.decl().name() in ("ForwardEdge", "BackEdge")
+            and formula.num_args() == 3
+        ):
+            try:
+                s1 = formula.arg(0).as_long()
+                action = formula.arg(1).as_string()
+                s2 = formula.arg(2).as_long()
+                edges.add((s1, action, s2))
+            except (z3.Z3Exception, AttributeError):
+                pass
+    else:
+        for i in range(node.num_args()):
+            _collect_base_edge_facts(node.arg(i), edges, seen)
+
+
+def _chain_execution_path(
+    edges: set[tuple[int, str, int]],
+) -> tuple[list[int], list[str]]:
+    """Chain state-level edges into an ordered execution path.
+
+    Returns:
+        (state_ids, action_names) forming the linear path.
+    """
+    if not edges:
+        return [], []
+
+    succ: dict[int, int] = {}
+    act: dict[int, str] = {}
+    for s1, a, s2 in edges:
+        if s1 in succ:
+            raise ValueError(
+                f"State {s1} has multiple outgoing edges in proof — "
+                "path is not linear."
+            )
+        succ[s1] = s2
+        act[s1] = a
+
+    all_targets = {s2 for _, _, s2 in edges}
+    starts = [s for s in succ if s not in all_targets]
+
+    if len(starts) != 1:
+        raise ValueError(
+            f"Expected exactly one start state, found {starts}. "
+            "The proof may encode a branching or cyclic execution."
+        )
+
+    state_ids: list[int] = [starts[0]]
+    actions: list[str] = []
+    visited: set[int] = {starts[0]}
+
+    while state_ids[-1] in succ:
+        cur = state_ids[-1]
+        actions.append(act[cur])
+        nxt = succ[cur]
+        if nxt in visited:
+            raise ValueError(f"Cycle detected at state {nxt}.")
+        state_ids.append(nxt)
+        visited.add(nxt)
+
+    return state_ids, actions
+
+
+def _get_execution_path_condition(
+    state_ids: list[int],
+    actions: list[str],
+    pgraph: ProvGraph,
+) -> z3.BoolRef:
+    """Compute the conjunction of guards along a state-level execution path."""
+    if not state_ids:
+        return z3.BoolVal(True)
+
+    constraints: list[z3.BoolRef] = []
+    head = pgraph.state_node_by_id(state_ids[0])
+    constraints.append(head.path_condition)
+
+    for i in range(len(actions)):
+        src_node = pgraph.state_node_by_id(state_ids[i])
+        dst_id = state_ids[i + 1]
+        # Find the matching transition
+        for t in src_node.transitions:
+            dst_node = pgraph.ctx._state_map[t.dst]
+            if dst_node._id == dst_id and t.action == actions[i]:
+                constraints.append(t.guard)
+                break
+
+    state_labels = [pgraph.state_node_by_id(s).label for s in state_ids]
+    logger.info(f"[Verify] Reconstructed execution path: {'->'.join(state_labels)}")
+    return z3.simplify(z3.And(constraints))

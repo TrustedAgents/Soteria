@@ -30,10 +30,24 @@ Use = z3.Function("Use", z3.IntSort(), z3.IntSort(), z3.BoolSort())
 Define = z3.Function("Define", z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # Data from v1 flows to v2 through a transition
 Flow = z3.Function("Flow", z3.IntSort(), z3.IntSort(), z3.IntSort(), z3.BoolSort())
-# There is a flow path from v1 to v2
-Path = z3.Function("Path", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+# There is a data-flow path from v1 to v2
+FlowPath = z3.Function("FlowPath", z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # Check if a transition performs certain action
 IsAction = z3.Function("IsAction", z3.IntSort(), z3.StringSort(), z3.BoolSort())
+
+# --- Execution / happens-before relations ---
+# Transition edge from state s1 to s2 via action a
+Edge = z3.Function("Edge", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+# Forward edge (non-back-edge in DFS from initial states)
+ForwardEdge = z3.Function("ForwardEdge", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+# Back edge (closes a cycle in DFS from initial states)
+BackEdge = z3.Function("BackEdge", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+# Execution path: transitive closure of Edge (state-to-state reachability)
+Path = z3.Function("Path", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+# Happened(s, a, d): action a has occurred before reaching state s.
+# d=0: derivable via forward edges only (acyclic witness)
+# d=1: derivation requires a back-edge (cyclic witness)
+Happened = z3.Function("Happened", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
 
 def check_sort(sort: z3.DatatypeSortRef):
         def decorator(func):
@@ -124,4 +138,7 @@ class Accessors:
         def transitions(v: z3.DatatypeRef) -> z3.ExprRef:
             return SNode.accessor(0, 4)(v)
         
-__all__ = ["Variable", "Constraints", "CNode", "Transitions", "SNode", "Use", "Define", "Flow", "Path", "IsAction", "Accessors"]
+__all__ = ["Variable", "Constraints", "CNode", "Transitions", "SNode",
+           "Use", "Define", "Flow", "FlowPath", "IsAction",
+           "Edge", "ForwardEdge", "BackEdge", "Path", "Happened",
+           "Accessors"]
