@@ -25,7 +25,7 @@ def action_axioms(fp: z3.Fixedpoint, action_map: dict):
 def execution_axioms(fp: z3.Fixedpoint):
     fp.register_relation(Edge, ForwardEdge, BackEdge, Path, Happened)
     s1, s2, s3 = z3.Consts("s1 s2 s3", z3.IntSort())
-    a, b = z3.Consts("a b", z3.StringSort())
+    a, b = z3.Consts("a b", z3.IntSort())
     d = z3.Const("d", z3.IntSort())
     fp.declare_var(s1, s2, s3, a, b, d)
 
@@ -112,7 +112,7 @@ class CallNode(Node):
         self.transition = t
         self.dst = dst
         self.z3_node = None
-        self.written_vars = [name for name, expr in t.update if RESULT_VAR_NAME in _free_vars(expr)]
+        self.written_vars = [name for name, expr in t.update.items() if RESULT_VAR_NAME in _free_vars(expr)]
 
     def to_z3(self, ctx: 'Context') -> z3.DatatypeRef:
         if self._id in ctx._cnodes:

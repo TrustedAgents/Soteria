@@ -181,7 +181,7 @@ class Plan:
                     continue
 
                 base = init_summaries.get(label, {})
-                new_state = self._compute_state_summary(incoming, base)
+                new_state = self._compute_state_summary(label, incoming, base)
                 if not self._state_eq(self.states[label], new_state):
                     self.states[label] = new_state
                     changed = True
@@ -193,7 +193,7 @@ class Plan:
             exit(1)
 
     def _compute_state_summary(
-        self, incoming: list[Transition], base: AbsState,
+        self, label: str, incoming: list[Transition], base: AbsState,
     ) -> AbsState:
         """Compute the value summary for a state from its incoming edges.
 
@@ -211,7 +211,7 @@ class Plan:
             src_state = self.states.get(t.src, {})
 
             # Variables updated by δ_τ
-            for var in t.update:
+            for var, update_expr in t.update.items():
                 if contract is not None:
                     # Substitute contract params with the z3 variable
                     # for each Var argument (using the param's sort)
@@ -225,15 +225,35 @@ class Plan:
                     post = contract.post
                     if subs:
                         post = z3.substitute(post, *subs)
-                    # Substitute contract result with the variable's own
-                    # z3 constant so the summary is a self-contained
-                    # predicate over state variable names.
-                    post = z3.substitute(
-                        post,
-                        (contract.result,
-                         Var.z3_var(var, contract.result.sort())),
-                    )
-                    var_formulas.setdefault(var, []).append(post)
+
+                    if update_expr.eq(contract.result):
+                        # Simple case: var = result. Substitute result
+                        # directly with the state variable.
+                        post = z3.substitute(
+                            post,
+                            (contract.result,
+                             Var.z3_var(var, contract.result.sort())),
+                        )
+                        var_formulas.setdefault(var, []).append(post)
+                    else:
+                        # General case: var = f(result). Add a fresh
+                        # variable for the action output constrained by
+                        # the postcondition, and equate var with the
+                        # derived expression.
+                        result_sort = contract.result.sort()
+                        fresh_r = z3.FreshConst(result_sort, prefix=t.result_var_name())
+                        post = z3.substitute(post, (contract.result, fresh_r))
+                        var_formulas.setdefault(fresh_r, []).append(post)
+                        # Register the fresh result variable in typing_ctx
+                        if label not in self.typing_ctx:
+                            self.typing_ctx[label] = {}
+                        self.typing_ctx[label][fresh_r.decl().name()] = result_sort
+
+                        update_bound = z3.substitute(update_expr, (contract.result, fresh_r))
+                        if subs:
+                            update_bound = z3.substitute(update_bound, *subs)
+                        var_z3 = Var.z3_var(var, update_bound.sort())
+                        var_formulas.setdefault(var, []).append(var_z3 == update_bound)
                 else:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)

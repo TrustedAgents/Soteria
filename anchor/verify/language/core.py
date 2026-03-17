@@ -111,7 +111,7 @@ class VarRef(ABC):
         ...
 
     @abstractmethod
-    def resolve_expr(self, pgraph: ProvGraph, env: Env, side_cond: list[z3.BoolRef], extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:
+    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
         """Resolve to the z3 symbolic expression (for constraint analysis).
 
         For simple Var references: the state-qualified z3 symbolic constant.
@@ -151,9 +151,7 @@ class QVar(VarRef):
     def resolve_var_nodes(self, pgraph: ProvGraph, env: Env) -> list[VarNode]:  # noqa: ARG002
         return [self._get_vn(env)]
 
-    def resolve_expr(self, pgraph: ProvGraph, env: Env,
-                     side_cond: list[z3.BoolRef],
-                     extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:  # noqa: ARG002
+    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:  # noqa: ARG002
         return self._get_vn(env).z3_var
 
     def describe(self) -> str:
@@ -195,8 +193,7 @@ class InputOf(VarRef):
             return [pgraph.get_var_node(arg.name, state)]
         return [pgraph.get_var_node(name, state) for name in _free_vars(arg)]
 
-    def resolve_expr(self, pgraph: ProvGraph, env: Env, side_cond: list[z3.BoolRef],
-                     extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:
+    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
         call = env[self.qcall.name]
         arg = call.transition.args[self.index]
         state = call.src.label
@@ -234,29 +231,12 @@ class OutputOf(VarRef):
         call = env[self.qcall.name]
         return [pgraph.get_var_node(vname, call.dst.label) for vname in call.written_vars()]
 
-    def resolve_expr(self, pgraph: ProvGraph, env: Env, side_cond: list[z3.BoolRef],
-                     extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:
+    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
         # when reasoning with SMT, this should be exactly the $__result__
         # we create a new variable representing the output and add a side condition
         # using the call's postcondition
         call: CallNode = env[self.qcall.name]
-        if call._id in extra_ctx:
-            return extra_ctx[call._id]
-        plan = pgraph.plan
-        contract = plan.contracts.get(call.transition.action, None)
-        if not contract:
-            raise ValueError(f"No contract found for action {call.transition.action!r} at transition {call.src.label}--{call.transition.action}-->{call.dst.label}")
-        result_var = z3.FreshConst(contract.result.sort(), prefix=f"{self.qcall.name}_result")
-        substs = [
-            (param, pgraph.get_var_node(name, call.src.label).z3_var)
-            for param, name in zip(contract.params, call.transition.args)
-            if isinstance(name, Var)
-        ] + [
-            (contract.result, result_var)
-        ]
-        side_cond.append(z3.substitute(contract.post, substs))
-        extra_ctx[call._id] = result_var
-        return result_var
+        return pgraph.plan.states[call.dst.label][call.transition.result_var_name()]
 
     def describe(self) -> str:
         return f"output({self.qcall.name}, {self.var_name!r})"

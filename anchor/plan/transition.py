@@ -171,3 +171,7 @@ class Transition:
     return_type: z3.SortRef
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
     update: dict[str, z3.ExprRef] = field(default_factory=dict)
+
+    def result_var_name(self) -> str:
+        from anchor import RESULT_VAR_NAME
+        return f"{RESULT_VAR_NAME}_{id(self)}"
