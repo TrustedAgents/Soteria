@@ -47,10 +47,7 @@ if __name__ == '__main__':
         # dspy.inspect_history()
 
     if args.verify_only:
-        from anchor.verify.language.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, Use, IsAction, Path, value_flows
-        from anchor.utils.compile import solve_for_value
         from anchor.verify import Verifier, And, Not, ForAll, Exists, call, value_flows, input_of, output_of, formula, happens_before
-        import z3
         verifier = Verifier(plan)
         get_details = call("c1", "get_reservation_details")
         cancellations = call("c2", "cancel_reservation")
@@ -62,7 +59,9 @@ if __name__ == '__main__':
                               formula(lambda x, y: x == y, input_of(get_details, "reservation_id"), input_of(cancellations, "reservation_id"),
                                       name="reservation_id_match(c1, c2)"))
                           )
-                    )))
+                )),
+            ForAll(cancellations, Exists(get_details, happens_before(get_details, cancellations)))
+        )
         all_ok, results = verifier.check_all()
         # get_details = []
         # cancellations = []
