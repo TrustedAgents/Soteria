@@ -92,12 +92,7 @@ class StateNode(Node):
             var_node = ctx.new_var(name, self)
             z3_constraints = z3.Concat(z3_constraints, z3.Unit(var_node.to_z3(ctx)))
 
-        z3_transitions = z3.Empty(z3.SeqSort(CNode))
-        for t in self.transitions:
-            call_node = ctx.new_call(t)
-            z3_transitions = z3.Concat(z3_transitions, z3.Unit(call_node.to_z3(ctx)))
-
-        self.z3_node = SNode.make(z3.IntVal(self._id), z3.StringVal(self.label), self.path_condition, z3_constraints, z3_transitions)
+        self.z3_node = SNode.make(z3.IntVal(self._id), z3.StringVal(self.label), self.path_condition, z3_constraints)
         return self.z3_node
 
     def __hash__(self) -> int:
@@ -428,7 +423,8 @@ class ProvGraph:
         Returns:
             (True, proof) if derivable, (False, None) otherwise.
         """
-        logger.info(f"[Verify] Check Happened(state={state_id}, action={action!r}, d={depth})")
+        s, a = self.state_node_by_id(state_id), self.call_node_by_id(action)
+        logger.info(f"[Verify] Check Happened(state={s.label}, action={a.transition.action!r}, d={depth})")
         query = Happened(z3.IntVal(state_id), z3.IntVal(action), z3.IntVal(depth))
         result = self._fp.query(query)
         if result == z3.sat:
@@ -467,14 +463,14 @@ def happened(state_id: int, action: int, pgraph: ProvGraph, depth: int = 0) -> b
     """Check if action *action* already happened at state with id *state_id*."""
     sat, proof = pgraph._happened(state_id, action, depth=depth)
     if not sat:
-        logger.info(f"[Verify] No acyclic path found for Happened(state={state_id}, action={action!r})")
+        logger.info(f"[Verify] No simple path found for Happened(state={state_id}, action={action!r})")
         return False
     if proof is not None and not z3.is_true(proof):
         feasible = _check_feasibility(proof, pgraph, {"ForwardEdge", "BackEdge"}, Edge)
         if not feasible:
             logger.info(f"[Verify] All witness paths for Happened(state={state_id}, action={action!r}) are infeasible")
             return False
-    logger.info(f"[Verify] Happened(state={state_id}, action={action!r}) is true with a feasible witness")
+    # logger.info(f"[Verify] Happened(state={state_id}, action={action!r}) is true with a feasible witness")
     return True
 
 

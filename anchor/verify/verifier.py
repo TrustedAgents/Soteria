@@ -25,7 +25,7 @@ class Verifier:
             msg = f"{'PASS' if ok else 'FAIL'}: {desc}"
             results.append((spec, ok, msg))
             if ok:
-                logger.info(f"[Verify]   {msg}")
+                logger.success(f"[Verify]   {msg}")
             else:
                 logger.warning(f"[Verify]   {msg}")
                 all_ok = False

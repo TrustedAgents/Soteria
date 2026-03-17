@@ -20,8 +20,7 @@ Transitions = z3.SeqSort(CNode)
 SNode = z3.Datatype("StateNode")
 SNode.declare("make", ("id", z3.IntSort()), ("label", z3.StringSort()),
                       ("path_condition", z3.BoolSort()),
-                      ("constraints", Constraints),
-                      ("transitions", Transitions))
+                      ("constraints", Constraints))
 SNode = SNode.create()
 
 # Variable is used at CNode

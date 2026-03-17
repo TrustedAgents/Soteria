@@ -317,7 +317,7 @@ class ForallCall(Spec):
         return True
 
     def describe(self) -> str:
-        return f"\u2200 {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
+        return f"∀ {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
 
 
 class ExistsCall(Spec):
@@ -334,7 +334,7 @@ class ExistsCall(Spec):
         return False
 
     def describe(self) -> str:
-        return f"\u2203 {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
+        return f"∃ {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
 
 
 class ForAllVar(Spec):
@@ -376,7 +376,7 @@ class ForAllVar(Spec):
 
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
-        return f"\u2200var {self.qvar.name}{w}. {self.body.describe()}"
+        return f"∀var {self.qvar.name}{w}. {self.body.describe()}"
 
 
 class ExistsVar(Spec):
@@ -411,7 +411,7 @@ class ExistsVar(Spec):
 
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
-        return f"\u2203var {self.qvar.name}{w}. {self.body.describe()}"
+        return f"∃var {self.qvar.name}{w}. {self.body.describe()}"
 
 
 # -- Logical connectives ----------------------------------------------------
@@ -424,7 +424,7 @@ class And(Spec):
         return all(c.check(pgraph, env) for c in self.children)
 
     def describe(self) -> str:
-        return "(" + " \u2227 ".join(c.describe() for c in self.children) + ")"
+        return "(" + " ∧ ".join(c.describe() for c in self.children) + ")"
 
 
 class Or(Spec):
@@ -435,7 +435,7 @@ class Or(Spec):
         return any(c.check(pgraph, env) for c in self.children)
 
     def describe(self) -> str:
-        return "(" + " \u2228 ".join(c.describe() for c in self.children) + ")"
+        return "(" + " ¬ ".join(c.describe() for c in self.children) + ")"
 
 
 class Not(Spec):
@@ -460,7 +460,7 @@ class Implies(Spec):
         return self.conclusion.check(pgraph, env)
 
     def describe(self) -> str:
-        return f"({self.premise.describe()} \u21d2 {self.conclusion.describe()})"
+        return f"({self.premise.describe()} ⇒ {self.conclusion.describe()})"
 
 
 # -- Predicates -------------------------------------------------------------
@@ -473,17 +473,18 @@ class HappensBefore(Spec):
     source state through an acyclic (forward-edge-only) derivation.
     """
 
-    def __init__(self, before: QCall, after: QCall):
+    def __init__(self, before: QCall, after: QCall, cyclic: bool = False):
         self.before = before
         self.after = after
+        self.cyclic = cyclic
 
     def check(self, pgraph: ProvGraph, env: Env) -> bool:
         before_call = env[self.before.name]
         after_call = env[self.after.name]
-        return _happened(after_call.src._id, before_call._id, pgraph, depth=0)
+        return _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
 
     def describe(self) -> str:
-        return f"happens_before({self.before.name}, {self.after.name})"
+        return f"({self.before.name} ≺ {self.after.name})"
 
 
 class ValueFlows(Spec):
@@ -509,7 +510,7 @@ class ValueFlows(Spec):
         )
 
     def describe(self) -> str:
-        return f"data_flows({self.from_ref.describe()} ~> {self.to_ref.describe()})"
+        return f"Flows({self.from_ref.describe()} ~> {self.to_ref.describe()})"
 
 
 class Constraint(Spec):
@@ -652,8 +653,8 @@ def call(name: str, action_name: str) -> QCall:
 def var(name: str) -> QVar:
     return QVar(name)
 
-def happens_before(before: QCall, after: QCall) -> HappensBefore:
-    return HappensBefore(before, after)
+def happens_before(before: QCall, after: QCall, allow_cycle: bool = False) -> HappensBefore:
+    return HappensBefore(before, after, cyclic=allow_cycle)
 
 def value_flows(from_ref: VarRef, to_ref: VarRef) -> ValueFlows:
     return ValueFlows(from_ref, to_ref)

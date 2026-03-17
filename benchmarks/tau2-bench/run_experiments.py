@@ -49,7 +49,7 @@ if __name__ == '__main__':
     if args.verify_only:
         from anchor.verify.language.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, Use, IsAction, Path, value_flows
         from anchor.utils.compile import solve_for_value
-        from anchor.verify import Verifier, Not, ForAll, Exists, call, value_flows, input_of, output_of
+        from anchor.verify import Verifier, And, Not, ForAll, Exists, call, value_flows, input_of, output_of, formula, happens_before
         import z3
         verifier = Verifier(plan)
         get_details = call("c1", "get_reservation_details")
@@ -57,7 +57,12 @@ if __name__ == '__main__':
         verifier.add(
             ForAll(cancellations,
                    body=(Exists(get_details,
-                          body=(value_flows(input_of(get_details, "reservation_id"), input_of(cancellations, "reservation_id")))))))
+                          body=And(
+                              happens_before(get_details, cancellations),
+                              formula(lambda x, y: x == y, input_of(get_details, "reservation_id"), input_of(cancellations, "reservation_id"),
+                                      name="reservation_id_match(c1, c2)"))
+                          )
+                    )))
         all_ok, results = verifier.check_all()
         # get_details = []
         # cancellations = []
