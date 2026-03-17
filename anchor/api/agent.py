@@ -16,8 +16,8 @@ from anchor.plan.transition import ConcreteState, Val, Var
 from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
-from anchor.utils import ToolRegistry
-from anchor.verify.expr_parser import _tokenize
+from anchor.utils.compile import ToolRegistry
+from anchor.utils.expr_parser import _tokenize
 from loguru import logger
 
 

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import z3
 
-from anchor.utils import ToolRegistry
+from anchor.utils.compile import ToolRegistry
 from anchor.plan.plan import Plan
 from anchor.plan.transition import ActionContract
 from anchor.system import PGAS, SystemConfig

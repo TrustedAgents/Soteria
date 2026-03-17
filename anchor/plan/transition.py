@@ -13,7 +13,7 @@ from loguru import logger
 
 import z3
 
-from anchor.verify.expr_parser import TypeEnv
+from anchor.utils.expr_parser import TypeEnv
 
 # ---------------------------------------------------------------------------
 # Core types
@@ -134,7 +134,7 @@ def resolve_args(
 
     Returns the resolved tuple, or None if any variable is unbound.
     """
-    from anchor.utils import eval_expr
+    from anchor.utils.compile import eval_expr
     resolved: list[Val] = []
     for a in args:
         if isinstance(a, Var):
@@ -169,9 +169,10 @@ class Transition:
     args: tuple[Var | z3.ExprRef]
     raw_args: tuple[Var | Val]
     return_type: z3.SortRef
+    contract: ActionContract
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
     update: dict[str, z3.ExprRef] = field(default_factory=dict)
 
     def result_var_name(self) -> str:
         from anchor import RESULT_VAR_NAME
-        return f"{RESULT_VAR_NAME}_{id(self)}"
+        return f"{RESULT_VAR_NAME}_{self.action}_{id(self)}"

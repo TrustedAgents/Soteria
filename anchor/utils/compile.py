@@ -11,9 +11,9 @@ from loguru import logger
 import z3
 import traceback
 
-from anchor.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
+from anchor.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
-from anchor.verify.expr_parser import parse_expr, IncompleteContextError
+from anchor.utils.expr_parser import parse_expr, IncompleteContextError
 from anchor.plan.transition import AbsState, ActionContract, Transition, Val, Var
 from anchor.plan import Plan
 
@@ -718,6 +718,7 @@ def compile_plan(
     # 3. Parse transition args: convert [{var: "x"}, {literal: 42}] → (Var, Val, ...)
     # ------------------------------------------------------------------
     transitions: list[Transition] = []
+    typing_ctx: dict[str, dict[str, z3.SortRef]] = { s : {} for s in plan_def.states }
     for tdef in plan_def.transitions:
         args: list[_Var | Any] = []
         for arg_item in tdef.args:
@@ -731,6 +732,10 @@ def compile_plan(
             else:
                 args.append(arg_item)
 
+        if tdef.action not in contracts:
+            logger.error(f"Transition {tdef.src} --[{tdef.action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
+            exit(1)
+
         # Guard and update start as strings; will be parsed iteratively.
         transitions.append(Transition(
             src=tdef.src,
@@ -738,9 +743,13 @@ def compile_plan(
             action=tdef.action,
             args=tuple(args), # compiled to Z3 below
             return_type=contracts[tdef.action].result.sort(),
+            contract=contracts[tdef.action],
             raw_args=tuple(args),
             # Leave guard/update as defaults; parsed below.
         ))
+        typing_ctx[tdef.dst] |= {
+            transitions[-1].result_var_name(): transitions[-1].return_type
+        }
 
     # Keep the raw DSL strings alongside each transition for deferred parsing.
     raw_guards: list[str | None] = [t.guard for t in plan_def.transitions]
@@ -794,13 +803,13 @@ def compile_plan(
         input_constraints=input_constraints,
         concrete_initial_ctx=initial_ctx,
         sort_ctx=custom_sorts,
-        typing_ctx={},  # populated iteratively below
+        typing_ctx=typing_ctx,  # also populated iteratively below
     )
 
     # ------------------------------------------------------------------
     # 7. Iterative type-context propagation and expression parsing
     # ------------------------------------------------------------------
-    plan.typing_ctx = {
+    plan.typing_ctx |= {
         plan.initial_label: {vname: var_sorts[vname] for vname in initial_ctx.keys()}
     }
 
@@ -830,7 +839,6 @@ def compile_plan(
                 prev_ctx = plan.typing_ctx.get(t.src, {})
                 for v, sort in prev_ctx.items():
                     if _update_ctx(s, v, sort):
-                        # print(f"Propagated {v}:{sort} from {t.src} to {s}")
                         changed = True
                 # Sorts introduced by already-parsed updates.
                 for var, upd in t.update.items():

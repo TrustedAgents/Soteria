@@ -43,7 +43,7 @@ from anchor.verify.progress import (
     structurally_reach,
 )
 
-from ..verify.expr_parser import parse_expr, type_str_to_sort
+from ..utils.expr_parser import parse_expr, type_str_to_sort
 from .plan_builder import build_datatype, build_plan, compile_contract
 from .schemas import (
     ContractDef,

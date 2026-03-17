@@ -17,10 +17,10 @@ import z3
 from anchor.plan.plan import Plan
 from anchor.plan.transition import AbsState, ActionContract, Transition, Var
 
-from anchor.verify.expr_parser import TypeEnv, parse_expr
+from anchor.utils.expr_parser import TypeEnv, parse_expr
 from .schemas import ContractDef, PlanDef, ToolDef
-from anchor.data_model_transformer import _type_to_sort
-from anchor.utils import type_str_to_sort
+from anchor.utils.data_model_transformer import _type_to_sort
+from anchor.utils.compile import type_str_to_sort
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +258,7 @@ def build_plan(
             action=tdef.action,
             args=tuple(args),
             return_type=contract.result.sort(),
+            contract=contract,
             guard=guard,
             update=update,
         ))

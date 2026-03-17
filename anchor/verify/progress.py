@@ -12,7 +12,7 @@ import z3
 
 from anchor.plan.plan import Plan
 from anchor.plan.transition import Var
-from anchor.utils import to_z3
+from anchor.utils.compile import to_z3
 
 
 def structurally_reach(plan: Plan) -> bool:

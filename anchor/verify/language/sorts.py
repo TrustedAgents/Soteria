@@ -1,6 +1,6 @@
 import z3
 import functools
-from anchor.utils import solve_for_value
+from anchor.utils.compile import solve_for_value
 
 
 Variable = z3.Datatype("Variable")

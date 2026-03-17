@@ -2,7 +2,6 @@
 import z3
 import abc
 
-from anchor import RESULT_VAR_NAME
 from anchor.plan.transition import Transition, Var
 from anchor.verify.language.sorts import *
 from anchor.plan import Plan
@@ -112,11 +111,13 @@ class CallNode(Node):
         self.transition = t
         self.dst = dst
         self.z3_node = None
-        self.written_vars = [name for name, expr in t.update.items() if RESULT_VAR_NAME in _free_vars(expr)]
+        self.written_vars = [name for name, expr in t.update.items() if t.result_var_name() in _free_vars(expr)]
 
     def to_z3(self, ctx: 'Context') -> z3.DatatypeRef:
         if self._id in ctx._cnodes:
             return ctx._cnodes[self._id]
+        # create vnode for output
+        ctx.new_var(self.transition.result_var_name(), self.dst)
         z3_variables = z3.Empty(z3.SeqSort(Variable))
         for arg in self.transition.args:
             if isinstance(arg, Var):
@@ -258,9 +259,12 @@ class ProvGraph:
         def fact(*args, **kwargs) -> None:
             self._fp.fact(*args, **kwargs)
 
+        from anchor import RESULT_VAR_NAME
         for s in self.plan.states:
             for t in self.plan.transitions_to(s):
                 call_node = self.cnode_of(t)
+                # output is defined by the action
+                fact(Define(Accessors.Variable.id(self.vnode_of(t.result_var_name(), s)), Accessors.CNode.id(call_node)))
                 defines = set()
                 for uname, expr in t.update.items():
                     var_node = self.vnode_of(uname, s)

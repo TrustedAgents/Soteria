@@ -1,7 +1,7 @@
 from tau2.domains.airline.tools import *
 from tau2.environment.toolkit import TOOL_ATTR, TOOL_TYPE_ATTR
 import anchor
-from anchor.utils import ToolRegistry, tool_def_from_callable
+from anchor.utils.compile import ToolRegistry, tool_def_from_callable
 
 def setup_airline_tools(tool_registry: ToolRegistry):
     from tau2.domains.airline.utils import AIRLINE_DB_PATH

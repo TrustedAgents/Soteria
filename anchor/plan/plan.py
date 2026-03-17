@@ -105,7 +105,7 @@ class Plan:
             return self.typing_ctx[label][var.name]
         raise KeyError(f"Type of variable {var} at state {label} is not defined in typing context.")
     
-    def analyze(self):
+    def analyze(self) -> None:
         if not self.analyzed:
             self.compute_path_conditions()
             self.populate_value_summaries()
@@ -188,6 +188,11 @@ class Plan:
         if self.typing_ctx.keys() != self.states.keys():
             logger.error("Typing context must be defined for all states after populating value summaries.")
             exit(1)
+        for k in self.typing_ctx.keys():
+            if self.typing_ctx[k].keys() != self.states[k].keys():
+                print(f"State {k} variable keys: {self.states[k].keys()}")
+                print(f"Typing context variables: {self.typing_ctx[k].keys()}")
+                print(f"State variables: {self.states[k].keys()}")
         if any(self.typing_ctx[k].keys() != self.states[k].keys() for k in self.typing_ctx.keys()):
             logger.error("Typing context variables must match state summary variables for each state after populating value summaries.")
             exit(1)
@@ -236,20 +241,7 @@ class Plan:
                         )
                         var_formulas.setdefault(var, []).append(post)
                     else:
-                        # General case: var = f(result). Add a fresh
-                        # variable for the action output constrained by
-                        # the postcondition, and equate var with the
-                        # derived expression.
-                        result_sort = contract.result.sort()
-                        fresh_r = z3.FreshConst(result_sort, prefix=t.result_var_name())
-                        post = z3.substitute(post, (contract.result, fresh_r))
-                        var_formulas.setdefault(fresh_r, []).append(post)
-                        # Register the fresh result variable in typing_ctx
-                        if label not in self.typing_ctx:
-                            self.typing_ctx[label] = {}
-                        self.typing_ctx[label][fresh_r.decl().name()] = result_sort
-
-                        update_bound = z3.substitute(update_expr, (contract.result, fresh_r))
+                        update_bound = z3.substitute(update_expr, (contract.result, z3.Const(t.result_var_name(), contract.result.sort())))
                         if subs:
                             update_bound = z3.substitute(update_bound, *subs)
                         var_z3 = Var.z3_var(var, update_bound.sort())
@@ -258,7 +250,10 @@ class Plan:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)
                     )
-
+            # action output
+            var_formulas.setdefault(t.result_var_name(), []).append(
+                z3.substitute(contract.post, (contract.result, z3.Const(t.result_var_name(), t.return_type)))
+            )
             # Carried-forward variables (in source but not updated)
             for var, summary in src_state.items():
                 if var not in t.update:
@@ -292,7 +287,7 @@ class Plan:
 
     @staticmethod
     def from_json(plan_json: dict, tool_registry) -> Plan:
-        from ..utils import compile_plan
+        from anchor.utils.compile import compile_plan
         from anchor.api.planner import _plan_json_to_def
         return compile_plan(_plan_json_to_def(plan_json), tool_registry.tool_defs,
                             tool_registry.nominal_ctx, tool_registry.nominal_pyty_ctx)

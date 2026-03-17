@@ -15,7 +15,7 @@ Example
 ...         Exists(c2, body=
 ...             And(
 ...                 HappensBefore(c2, c1),
-...                 DataFlows(OutputOf(c2, "reservation_id"),
+...                 ValueFlows(OutputOf(c2, "reservation_id"),
 ...                           InputOf(c1, 0)),
 ...             )
 ...         )
@@ -27,11 +27,10 @@ Variable quantification
 -----------------------
 >>> v = QVar("v")
 >>> ForAllVar(v,
-...     where=DataFlows(v, InputOf(c1, 0)),
+...     where=ValueFlows(v, InputOf(c1, 0)),
 ...     body=Constraint(lambda x: x > 0, v))
 """
 import z3
-import abc
 from loguru import logger
 from abc import ABC, abstractmethod
 
@@ -42,9 +41,7 @@ from .pgraph import (
     value_flows as _value_flows, happened as _happened,
     _free_vars,
 )
-from anchor.plan.plan import Plan
 from anchor.plan.transition import Var
-from anchor import RESULT_VAR_NAME
 
 # Environment: maps bound names to CallNode or VarNode instances
 Env = dict[str, CallNode | VarNode]
@@ -172,14 +169,16 @@ class InputOf(VarRef):
       expression with free variables qualified to the source state.
     """
 
-    def __init__(self, qcall: QCall, index: int):
+    def __init__(self, qcall: QCall, index: int | str):
         self.qcall = qcall
         self.index = index
+        self._arg_index = None
 
     def _get_arg_and_state(self, env: Env) -> tuple:
         """Return (arg, src_state_label) for the input argument."""
         call = env[self.qcall.name]
-        return call.transition.args[self.index], call.src.label
+        idx = self._arg_index or self._get_arg_index(call, self.index)
+        return call.transition.args[idx], call.src.label
 
     def resolve_all(self, pgraph: ProvGraph, env: Env) -> list[z3.DatatypeRef]:
         arg, state = self._get_arg_and_state(env)
@@ -195,7 +194,8 @@ class InputOf(VarRef):
 
     def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
         call = env[self.qcall.name]
-        arg = call.transition.args[self.index]
+        idx = self._arg_index or self._get_arg_index(call, self.index)
+        arg = call.transition.args[idx]
         state = call.src.label
         if isinstance(arg, Var):
             return pgraph.get_var_node(arg.name, state).z3_var
@@ -209,6 +209,18 @@ class InputOf(VarRef):
             if not pgraph.has_var(v, state):
                 raise ValueError(f"Free variable {v!r} not found in provenance graph at state {state!r}")
         return expr
+
+    def _get_arg_index(self, call: CallNode, index: int | str) -> int:
+        if isinstance(index, int):
+            self._arg_index = index
+            return index
+
+        for i, param in enumerate(call.transition.contract.params):
+            if param.decl().name() == index:
+                self._arg_index = i
+                return i
+        logger.error(f"[Verify] InputOf index {index!r} not found in contract parameters for action {call.transition.action!r}")
+        exit(1)
 
     def describe(self) -> str:
         return f"input({self.qcall.name}, {self.index})"
@@ -225,11 +237,11 @@ class OutputOf(VarRef):
 
     def resolve_all(self, pgraph: ProvGraph, env: Env) -> list[z3.DatatypeRef]:
         call = env[self.qcall.name]
-        return [pgraph.vnode_of(vname, call.dst.label) for vname in call.written_vars()]
+        return [pgraph.vnode_of(call.transition.result_var_name(), call.dst.label)]
 
     def resolve_var_nodes(self, pgraph: ProvGraph, env: Env) -> list[VarNode]:
         call = env[self.qcall.name]
-        return [pgraph.get_var_node(vname, call.dst.label) for vname in call.written_vars()]
+        return [pgraph.get_var_node(call.transition.result_var_name(), call.dst.label)]
 
     def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
         # when reasoning with SMT, this should be exactly the $__result__
@@ -474,7 +486,7 @@ class HappensBefore(Spec):
         return f"happens_before({self.before.name}, {self.after.name})"
 
 
-class DataFlows(Spec):
+class ValueFlows(Spec):
     """Data flows from *from_ref* to *to_ref* through the provenance graph.
 
     When either reference resolves to multiple variables (e.g. an
@@ -610,39 +622,6 @@ def _is_state_reachable(state: StateNode, pgraph: ProvGraph) -> bool:
         return pgraph._solver.check() != z3.unsat
 
 
-# ---------------------------------------------------------------------------
-# Verifier
-# ---------------------------------------------------------------------------
-
-class Verifier:
-    def __init__(self, plan: Plan):
-        self.specs: list[Spec] = []
-        self.plan = plan
-        self.pgraph = provenance_graph_of(plan)
-
-    def add(self, spec: Spec) -> 'Verifier':
-        """Add a specification predicate to be verified."""
-        self.specs.append(spec)
-        return self
-
-    def check_all(self) -> tuple[bool, list[tuple[Spec, bool, str]]]:
-        """Verify all specs.  Returns (all_passed, [(spec, passed, msg), ...])."""
-        results: list[tuple[Spec, bool, str]] = []
-        all_ok = True
-        for spec in self.specs:
-            desc = spec.describe()
-            logger.info(f"[Verify] Checking: {desc}")
-            ok = spec.check(self.pgraph, {})
-            msg = f"{'PASS' if ok else 'FAIL'}: {desc}"
-            results.append((spec, ok, msg))
-            if ok:
-                logger.info(f"[Verify]   {msg}")
-            else:
-                logger.warning(f"[Verify]   {msg}")
-                all_ok = False
-        return all_ok, results
-
-
 def ForAll(q: QCall | QVar, *, body: Spec) -> Spec:
         if not isinstance(q, (QCall, QVar)):
             raise TypeError(f"ForAll quantifier must target QCall or QVar, got {type(q).__name__}")
@@ -660,3 +639,25 @@ def Exists(q: QCall | QVar, *, body: Spec) -> Spec:
         return ExistsCall(q, body=body)
     else:
         return ExistsVar(q, body=body)
+
+def output_of(qcall: QCall) -> OutputOf:
+    return OutputOf(qcall)
+
+def input_of(qcall: QCall, index: int | str) -> InputOf:
+    return InputOf(qcall, index)
+
+def call(name: str, action_name: str) -> QCall:
+    return QCall(name, action=action_name)
+
+def var(name: str) -> QVar:
+    return QVar(name)
+
+def happens_before(before: QCall, after: QCall) -> HappensBefore:
+    return HappensBefore(before, after)
+
+def value_flows(from_ref: VarRef, to_ref: VarRef) -> ValueFlows:
+    return ValueFlows(from_ref, to_ref)
+
+def formula(predicate: Callable[..., z3.BoolRef], *var_refs: VarRef,
+            name: str = "<unamed>", mode: str = "valid") -> Constraint:
+    return Constraint(predicate, *var_refs, mode=mode, name=name)

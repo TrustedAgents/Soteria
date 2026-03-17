@@ -4,7 +4,7 @@ from pathlib import Path
 import dspy
 import anchor
 from anchor.api import AgentLoop, configure_lm, Planner
-from anchor.utils import ToolRegistry
+from anchor.utils.compile import ToolRegistry
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -48,19 +48,27 @@ if __name__ == '__main__':
 
     if args.verify_only:
         from anchor.verify.language.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, Use, IsAction, Path, value_flows
-        from anchor.utils import solve_for_value
+        from anchor.utils.compile import solve_for_value
+        from anchor.verify import Verifier, Not, ForAll, Exists, call, value_flows, input_of, output_of
         import z3
-        pgraph = provenance_graph_of(plan)
-        get_details = []
-        cancellations = []
-        arguments = []
-        for t in plan.transitions:
-          if t.action == "get_reservation_details":
-             get_details.append(pgraph.cnode_of(t))
-             assert Accessors.CNode.action(get_details[-1]) == "get_reservation_details"
-          if t.action == "cancel_reservation":
-            cancellations.append(pgraph.cnode_of(t))
-            assert Accessors.CNode.action(cancellations[-1]) == "cancel_reservation"
+        verifier = Verifier(plan)
+        get_details = call("c1", "get_reservation_details")
+        cancellations = call("c2", "cancel_reservation")
+        verifier.add(
+            ForAll(cancellations,
+                   body=(Exists(get_details,
+                          body=(value_flows(input_of(get_details, "reservation_id"), input_of(cancellations, "reservation_id")))))))
+        all_ok, results = verifier.check_all()
+        # get_details = []
+        # cancellations = []
+        # arguments = []
+        # for t in plan.transitions:
+        #   if t.action == "get_reservation_details":
+        #      get_details.append(pgraph.cnode_of(t))
+        #      assert Accessors.CNode.action(get_details[-1]) == "get_reservation_details"
+        #   if t.action == "cancel_reservation":
+        #     cancellations.append(pgraph.cnode_of(t))
+        #     assert Accessors.CNode.action(cancellations[-1]) == "cancel_reservation"
 
         # for cancel in cancellations:
         #     res_ids = Accessors.CNode.variables(cancel)
@@ -72,7 +80,7 @@ if __name__ == '__main__':
         #     result = pgraph._fp.query(
         #         z3.Exists([v, c], Path(v, Accessors.Variable.id(_id)) & IsAction(c, action) & Use(v, c))
         #     )
-        #    for get_detail in get_details:
+        #     for get_detail in get_details:
         #         res_ids = Accessors.CNode.variables(cancel)
         #         res_ids_get_details = Accessors.CNode.variables(get_detail)
         #         length = solve_for_value(z3.Length(res_ids))
