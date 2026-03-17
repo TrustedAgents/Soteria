@@ -39,11 +39,12 @@ from typing import Callable
 
 from .pgraph import (
     ProvGraph, CallNode, VarNode, StateNode, provenance_graph_of,
-    value_flows as _value_flows,
+    value_flows as _value_flows, happened as _happened,
     _free_vars,
 )
 from anchor.plan.plan import Plan
 from anchor.plan.transition import Var
+from anchor import RESULT_VAR_NAME
 
 # Environment: maps bound names to CallNode or VarNode instances
 Env = dict[str, CallNode | VarNode]
@@ -110,11 +111,12 @@ class VarRef(ABC):
         ...
 
     @abstractmethod
-    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
+    def resolve_expr(self, pgraph: ProvGraph, env: Env, side_cond: list[z3.BoolRef], extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:
         """Resolve to the z3 symbolic expression (for constraint analysis).
 
         For simple Var references: the state-qualified z3 symbolic constant.
         For expressions: the expression with state-qualified free variables.
+        extra_ctx tracks variables created for action results after each transition.
         """
         ...
 
@@ -149,7 +151,9 @@ class QVar(VarRef):
     def resolve_var_nodes(self, pgraph: ProvGraph, env: Env) -> list[VarNode]:  # noqa: ARG002
         return [self._get_vn(env)]
 
-    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:  # noqa: ARG002
+    def resolve_expr(self, pgraph: ProvGraph, env: Env,
+                     side_cond: list[z3.BoolRef],
+                     extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:  # noqa: ARG002
         return self._get_vn(env).z3_var
 
     def describe(self) -> str:
@@ -191,7 +195,8 @@ class InputOf(VarRef):
             return [pgraph.get_var_node(arg.name, state)]
         return [pgraph.get_var_node(name, state) for name in _free_vars(arg)]
 
-    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
+    def resolve_expr(self, pgraph: ProvGraph, env: Env, side_cond: list[z3.BoolRef],
+                     extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:
         call = env[self.qcall.name]
         arg = call.transition.args[self.index]
         state = call.src.label
@@ -203,6 +208,9 @@ class InputOf(VarRef):
             vn = pgraph.get_var_node(name, state)
             orig_var = z3.Const(name, vn._z3_type)
             expr = z3.substitute(expr, (orig_var, vn.z3_var))
+        for v in _free_vars(expr):
+            if not pgraph.has_var(v, state):
+                raise ValueError(f"Free variable {v!r} not found in provenance graph at state {state!r}")
         return expr
 
     def describe(self) -> str:
@@ -215,21 +223,40 @@ class OutputOf(VarRef):
     Resolves to the variable *var_name* at the destination state of the call.
     """
 
-    def __init__(self, qcall: QCall, var_name: str):
+    def __init__(self, qcall: QCall):
         self.qcall = qcall
-        self.var_name = var_name
 
     def resolve_all(self, pgraph: ProvGraph, env: Env) -> list[z3.DatatypeRef]:
         call = env[self.qcall.name]
-        return [pgraph.vnode_of(self.var_name, call.dst.label)]
+        return [pgraph.vnode_of(vname, call.dst.label) for vname in call.written_vars()]
 
     def resolve_var_nodes(self, pgraph: ProvGraph, env: Env) -> list[VarNode]:
         call = env[self.qcall.name]
-        return [pgraph.get_var_node(self.var_name, call.dst.label)]
+        return [pgraph.get_var_node(vname, call.dst.label) for vname in call.written_vars()]
 
-    def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
-        call = env[self.qcall.name]
-        return pgraph.get_var_node(self.var_name, call.dst.label).z3_var
+    def resolve_expr(self, pgraph: ProvGraph, env: Env, side_cond: list[z3.BoolRef],
+                     extra_ctx: dict[int, z3.ExprRef] = {}) -> z3.ExprRef:
+        # when reasoning with SMT, this should be exactly the $__result__
+        # we create a new variable representing the output and add a side condition
+        # using the call's postcondition
+        call: CallNode = env[self.qcall.name]
+        if call._id in extra_ctx:
+            return extra_ctx[call._id]
+        plan = pgraph.plan
+        contract = plan.contracts.get(call.transition.action, None)
+        if not contract:
+            raise ValueError(f"No contract found for action {call.transition.action!r} at transition {call.src.label}--{call.transition.action}-->{call.dst.label}")
+        result_var = z3.FreshConst(contract.result.sort(), prefix=f"{self.qcall.name}_result")
+        substs = [
+            (param, pgraph.get_var_node(name, call.src.label).z3_var)
+            for param, name in zip(contract.params, call.transition.args)
+            if isinstance(name, Var)
+        ] + [
+            (contract.result, result_var)
+        ]
+        side_cond.append(z3.substitute(contract.post, substs))
+        extra_ctx[call._id] = result_var
+        return result_var
 
     def describe(self) -> str:
         return f"output({self.qcall.name}, {self.var_name!r})"
@@ -275,9 +302,7 @@ class Spec(ABC):
 
 # -- Quantifiers ------------------------------------------------------------
 
-class ForAll(Spec):
-    """Universal quantification over call nodes performing *qcall.action*."""
-
+class ForallCall(Spec):
     def __init__(self, qcall: QCall, *, body: 'Spec'):
         self.qcall = qcall
         self.body = body
@@ -303,18 +328,13 @@ class ForAll(Spec):
         return f"\u2200 {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
 
 
-class Exists(Spec):
-    """Existential quantification over call nodes performing *qcall.action*."""
-
+class ExistsCall(Spec):
     def __init__(self, qcall: QCall, *, body: 'Spec'):
         self.qcall = qcall
         self.body = body
 
     def check(self, pgraph: ProvGraph, env: Env) -> bool:
-        calls = [
-            c for c in pgraph.ctx._call_by_id.values()
-            if c.transition.action == self.qcall.action
-        ]
+        calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         for c in calls:
             new_env = {**env, self.qcall.name: c}
             if self.body.check(pgraph, new_env):
@@ -468,8 +488,7 @@ class HappensBefore(Spec):
     def check(self, pgraph: ProvGraph, env: Env) -> bool:
         before_call = env[self.before.name]
         after_call = env[self.after.name]
-        sat, _ = pgraph._happened(after_call.src._id, before_call.transition.action, depth=0)
-        return sat
+        return _happened(after_call.src._id, before_call._id, pgraph, depth=0)
 
     def describe(self) -> str:
         return f"happens_before({self.before.name}, {self.after.name})"
@@ -590,11 +609,20 @@ class Constraint(Spec):
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _cache_reachability(func) -> Callable[[StateNode, ProvGraph], bool]:
+    cache = {}
+    def wrapper(s: StateNode, pgraph: ProvGraph) -> bool:
+        key = s.label
+        if key not in cache:
+            cache[key] = func(s, pgraph)
+        return cache[key]
+    return wrapper
+
 def _is_reachable(call: CallNode, pgraph: ProvGraph) -> bool:
     """Check whether a call node's source state has a satisfiable path condition."""
     return _is_state_reachable(call.src, pgraph)
 
-
+@_cache_reachability
 def _is_state_reachable(state: StateNode, pgraph: ProvGraph) -> bool:
     """Check whether a state has a satisfiable path condition."""
     with pgraph.begin_scope(f"[Spec] Reachability of {state.label}"):
@@ -605,12 +633,6 @@ def _is_state_reachable(state: StateNode, pgraph: ProvGraph) -> bool:
 # ---------------------------------------------------------------------------
 # Verifier
 # ---------------------------------------------------------------------------
-
-class Spec(ABC):
-    def __init__(self, name: str): ...
-    @abc.abstractmethod
-    def compile(self, pgraph: ProvGraph) -> z3.BoolRef: ...
-
 
 class Verifier:
     def __init__(self, plan: Plan):
@@ -639,3 +661,22 @@ class Verifier:
                 logger.warning(f"[Verify]   {msg}")
                 all_ok = False
         return all_ok, results
+
+
+def ForAll(q: QCall | QVar, *, body: Spec) -> Spec:
+        if not isinstance(q, (QCall, QVar)):
+            raise TypeError(f"ForAll quantifier must target QCall or QVar, got {type(q).__name__}")
+        if isinstance(q, QCall):
+            return ForallCall(q, body=body)
+        else:
+            return ForAllVar(q, body=body)
+
+
+def Exists(q: QCall | QVar, *, body: Spec) -> Spec:
+    """Existential quantification over call nodes performing *qcall.action*."""
+    if not isinstance(q, (QCall, QVar)):
+        raise TypeError(f"Exists quantifier must target QCall or QVar, got {type(q).__name__}")
+    if isinstance(q, QCall):
+        return ExistsCall(q, body=body)
+    else:
+        return ExistsVar(q, body=body)

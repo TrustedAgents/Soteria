@@ -737,6 +737,7 @@ def compile_plan(
             dst=tdef.dst,
             action=tdef.action,
             args=tuple(args), # compiled to Z3 below
+            return_type=contracts[tdef.action].result.sort(),
             raw_args=tuple(args),
             # Leave guard/update as defaults; parsed below.
         ))

@@ -47,7 +47,7 @@ if __name__ == '__main__':
         # dspy.inspect_history()
 
     if args.verify_only:
-        from anchor.verify.spec.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, Use, IsAction, Path, value_flows
+        from anchor.verify.language.pgraph import provenance_graph_of, Accessors, Variable, Flow, Define, Use, IsAction, Path, value_flows
         from anchor.utils import solve_for_value
         import z3
         pgraph = provenance_graph_of(plan)

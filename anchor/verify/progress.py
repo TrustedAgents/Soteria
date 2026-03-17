@@ -105,6 +105,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
         if not outgoing:
             continue
         solver.push()
+        solver.add(plan.path_conditions[s])
         # Assert state context constraints
         for val in plan.states[s].values():
             solver.add(val)
@@ -130,7 +131,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Error substituting precondition for transition "
                     f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
                 )
-            # Check: state_context ∧ guard ∧ ¬pre is UNSAT
+            # Check: path condition ∧ state_context ∧ guard ∧ ¬pre is UNSAT
             solver.push()
             solver.add(t.guard)
             solver.add(z3.Not(pre_subst))

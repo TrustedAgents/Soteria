@@ -257,6 +257,7 @@ def build_plan(
             dst=tdef.dst,
             action=tdef.action,
             args=tuple(args),
+            return_type=contract.result.sort(),
             guard=guard,
             update=update,
         ))

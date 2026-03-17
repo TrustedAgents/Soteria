@@ -37,17 +37,17 @@ IsAction = z3.Function("IsAction", z3.IntSort(), z3.StringSort(), z3.BoolSort())
 
 # --- Execution / happens-before relations ---
 # Transition edge from state s1 to s2 via action a
-Edge = z3.Function("Edge", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+Edge = z3.Function("Edge", z3.IntSort(), z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # Forward edge (non-back-edge in DFS from initial states)
-ForwardEdge = z3.Function("ForwardEdge", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+ForwardEdge = z3.Function("ForwardEdge", z3.IntSort(), z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # Back edge (closes a cycle in DFS from initial states)
-BackEdge = z3.Function("BackEdge", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+BackEdge = z3.Function("BackEdge", z3.IntSort(), z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # Execution path: transitive closure of Edge (state-to-state reachability)
 Path = z3.Function("Path", z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # Happened(s, a, d): action a has occurred before reaching state s.
 # d=0: derivable via forward edges only (acyclic witness)
 # d=1: derivation requires a back-edge (cyclic witness)
-Happened = z3.Function("Happened", z3.IntSort(), z3.StringSort(), z3.IntSort(), z3.BoolSort())
+Happened = z3.Function("Happened", z3.IntSort(), z3.IntSort(), z3.IntSort(), z3.BoolSort())
 
 def check_sort(sort: z3.DatatypeSortRef, eval_func=lambda x: x):
         def decorator(func):
