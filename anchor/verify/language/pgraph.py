@@ -260,7 +260,7 @@ class ProvGraph:
                 call_node = self.cnode_of(t)
                 # output is defined by the action
                 fact(Define(Accessors.Variable.id(self.vnode_of(t.result_var_name(), s)), Accessors.CNode.id(call_node)))
-                defines = set()
+                defines = { t.result_var_name() }
                 for uname, expr in t.update.items():
                     var_node = self.vnode_of(uname, s)
                     fv = _free_vars(expr)
@@ -431,6 +431,26 @@ class ProvGraph:
             return True, self._fp.get_answer()
         elif result == z3.unsat:
             return False, None
+        else:
+            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
+
+    def _defines(self, var_id: int, call_id: int) -> bool:
+        query = Define(z3.IntVal(var_id), z3.IntVal(call_id))
+        result = self._fp.query(query)
+        if result == z3.sat:
+            return True
+        elif result == z3.unsat:
+            return False
+        else:
+            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
+    
+    def _uses(self, var_id: int, call_id: int) -> bool:
+        query = Use(z3.IntVal(var_id), z3.IntVal(call_id))
+        result = self._fp.query(query)
+        if result == z3.sat:
+            return True
+        elif result == z3.unsat:
+            return False
         else:
             raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
 

@@ -1,0 +1,62 @@
+from .language.core import *
+
+
+Action = str | Callable
+
+def _extract_action_name(action: Action):
+    if isinstance(action, str):
+        return action
+    elif callable(action):
+        return action.__name__
+    else:
+        raise ValueError(f"Unsupported action type: {type(action)}")
+
+
+def call_pattern(actions: list[Action], check_exists=False) -> Spec:
+    """Matches a sequence of calls with the given action names, in order."""
+    if not actions:
+        raise ValueError("actions list cannot be empty")
+    if len(actions) == 1:
+        raise ValueError("call_pattern requires at least 2 actions to specify a sequence")
+
+    quantifiers = [call(f"c{i}", _extract_action_name(actions[i])) for i in range(len(actions))]
+    pattern = ForAll(quantifiers, body=And(
+        *[happens_before(
+            quantifiers[i], quantifiers[i+1]
+        ) for i in range(len(quantifiers) - 1)]
+    ))
+    if check_exists:
+        pattern = And(pattern, Exists(quantifiers, body=And(
+            *[happens_before(
+                quantifiers[i], quantifiers[i+1]
+            ) for i in range(len(quantifiers) - 1)]
+        )))
+    return pattern
+
+def happens_before_if(before: Action, after: Action, predicate: Callable[[QCall, QCall], Spec]) -> Spec:
+    """Matches happens-before between calls to before and after if the predicate holds."""
+    c_before = call("c_before", _extract_action_name(before))
+    c_after = call("c_after", _extract_action_name(after))
+    return ForAll([c_before, c_after], body=Implies(
+        predicate(c_before, c_after),
+        happens_before(c_before, c_after)
+    ))
+
+def happens_before_iff(before: Action, after: Action, predicate: Callable[[QCall, QCall], Spec]) -> Spec:
+    """Matches happens-before between calls to before and after if and only if the predicate holds."""
+    c_before = call("c_before", _extract_action_name(before))
+    c_after = call("c_after", _extract_action_name(after))
+    return ForAll([c_before, c_after], body=And(
+        Implies(predicate(c_before, c_after), happens_before(c_before, c_after)),
+        Implies(happens_before(c_before, c_after), predicate(c_before, c_after))
+    ))
+
+def output_consumed(producer: Action, consumer: Action) -> Spec:
+    v = var("consumer_input")
+    p_call = call("producer_call", _extract_action_name(producer))
+    c_call = call("consumer_call", _extract_action_name(consumer))
+    cond = IsInputOf(v, c_call)
+    return ForAll([p_call],
+                  body=Exists([c_call, v],
+                              body=And(cond, value_flows(output_of(p_call), v)
+    )))

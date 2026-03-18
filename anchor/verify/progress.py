@@ -30,9 +30,9 @@ def structurally_reach(plan: Plan) -> bool:
             if t.dst not in forward:
                 stack.append(t.dst)
 
-    # Backward reachability from accepting states
+    # Backward reachability from accepting/terminating states
     backward: set[str] = set()
-    stack = list(plan.accepting)
+    stack = list(plan.accepting + plan.terminating)
     while stack:
         s = stack.pop()
         if s in backward:
@@ -79,15 +79,16 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"context: {plan.states[s]}; "
                 f"path condition: {plan.path_conditions[s]}"
             )
-        solver.add(z3.Not(z3.Or(*[t.guard for t in outgoing])))
-        if solver.check() == z3.sat:
-            solver.pop()
-            return False, (
-                f"Guard can be infeasible at state {s!r}; "
-                f"context: {plan.states[s]}; "
-                f"path condition: {plan.path_conditions[s]}; "
-                f"guards: {[t.guard for t in outgoing]}"
-            )
+        # Unnecessary: covered by path condition check
+        # solver.add(z3.Not(z3.Or(*[t.guard for t in outgoing])))
+        # if solver.check() == z3.sat:
+        #     solver.pop()
+        #     return False, (
+        #         f"Guard can be infeasible at state {s!r}; "
+        #         f"context: {plan.states[s]}; "
+        #         f"path condition: {plan.path_conditions[s]}; "
+        #         f"guards: {[t.guard for t in outgoing]}"
+        #     )
         solver.pop()
     return True, ""
 
@@ -131,7 +132,10 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Error substituting precondition for transition "
                     f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
                 )
-            # Check: path condition ∧ state_context ∧ guard ∧ ¬pre is UNSAT
+            # 3 choices:
+            # 1. Check if each GPC /\ G => Pre_f is satisfiable
+            # 2. Check if at least one Pre_f is implied by GPC /\ G
+            # 3. Check if all GPC /\ G => Pre_f is valid
             solver.push()
             solver.add(t.guard)
             solver.add(z3.Not(pre_subst))

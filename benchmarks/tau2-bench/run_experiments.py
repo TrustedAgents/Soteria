@@ -51,6 +51,7 @@ if __name__ == '__main__':
         verifier = Verifier(plan)
         get_details = call("c1", "get_reservation_details")
         cancellations = call("c2", "cancel_reservation")
+        other_cancel = call("c3", "cancel_reservation")
         verifier.add(
             ForAll(cancellations,
                    body=(Exists(get_details,
@@ -59,10 +60,19 @@ if __name__ == '__main__':
                               formula(lambda x, y: x == y, input_of(get_details, "reservation_id"), input_of(cancellations, "reservation_id"),
                                       name="reservation_id_match(c1, c2)"))
                           )
-                )),
-            ForAll(cancellations, Exists(get_details, happens_before(get_details, cancellations)))
+                ))
+        )
+        verifier.add(
+            ForAll(cancellations, body=Exists(get_details, body=happens_before(cancellations, get_details)))
         )
         all_ok, results = verifier.check_all()
+
+        import anchor.verify.correctness as C
+        verifier.check(
+            C.call_pattern(["get_reservation_details", "cancel_reservation"], check_exists=True)
+        )
+        verifier.check(C.output_consumed("get_reservation_details", "cancel_reservation"))
+
         # get_details = []
         # cancellations = []
         # arguments = []

@@ -31,27 +31,30 @@ Variable quantification
 ...     body=Constraint(lambda x: x > 0, v))
 """
 import z3
+import functools
 from loguru import logger
 from abc import ABC, abstractmethod
 
 from typing import Callable
 
 from .pgraph import (
-    ProvGraph, CallNode, VarNode, StateNode, provenance_graph_of,
+    ProvGraph, CallNode, VarNode, StateNode,
     value_flows as _value_flows, happened as _happened,
     _free_vars,
 )
 from anchor.plan.transition import Var
 
 # Environment: maps bound names to CallNode or VarNode instances
-Env = dict[str, CallNode | VarNode]
+Env = dict[str, CallNode | VarNode | StateNode]
 
 
 # ---------------------------------------------------------------------------
 # Quantified identifiers
 # ---------------------------------------------------------------------------
 
-class QCall:
+class Quantifier(ABC): ...
+
+class QCall(Quantifier):
     """Quantified call-node identifier.
 
     Declared once and used in ``ForAll``/``Exists`` (as the quantifier
@@ -72,6 +75,25 @@ class QCall:
 
     def __repr__(self) -> str:
         return f"QCall({self.name!r}, action={self.action!r})"
+    
+
+class QState(Quantifier):
+    """Quantified state identifier.
+
+    Declared once and used in ``ForAll``/``Exists`` (as the quantifier
+    target) and in ``HappenedAtState`` (as a reference to the bound state).
+
+    Parameters
+    ----------
+    name : str
+        Binding name in the environment.
+    """
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"QState({self.name!r})"
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +144,7 @@ class VarRef(ABC):
         ...
 
 
-class QVar(VarRef):
+class QVar(VarRef, Quantifier):
     """Quantified variable-node identifier.
 
     Declared once and used in ``ForAllVar``/``ExistsVar`` (as the
@@ -251,7 +273,7 @@ class OutputOf(VarRef):
         return pgraph.plan.states[call.dst.label][call.transition.result_var_name()]
 
     def describe(self) -> str:
-        return f"output({self.qcall.name}, {self.var_name!r})"
+        return f"output({self.qcall.name})"
 
 
 class VarAt(VarRef):
@@ -282,7 +304,7 @@ class Spec(ABC):
     """Base class for specification predicates."""
 
     @abstractmethod
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         """Evaluate this spec under *env*.  Returns True iff the spec holds."""
         ...
 
@@ -299,16 +321,19 @@ class ForallCall(Spec):
         self.qcall = qcall
         self.body = body
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         calls = [
             c for c in pgraph.ctx._call_by_id.values()
             if c.transition.action == self.qcall.action
         ]
+        if len(calls) == 0:
+            logger.warning(f"[Spec] ForAll {self.qcall.name}:{self.qcall.action!r} has no matching calls in the plan")
+            return True
         for c in calls:
             if not _is_reachable(c, pgraph):
                 continue
             new_env = {**env, self.qcall.name: c}
-            if not self.body.check(pgraph, new_env):
+            if not self.body.check(pgraph, new_env, proof_cache):
                 logger.warning(
                     f"[Spec] ForAll {self.qcall.name}:{self.qcall.action!r} "
                     f"failed at {c.src.label}--{c.transition.action}-->{c.dst.label}"
@@ -325,11 +350,14 @@ class ExistsCall(Spec):
         self.qcall = qcall
         self.body = body
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
+        if len(calls) == 0:
+            logger.warning(f"[Spec] Exists {self.qcall.name}:{self.qcall.action!r} has no matching calls in the plan")
+            return False
         for c in calls:
             new_env = {**env, self.qcall.name: c}
-            if self.body.check(pgraph, new_env):
+            if self.body.check(pgraph, new_env, proof_cache):
                 return True
         return False
 
@@ -360,14 +388,14 @@ class ForAllVar(Spec):
         self.body = body
         self.where = where
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         for vn in pgraph.ctx._var_by_id.values():
             if not _is_state_reachable(vn.at_state, pgraph):
                 continue
             new_env = {**env, self.qvar.name: vn}
-            if self.where is not None and not self.where.check(pgraph, new_env):
+            if self.where is not None and not self.where.check(pgraph, new_env, proof_cache):
                 continue
-            if not self.body.check(pgraph, new_env):
+            if not self.body.check(pgraph, new_env, proof_cache):
                 logger.warning(
                     f"[Spec] ForAllVar {self.qvar.name} failed at {vn.name}"
                 )
@@ -400,18 +428,51 @@ class ExistsVar(Spec):
         self.body = body
         self.where = where
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         for vn in pgraph.ctx._var_by_id.values():
             new_env = {**env, self.qvar.name: vn}
-            if self.where is not None and not self.where.check(pgraph, new_env):
+            if self.where is not None and not self.where.check(pgraph, new_env, proof_cache):
                 continue
-            if self.body.check(pgraph, new_env):
+            if self.body.check(pgraph, new_env, proof_cache):
                 return True
         return False
 
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
         return f"∃var {self.qvar.name}{w}. {self.body.describe()}"
+    
+class ForAllState(Spec):
+    def __init__(self, qstate: QState, *, body: 'Spec'):
+        self.qstate = qstate
+        self.body = body
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        for s in pgraph.ctx._state_by_id.values():
+            new_env = {**env, self.qstate.name: s}
+            if not self.body.check(pgraph, new_env, proof_cache):
+                logger.warning(
+                    f"[Spec] ForAllState {self.qstate.name} failed at {s.label}"
+                )
+                return False
+        return True
+
+    def describe(self) -> str:
+        return f"∀state {self.qstate.name}. {self.body.describe()}"
+    
+class ExistsState(Spec):
+    def __init__(self, qstate: QState, *, body: 'Spec'):
+        self.qstate = qstate
+        self.body = body
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        for s in pgraph.ctx._state_by_id.values():
+            new_env = {**env, self.qstate.name: s}
+            if self.body.check(pgraph, new_env, proof_cache):
+                return True
+        return False
+
+    def describe(self) -> str:
+        return f"∃state {self.qstate.name}. {self.body.describe()}"
 
 
 # -- Logical connectives ----------------------------------------------------
@@ -420,8 +481,8 @@ class And(Spec):
     def __init__(self, *children: Spec):
         self.children = children
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
-        return all(c.check(pgraph, env) for c in self.children)
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        return all(c.check(pgraph, env, proof_cache) for c in self.children)
 
     def describe(self) -> str:
         return "(" + " ∧ ".join(c.describe() for c in self.children) + ")"
@@ -431,8 +492,8 @@ class Or(Spec):
     def __init__(self, *children: Spec):
         self.children = children
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
-        return any(c.check(pgraph, env) for c in self.children)
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        return any(c.check(pgraph, env, proof_cache) for c in self.children)
 
     def describe(self) -> str:
         return "(" + " ¬ ".join(c.describe() for c in self.children) + ")"
@@ -442,8 +503,8 @@ class Not(Spec):
     def __init__(self, child: Spec):
         self.child = child
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
-        return not self.child.check(pgraph, env)
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        return not self.child.check(pgraph, env, proof_cache)
 
     def describe(self) -> str:
         return f"\u00ac{self.child.describe()}"
@@ -454,10 +515,10 @@ class Implies(Spec):
         self.premise = premise
         self.conclusion = conclusion
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
-        if not self.premise.check(pgraph, env):
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        if not self.premise.check(pgraph, env, proof_cache):
             return True  # vacuously true
-        return self.conclusion.check(pgraph, env)
+        return self.conclusion.check(pgraph, env, proof_cache)
 
     def describe(self) -> str:
         return f"({self.premise.describe()} ⇒ {self.conclusion.describe()})"
@@ -478,13 +539,30 @@ class HappensBefore(Spec):
         self.after = after
         self.cyclic = cyclic
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         before_call = env[self.before.name]
         after_call = env[self.after.name]
-        return _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
+        if (after_call.src._id, before_call._id) in proof_cache[HappensBefore]:
+            return proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
+        proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
+        return proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
 
     def describe(self) -> str:
         return f"({self.before.name} ≺ {self.after.name})"
+    
+class SameCall(Spec):
+    """The two QCalls refer to the same call node instance."""
+    def __init__(self, call1: QCall, call2: QCall):
+        self.call1 = call1
+        self.call2 = call2
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        c1 = env[self.call1.name]
+        c2 = env[self.call2.name]
+        return c1._id == c2._id
+
+    def describe(self) -> str:
+        return f"SameCall({self.call1.name}, {self.call2.name})"
 
 
 class ValueFlows(Spec):
@@ -500,17 +578,70 @@ class ValueFlows(Spec):
         self.from_ref = from_ref
         self.to_ref = to_ref
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         srcs = self.from_ref.resolve_all(pgraph, env)
         dsts = self.to_ref.resolve_all(pgraph, env)
-        return any(
-            _value_flows(src, dst, pgraph)
-            for src in srcs
-            for dst in dsts
-        )
+        cache = proof_cache[ValueFlows]
+        for src in srcs:
+            for dst in dsts:
+                if (src.get_id(), dst.get_id()) in cache:
+                    return cache[(src.get_id(), dst.get_id())]
+                cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
+                if cache[(src.get_id(), dst.get_id())]:
+                    return True
+        return False
 
     def describe(self) -> str:
         return f"Flows({self.from_ref.describe()} ~> {self.to_ref.describe()})"
+
+class IsInputOf(Spec):
+    """The variable reference is an input to the given call."""
+    def __init__(self, var_ref: VarRef, call: QCall):
+        self.var_ref = var_ref
+        self.call = call
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        call = env[self.call.name]
+        cache = proof_cache[IsInputOf]
+
+        var_nodes = self.var_ref.resolve_var_nodes(pgraph, env)
+        call_id = call._id
+
+        for vn in var_nodes:
+            if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
+                return True
+            cache[(vn._id, call_id)] = any(pgraph._uses(vn._id, call_id) for vn in var_nodes)
+            if cache[(vn._id, call_id)]:
+                return True
+        return False
+
+
+    def describe(self) -> str:
+        return f"IsInputOf({self.var_ref.describe()}, {self.call.name})"
+    
+class IsOutputOf(Spec):
+    """The variable reference is an output of the given call."""
+    def __init__(self, var_ref: VarRef, call: QCall):
+        self.var_ref = var_ref
+        self.call = call
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        call = env[self.call.name]
+        cache = proof_cache[IsOutputOf]
+
+        var_nodes = self.var_ref.resolve_var_nodes(pgraph, env)
+        call_id = call._id
+
+        for vn in var_nodes:
+            if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
+                return True
+            cache[(vn._id, call_id)] = any(pgraph._defines(vn._id, call_id) for vn in var_nodes)
+            if cache[(vn._id, call_id)]:
+                return True
+        return False
+
+    def describe(self) -> str:
+        return f"IsOutputOf({self.var_ref.describe()}, {self.call.name})"
 
 
 class Constraint(Spec):
@@ -562,7 +693,7 @@ class Constraint(Spec):
         self.mode = mode
         self._name = name
 
-    def check(self, pgraph: ProvGraph, env: Env) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         # 1. Resolve each VarRef -> z3 expression
         z3_exprs = [ref.resolve_expr(pgraph, env) for ref in self.var_refs]
         pred = self.predicate(*z3_exprs)
@@ -597,6 +728,43 @@ class Constraint(Spec):
         refs = ", ".join(r.describe() for r in self.var_refs)
         return f"constraint({refs})"
 
+class HappenedAtState(Spec):
+    def __init__(self, call: QCall, state: QState):
+        self.call = call
+        self.state = state
+    
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        call_node = env[self.call.name]
+        state_node = env[self.state.name]
+        if (state_node._id, call_node._id) in proof_cache[HappenedAtState]:
+            return proof_cache[HappenedAtState][(state_node._id, call_node._id)]
+        proof_cache[HappenedAtState][(state_node._id, call_node._id)] = _happened(state_node._id, call_node._id, pgraph, depth=0)
+        return proof_cache[HappenedAtState][(state_node._id, call_node._id)]
+    
+    def describe(self) -> str:
+        return f"HappenedAtState({self.call.name}, {self.state.name})"
+
+class IsAccepting(Spec):
+    def __init__(self, state: QState):
+        self.state = state
+    
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        state_node = env[self.state.name]
+        return state_node.label in pgraph.plan.accepting
+    
+    def describe(self) -> str:
+        return f"IsAccepting({self.state.name})"
+    
+class IsTerminating(Spec):
+    def __init__(self, state: QState):
+        self.state = state
+    
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+        state_node = env[self.state.name]
+        return state_node.label in pgraph.plan.terminating
+    
+    def describe(self) -> str:
+        return f"IsTerminating({self.state.name})"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -605,6 +773,9 @@ class Constraint(Spec):
 def _cache_reachability(func) -> Callable[[StateNode, ProvGraph], bool]:
     cache = {}
     def wrapper(s: StateNode, pgraph: ProvGraph) -> bool:
+        if id(pgraph) not in cache:
+            cache.clear()  # clear cache when switching to a new graph
+            cache[id(pgraph)] = True  # mark current graph
         key = s.label
         if key not in cache:
             cache[key] = func(s, pgraph)
@@ -622,28 +793,61 @@ def _is_state_reachable(state: StateNode, pgraph: ProvGraph) -> bool:
         pgraph._solver.add(state.path_condition)
         return pgraph._solver.check() != z3.unsat
 
+_Quantifiers = Quantifier | list[Quantifier]
 
-def ForAll(q: QCall | QVar, *, body: Spec) -> Spec:
-        if not isinstance(q, (QCall, QVar)):
-            raise TypeError(f"ForAll quantifier must target QCall or QVar, got {type(q).__name__}")
-        if isinstance(q, QCall):
-            return ForallCall(q, body=body)
-        else:
-            return ForAllVar(q, body=body)
+def _check_argument(*args: int | str, ty: tuple[type, ...] = (Quantifier,)):
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            for idx in args:
+                if isinstance(idx, int) and idx < len(args) and not isinstance(args[idx], ty):
+                    raise TypeError(f"Argument {idx} of {func.__name__} must be one of {ty}, got {type(args[idx]).__name__}")
+                if isinstance(idx, str) and idx in kwargs and not isinstance(kwargs[idx], ty):
+                    raise TypeError(f"Argument '{idx}' of {func.__name__} must be one of {ty}, got {type(kwargs[idx]).__name__}")
+            return func(*args, **kwargs)
+        return wrapper
+    return decorator
 
 
-def Exists(q: QCall | QVar, *, body: Spec) -> Spec:
-    """Existential quantification over call nodes performing *qcall.action*."""
-    if not isinstance(q, (QCall, QVar)):
-        raise TypeError(f"Exists quantifier must target QCall or QVar, got {type(q).__name__}")
+def _build_quantification(q: _Quantifiers, body: Spec, func: Callable) -> Spec:
+    if not isinstance(q, (QCall, QVar, QState, list)):
+        raise TypeError(f"Quantifier must target QCall or QVar, got {type(q).__name__}")
     if isinstance(q, QCall):
-        return ExistsCall(q, body=body)
+        return func(q, body=body)
+    elif isinstance(q, QVar):
+        return func(q, body=body)
+    elif isinstance(q, QState):
+        return func(q, body=body)
     else:
-        return ExistsVar(q, body=body)
+        if len(q) == 0:
+            raise ValueError("Quantifier list cannot be empty")
+        head, *tail = q
+        if len(tail) == 0:
+            return func(head, body=body)
+        else:
+            return func(head, body=_build_quantification(tail, body, func))
 
+
+def ForAll(q: _Quantifiers, *, body: Spec) -> Spec:
+    return _build_quantification(q, body,
+                                 func=lambda q, body:
+                                    ForallCall(q, body=body)        if isinstance(q, QCall)
+                                    else ForAllVar(q, body=body)    if isinstance(q, QVar)
+                                    else ForAllState(q, body=body))
+
+
+def Exists(q: _Quantifiers, *, body: Spec) -> Spec:
+    return _build_quantification(q, body,
+                                 func=lambda q, body:
+                                    ExistsCall(q, body=body)        if isinstance(q, QCall)
+                                    else ExistsVar(q, body=body)    if isinstance(q, QVar)
+                                    else ExistsState(q, body=body))
+
+@_check_argument(0)
 def output_of(qcall: QCall) -> OutputOf:
     return OutputOf(qcall)
 
+@_check_argument(0)
 def input_of(qcall: QCall, index: int | str) -> InputOf:
     return InputOf(qcall, index)
 
@@ -653,12 +857,54 @@ def call(name: str, action_name: str) -> QCall:
 def var(name: str) -> QVar:
     return QVar(name)
 
+@_check_argument(0, 1)
+def same_call(c1: QCall, c2: QCall) -> SameCall:
+    return SameCall(c1, c2)
+
+@_check_argument(0, 1)
 def happens_before(before: QCall, after: QCall, allow_cycle: bool = False) -> HappensBefore:
     return HappensBefore(before, after, cyclic=allow_cycle)
 
+@_check_argument(0, 1)
+def has_happened(call: QCall, state: QState) -> HappenedAtState:
+    return HappenedAtState(call, state)
+
+@_check_argument(0)
+def is_accepting_state(state: QState) -> IsAccepting:
+    return IsAccepting(state)
+
+@_check_argument(0)
+def is_terminating_state(state: QState) -> IsTerminating:
+    return IsTerminating(state)
+
+@_check_argument(0, 1, ty=(VarRef,))
 def value_flows(from_ref: VarRef, to_ref: VarRef) -> ValueFlows:
     return ValueFlows(from_ref, to_ref)
 
 def formula(predicate: Callable[..., z3.BoolRef], *var_refs: VarRef,
             name: str = "<unamed>", mode: str = "valid") -> Constraint:
     return Constraint(predicate, *var_refs, mode=mode, name=name)
+
+@_check_argument(0, 1, ty=(VarRef,))
+def neq(x: VarRef, y: VarRef) -> Constraint:
+    return formula(lambda a, b: a != b, x, y, name=f"{x.describe()} != {y.describe()}")
+
+@_check_argument(0, 1, ty=(VarRef,))
+def eq(x: VarRef, y: VarRef) -> Constraint:
+    return formula(lambda a, b: a == b, x, y, name=f"{x.describe()} == {y.describe()}")
+
+@_check_argument(0, 1, ty=(VarRef,))
+def gt(x: VarRef, y: VarRef) -> Constraint:
+    return formula(lambda a, b: a > b, x, y, name=f"{x.describe()} > {y.describe()}")
+
+@_check_argument(0, 1, ty=(VarRef,))
+def lt(x: VarRef, y: VarRef) -> Constraint:
+    return formula(lambda a, b: a < b, x, y, name=f"{x.describe()} < {y.describe()}")
+
+@_check_argument(0, 1, ty=(VarRef,))
+def ge(x: VarRef, y: VarRef) -> Constraint:
+    return formula(lambda a, b: a >= b, x, y, name=f"{x.describe()} >= {y.describe()}")
+
+@_check_argument(0, 1, ty=(VarRef,))
+def le(x: VarRef, y: VarRef) -> Constraint:
+    return formula(lambda a, b: a <= b, x, y, name=f"{x.describe()} <= {y.describe()}")

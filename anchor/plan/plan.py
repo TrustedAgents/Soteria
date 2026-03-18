@@ -39,6 +39,7 @@ class Plan:
     contracts: dict[str, ActionContract]
     transitions: list[Transition]
     accepting: set[str]
+    terminating: set[str] = field(default_factory=set, init=False)
     input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
     typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
     sort_ctx: dict[str, z3.SortRef] = field(default_factory=dict)
