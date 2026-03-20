@@ -121,6 +121,7 @@ def _plan_json_to_def(plan_json: dict) -> PlanDef:
         states=plan_json["states"],
         initial_state=plan_json["initial_state"],
         accepting=plan_json["accepting"],
+        halting=plan_json.get("halting", []),
         variables=plan_json.get("variables", {}),
         transitions=transitions,
         initial_ctx=plan_json.get("initial_ctx", {}),

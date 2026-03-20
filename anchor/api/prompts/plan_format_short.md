@@ -8,6 +8,7 @@ A plan is a finite-state machine. Output raw JSON only.
   "states":            ["s0", "s1", "done"],
   "initial_state":     "s0",
   "accepting":         ["done"],
+  "halting:"           ["terminated"],
   "variables":         {"balance": "int", "user": "string"},
   "initial_ctx":       {"balance": 100, "user": "'username1'"},
   "transitions":       [ ... ]
@@ -15,7 +16,8 @@ A plan is a finite-state machine. Output raw JSON only.
 ```
 - `states`: all labels (must include every state used in transitions)
 - `initial_state`: start state (must be in `states`)
-- `accepting`: terminal states (must be in `states`, reachable from start)
+- `accepting`: *success* states (must be in `states`, reachable from start)
+- `halting`: *halting* states, which may due to operations that cannot be handled further (e.g., control transferred to human)
 - `variables`: every variable used in guards/updates/constraints
 - `initial_ctx`: variables and its values available at initial state (inputs to the plan). It *must only* include user-provided inputs.
 

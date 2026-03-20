@@ -115,6 +115,7 @@ class PlanDef:
     states: list[str]
     initial_state: str
     accepting: list[str]
+    halting: list[str]
     variables: dict[str, str | type]  # var_name → type string
     transitions: list[TransitionDef]
     initial_ctx: dict[str, Any] = field(default_factory=dict)  # var_name → values

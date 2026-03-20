@@ -71,37 +71,3 @@ if __name__ == '__main__':
         verifier.check(
             C.call_pattern(["get_reservation_details", "cancel_reservation"], check_exists=True)
         )
-        verifier.check(C.output_consumed("get_reservation_details", "cancel_reservation"))
-
-        # get_details = []
-        # cancellations = []
-        # arguments = []
-        # for t in plan.transitions:
-        #   if t.action == "get_reservation_details":
-        #      get_details.append(pgraph.cnode_of(t))
-        #      assert Accessors.CNode.action(get_details[-1]) == "get_reservation_details"
-        #   if t.action == "cancel_reservation":
-        #     cancellations.append(pgraph.cnode_of(t))
-        #     assert Accessors.CNode.action(cancellations[-1]) == "cancel_reservation"
-
-        # for cancel in cancellations:
-        #     res_ids = Accessors.CNode.variables(cancel)
-        #     _id = res_ids[0]
-        #     print(_id)
-        #     v = z3.Const(f"other_id", z3.IntSort())
-        #     c = z3.Const(f"call", z3.IntSort())
-        #     action = z3.StringVal("get_reservation_details")
-        #     result = pgraph._fp.query(
-        #         z3.Exists([v, c], Path(v, Accessors.Variable.id(_id)) & IsAction(c, action) & Use(v, c))
-        #     )
-        #     for get_detail in get_details:
-        #         res_ids = Accessors.CNode.variables(cancel)
-        #         res_ids_get_details = Accessors.CNode.variables(get_detail)
-        #         length = solve_for_value(z3.Length(res_ids))
-        #         with pgraph.begin_scope(f"Checking if {res_ids[0]} is derived {res_ids_get_details[0]}"):
-        #             print(f"{z3.simplify(res_ids_get_details[0])} --> {z3.simplify(res_ids[0])}")
-        #             value_flows(res_ids_get_details[0], res_ids[0], pgraph)
-        #             exit(0)
-                    
-
-

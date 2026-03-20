@@ -18,6 +18,8 @@ from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
 from anchor.utils.compile import ToolRegistry
 from anchor.utils.expr_parser import _tokenize
+from anchor.verify.language.core import Spec
+from anchor.verify import Verifier
 from loguru import logger
 
 
@@ -185,7 +187,7 @@ class _ExecutorAgent:
 
         # Variable bindings
         if self.context:
-            var_lines = [f"  {k} = {v!r}" for k, v in self.context.items()]
+            var_lines = [f"  {k} = {v!r}" for k, v in self.context.items() if not k.startswith("$__result__")]
             lines.append("Variables:\n" + "\n".join(var_lines))
 
         # Available transitions from current state
@@ -306,7 +308,7 @@ class AgentLoop:
         planner_lm: dspy.LM | None = None,
         tool_registry: ToolRegistry | None = None,
         policy: Callable[[str, str, tuple[Val, ...]], Ann] | None = None,
-        specs: list[str] | None = None,
+        specs: list[Spec] | None = None,
         verify: bool = True,
     ) -> None:
         self.plan = plan
@@ -314,7 +316,7 @@ class AgentLoop:
         self.planner = planner or (Planner(tool_registry=tool_registry, lm=planner_lm) if planner_lm else Planner(tool_registry=tool_registry))
         self.tool_registry = tool_registry or ToolRegistry()
         self.policy = policy
-        self.specs = specs
+        self.specs = specs if specs is not None else []
         self.verify = verify
         self.plan_save_path = None
         self._plan_cache: dict[str, list[dict[str, str]]] = None
@@ -366,7 +368,7 @@ class AgentLoop:
             plan = self.make_plan(task)
         else:
             plan = self.plan
-            self._verify_plan(plan)
+            self._verify_plan(plan, self.specs)
 
         # Build enriched prompt with plan structure and specs.
         preamble_parts: list[str] = [f"Plan:\n{_plan_summary(plan)}"]
@@ -511,7 +513,7 @@ class AgentLoop:
 
             # Verification — feed failure back and retry.
             try:
-                self._verify_plan(result.plan)
+                self._verify_plan(result.plan, self.specs)
                 self._save_plan_json(planning_task, result)
                 return result.plan
             except VerificationError as exc:
@@ -533,7 +535,7 @@ class AgentLoop:
         )
 
     @staticmethod
-    def _verify_plan(plan: Plan) -> None:
+    def _verify_plan(plan: Plan, specs: list[Spec]) -> None:
         """Run well-formedness checks; raise on failure."""
         print(_plan_summary(plan))
         from anchor.verify.progress import (
@@ -561,5 +563,12 @@ class AgentLoop:
         ok, msg = precondition_feasible(plan)
         if not ok:
             raise VerificationError(f"Plan verification failed: {msg}")
+        
+        verifier = Verifier(plan)
+        for s in specs:
+            ok, msg = verifier.verify(s)
+            if not ok:
+                raise VerificationError(f"Plan verification failed against spec '{s}': {msg}")
+
         
         logger.info("Plan verification succeeded.")

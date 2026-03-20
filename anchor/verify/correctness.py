@@ -60,3 +60,23 @@ def output_consumed(producer: Action, consumer: Action) -> Spec:
                   body=Exists([c_call, v],
                               body=And(cond, value_flows(output_of(p_call), v)
     )))
+
+def happened_at_halt(*actions: Action) -> Spec:
+    s = QState("s")
+    return ForAll(
+        s, body=Implies(
+            is_terminating_state(s),
+            And(*[has_happened(call(f"c_{i}", _extract_action_name(action)), s)
+                  for i, action in enumerate(actions)])
+        )
+    )
+
+def happened_at_success(*actions: Action) -> Spec:
+    s = QState("s")
+    return ForAll(
+        s, body=Implies(
+            is_accepting_state(s),
+            And(*[has_happened(call(f"c_{i}", _extract_action_name(action)), s)
+                  for i, action in enumerate(actions)])
+        )
+    )

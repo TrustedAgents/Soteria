@@ -800,6 +800,7 @@ def compile_plan(
         contracts=contracts,
         transitions=transitions,
         accepting=set(plan_def.accepting),
+        halting=set(plan_def.halting),
         input_constraints=input_constraints,
         concrete_initial_ctx=initial_ctx,
         sort_ctx=custom_sorts,
