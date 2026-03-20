@@ -38,6 +38,10 @@ if __name__ == '__main__':
                 plan = Plan.from_json(plan_json, tool_registry)
             else:
                 logger.warning("No last successful plan found in cache, generating from scratch...")
+
+        from anchor.utils.visualize import plan_to_mermaid
+        with open("plan_mermaid.md", "w") as f:
+            f.write(plan_to_mermaid(plan))
         
         if not args.verify_only:
             agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry)

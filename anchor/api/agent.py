@@ -459,21 +459,20 @@ class AgentLoop:
         """
         if self._plan_cache is None:
             return
-        if prompt not in self._plan_cache:
-            self._plan_cache[prompt] = []
-        curr_hash = hash(json.dumps(plan_result.plan_json))
-        for entry in self._plan_cache[prompt]:
-            if entry["hash"] == curr_hash:
-                logger.info("Plan JSON already exists in cache, skipping save.")
-                return
-        self._plan_cache[prompt].append({
-            "raw_json": plan_result.plan_json,
-            "hash": curr_hash,
-            "verdict": "success" if plan_result.ok and not verifier_msg else
-                       f"verification error: {verifier_msg}"
-        })
+        if "successes" not in self._plan_cache:
+            self._plan_cache["__last_success__"] = []
         if verifier_msg is None:
+            curr_hash = hash(json.dumps(plan_result.plan_json))
+            for entry in self._plan_cache["successes"]:
+                if entry["hash"] == curr_hash:
+                    logger.info("Plan JSON already exists in cache, skipping save.")
+                    return
             self._plan_cache["__last_success__"] = plan_result.plan_json
+            self._plan_cache["successes"].append({
+                "prompt": prompt,
+                "plan_json": plan_result.plan_json,
+                "hash": curr_hash,
+            })
 
         with open(self.plan_save_path, "w") as f:
             json.dump(self._plan_cache, f, indent=2)

@@ -400,7 +400,7 @@ class _Parser:
             return self._parse_make_seq()
 
         # custom_data: Type.ctor(...) / Type.is_ctor(...) / Type.accessor(...)
-        if tok.kind == "ID" and tok.value in self.sort_env:
+        if tok.kind == "ID" and tok.value in self.sort_env or (any(tok.value == t.name() for t in self.sort_env.values())):
             next_tok = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else _Token("EOF", "")
             if next_tok.kind == "DOT":
                 self.advance()          # consume Type
@@ -475,10 +475,14 @@ class _Parser:
         """
         sort = self.sort_env.get(type_name)
         if sort is None:
-            raise ParserError(
-                f"Unknown type {type_name!r}. "
-                "Make sure it is registered in the sort environment."
-            )
+            candidates = list(filter(lambda x: x.name() == type_name, self.sort_env.values()))
+            if candidates:
+                sort = candidates[0]
+            else:
+                raise ParserError(
+                    f"Unknown type {type_name!r}. "
+                    "Make sure it is registered in the sort environment."
+                )
         if not isinstance(sort, z3.DatatypeSortRef):
             raise ParserError(
                 f"{type_name!r} is not a datatype sort (got {sort!r})."

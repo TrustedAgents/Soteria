@@ -449,8 +449,14 @@ def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
         s.add(v == expr)
         if s.check() == z3.unsat:
             raise ValueError(f"Cannot solve for a value for {expr}")
-        now_val = s.model()[v]
-        # check duplicate
+        m = s.model()
+        now_val = m[v]
+        # Pin only FreshConst-introduced variables (names contain '!')
+        # to their model values. These are implementation artifacts (e.g.
+        # array bases from to_z3), not meaningful free variables.
+        for d in m.decls():
+            if d.name().startswith("arr!"):
+                s.add(d() == m[d])
         s.add(v != now_val)
         if s.check() == z3.sat:
             raise ValueError(f"Expression {expr} is not fully solved; multiple possible values found: {now_val} and {s.model()[v]}")

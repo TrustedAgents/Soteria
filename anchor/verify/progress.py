@@ -30,9 +30,9 @@ def structurally_reach(plan: Plan) -> bool:
             if t.dst not in forward:
                 stack.append(t.dst)
 
-    # Backward reachability from accepting/terminating states
+    # Backward reachability from accepting/halting states
     backward: set[str] = set()
-    stack = list(plan.accepting + plan.terminating)
+    stack = list(plan.accepting | plan.halting)
     while stack:
         s = stack.pop()
         if s in backward:
@@ -110,6 +110,13 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
         # Assert state context constraints
         for val in plan.states[s].values():
             solver.add(val)
+
+        # Check that *at least one* outgoing transition is feasible
+        # i.e., ⋁t ∈ outgoing, (state ∧ t.guard ∧ path_condition ==> Pre_{t.f}) is valid
+        # ≡ ⋁t ∈ outgoing, (¬state ∨ ¬t.guard ∨ ¬path_condition ∨ Pre_{t.f}) is valid
+        # ≡ ¬state ∨ ¬path_condition ∨ (⋁t ∈ outgoing, ¬t.guard ∨ Pre_{t.f}) is valid
+        # ≡ state ∧ path_condition ∧ (⋀t ∈ outgoing, t.guard ∧ ¬Pre_{t.f}) is UNSAT
+        transition_negations = []
         for t in outgoing:
             contract = plan.contracts.get(t.action)
             if contract is None:
@@ -132,21 +139,23 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Error substituting precondition for transition "
                     f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
                 )
-            # 3 choices:
-            # 1. Check if each GPC /\ G => Pre_f is satisfiable
-            # 2. Check if at least one Pre_f is implied by GPC /\ G
-            # 3. Check if all GPC /\ G => Pre_f is valid
+            transition_negations.append((t, z3.And(t.guard, z3.Not(pre_subst))))
+
+        if transition_negations:
             solver.push()
-            solver.add(t.guard)
-            solver.add(z3.Not(pre_subst))
+            for _, neg in transition_negations:
+                solver.add(neg)
             if solver.check() == z3.sat:
                 solver.pop()
                 solver.pop()
+                diag = "; ".join(
+                    f"({t.src} → {t.dst}, action={t.action!r})"
+                    for t, _ in transition_negations
+                )
                 return False, (
-                    f"Precondition may fail for transition "
-                    f"({t.src} → {t.dst}, action={t.action!r}); "
-                    f"context: {plan.states[s]}; "
-                    f"guard: {t.guard}; pre: {pre_subst}"
+                    f"No outgoing transition has a feasible precondition "
+                    f"from state {s!r}; transitions: {diag}; "
+                    f"context: {plan.states[s]}"
                 )
             solver.pop()
         solver.pop()
