@@ -1,6 +1,7 @@
 from .agent import (
     AgentLoop,
     AgentResult,
+    Telemetry,
     configure_lm,
     create_lm,
 )
@@ -13,6 +14,7 @@ __all__ = [
     "Executor",
     "Planner",
     "PlannerResult",
+    "Telemetry",
     "ToolCallPrediction",
     "ToolRegistry",
     "configure_lm",

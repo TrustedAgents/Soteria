@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,6 +29,63 @@ class VerificationError(Exception):
     def __init__(self, message: str):
         super().__init__(message)
         self.message = message
+
+
+# ---------------------------------------------------------------------------
+# Telemetry
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Telemetry:
+    """Telemetry data collected during an agent loop run."""
+    plan_generation_time_s: float = 0.0
+    plan_verification_time_s: float = 0.0
+    executor_step_times_s: list[float] = field(default_factory=list)
+    planner_input_tokens: int = 0
+    planner_output_tokens: int = 0
+    executor_input_tokens: int = 0
+    executor_output_tokens: int = 0
+
+    def to_dict(self) -> dict:
+        """Return a JSON-serialisable dictionary of all telemetry fields."""
+        return {
+            "plan_generation_time_s": self.plan_generation_time_s,
+            "plan_verification_time_s": self.plan_verification_time_s,
+            "executor_step_times_s": self.executor_step_times_s,
+            "executor_total_time_s": sum(self.executor_step_times_s),
+            "executor_num_steps": len(self.executor_step_times_s),
+            "planner_input_tokens": self.planner_input_tokens,
+            "planner_output_tokens": self.planner_output_tokens,
+            "executor_input_tokens": self.executor_input_tokens,
+            "executor_output_tokens": self.executor_output_tokens,
+            "total_input_tokens": self.planner_input_tokens + self.executor_input_tokens,
+            "total_output_tokens": self.planner_output_tokens + self.executor_output_tokens,
+        }
+
+    def to_json(self, **kwargs) -> str:
+        """Serialise telemetry to a JSON string."""
+        return json.dumps(self.to_dict(), **kwargs)
+
+
+def _get_lm(module: dspy.Module) -> dspy.LM | None:
+    """Get the LM used by a DSPy module's internal Predict."""
+    predict = getattr(module, '_predict', None)
+    if predict is not None:
+        return getattr(predict, 'lm', None) or dspy.settings.lm
+    return dspy.settings.lm
+
+
+def _sum_usage(lm: dspy.LM | None, start_idx: int) -> tuple[int, int]:
+    """Sum prompt/completion tokens from ``lm.history[start_idx:]``."""
+    if lm is None:
+        return 0, 0
+    inp, out = 0, 0
+    for entry in lm.history[start_idx:]:
+        usage = entry.get('usage') or {}
+        inp += usage.get('prompt_tokens', 0) or usage.get('input_tokens', 0)
+        out += usage.get('completion_tokens', 0) or usage.get('output_tokens', 0)
+    return inp, out
+
 
 # ---------------------------------------------------------------------------
 # LM configuration
@@ -164,6 +222,7 @@ class AgentResult:
     halt: Halt | None
     trace: list[TraceEvent]
     output_history: list[Any]
+    telemetry: Telemetry | None = None
 
 class _ExecutorAgent:
     """Stateful wrapper making :class:`Executor` compatible with PGAS's
@@ -320,6 +379,7 @@ class AgentLoop:
         self.verify = verify
         self.plan_save_path = None
         self._plan_cache: dict[str, list[dict[str, str]]] = None
+        self._telemetry: Telemetry = Telemetry()
 
     # ------------------------------------------------------------------
     # Public API
@@ -364,6 +424,8 @@ class AgentLoop:
             If plan generation or verification fails, or the step limit
             is exceeded.
         """
+        self._telemetry = Telemetry()
+
         if not self.plan:
             plan = self.make_plan(task)
         else:
@@ -413,6 +475,8 @@ class AgentLoop:
 
         config = pgas.initial_config(agent, user_context or {}, enriched_task)
 
+        executor_lm = _get_lm(self.executor)
+
         # Step loop with label tracking between the PGAS and the executor.
         for _ in range(max_steps):
             if pgas.is_accepting(config):
@@ -422,9 +486,17 @@ class AgentLoop:
                     halt=None,
                     trace=config.trace,
                     output_history=config.output_history,
+                    telemetry=self._telemetry,
                 )
 
+            exec_hist_start = len(executor_lm.history) if executor_lm else 0
+            step_t0 = time.time()
             result = pgas.step(config)
+            self._telemetry.executor_step_times_s.append(time.time() - step_t0)
+
+            inp, out = _sum_usage(executor_lm, exec_hist_start)
+            self._telemetry.executor_input_tokens += inp
+            self._telemetry.executor_output_tokens += out
 
             if isinstance(result, Halt):
                 return AgentResult(
@@ -433,6 +505,7 @@ class AgentLoop:
                     halt=result,
                     trace=result.trace,
                     output_history=config.output_history,
+                    telemetry=self._telemetry,
                 )
 
             config = result
@@ -461,6 +534,8 @@ class AgentLoop:
             return
         if "successes" not in self._plan_cache:
             self._plan_cache["__last_success__"] = []
+        if "failures" not in self._plan_cache:
+            self._plan_cache["failures"] = []
         if verifier_msg is None:
             curr_hash = hash(json.dumps(plan_result.plan_json))
             for entry in self._plan_cache["successes"]:
@@ -473,10 +548,19 @@ class AgentLoop:
                 "plan_json": plan_result.plan_json,
                 "hash": curr_hash,
             })
+        else:
+            self._plan_cache["failures"].append({
+                "prompt": prompt,
+                "plan_json": plan_result.plan_json,
+                "verdict": verifier_msg,
+            })
 
         with open(self.plan_save_path, "w") as f:
             json.dump(self._plan_cache, f, indent=2)
 
+    @property
+    def telemetry(self) -> Telemetry:
+        return self._telemetry
 
     def make_plan(self, task: str, num_retries: int = 5) -> Plan:
         """Return the plan, generating one via the Planner if needed."""
@@ -495,6 +579,10 @@ class AgentLoop:
             specs_block = "\n".join(f"- {s}" for s in self.specs)
             planning_task = f"Specifications:\n{specs_block}\n\nTask: {task}"
 
+        planner_lm = _get_lm(self.planner)
+        planner_hist_start = len(planner_lm.history) if planner_lm else 0
+        gen_t0 = time.time()
+
         result = None
         verifier_msg = ''
         for attempt in range(num_retries):
@@ -508,12 +596,14 @@ class AgentLoop:
                 continue
 
             if not self.verify:
+                self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
 
             # Verification — feed failure back and retry.
             try:
                 self._verify_plan(result.plan, self.specs)
                 self._save_plan_json(planning_task, result)
+                self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
@@ -527,47 +617,63 @@ class AgentLoop:
                 logger.error(f"Unexpected error during plan verification: {exc}")
                 exit(1)
 
+        self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
         last_error = result.error if (result and not result.ok) else "verification failed"
         raise RuntimeError(
             f"Failed to generate a valid plan after {num_retries} attempts. "
             f"Last error: {last_error}"
         )
 
-    @staticmethod
-    def _verify_plan(plan: Plan, specs: list[Spec]) -> None:
-        """Run well-formedness checks; raise on failure."""
-        print(_plan_summary(plan))
-        from anchor.verify.progress import (
-            guard_feasible,
-            precondition_feasible,
-            structurally_reach,
-        )
+    def _finalize_planner_telemetry(
+        self, gen_t0: float, planner_lm: dspy.LM | None, hist_start: int
+    ) -> None:
+        """Record planner generation time and token usage into ``_telemetry``."""
+        total = time.time() - gen_t0
+        self._telemetry.plan_generation_time_s = total - self._telemetry.plan_verification_time_s
+        inp, out = _sum_usage(planner_lm, hist_start)
+        self._telemetry.planner_input_tokens = inp
+        self._telemetry.planner_output_tokens = out
 
-        for t in plan.transitions:
-            if t.action not in plan.actions:
-                raise VerificationError(
-                    f"Transition action {t.action!r} not in plan actions {plan.actions}"
-                )
+    def _verify_plan(self, plan: Plan, specs: list[Spec]) -> None:
+        """Run well-formedness checks; raise on failure.
 
-        plan.analyze()
-
-        if not structurally_reach(plan):
-            raise VerificationError(
-                "Plan verification failed: not all reachable states "
-                "can reach an accepting state"
+        Timing is accumulated into ``self._telemetry.plan_verification_time_s``.
+        """
+        vt0 = time.time()
+        try:
+            print(_plan_summary(plan))
+            from anchor.verify.progress import (
+                guard_feasible,
+                precondition_feasible,
+                structurally_reach,
             )
-        ok, msg = guard_feasible(plan)
-        if not ok:
-            raise VerificationError(f"Plan verification failed: {msg}")
-        ok, msg = precondition_feasible(plan)
-        if not ok:
-            raise VerificationError(f"Plan verification failed: {msg}")
-        
-        verifier = Verifier(plan)
-        for s in specs:
-            ok, msg = verifier.verify(s)
-            if not ok:
-                raise VerificationError(f"Plan verification failed against spec '{s}': {msg}")
 
-        
-        logger.info("Plan verification succeeded.")
+            for t in plan.transitions:
+                if t.action not in plan.actions:
+                    raise VerificationError(
+                        f"Transition action {t.action!r} not in plan actions {plan.actions}"
+                    )
+
+            plan.analyze()
+
+            if not structurally_reach(plan):
+                raise VerificationError(
+                    "Plan verification failed: not all reachable states "
+                    "can reach an accepting state"
+                )
+            ok, msg = guard_feasible(plan)
+            if not ok:
+                raise VerificationError(f"Plan verification failed: {msg}")
+            ok, msg = precondition_feasible(plan)
+            if not ok:
+                raise VerificationError(f"Plan verification failed: {msg}")
+
+            verifier = Verifier(plan)
+            for s in specs:
+                ok, msg = verifier.check(s)
+                if not ok:
+                    raise VerificationError(f"Plan verification failed against spec '{s}': {msg}")
+
+            logger.info("Plan verification succeeded.")
+        finally:
+            self._telemetry.plan_verification_time_s += time.time() - vt0

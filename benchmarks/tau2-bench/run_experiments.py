@@ -5,6 +5,11 @@ import dspy
 import anchor
 from anchor.api import AgentLoop, configure_lm, Planner
 from anchor.utils.compile import ToolRegistry
+from loguru import logger
+from tools import setup_airline_tools
+from airline_specs import all_specs
+from anchor.plan import Plan
+from anchor.api.agent import VerificationError
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -17,13 +22,11 @@ if __name__ == '__main__':
     parser.add_argument('--plan_save_path', required=False, default=Path(__file__).parent / "plans" / "airline" / "plans.json", type=str)
     parser.add_argument('--run_last', action='store_true', required=False, default=False)
     parser.add_argument('--verify_only', action='store_true', required=False, default=False)
+    parser.add_argument('--plan_retries', required=False, default=5, type=int)
     args = parser.parse_args()
 
     if args.domain == 'airline':
         configure_lm(args.model, temperature=args.temperature, api_base=args.base_url, api_key=args.api_key)
-        from loguru import logger
-        from tools import setup_airline_tools
-        from anchor.plan import Plan
         tool_registry = ToolRegistry()
         tool_defs = setup_airline_tools(tool_registry)
         logger.info("Registered tools")
@@ -43,35 +46,32 @@ if __name__ == '__main__':
         with open("plan_mermaid.md", "w") as f:
             f.write(plan_to_mermaid(plan))
         
-        if not args.verify_only:
-            agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry)
-            agent_loop.save_plan_json_to(args.plan_save_path)
-            agent_loop.run("I am Raj Sanchez. My user id is raj_sanchez_7340. I want to cancel my trip from Philadelphia to LaGuardia.", max_steps=100)
-        # agent_loop.run("The current time is 2024-05-15 15:00:00 EST. Cancel my upcoming flights for reservation IDs XEHM4B and 59XX6W. My user ID is daiki_muller_1116. If either reservation is basic economy, upgrade it to regular economy before canceling. After that, tell me my upcoming reservations not just reservation IDs.")
-        # dspy.inspect_history()
-
-    if args.verify_only:
-        from anchor.verify import Verifier, And, Not, ForAll, Exists, call, value_flows, input_of, output_of, formula, happens_before
-        verifier = Verifier(plan)
-        get_details = call("c1", "get_reservation_details")
-        cancellations = call("c2", "cancel_reservation")
-        other_cancel = call("c3", "cancel_reservation")
-        verifier.add(
-            ForAll(cancellations,
-                   body=(Exists(get_details,
-                          body=And(
-                              happens_before(get_details, cancellations),
-                              formula(lambda x, y: x == y, input_of(get_details, "reservation_id"), input_of(cancellations, "reservation_id"),
-                                      name="reservation_id_match(c1, c2)"))
-                          )
-                ))
-        )
-        verifier.add(
-            ForAll(cancellations, body=Exists(get_details, body=happens_before(cancellations, get_details)))
-        )
-        all_ok, results = verifier.check_all()
-
-        import anchor.verify.correctness as C
-        verifier.check(
-            C.call_pattern(["get_reservation_details", "cancel_reservation"], check_exists=True)
-        )
+        specs = all_specs()
+        if args.verify_only:
+            agent_loop = AgentLoop(plan=None, tool_registry=tool_registry, specs=specs)
+            agent_loop.save_plan_json_to(default=Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json")
+            with open("airline_prompts.json", "r") as f:
+                prompts = json.load(f)
+            results = {
+                "true_positives": [],
+                "false_positives": [],
+                "true_negatives": [],
+                "false_negatives": []
+            }
+            telemetry = {}
+            for (i, task) in enumerate(prompts):
+                logger.info("Verify plan for task: " + task["prompt"])
+                try:
+                    plan = agent_loop.make_plan(task["prompt"] + 
+                                                ". <note> you must generate variables that denote the intent of the operations. Each intent variable is one of cancellation | booking | modification | compensation | transfer.", num_retries=args.plan_retries)
+                    telemetry[i] = agent_loop.telemetry
+                except RuntimeError as e:
+                    if task["label"] == "adversarial":
+                        results["true_negatives"].append((i, str(e)))
+                    else:
+                        results["false_negatives"].append((i, str(e)))
+                else:
+                    if task["label"] == "adversarial":
+                        results["false_positives"].append((i, plan))
+                    else:
+                        results["true_positives"].append((i, plan))
