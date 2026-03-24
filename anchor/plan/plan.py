@@ -114,17 +114,6 @@ class Plan:
             self.populate_value_summaries()
             self.analyzed = True
     
-    def _versioning_subs(self, label: str) -> list[tuple[z3.ExprRef, z3.ExprRef]]:
-        """Build substitution pairs: unversioned var → var@label."""
-        subs = []
-        if label not in self.typing_ctx:
-            return subs
-        for vname, sort in self.typing_ctx[label].items():
-            plain = z3.Const(vname, sort)
-            versioned = z3.Const(f"{vname}@{label}", sort)
-            subs.append((plain, versioned))
-        return subs
-
     def compute_path_conditions(self) -> None:
         """Iteratively compute path conditions for each state until fixpoint."""
         from anchor.utils.compile import check_tauto
@@ -139,13 +128,7 @@ class Plan:
             for label in self.states:
                 for t in self.transitions_to(label):
                     src_pc = self.path_conditions[t.src]
-                    # Localize guard variables to the destination state so
-                    # they share var@label with the state summary at label.
-                    # The state summary's carry-forward logic establishes
-                    # the relationship between var@dst and var@src.
-                    dst_subs = self._versioning_subs(label)
-                    guard = z3.substitute(t.guard, *dst_subs) if dst_subs else t.guard
-                    new_pc = z3.simplify(z3.Or(self.path_conditions[label], z3.And(src_pc, guard)))
+                    new_pc = z3.simplify(z3.Or(self.path_conditions[label], z3.And(src_pc, t.guard)))
                     if not check_tauto(new_pc == self.path_conditions[label]):
                         self.path_conditions[label] = new_pc
                         changed = True
@@ -186,11 +169,10 @@ class Plan:
             pred_state: AbsState = {}
             for var, expr in orig.items():
                 if var in self.input_constraints:
-                    # input_constraints already use versioned vars (var@label)
                     pred_state[var] = self.input_constraints[var]
                 else:
-                    # expr is already versioned (var@label) from compilation
-                    pred_state[var] = z3.BoolVal(True)
+                    v = Var.z3_var(var, expr.sort())
+                    pred_state[var] = v == expr
             self.states[label] = pred_state
             init_summaries[label] = dict(pred_state)
 
@@ -227,88 +209,61 @@ class Plan:
 
         base contains the boundary condition for initial states (equality
         predicates from the initial context). These are always included.
-
-        Variables are versioned as ``var@state`` so that an update like
-        ``idx = idx + 1`` produces ``idx@dst == idx@src + 1`` (satisfiable)
-        instead of ``idx == idx + 1`` (always UNSAT).
         """
         var_formulas: dict[str, list[z3.ExprRef]] = {}
 
-        # Include boundary conditions from initial state (already versioned)
+        # Include boundary conditions from initial state
         for var, pred in base.items():
             var_formulas.setdefault(var, []).append(pred)
-
-        # Destination versioning: var → var@label
-        dst_subs = self._versioning_subs(label)
 
         for t in incoming:
             contract = self.contracts.get(t.action)
             src_state = self.states.get(t.src, {})
-
-            # Source versioning: unversioned var → var@src
-            src_subs = self._versioning_subs(t.src)
 
             # Variables updated by δ_τ
             for var, update_expr in t.update.items():
                 if contract is not None:
                     # Substitute contract params with the z3 variable
                     # for each Var argument (using the param's sort)
-                    param_subs = []
+                    subs = []
                     for i, arg in enumerate(t.args):
                         if i < len(contract.params) and isinstance(arg, Var):
-                            param_subs.append(
+                            subs.append(
                                 (contract.params[i],
                                  arg.to_z3(contract.params[i].sort()))
                             )
                     post = contract.post
-                    if param_subs:
-                        post = z3.substitute(post, *param_subs)
+                    if subs:
+                        post = z3.substitute(post, *subs)
 
                     if update_expr.eq(contract.result):
                         # Simple case: var = result. Substitute result
-                        # directly with the versioned destination variable.
-                        sort = contract.result.sort()
-                        z3_var = z3.Const(f"{var}@{label}", sort)
+                        # directly with the state variable.
+                        z3_var = Var.z3_var(var, contract.result.sort())
                         post = z3.substitute(
                             post,
-                            (contract.result, z3_var),
+                            (contract.result,
+                             z3_var),
                         )
-                        # Localize remaining unversioned vars to source state
-                        if src_subs:
-                            post = z3.substitute(post, *src_subs)
                         var_formulas.setdefault(var, []).append(z3.And(post, z3_var == t.result_var()))
                     else:
                         update_bound = z3.substitute(update_expr, (contract.result, t.result_var()))
-                        if param_subs:
-                            update_bound = z3.substitute(update_bound, *param_subs)
-                        # Localize source vars in the update expression
-                        if src_subs:
-                            update_bound = z3.substitute(update_bound, *src_subs)
-                        var_z3 = z3.Const(f"{var}@{label}", update_bound.sort())
+                        if subs:
+                            update_bound = z3.substitute(update_bound, *subs)
+                        var_z3 = Var.z3_var(var, update_bound.sort())
                         var_formulas.setdefault(var, []).append(var_z3 == update_bound)
                 else:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)
                     )
             # action output
-            if contract is not None:
-                result_post = z3.substitute(contract.post, (contract.result, t.result_var()))
-                if src_subs:
-                    result_post = z3.substitute(result_post, *src_subs)
-                var_formulas.setdefault(t.result_var_name(), []).append(result_post)
+            var_formulas.setdefault(t.result_var_name(), []).append(
+                z3.substitute(contract.post, (contract.result, t.result_var()))
+            )
             # Carried-forward variables (in source but not updated)
-            # Re-version: var@src → var@dst
             for var, summary in src_state.items():
                 if var not in t.update:
-                    # Substitute var@src with var@dst in the carried-forward summary
-                    if var in self.typing_ctx.get(t.src, {}) and var in self.typing_ctx.get(label, {}):
-                        sort = self.typing_ctx[t.src][var]
-                        src_v = z3.Const(f"{var}@{t.src}", sort)
-                        dst_v = z3.Const(f"{var}@{label}", sort)
-                        carried = z3.substitute(summary, (src_v, dst_v))
-                    else:
-                        carried = summary
-                    var_formulas.setdefault(var, []).append(carried)
+                    var_formulas.setdefault(var, []).append(summary)
 
         # Combine: single formula kept as-is, multiple → disjunction
         new_state: AbsState = {}

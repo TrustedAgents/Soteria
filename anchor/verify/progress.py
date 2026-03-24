@@ -139,11 +139,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Error substituting precondition for transition "
                     f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
                 )
-            # Localize guard and precondition variables to source state
-            src_subs = plan._versioning_subs(s)
-            guard = z3.substitute(t.guard, *src_subs) if src_subs else t.guard
-            pre_subst = z3.substitute(pre_subst, *src_subs) if src_subs else pre_subst
-            transition_negations.append((t, z3.And(guard, z3.Not(pre_subst))))
+            transition_negations.append((t, z3.And(t.guard, z3.Not(pre_subst))))
 
         if transition_negations:
             solver.push()

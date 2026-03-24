@@ -764,21 +764,19 @@ def compile_plan(
     args_processed_transitions = set()
 
     # ------------------------------------------------------------------
-    # 4. Build initial state summary (Var → z3 constant, versioned as var@state)
+    # 4. Build initial state summary (Var → z3 constant)
     # ------------------------------------------------------------------
-    init_label = plan_def.initial_state
     states: dict[str, dict] = {s: {} for s in plan_def.states}
     init_state: dict[str, z3.ExprRef] = {}
     for vname, var in vars_by_name.items():
         if vname not in plan_def.initial_ctx:
             continue
         sort = var_sorts[vname]
-        versioned_name = f"{vname}@{init_label}"
         if sort.kind() == z3.Z3_ARRAY_SORT:
-            init_state[vname] = z3.Array(versioned_name, sort.domain(), sort.range())
+            init_state[vname] = z3.Array(vname, sort.domain(), sort.range())
         else:
-            init_state[vname] = z3.Const(versioned_name, sort)
-    states[init_label] = init_state
+            init_state[vname] = z3.Const(vname, sort)
+    states[plan_def.initial_state] = init_state
 
     # ------------------------------------------------------------------
     # 5. Parse inputs from initial_ctx (Var → z3 ExprRef)
@@ -921,10 +919,10 @@ def compile_plan(
                             args_processed_transitions.add(idx)
                 except SyntaxError as exc:
                     logger.error(f"Syntax error parsing guard/update on transition {t.src} -> {t.dst}: {exc}")
-                    raise SyntaxError(f"Syntax error parsing guard/update on transition {t.src} -> {t.dst}: {exc}") from exc
+                    raise
                 except z3.Z3Exception as exc:
                     logger.error(f"Z3 error parsing guard/update on transition {t.src} -> {t.dst}: {exc}")
-                    raise ValueError(f"Z3 error parsing guard/update on transition {t.src} -> {t.dst}: {exc}") from exc
+                    raise
 
                 queue.append(t.dst)
 
