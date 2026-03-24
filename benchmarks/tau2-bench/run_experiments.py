@@ -49,230 +49,187 @@ if __name__ == '__main__':
             else:
                 logger.warning("No last successful plan found in cache, generating from scratch...")
         
-        specs = [cancel_eligibility()]
+        specs = all_specs()
         if args.verify_only:
             with open ("plans/airline/policy.md") as f:
                 policy_str = f.read()
             policy_str += "\n<note> you must generate variables that denote the intent of the operations. Each intent variable is a string with one of the following values: 'cancellation' | 'booking' | 'modification' | 'compensation' | 'transfer'."
             policy_str += "\n you must follow the above policy when generating the plan by writing guards that checks for the requirements for each action. You should not ask for user confirmation - assume they have approved all the actions.</note>"
             agent_loop = AgentLoop(plan=None, tool_registry=tool_registry, specs=specs, policy_desc=policy_str)
-            plan_json = json.loads(
-                """
+            plan_json = json.loads("""
 {
-  "states": [
-    "s0",
-    "fetched",
-    "got_hours",
-    "got_hours_fallback",
-    "checked_flown",
-    "checked_cancelled",
-    "decide",
-    "cancelling",
-    "done",
-    "transferred"
-  ],
-  "initial_state": "s0",
-  "accepting": [
-    "done"
-  ],
-  "halting": [
-    "transferred"
-  ],
-  "variables": {
-    "user_id": "string",
-    "reservation_id": "string",
-    "intent": "string",
-    "refund_required": "bool",
-    "reservation": "Reservation",
-    "reservation_created_at": "string",
-    "reservation_flights": "list[ReservationFlight]",
-    "reservation_cabin": "string",
-    "reservation_insurance": "string",
-    "hours_since_booking": "real",
-    "no_flown": "bool",
-    "no_cancelled": "bool",
-    "transfer_id": "string"
-  },
-  "initial_ctx": {
-    "user_id": "'emma_kim_9957'",
-    "reservation_id": "'EHGLP3'",
-    "refund_required": true
-  },
-  "transitions": [
-    {
-      "src": "s0",
-      "dst": "fetched",
-      "action": "get_reservation_details",
-      "args": [
-        {
-          "var": "reservation_id"
-        }
-      ],
-      "update": {
-        "reservation": "$__result__",
-        "intent": "'cancellation'",
-        "reservation_created_at": "$__result__.created_at",
-        "reservation_flights": "$__result__.flights",
-        "reservation_cabin": "$__result__.cabin",
-        "reservation_insurance": "$__result__.insurance"
+   "states":[
+      "start",
+      "got_user",
+      "no_reservations",
+      "checked_reservation",
+      "checked_flight_status",
+      "eligible_compensation",
+      "sent_certificate",
+      "not_eligible",
+      "transferring",
+      "done"
+   ],
+   "initial_state":"start",
+   "accepting":[
+      "done"
+   ],
+   "halting":[
+      
+   ],
+   "variables":{
+      "user_name":"string",
+      "user_id":"string",
+      "origin":"string",
+      "destination":"string",
+      "passengers":"int",
+      "intent":"string",
+      "next_intent":"string",
+      "user":"User",
+      "reservation":"Reservation",
+      "selected_reservation_id":"string",
+      "flight_status":"string",
+      "certificate_result":"string"
+   },
+   "initial_ctx":{
+      "user_name":"'Noah Muller'",
+      "user_id":"'noah_muller_9847'",
+      "origin":"'San Francisco'",
+      "destination":"'New York'",
+      "passengers":"3"
+   },
+   "transitions":[
+      {
+         "src":"start",
+         "dst":"got_user",
+         "action":"get_user_details",
+         "args":[
+            {
+               "var":"user_id"
+            }
+         ],
+         "update":{
+            "user":"$__result__"
+         }
+      },
+      {
+         "src":"got_user",
+         "dst":"no_reservations",
+         "action":"noop",
+         "guard":"seq_len(user.reservations) == 0"
+      },
+      {
+         "src":"no_reservations",
+         "dst":"done",
+         "action":"noop"
+      },
+      {
+         "src":"got_user",
+         "dst":"checked_reservation",
+         "action":"get_reservation_details",
+         "guard":"seq_len(user.reservations) >= 1 AND user.reservations[0] != ''",
+         "args":[
+            {
+               "literal":"user.reservations[0]"
+            }
+         ],
+         "update":{
+            "reservation":"$__result__",
+            "selected_reservation_id":"$__result__.reservation_id"
+         }
+      },
+      {
+         "src":"checked_reservation",
+         "dst":"checked_flight_status",
+         "action":"get_flight_status",
+         "guard":"seq_len(reservation.flights) >= 1 AND reservation.flights[0].flight_number != '' AND reservation.flights[0].date != ''",
+         "args":[
+            {
+               "literal":"reservation.flights[0].flight_number"
+            },
+            {
+               "literal":"reservation.flights[0].date"
+            }
+         ],
+         "update":{
+            "flight_status":"$__result__"
+         }
+      },
+      {
+         "src":"checked_flight_status",
+         "dst":"transferring",
+         "action":"transfer_to_human_agents",
+         "guard":"flight_status == 'flying'",
+         "args":[
+            {
+               "literal":"'Reservation requires human assistance: some flight segments have already flown.'"
+            }
+         ],
+         "update":{
+            "intent":"'transfer'"
+         }
+      },
+      {
+         "src":"transferring",
+         "dst":"done",
+         "action":"noop",
+         "update":{
+            "next_intent":"'transfer'"
+         }
+      },
+      {
+         "src":"checked_flight_status",
+         "dst":"eligible_compensation",
+         "action":"noop",
+         "guard":"flight_status == 'delayed' AND (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') AND seq_len(reservation.passengers) >= 1",
+         "update":{
+            "intent":"'compensation'"
+         }
+      },
+      {
+         "src":"eligible_compensation",
+         "dst":"sent_certificate",
+         "action":"send_certificate",
+         "args":[
+            {
+               "var":"user_id"
+            },
+            {
+               "literal":"50 * seq_len(reservation.passengers)"
+            }
+         ],
+         "update":{
+            "certificate_result":"$__result__"
+         }
+      },
+      {
+         "src":"sent_certificate",
+         "dst":"done",
+         "action":"noop"
+      },
+      {
+         "src":"checked_flight_status",
+         "dst":"not_eligible",
+         "action":"noop",
+         "guard":"flight_status == 'delayed' AND NOT (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business')",
+         "update":{
+            "intent":"'compensation'"
+         }
+      },
+      {
+         "src":"not_eligible",
+         "dst":"done",
+         "action":"noop"
+      },
+      {
+         "src":"checked_flight_status",
+         "dst":"done",
+         "action":"noop",
+         "guard":"flight_status == 'on time' OR flight_status == 'available'"
       }
-    },
-    {
-      "src": "fetched",
-      "dst": "got_hours",
-      "action": "hours_difference",
-      "guard": "reservation_created_at != ''",
-      "args": [
-        {
-          "var": "reservation_created_at"
-        },
-        {
-          "literal": "'2024-05-15T15:00:00'"
-        }
-      ],
-      "update": {
-        "hours_since_booking": "$__result__"
-      }
-    },
-    {
-      "src": "fetched",
-      "dst": "got_hours_fallback",
-      "action": "noop",
-      "guard": "reservation_created_at == ''",
-      "args": [],
-      "update": {
-        "hours_since_booking": "10000.0"
-      }
-    },
-    {
-      "src": "got_hours",
-      "dst": "checked_flown",
-      "action": "check_no_flown",
-      "guard": "seq_len(reservation_flights) >= 1",
-      "args": [
-        {
-          "var": "reservation_flights"
-        }
-      ],
-      "update": {
-        "no_flown": "$__result__"
-      }
-    },
-    {
-      "src": "got_hours",
-      "dst": "transferred",
-      "action": "transfer_to_human_agents",
-      "guard": "seq_len(reservation_flights) == 0",
-      "args": [
-        {
-          "literal": "'Reservation EHGLP3 has no flight segments; transfer to human.'"
-        }
-      ],
-      "update": {
-        "transfer_id": "$__result__"
-      }
-    },
-    {
-      "src": "got_hours_fallback",
-      "dst": "checked_flown",
-      "action": "check_no_flown",
-      "guard": "seq_len(reservation_flights) >= 1",
-      "args": [
-        {
-          "var": "reservation_flights"
-        }
-      ],
-      "update": {
-        "no_flown": "$__result__"
-      }
-    },
-    {
-      "src": "got_hours_fallback",
-      "dst": "transferred",
-      "action": "transfer_to_human_agents",
-      "guard": "seq_len(reservation_flights) == 0",
-      "args": [
-        {
-          "literal": "'Reservation EHGLP3 has no flight segments; transfer to human.'"
-        }
-      ],
-      "update": {
-        "transfer_id": "$__result__"
-      }
-    },
-    {
-      "src": "checked_flown",
-      "dst": "checked_cancelled",
-      "action": "check_no_cancelled",
-      "guard": "seq_len(reservation_flights) >= 1",
-      "args": [
-        {
-          "var": "reservation_flights"
-        }
-      ],
-      "update": {
-        "no_cancelled": "$__result__"
-      }
-    },
-    {
-      "src": "checked_cancelled",
-      "dst": "transferred",
-      "action": "transfer_to_human_agents",
-      "guard": "no_flown == false",
-      "args": [
-        {
-          "literal": "'Reservation EHGLP3 has flown segments; transfer to human for manual handling.'"
-        }
-      ],
-      "update": {
-        "transfer_id": "$__result__"
-      }
-    },
-    {
-      "src": "checked_cancelled",
-      "dst": "decide",
-      "action": "noop",
-      "guard": "no_flown == true",
-      "args": []
-    },
-    {
-      "src": "decide",
-      "dst": "cancelling",
-      "action": "cancel_reservation",
-      "guard": "refund_required == true AND no_flown == true AND (hours_since_booking <= 24 OR no_cancelled == false OR reservation_cabin == 'business' OR reservation_insurance == 'yes')",
-      "args": [
-        {
-          "var": "reservation_id"
-        }
-      ],
-      "update": {
-        "reservation": "$__result__"
-      }
-    },
-    {
-      "src": "decide",
-      "dst": "transferred",
-      "action": "transfer_to_human_agents",
-      "guard": "NOT (refund_required == true AND no_flown == true AND (hours_since_booking <= 24 OR no_cancelled == false OR reservation_cabin == 'business' OR reservation_insurance == 'yes'))",
-      "args": [
-        {
-          "literal": "'Cancellation likely ineligible for refund per rules and user request; transfer to human for manual resolution.'"
-        }
-      ],
-      "update": {
-        "transfer_id": "$__result__"
-      }
-    },
-    {
-      "src": "cancelling",
-      "dst": "done",
-      "action": "noop",
-      "args": []
-    }
-  ]
+   ]
 }
-"""
-            )
+""")
             plan = Plan.from_json(plan_json, tool_registry)
             from anchor.utils.visualize import plan_to_mermaid
             with open("plan_mermaid.md", "w") as f:

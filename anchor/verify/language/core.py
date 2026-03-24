@@ -650,7 +650,6 @@ class And(Spec):
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
         for c in self.children:
             if not c.check(pgraph, env, proof_cache):
-                logger.warning(f"[Spec] And child failed: {c.describe()}")
                 return False
         return True
 
@@ -973,6 +972,14 @@ class Constraint(Spec):
                 for vc in vn.at_state.constraints.values():
                     if vn.var_label in _free_vars(vc):
                         assumptions.append(vn.at_state.localize(vc))
+        # Include transition guards from bound call nodes whose source
+        # state matches a VarNode state we are already checking.  The guard
+        # holds whenever the transition fires, but we only add it when the
+        # variable is evaluated at the call's source state — this avoids
+        # injecting contradictory guards from mutually exclusive branches.
+        for node in env.values():
+            if isinstance(node, CallNode) and node.src._id in seen_states:
+                assumptions.append(node.src.localize(node.transition.guard))
         return pred, assumptions
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:

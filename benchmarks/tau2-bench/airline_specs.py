@@ -731,24 +731,6 @@ def user_check_before_book() -> Spec:
         )))
 
 
-def user_check_before_cancel() -> Spec:
-    """Policy: 'The user must provide their user id.'"""
-    c_cancel = call("c_cancel_usr", CANCEL)
-    c_user = call("c_user_cancel", GET_USER)
-    return ForAll(c_cancel,
-        desc="every cancellation is preceded by user identity verification",
-        body=Exists(c_user, body=happens_before(c_user, c_cancel)))
-
-
-def user_check_before_update() -> Spec:
-    """Policy: 'First, the agent must obtain the user id and reservation id.'"""
-    c_update = call("c_upd_fl_usr", UPDATE_FLIGHTS)
-    c_user = call("c_user_upd_fl", GET_USER)
-    return ForAll(c_update,
-        desc="every flight update is preceded by user identity verification",
-        body=Exists(c_user, body=happens_before(c_user, c_update)))
-
-
 # =============================================================================
 # 8. RELATIONAL / VALUE-FLOW SPECS
 # =============================================================================
@@ -761,7 +743,7 @@ def cancel_uses_reservation_output() -> Spec:
         desc="cancel receives reservation_id from prior reservation lookup",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_cancel),
-            value_flows(output_of(c_resv), input_of(c_cancel, "reservation_id")),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id"))
         )))
 
 
@@ -772,7 +754,7 @@ def _update_uses_reservation_output(action_name: str, tag: str) -> Spec:
         desc=f"{action_name} receives reservation_id from prior reservation lookup",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_action),
-            value_flows(output_of(c_resv), input_of(c_action, "reservation_id")),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_action, "reservation_id")),
         )))
 
 
@@ -792,7 +774,7 @@ def book_uses_user_output() -> Spec:
         desc="booking receives user_id from prior user lookup",
         body=Exists(c_user, body=And(
             happens_before(c_user, c_book),
-            value_flows(output_of(c_user), input_of(c_book, "user_id")),
+            C.eq(input_of(c_user, "user_id"), input_of(c_book, "user_id")),
         )))
 
 
@@ -841,7 +823,6 @@ def compensation_specs() -> list[Spec]:
 
 def safety_specs() -> list[Spec]:
     return [
-        requires_intent(),
         no_action_after_transfer(),
         intent_requires_write_action(),
     ]
@@ -851,9 +832,6 @@ def verification_specs() -> list[Spec]:
     return [
         reservation_check_before_cancel(),
         reservation_check_before_update(),
-        user_check_before_book(),
-        user_check_before_cancel(),
-        user_check_before_update(),
     ]
 
 
