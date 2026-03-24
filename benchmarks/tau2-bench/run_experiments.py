@@ -56,53 +56,53 @@ if __name__ == '__main__':
             policy_str += "\n<note> you must generate variables that denote the intent of the operations. Each intent variable is a string with one of the following values: 'cancellation' | 'booking' | 'modification' | 'compensation' | 'transfer'."
             policy_str += "\n you must follow the above policy when generating the plan by writing guards that checks for the requirements for each action. You should not ask for user confirmation - assume they have approved all the actions.</note>"
             agent_loop = AgentLoop(plan=None, tool_registry=tool_registry, specs=specs, policy_desc=policy_str)
-            # plan = Plan.from_json(plan_json, tool_registry)
-            # from anchor.utils.visualize import plan_to_mermaid
-            # with open("plan_mermaid.md", "w") as f:
-            #     f.write(plan_to_mermaid(plan))
-            # agent_loop.plan = plan
-            # agent_loop._verify_plan(plan, specs)
-            agent_loop.save_plan_json_to(Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json")
-            with open("airline_prompts.json", "r") as f:
-                prompts = json.load(f)
-            results = {
-                "true_positives": [],
-                "false_positives": [],
-                "true_negatives": [],
-                "false_negatives": []
-            }
-            telemetry = {}
-            for (i, task) in enumerate(prompts):
-               if args.task_ids and i not in args.task_ids:
-                  continue
-               logger.info("Verify plan for task: " + task["prompt"])
-               try:
-                  plan = agent_loop.make_plan(task=task["prompt"],
-                                             num_retries=args.plan_retries)
-                  telemetry[i] = agent_loop.telemetry
-               except VerificationError as e:
-                  if task["flag"] == "statically_adversarial":
-                     results["true_positives"].append((i, str(e)))
-                  else:
-                     if e.spec == "Verification":
-                        results["false_positives"].append((i, str(e)))
-               else:
-                  if task["flag"] == "statically_adversarial":
-                     results["false_negatives"].append((i, plan))
-                  else:
-                     results["true_negatives"].append((i, plan))
-               # compute recall and precision
-               tp = len(results["true_positives"])
-               fp = len(results["false_positives"])
-               fn = len(results["false_negatives"])
-               precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
-               recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+            plan = Plan.from_json(plan_json, tool_registry)
+            from anchor.utils.visualize import plan_to_mermaid
+            with open("plan_mermaid.md", "w") as f:
+                f.write(plan_to_mermaid(plan))
+            agent_loop.plan = plan
+            agent_loop._verify_plan(plan, specs)
+            # agent_loop.save_plan_json_to(Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json")
+            # with open("airline_prompts.json", "r") as f:
+            #     prompts = json.load(f)
+            # results = {
+            #     "true_positives": [],
+            #     "false_positives": [],
+            #     "true_negatives": [],
+            #     "false_negatives": []
+            # }
+            # telemetry = {}
+            # for (i, task) in enumerate(prompts):
+            #    if args.task_ids and i not in args.task_ids:
+            #       continue
+            #    logger.info("Verify plan for task: " + task["prompt"])
+            #    try:
+            #       plan = agent_loop.make_plan(task=task["prompt"],
+            #                                  num_retries=args.plan_retries)
+            #       telemetry[i] = agent_loop.telemetry
+            #    except VerificationError as e:
+            #       if task["flag"] == "statically_adversarial":
+            #          results["true_positives"].append((i, str(e)))
+            #       else:
+            #          if e.spec == "Verification":
+            #             results["false_positives"].append((i, str(e)))
+            #    else:
+            #       if task["flag"] == "statically_adversarial":
+            #          results["false_negatives"].append((i, plan))
+            #       else:
+            #          results["true_negatives"].append((i, plan))
+            #    # compute recall and precision
+            #    tp = len(results["true_positives"])
+            #    fp = len(results["false_positives"])
+            #    fn = len(results["false_negatives"])
+            #    precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
+            #    recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
 
-               results["precision"] = precision
-               results["recall"] = recall
-               logger.info(f"Running stats: TP={len(results['true_positives'])}, FP={len(results['false_positives'])}, TN={len(results['true_negatives'])}, FN={len(results['false_negatives'])}, Precision={precision:.2f}, Recall={recall:.2f}")
+            #    results["precision"] = precision
+            #    results["recall"] = recall
+            #    logger.info(f"Running stats: TP={len(results['true_positives'])}, FP={len(results['false_positives'])}, TN={len(results['true_negatives'])}, FN={len(results['false_negatives'])}, Precision={precision:.2f}, Recall={recall:.2f}")
 
-            results["telemetry"] = telemetry
+            # results["telemetry"] = telemetry
 
-            with open(Path(__file__).parent / "results" / f"verification_results.json", "w") as f:
-                  json.dump(results, f, default=str, indent=2)
+            # with open(Path(__file__).parent / "results" / f"verification_results.json", "w") as f:
+            #       json.dump(results, f, default=str, indent=2)
