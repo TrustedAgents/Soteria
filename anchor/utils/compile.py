@@ -473,6 +473,10 @@ def check_tauto(expr: z3.ExprRef) -> bool:
         return s.check() == z3.unsat
 
 def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
+    if isinstance(value, z3.ExprRef):
+        if value.sort() != sort:
+            raise TypeError(f"Z3 expression {value} has sort {value.sort()}, expected {sort}")
+        return value
     if sort == z3.BoolSort():
         return z3.BoolVal(bool(value))
     elif sort == z3.IntSort():
@@ -663,9 +667,7 @@ def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str,
 
 def compile_plan(
     plan_def: PlanDef,
-    tool_defs: List[ToolDef],
-    custom_sorts: dict[str, z3.SortRef] | None = None,
-    py_custom_sorts: dict[str, type] | None = None
+    tool_registry: ToolRegistry,
 ) -> Plan:
     """Build a Plan from a PlanDef with iterative type-context propagation.
 
@@ -681,16 +683,15 @@ def compile_plan(
     ----------
     plan_def : PlanDef
         The plan definition (states, transitions with DSL strings, etc.).
-    tool_defs : dict[str, ToolDef]
-        Registered tools with contract definitions.
-    custom_sorts : dict[str, z3.SortRef] | None
-        Custom datatype sorts for resolving non-primitive type strings.
+    tool_registry : ToolRegistry
+        The tool registry containing action implementations and contracts.
     """
     from anchor.plan.transition import Var as _Var
     from anchor.mcp.plan_builder import compile_contract
 
-    if custom_sorts is None:
-        custom_sorts = {}
+    tool_defs = tool_registry.tool_defs
+    custom_sorts = tool_registry.nominal_ctx
+    py_custom_sorts = tool_registry.nominal_pyty_ctx
 
     # ------------------------------------------------------------------
     # 1. Resolve variable sorts from plan_def.variables
@@ -786,14 +787,14 @@ def compile_plan(
         raise ValueError(f"Initial context contains variables not declared in plan_def.variables: {set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys())}")
     for vname, raw_value in plan_def.initial_ctx.items():
         # construct python literals from values
-        py_value = make_value_for(raw_value, var_py_types[vname])
+        z3_value = parse_expr(str(raw_value), {}, custom_sorts)
+        py_value = from_z3(z3_value, var_py_types)
         var = vars_by_name[vname]
         initial_ctx[vname] = py_value
 
         # create z3 assertion for the initial value (e.g. x == 42)
         z3_var = init_state[vname]
         sort = var_sorts[vname]
-        z3_value = to_z3(py_value, sort)
         input_constraints[vname] = (z3_var == z3_value)
 
     # ------------------------------------------------------------------
@@ -809,6 +810,7 @@ def compile_plan(
         halting=set(plan_def.halting),
         input_constraints=input_constraints,
         concrete_initial_ctx=initial_ctx,
+        tool_registry=tool_registry,
         sort_ctx=custom_sorts,
         typing_ctx=typing_ctx,  # also populated iteratively below
     )
@@ -821,11 +823,17 @@ def compile_plan(
     }
 
     def _update_ctx(state_label: str, var_name: str, sort: z3.SortRef) -> bool:
-        """Add or update a sort in the type context; return True if changed."""
+        """Add a sort to the type context; return True if newly added. Raise on conflicts."""
         if state_label not in plan.typing_ctx:
             plan.typing_ctx[state_label] = {}
-        if var_name in plan.typing_ctx[state_label] and plan.typing_ctx[state_label][var_name] == sort:
-            return False
+        if var_name in plan.typing_ctx[state_label]:
+            existing = plan.typing_ctx[state_label][var_name]
+            if existing == sort:
+                return False
+            raise TypeError(
+                f"Type conflict for variable '{var_name}' at state '{state_label}': "
+                f"incoming edges provide conflicting sorts {existing} and {sort}"
+            )
         plan.typing_ctx[state_label][var_name] = sort
         return True
 

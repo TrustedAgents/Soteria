@@ -21,7 +21,7 @@ class Verifier:
         desc = spec.describe()
         logger.info(f"[Verify] Checking: {desc}")
         ok = spec.check(self.pgraph, {}, self.proof_cache)
-        msg = f"{'PASS' if ok else 'FAIL'}: {desc}"
+        msg = f"{'PASS' if ok else 'FAIL'}: {desc} ({spec.raw_formula()})"
         if ok:
             logger.success(f"[Verify]   {msg}")
         else:
@@ -36,7 +36,7 @@ class Verifier:
             desc = spec.describe()
             logger.info(f"[Verify] Checking: {desc}")
             ok = spec.check(self.pgraph, {}, self.proof_cache)
-            msg = f"{'PASS' if ok else 'FAIL'}: {desc}"
+            msg = f"{'PASS' if ok else 'FAIL'}: {desc}" + f" ({spec.raw_formula()})" if not ok else ""
             results.append((spec, ok, msg))
             if ok:
                 logger.success(f"[Verify]   {msg}")

@@ -22,6 +22,9 @@ seq_atoms ::= "make_seq"        "(" expr ("," expr)* ")"
             | "seq_map"         "(" IDENTIFIER "->" expr "," expr ")"
             | "seq_mapi"        "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr ")"
             | "seq_fold_left"   "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
+            | "seq_all"  "(" IDENTIFIER "->" expr "," expr ")"
+            | "seq_any"  "(" IDENTIFIER "->" expr "," expr ")"
+            | "seq_count"  "(" IDENTIFIER "->" expr "," expr ")"
             | "seq_fold_lefti"  "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
             
 literal  ::= INTEGER | FLOAT | 'STRING' | true | false
@@ -54,6 +57,9 @@ Precedence (high→low): postfix (`[]`, `.`) → unary/parens → `*/%` → `+-`
 - `seq_mapi(i, x -> body, s)` — map with index `i` and element `x`
 - `seq_fold_left(acc, x -> body, init, s)` — left fold with accumulator `acc` and element `x`
 - `seq_fold_lefti(i, acc, x -> body, init, s)` — left fold with index `i`, accumulator `acc`, element `x`
+- `seq_all(x -> body, s)` — returns `true` if `body` holds for every element `x` in `s`; desugars to a fold with `AND`
+- `seq_any(x -> body, s)` — returns `true` if `body` holds for at least one element `x` in `s`; desugars to a fold with `OR`
+- `seq_count(x -> body, s)` — returns the number of elements `x` in `s` for which `body` holds; desugars to a fold with `ite`
 - All `seq_*` names are **reserved** — do not use them as variable names
 - Note that it does not perform string formatting, i.e., you cannot write expressions such as `'string' + 0`
 
@@ -92,6 +98,9 @@ seq_contains(result_seq, make_seq('a'))                -- containment
 seq_extract(result_seq, 0, 2) == make_seq('a', 'b')   -- sub-sequence
 seq_map(x -> x + 1, nums)                            -- map: increment each element
 seq_fold_left(acc, x -> acc + x, 0, nums)            -- fold: sum of sequence
+seq_all(x -> x > 0, nums)                            -- all: every element is positive
+seq_any(x -> x == 0, nums)                            -- any: at least one element is zero
+seq_count(x -> x > 0, nums)                           -- count: number of positive elements
 ite(balance >= 0, balance, 0)                         -- conditional: clamp to zero
 Money.make(100, 'USD')                                     -- construct custom data instance
 Money.make(100, 'USD').amount                              -- field access on constructed value (postfix)

@@ -81,6 +81,7 @@ class StateNode(Node):
         self.typing_ctx = plan.typing_ctx[label]
         self.path_condition = plan.path_conditions.get(label, z3.BoolVal(True))
         self.transitions: list[Transition] = plan.transitions_from(label)
+        self.var_nodes = {}
         self.z3_node = None
 
     def to_z3(self, ctx: 'Context') -> z3.DatatypeRef:
@@ -90,10 +91,18 @@ class StateNode(Node):
         
         for name, _ in self.constraints.items():
             var_node = ctx.new_var(name, self)
+            self.var_nodes[name] = var_node
             z3_constraints = z3.Concat(z3_constraints, z3.Unit(var_node.to_z3(ctx)))
 
         self.z3_node = SNode.make(z3.IntVal(self._id), z3.StringVal(self.label), self.path_condition, z3_constraints)
         return self.z3_node
+
+    def localize(self, expr: z3.ExprRef) -> z3.ExprRef:
+        subst = [
+            (vn.plan_var, vn.z3_var)
+            for vn in self.var_nodes.values()
+        ]
+        return z3.substitute(expr, *subst)
 
     def __hash__(self) -> int:
         return hash(self.label)
@@ -135,10 +144,12 @@ class CallNode(Node):
 class VarNode(Node):
     def __init__(self, _id: int, name: str, at_state: StateNode):
         self._id = _id
+        self.var_label = name
         self.name = f"{name}@{at_state.label}"
         self.at_state = at_state
         self._z3_type = at_state.typing_ctx[name]
         self.z3_var = z3.Const(self.name, self._z3_type)
+        self.plan_var = z3.Const(self.var_label, self._z3_type)
         self.constraint = z3.substitute(at_state.constraints[name], (z3.Const(name, self._z3_type), self.z3_var))
         self.provenance: set[CallNode] = set()
         self.z3_node = None
@@ -259,7 +270,8 @@ class ProvGraph:
             for t in self.plan.transitions_to(s):
                 call_node = self.cnode_of(t)
                 # output is defined by the action
-                fact(Define(Accessors.Variable.id(self.vnode_of(t.result_var_name(), s)), Accessors.CNode.id(call_node)))
+                output_id = Accessors.Variable.id(self.vnode_of(t.result_var_name(), s))
+                fact(Define(output_id, Accessors.CNode.id(call_node)))
                 defines = { t.result_var_name() }
                 for uname, expr in t.update.items():
                     var_node = self.vnode_of(uname, s)
@@ -267,7 +279,7 @@ class ProvGraph:
                     # def if RESULT_VAR_NAME in fv
                     if RESULT_VAR_NAME in fv:
                         defines.add(uname)
-                        fact(Define(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
+                        fact(FlowPath(output_id, Accessors.Variable.id(var_node)))
                 for prev_var in self.plan.states[t.src].keys():
                     if prev_var in defines:
                         continue

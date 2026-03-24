@@ -30,6 +30,9 @@ Syntax:
                | "seq_mapi"       "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr ")"
                | "seq_fold_left"  "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
                | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
+               | "seq_all"        "(" IDENTIFIER "->" expr "," expr ")"
+               | "seq_any"        "(" IDENTIFIER "->" expr "," expr ")"
+               | "seq_count"      "(" IDENTIFIER "->" expr "," expr ")"
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
     variable ::= "$__result__" | IDENTIFIER
 
@@ -98,12 +101,13 @@ _TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-_KEYWORDS = {"AND", "OR", "NOT", "true", "false"}
+_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "True", "False"}
 
 _SEQ_BUILTINS = frozenset({
     "seq_len", "seq_at", "seq_extract", "seq_indexof",
     "seq_contains", "seq_prefixof", "seq_suffixof", "seq_replace",
     "seq_map", "seq_mapi", "seq_fold_left", "seq_fold_lefti",
+    "seq_all", "seq_any", "seq_count",
 })
 
 
@@ -359,10 +363,10 @@ class _Parser:
             return expr
 
         # Boolean literals
-        if tok.kind == "KW" and tok.value == "true":
+        if tok.kind == "KW" and tok.value in ("true", "True"):
             self.advance()
             return z3.BoolVal(True)
-        if tok.kind == "KW" and tok.value == "false":
+        if tok.kind == "KW" and tok.value in ("false", "False"):
             self.advance()
             return z3.BoolVal(False)
 
@@ -661,6 +665,11 @@ class _Parser:
             self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [i, acc, x])
 
+        if fn in ("seq_all", "seq_any", "seq_count"):
+            x = self.expect("ID").value
+            self.expect("OP", "->")
+            return self._parse_seq_hof_body(fn, [x])
+
         raise SyntaxError(f"Unknown seq builtin: {fn!r}")
 
     def _parse_seq_hof_body(self, fn: str, binder_names: list[str]) -> z3.ExprRef:
@@ -683,6 +692,7 @@ class _Parser:
         # Skip past body and parse the remaining positional args.
         self.pos = comma_pos + 1
         is_fold = fn in ("seq_fold_left", "seq_fold_lefti")
+        is_quantifier = fn in ("seq_all", "seq_any", "seq_count")
         if is_fold:
             init = self.parse_expr()
             self.expect("OP", ",")
@@ -700,7 +710,7 @@ class _Parser:
             )
         elem_sort = s.sort().basis()
 
-        if fn == "seq_map":
+        if fn in ("seq_map", "seq_all", "seq_any", "seq_count"):
             (x_name,) = binder_names
             binder_env = {x_name: elem_sort}
             binder_vars = [z3.Const(x_name, elem_sort)]
@@ -740,6 +750,23 @@ class _Parser:
         body = self.parse_expr()
         self.env = saved_env
         self.pos = end_pos
+
+        # seq_all / seq_any / seq_count: desugar to a fold
+        if is_quantifier:
+            if fn == "seq_all":
+                acc_var = z3.FreshConst(z3.BoolSort(), prefix="qacc")
+                fold_body = z3.And(acc_var, body)
+                fold_init = z3.BoolVal(True)
+            elif fn == "seq_any":
+                acc_var = z3.FreshConst(z3.BoolSort(), prefix="qacc")
+                fold_body = z3.Or(acc_var, body)
+                fold_init = z3.BoolVal(False)
+            else:  # seq_count
+                acc_var = z3.FreshConst(z3.IntSort(), prefix="cacc")
+                fold_body = z3.If(body, acc_var + 1, acc_var)
+                fold_init = z3.IntVal(0)
+            fold_lam = z3.Lambda([acc_var] + binder_vars, fold_body)
+            return z3.SeqFoldLeft(fold_lam, fold_init, s)
 
         lam = z3.Lambda(binder_vars, body)
         if fn == "seq_map":

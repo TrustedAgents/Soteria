@@ -14,6 +14,15 @@ from anchor.plan.plan import Plan
 from anchor.plan.transition import Var
 from anchor.utils.compile import to_z3
 
+def _summarize_state(state: dict[str, z3.ExprRef], show_auxiliary: bool) -> str:
+    """Create a concise summary of a state for visualization."""
+    parts = []
+    for var, val in state.items():
+        if not show_auxiliary and (var.startswith("$__result__") or "$__result___" in str(val)):
+            continue
+        parts.append(f"{var}={val}")
+    return ", ".join(parts)
+
 
 def structurally_reach(plan: Plan) -> bool:
     """(1) Every reachable state from an initial state can reach an accepting state."""
@@ -59,14 +68,6 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
 
     for s in plan.states:
         solver.push()
-        if s in plan.accepting:
-            continue
-        outgoing = plan.transitions_from(s)
-        if not outgoing:
-            return False, (
-                f"Non-accepting state {s!r} has no outgoing transitions"
-            )
-        solver.push()
         # Assert state context constraints
         for val in plan.states[s].values():
             solver.add(val)
@@ -76,19 +77,18 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
             solver.pop()
             return False, (
                 f"Path condition is infeasible at state {s!r}; "
-                f"context: {plan.states[s]}; "
+                f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
                 f"path condition: {plan.path_conditions[s]}"
             )
-        # Unnecessary: covered by path condition check
-        # solver.add(z3.Not(z3.Or(*[t.guard for t in outgoing])))
-        # if solver.check() == z3.sat:
-        #     solver.pop()
-        #     return False, (
-        #         f"Guard can be infeasible at state {s!r}; "
-        #         f"context: {plan.states[s]}; "
-        #         f"path condition: {plan.path_conditions[s]}; "
-        #         f"guards: {[t.guard for t in outgoing]}"
-        #     )
+        if s in plan.accepting | plan.halting:
+            solver.pop()
+            continue
+        outgoing = plan.transitions_from(s)
+        if not outgoing:
+            solver.pop()
+            return False, (
+                f"Non-accepting state {s!r} has no outgoing transitions"
+            )
         solver.pop()
     return True, ""
 
@@ -155,7 +155,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                 return False, (
                     f"No outgoing transition has a feasible precondition "
                     f"from state {s!r}; transitions: {diag}; "
-                    f"context: {plan.states[s]}"
+                    f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}"
                 )
             solver.pop()
         solver.pop()

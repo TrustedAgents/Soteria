@@ -151,11 +151,13 @@ class Planner(dspy.Module):
         Can be overridden per-call.
     """
 
-    def __init__(self, tool_registry: ToolRegistry, lm=None) -> None:
+    def __init__(self, tool_registry: ToolRegistry, policy_desc: str | None = None, lm=None) -> None:
         super().__init__()
+        self.tool_registry = tool_registry
         self._tool_defs: List[ToolDef] = tool_registry.tool_defs
         self._typing_ctx: dict[str, z3.SortRef] = tool_registry.nominal_ctx
         self._py_typing_ctx: dict[str, type] = tool_registry.nominal_pyty_ctx
+        self._policy_desc = policy_desc or "No policy provided."
         custom_data_models = {}
         for ty in tool_registry.typing_ctx.keys():
             if _is_data_model(ty):
@@ -192,7 +194,9 @@ class Planner(dspy.Module):
             + data_models
             + "\n\n"
             + "Constructor names for calling `make_model(...; <type>.<ctor>)` (<name>: [(<constructor_name>, <parameters>)]):\n"
-            + "\t\n".join(f"{name}: {ctors}" for name, ctors in z3_types.items())   
+            + "\t\n".join(f"{name}: {ctors}" for name, ctors in z3_types.items())
+            + "\n\n"
+            + f"Policy that the plan must follow:\n{self._policy_desc}"
         )
         self.prev_turns = dspy.History(messages=[])
 
@@ -251,7 +255,7 @@ class Planner(dspy.Module):
                 error=f"JSON parse error: {exc}",
             )
 
-        # print("Raw plan JSON from LM:", json.dumps(plan_json, indent=2))
+        print("Raw plan JSON from LM:", json.dumps(plan_json, indent=2))
 
         try:
             plan_def = _plan_json_to_def(plan_json)
@@ -262,8 +266,8 @@ class Planner(dspy.Module):
             )
 
         try:
-            plan = compile_plan(plan_def, self._tool_defs, self._typing_ctx, self._py_typing_ctx)
-            plan.actions = set([t.name for t in self._tool_defs])
+            plan = compile_plan(plan_def, self.tool_registry)
+            plan.actions = set([t.name for t in self.tool_registry.defs.values()])
         except Exception as exc:
             traceback.print_exc()
             return PlannerResult(

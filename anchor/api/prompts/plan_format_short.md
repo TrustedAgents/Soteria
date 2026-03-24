@@ -16,8 +16,8 @@ A plan is a finite-state machine. Output raw JSON only.
 ```
 - `states`: all labels (must include every state used in transitions)
 - `initial_state`: start state (must be in `states`)
-- `accepting`: *success* states (must be in `states`, reachable from start)
-- `halting`: *halting* states, which may due to operations that cannot be handled further (e.g., control transferred to human)
+- `accepting`: *success* states (must be in `states`, reachable from start); success means that the requested actions are performed. You should not put a state in `accepting` if not all actions requested by the user is performed before reaching accepting state.
+- `halting`: *halting* states, which may due to operations that cannot be handled further (e.g., control transferred to human). Importantly, if there is no tool that can complete the task, the initial state should be a `halting` state.
 - `variables`: every variable used in guards/updates/constraints
 - `initial_ctx`: variables and its values available at initial state (inputs to the plan). It *must only* include user-provided inputs.
 
@@ -31,14 +31,14 @@ Please refer to the plan-specific instructions for more detail.
   "src":    "s0",
   "dst":    "s1",
   "action": "transfer",
-  "args":   [{"var": "balance"}, {"literal": 100}],
+  "args":   [{"var": "balance"}, {"literal": "100"}],
   "guard":  "approved == true",
   "update": {"balance": "$__result__"}
 }
 ```
 - `src`/`dst`: state labels (required)
 - `action`: tool name (required)
-- `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`. This *must only* be used for a single variable (no expressions over variables); `{"literal": v}` passes constant `v` or expressions with variables and/or constants (e.g., `"balance * 2"`). String literals **must** begin and end with a single quote (`'`). For example `user: "'username1'"`.  
+- `args`: positional args — `{"var": "x"}` passes current value of plan variable `x`. This *must only* be used for a single variable (no expressions over variables); `{"literal": v}` passes constant `v` or expressions with variables and/or constants (e.g., `"balance * 2"`). String literals **must** begin and end with a single quote (`'`). For example `user: "'username1'"`; numerical values should also be in a string, which will be parsed (e.g., "100", "42.42").  
 - `guard`: DSL boolean — omit for unconditional transition: guard must only be defined over **available variables** at current state.
 - `update`: maps variable names to DSL expressions computed after action; use `"$__result__"` to capture return value. Note that this is a *parallel update*. For instance `update: {"x": "$__result__", "y": "x"}` will update `x` to `$__result__` and `y` to the *old* value of `x`.
 

@@ -657,9 +657,7 @@ def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str,
 
 def compile_plan(
     plan_def: PlanDef,
-    tool_defs: List[ToolDef],
-    custom_sorts: dict[str, z3.SortRef] | None = None,
-    py_custom_sorts: dict[str, type] | None = None
+    tool_registry: ToolRegistry,
 ) -> Plan:
     """Build a Plan from a PlanDef with iterative type-context propagation.
 
@@ -675,16 +673,15 @@ def compile_plan(
     ----------
     plan_def : PlanDef
         The plan definition (states, transitions with DSL strings, etc.).
-    tool_defs : dict[str, ToolDef]
-        Registered tools with contract definitions.
-    custom_sorts : dict[str, z3.SortRef] | None
-        Custom datatype sorts for resolving non-primitive type strings.
+    tool_registry : ToolRegistry
+        The tool registry containing registered tools and their contract definitions.
     """
     from anchor.plan.transition import Var as _Var
     from anchor.mcp.plan_builder import compile_contract
 
-    if custom_sorts is None:
-        custom_sorts = {}
+    custom_sorts = tool_registry.nominal_ctx
+    py_custom_sorts = tool_registry.nominal_pyty_ctx
+    tool_defs = tool_registry.tool_defs
 
     # ------------------------------------------------------------------
     # 1. Resolve variable sorts from plan_def.variables

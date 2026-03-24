@@ -122,6 +122,18 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         "pre": "flight_number != '' AND date != ''",
         "post": "true",
     },
+    "hours_difference": {
+        "pre": "date_from != '' AND date_to != ''",
+        "post": "true",
+    },
+    "check_no_flown": {
+        "pre": "seq_len(flights) >= 1",
+        "post": "true",
+    },
+    "check_no_cancelled": {
+        "pre": "seq_len(flights) >= 1",
+        "post": "true",
+    },
 }
 
 
@@ -129,6 +141,51 @@ def setup_airline_tools(tool_registry: ToolRegistry):
     from tau2.domains.airline.utils import AIRLINE_DB_PATH
 
     airline = AirlineTools(FlightDB.load(AIRLINE_DB_PATH))
+
+    def check_no_flown(flights: list[ReservationFlight]) -> bool:
+        """Check if any of the flights have already flown.
+
+        Args:
+            flights: List of ReservationFlight objects.
+        Returns:
+            True if none of the flights have flown, False otherwise.
+        """
+        nonlocal airline
+        for flight in flights:
+            status = airline.get_flight_status(flight.flight_number, flight.date)
+            if status in ("departed", "landed"):
+                return False
+        return True
+    
+    def check_no_cancelled(flights: list[ReservationFlight]) -> bool:
+        """Check if any of the flights have been cancelled.
+
+        Args:
+            flights: List of ReservationFlight objects.
+        Returns:
+            True if none of the flights have been cancelled, False otherwise.
+        """
+        nonlocal airline
+        for flight in flights:
+            status = airline.get_flight_status(flight.flight_number, flight.date)
+            if status == "cancelled":
+                return False
+        return True
+    
+    def hours_difference(date_from: str, date_to: str) -> float:
+        """Compute the number of hours between two dates.
+
+        Args:
+            date_from: Start datetime string in format 'YYYY-MM-DD HH:MM:SS'.
+            date_to: End datetime string in format 'YYYY-MM-DD HH:MM:SS'.
+
+        Returns:
+            Number of hours from date_from to date_to (positive if date_to is later).
+        """
+        from datetime import datetime
+        fmt = "%Y-%m-%d %H:%M:%S"
+        delta = datetime.strptime(date_to, fmt) - datetime.strptime(date_from, fmt)
+        return delta.total_seconds() / 3600
 
     all_tools = [
         tool for tool in dir(airline) if hasattr(getattr(airline, tool), TOOL_ATTR)
@@ -145,4 +202,27 @@ def setup_airline_tools(tool_registry: ToolRegistry):
             post=contract.get("post"),
         )
         defs[tool] = tool_def
+
+    contract = AIRLINE_CONTRACTS.get("hours_difference", {})
+    defs["hours_difference"] = tool_def_from_callable(
+        hours_difference,
+        tool_registry,
+        pre=contract.get("pre"),
+        post=contract.get("post"),
+    )
+
+    contract = AIRLINE_CONTRACTS.get("check_no_flown", {})
+    defs["check_no_flown"] = tool_def_from_callable(
+        check_no_flown,
+        tool_registry,
+        pre=contract.get("pre"),
+        post=contract.get("post"),
+    )
+    contract = AIRLINE_CONTRACTS.get("check_no_cancelled", {})
+    defs["check_no_cancelled"] = tool_def_from_callable(
+        check_no_cancelled,
+        tool_registry,
+        pre=contract.get("pre"),
+        post=contract.get("post"),
+    )
     return defs

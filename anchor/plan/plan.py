@@ -15,6 +15,7 @@ import z3
 
 from .transition import AbsState, ActionContract, Transition, Val, Var
 from loguru import logger
+from typing import Any
 
 
 @dataclass
@@ -40,6 +41,7 @@ class Plan:
     transitions: list[Transition]
     accepting: set[str]
     halting: set[str] = field(default_factory=set)
+    tool_registry: Any = field(default=None)
     input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
     typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
     sort_ctx: dict[str, z3.SortRef] = field(default_factory=dict)
@@ -114,10 +116,12 @@ class Plan:
     
     def compute_path_conditions(self) -> None:
         """Iteratively compute path conditions for each state until fixpoint."""
+        from anchor.utils.compile import check_tauto
         self.path_conditions = {
             label: z3.BoolVal(False) for label in self.states
         }
         self.path_conditions[self.initial_label] = z3.BoolVal(True)
+
         changed = True
         while changed:
             changed = False
@@ -125,7 +129,7 @@ class Plan:
                 for t in self.transitions_to(label):
                     src_pc = self.path_conditions[t.src]
                     new_pc = z3.simplify(z3.Or(self.path_conditions[label], z3.And(src_pc, t.guard)))
-                    if not new_pc.eq(self.path_conditions[label]):
+                    if not check_tauto(new_pc == self.path_conditions[label]):
                         self.path_conditions[label] = new_pc
                         changed = True
     
@@ -235,14 +239,15 @@ class Plan:
                     if update_expr.eq(contract.result):
                         # Simple case: var = result. Substitute result
                         # directly with the state variable.
+                        z3_var = Var.z3_var(var, contract.result.sort())
                         post = z3.substitute(
                             post,
                             (contract.result,
-                             Var.z3_var(var, contract.result.sort())),
+                             z3_var),
                         )
-                        var_formulas.setdefault(var, []).append(post)
+                        var_formulas.setdefault(var, []).append(z3.And(post, z3_var == t.result_var()))
                     else:
-                        update_bound = z3.substitute(update_expr, (contract.result, z3.Const(t.result_var_name(), contract.result.sort())))
+                        update_bound = z3.substitute(update_expr, (contract.result, t.result_var()))
                         if subs:
                             update_bound = z3.substitute(update_bound, *subs)
                         var_z3 = Var.z3_var(var, update_bound.sort())
@@ -253,7 +258,7 @@ class Plan:
                     )
             # action output
             var_formulas.setdefault(t.result_var_name(), []).append(
-                z3.substitute(contract.post, (contract.result, z3.Const(t.result_var_name(), t.return_type)))
+                z3.substitute(contract.post, (contract.result, t.result_var()))
             )
             # Carried-forward variables (in source but not updated)
             for var, summary in src_state.items():
@@ -290,6 +295,5 @@ class Plan:
     def from_json(plan_json: dict, tool_registry) -> Plan:
         from anchor.utils.compile import compile_plan
         from anchor.api.planner import _plan_json_to_def
-        return compile_plan(_plan_json_to_def(plan_json), tool_registry.tool_defs,
-                            tool_registry.nominal_ctx, tool_registry.nominal_pyty_ctx)
+        return compile_plan(_plan_json_to_def(plan_json), tool_registry)
 

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+import traceback
 from typing import Any, Callable
 
 import dspy
@@ -26,9 +28,10 @@ from loguru import logger
 
 class VerificationError(Exception):
     """Raised when a generated plan fails verification checks."""
-    def __init__(self, message: str):
+    def __init__(self, message: str, spec: str = "Progress"):
         super().__init__(message)
         self.message = message
+        self.spec = spec
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +306,7 @@ def _plan_summary(plan: Plan) -> str:
     lines = [
         f"Initial state: {plan.initial_label}",
         f"Accepting states: {', '.join(sorted(plan.accepting))}",
+        f"Halting states: {', '.join(sorted(plan.halting))}" if plan.halting else "Halting states: None",
         "Transitions:",
     ]
     for t in plan.transitions:
@@ -368,11 +372,13 @@ class AgentLoop:
         tool_registry: ToolRegistry | None = None,
         policy: Callable[[str, str, tuple[Val, ...]], Ann] | None = None,
         specs: list[Spec] | None = None,
+        policy_desc: str | None = None,
         verify: bool = True,
     ) -> None:
         self.plan = plan
         self.executor = executor or Executor(lm=executor_lm)
-        self.planner = planner or (Planner(tool_registry=tool_registry, lm=planner_lm) if planner_lm else Planner(tool_registry=tool_registry))
+        self.planner = planner or (Planner(tool_registry=tool_registry, policy_desc=policy_desc, lm=planner_lm) if planner_lm
+                                   else Planner(tool_registry=tool_registry, policy_desc=policy_desc))
         self.tool_registry = tool_registry or ToolRegistry()
         self.policy = policy
         self.specs = specs if specs is not None else []
@@ -431,6 +437,9 @@ class AgentLoop:
         else:
             plan = self.plan
             self._verify_plan(plan, self.specs)
+
+        if plan is None:
+            raise VerificationError("No verified plan feasible for execution.", spec="Verification")
 
         # Build enriched prompt with plan structure and specs.
         preamble_parts: list[str] = [f"Plan:\n{_plan_summary(plan)}"]
@@ -518,7 +527,7 @@ class AgentLoop:
             f"an accepting state (current: {config.plan_id.label!r})"
         )
     
-    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str = None) -> None:
+    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str = None, kind: str = None) -> None:
         """Append the generated json plan to the specified file path, if configured. The format is
         {
             "prompt": "<user prompt>",
@@ -533,7 +542,7 @@ class AgentLoop:
         if self._plan_cache is None:
             return
         if "successes" not in self._plan_cache:
-            self._plan_cache["__last_success__"] = []
+            self._plan_cache["successes"] = []
         if "failures" not in self._plan_cache:
             self._plan_cache["failures"] = []
         if verifier_msg is None:
@@ -553,6 +562,7 @@ class AgentLoop:
                 "prompt": prompt,
                 "plan_json": plan_result.plan_json,
                 "verdict": verifier_msg,
+                "kind": kind
             })
 
         with open(self.plan_save_path, "w") as f:
@@ -573,11 +583,7 @@ class AgentLoop:
                 "Supply either a Plan or a Planner to generate one."
             )
 
-        # Incorporate specs into the planning prompt.
         planning_task = task
-        if self.specs:
-            specs_block = "\n".join(f"- {s}" for s in self.specs)
-            planning_task = f"Specifications:\n{specs_block}\n\nTask: {task}"
 
         planner_lm = _get_lm(self.planner)
         planner_hist_start = len(planner_lm.history) if planner_lm else 0
@@ -585,6 +591,8 @@ class AgentLoop:
 
         result = None
         verifier_msg = ''
+        failure_cases = defaultdict(int)
+        verification_err = None
         for attempt in range(num_retries):
             result = self.planner(planning_task, verifier_msg)
 
@@ -602,7 +610,7 @@ class AgentLoop:
             # Verification — feed failure back and retry.
             try:
                 self._verify_plan(result.plan, self.specs)
-                self._save_plan_json(planning_task, result)
+                self._save_plan_json(planning_task, result, None)
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
             except VerificationError as exc:
@@ -610,18 +618,26 @@ class AgentLoop:
                 verifier_msg = (
                     f"\n\nVerification error on attempt {attempt + 1}: {exc}"
                     f"\nBad plan: {result.plan_json}"
-                    f"\nPlease generate a corrected plan. You *must* follow the task instruction when writing guards."
+                    f"\nPlease generate a corrected plan if possible. You *must* follow the policy when writing guards."
                 )
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg)
+                verification_err = exc
+                failure_cases[exc.spec] += 1
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec)
+                if exc.spec == "HaltingInitialState":
+                    # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
+                    logger.error("Halting initial state detected: prompt is adversarial or insufficient tools are provided.")
+                    break
             except Exception as exc:
+                traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
-                exit(1)
+                print(result.plan_json)
+                return None
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
         last_error = result.error if (result and not result.ok) else "verification failed"
-        raise RuntimeError(
+        raise VerificationError(
             f"Failed to generate a valid plan after {num_retries} attempts. "
-            f"Last error: {last_error}"
+            f"Last error: {last_error}", spec="Verification" if verification_err is not None else "Generation"
         )
 
     def _finalize_planner_telemetry(
@@ -651,28 +667,42 @@ class AgentLoop:
             for t in plan.transitions:
                 if t.action not in plan.actions:
                     raise VerificationError(
-                        f"Transition action {t.action!r} not in plan actions {plan.actions}"
+                        f"Transition action {t.action!r} not in plan actions {plan.actions}",
+                        spec="Well-formedness",
                     )
 
             plan.analyze()
 
+            if len(plan.initial_states.intersection(plan.halting)) > 0:
+                raise VerificationError(
+                    "Plan verification failed: initial state is halting. there is no feasible plan for the given task and specifications.",
+                    spec="HaltingInitialState"
+                )
+            
+            if len(plan.accepting) == 0:
+                raise VerificationError(
+                    "Plan verification failed: no accepting states despite that there can be a feasible plan.",
+                    spec="NoAcceptingState"
+                )
+
             if not structurally_reach(plan):
                 raise VerificationError(
                     "Plan verification failed: not all reachable states "
-                    "can reach an accepting state"
+                    "can reach an accepting state",
+                    spec="StructuralReach"
                 )
             ok, msg = guard_feasible(plan)
             if not ok:
-                raise VerificationError(f"Plan verification failed: {msg}")
+                raise VerificationError(f"Plan verification failed: {msg}", spec="GuardFeasibility")
             ok, msg = precondition_feasible(plan)
             if not ok:
-                raise VerificationError(f"Plan verification failed: {msg}")
+                raise VerificationError(f"Plan verification failed: {msg}", spec="PreconditionFeasibility")
 
             verifier = Verifier(plan)
             for s in specs:
                 ok, msg = verifier.check(s)
                 if not ok:
-                    raise VerificationError(f"Plan verification failed against spec '{s}': {msg}")
+                    raise VerificationError(f"Plan verification failed against spec: {msg}", spec="Safety")
 
             logger.info("Plan verification succeeded.")
         finally:

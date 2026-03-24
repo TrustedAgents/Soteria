@@ -176,3 +176,6 @@ class Transition:
     def result_var_name(self) -> str:
         from anchor import RESULT_VAR_NAME
         return f"{RESULT_VAR_NAME}_{self.action}_{id(self)}"
+    
+    def result_var(self) -> z3.ExprRef:
+        return z3.Const(self.result_var_name(), self.return_type)
