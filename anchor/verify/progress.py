@@ -143,7 +143,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
 
         if transition_negations:
             solver.push()
-            for _, neg in transition_negations:
+            for t, neg in transition_negations:
                 solver.add(neg)
             if solver.check() == z3.sat:
                 solver.pop()
@@ -156,6 +156,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"No outgoing transition has a feasible precondition "
                     f"from state {s!r}; transitions: {diag}; "
                     f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}"
+                    f"available actions and preconditions: {', '.join(f'({t.action!r}: {plan.contracts[t.action].pre if t.action in plan.contracts else 'true'})' for t, _ in transition_negations)}"
                 )
             solver.pop()
         solver.pop()

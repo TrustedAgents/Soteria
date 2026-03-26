@@ -819,7 +819,8 @@ def compile_plan(
     # 7. Iterative type-context propagation and expression parsing
     # ------------------------------------------------------------------
     plan.typing_ctx |= {
-        plan.initial_label: {vname: var_sorts[vname] for vname in initial_ctx.keys()}
+        plan.initial_label: {vname: var_sorts[vname] for vname in initial_ctx.keys()} if plan.initial_label not in plan.typing_ctx
+                        else {**plan.typing_ctx[plan.initial_label], **{vname: var_sorts[vname] for vname in initial_ctx.keys()}}
     }
 
     def _update_ctx(state_label: str, var_name: str, sort: z3.SortRef) -> bool:
@@ -931,19 +932,21 @@ def compile_plan(
     # ------------------------------------------------------------------
     for idx, t in enumerate(plan.transitions):
         if raw_guards[idx] is not None:
-            raise ValueError(f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]} due to use of undefined variables or sorts!")
+            raise ValueError(f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]} due to use of undefined/uninitialized variables or sorts!")
         if raw_updates[idx]:
             raise ValueError(
-                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]} due to use of undefined variables or sorts!"
+                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]} due to use of undefined/uninitialized variables or sorts!"
             )
         if idx not in args_processed_transitions:
-            raise ValueError(f"Unprocessed args on {t.src}->{t.dst}: {t.args} due to use of undefined variables or sorts!")
+            raise ValueError(f"Unprocessed args on {t.src}->{t.dst}: {t.args} due to use of undefined/uninitialized variables or sorts!")
     
         # then, check whether args match the sorts of parameters taken by the action
         contract = contracts.get(t.action)
         if contract is not None:
             for arg, param in zip(t.args, contract.params):
                 if isinstance(arg, _Var):
+                    if arg.name not in plan.typing_ctx[t.src]:
+                        raise TypeError(f"Variable argument {arg} in transition {t.src}->{t.dst} is not defined in source state {t.src}")
                     arg_sort = plan.typing_ctx[t.src][arg.name]
                 else:
                     arg_sort = arg.sort()

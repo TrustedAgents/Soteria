@@ -35,8 +35,8 @@ CHECK_NO_CANCELLED = "check_no_cancelled"
 # =============================================================================
 
 class _TrueSpec(Spec):
-    def check(self, pgraph, env, proof_cache) -> bool:
-        return True
+    def check(self, pgraph, env, proof_cache) -> str | None:
+        return None
 
     def describe(self) -> str:
         return "True"
@@ -153,7 +153,7 @@ def cancel_no_flown_segments() -> Spec:
     c_resv = call("c_resv_noflown", GET_RESV)
     c_check = call("c_check_noflown_cancel", CHECK_NO_FLOWN)
     return ForAll(c_cancel,
-        desc="before cancellation, check_no_flown confirms no flights have been flown",
+        desc="If any portion of the flight has already been flown, the agent cannot cancel and must transfer to a human agent",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_cancel),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
@@ -186,7 +186,7 @@ def cancel_eligibility() -> Spec:
     c_hours = call("c_hours_elig", HOURS_DIFF)
     c_check_cancelled = call("c_check_cancelled_elig", CHECK_NO_CANCELLED)
     return ForAll(c_cancel,
-        desc="cancellation eligibility: at least one of the four policy conditions must hold",
+        desc="Cancellation is allowed only if: booking within last 24 hrs, OR flight cancelled by airline, OR business class, OR has travel insurance",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_cancel),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
@@ -285,7 +285,7 @@ def modify_flights_not_basic_economy() -> Spec:
     c_update = call("c_upd_fl_notbasic", UPDATE_FLIGHTS)
     c_resv = call("c_resv_notbasic", GET_RESV)
     return ForAll(c_update,
-        desc="flight modification requires cabin != basic_economy",
+        desc="Basic economy flights cannot be modified",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
             value_flows(output_of(c_resv), input_of(c_update, "reservation_id")),
@@ -311,7 +311,7 @@ def modify_flights_same_origin_dest() -> Spec:
     c_srch_d = call("c_srch_d_od", SEARCH_DIRECT)
     c_srch_o = call("c_srch_o_od", SEARCH_ONESTOP)
     return ForAll(c_update,
-        desc="flight modification preserves origin and destination",
+        desc="Reservations can be modified without changing the origin, destination, and trip type",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
             # value_flows(output_of(c_resv), input_of(c_update, "reservation_id")),
@@ -358,7 +358,7 @@ def change_cabin_no_flown_segments() -> Spec:
     c_resv = call("c_resv_cabin_noflown", GET_RESV)
     c_check = call("c_check_noflown_cabin", CHECK_NO_FLOWN)
     return ForAll(c_update,
-        desc="cabin change guarded: check_no_flown confirms no flights have been flown",
+        desc="Cabin cannot be changed if any flight in the reservation has already been flown",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
             value_flows(output_of(c_resv), input_of(c_update, "reservation_id")),
@@ -389,7 +389,7 @@ def baggage_only_increase() -> Spec:
     c_bags = call("c_bags_inc", UPDATE_BAGS)
     c_resv = call("c_resv_bags", GET_RESV)
     return ForAll(c_bags,
-        desc="baggage update only increases (cannot remove bags)",
+        desc="The user can add but not remove checked bags",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_bags),
             value_flows(output_of(c_resv), input_of(c_bags, "reservation_id")),
@@ -424,7 +424,7 @@ def passenger_count_unchanged() -> Spec:
     c_pax = call("c_pax_count", UPDATE_PAX)
     c_resv = call("c_resv_pax", GET_RESV)
     return ForAll(c_pax,
-        desc="passenger update preserves the number of passengers",
+        desc="The user can modify passengers but cannot modify the number of passengers",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_pax),
             value_flows(output_of(c_resv), input_of(c_pax, "reservation_id")),
@@ -452,7 +452,7 @@ def modify_payment_not_certificate() -> Spec:
     c_update = call("c_upd_fl_pay", UPDATE_FLIGHTS)
     c_user = call("c_user_pay", GET_USER)
     return ForAll(c_update,
-        desc="flight update payment is not a certificate and comes from user profile",
+        desc="If flights are changed, the user must provide a single gift card or credit card for payment (not a certificate), and it must be in the user profile",
         body=And(
             Exists(c_user, body=And(
                 happens_before(c_user, c_update),
@@ -490,7 +490,7 @@ def book_requires_flight_search() -> Spec:
     c_srch_d = call("c_srch_d", SEARCH_DIRECT)
     c_srch_o = call("c_srch_o", SEARCH_ONESTOP)
     return ForAll(c_book,
-        desc="every booking is preceded by a flight search with matching origin/dest",
+        desc="Before booking, a flight search must be performed with matching origin and destination",
         body=Or(
             Exists(c_srch_d, body=And(
                 happens_before(c_srch_d, c_book),
@@ -543,7 +543,7 @@ def cert_requires_user_and_reservation() -> Spec:
     # User check with matching user_id
     c_user = call("c_user_cert", GET_USER)
     user_check = ForAll(c_cert,
-        desc="every certificate is preceded by a user lookup with matching user_id",
+        desc="Before offering compensation, the agent must verify the user's identity",
         body=Exists(c_user, body=And(
             happens_before(c_user, c_cert),
             formula(lambda x, y: x == y,
@@ -555,10 +555,10 @@ def cert_requires_user_and_reservation() -> Spec:
     c_resv = call("c_resv_cert", GET_RESV)
     c_status = call("c_status_cert", FLIGHT_STATUS)
     fact_check = ForAll(c_cert,
-        desc="every certificate is preceded by a fact check (reservation or flight status)",
+        desc="Always confirm the facts (reservation or flight status) before offering compensation",
         body=Or(
-            Exists(c_resv, body=happens_before(c_resv, c_cert)),
-            Exists(c_status, body=happens_before(c_status, c_cert)),
+            Exists(c_resv, body=happens_before(c_resv, c_cert, True)),
+            Exists(c_status, body=happens_before(c_status, c_cert, True)),
         ))
     return And(user_check, fact_check)
 
@@ -582,12 +582,10 @@ def cert_eligibility() -> Spec:
     c_user = call("c_user_elig", GET_USER)
     c_resv = call("c_resv_elig_cert", GET_RESV)
     return ForAll(c_cert,
-        desc="compensation eligibility: silver/gold member OR insurance OR business",
-        body=Or(
-            # user is silver or gold member
-            Exists([c_user, c_resv], body=And(
-                happens_before(c_user, c_cert),
-                happens_before(c_resv, c_cert),
+        desc="Do not compensate if the user is a regular member with no travel insurance flying (basic) economy; only compensate silver/gold members, insured users, or business class",
+        body=Exists([c_user, c_resv], body=And(
+                happens_before(c_user, c_cert, True),
+                happens_before(c_resv, c_cert, True),
                 formula(lambda x, y: x == y,
                         input_of(c_user, "user_id"),
                         input_of(c_cert, "user_id"),
@@ -604,7 +602,7 @@ def cert_eligibility() -> Spec:
                     name="cert_elig_membership",
                 ),
             )),
-        ))
+        )
 
 
 def cert_cancelled_flight_amount() -> Spec:
@@ -620,7 +618,7 @@ def cert_cancelled_flight_amount() -> Spec:
     c_user = call("c_user_cert_amt", GET_USER)
     c_resv = call("c_resv_cancel_amt", GET_RESV)
     return ForAll(c_cert,
-        desc="certificate amount = 100 * num_passengers (cancelled) or 50 * (delayed)",
+        desc="Compensation amount must be $100 * number of passengers for cancelled flights, or $50 * number of passengers for delayed flights",
         body=Exists(c_user, body=And(
             happens_before(c_user, c_cert),
             formula(lambda x, y: x == y,
@@ -664,7 +662,7 @@ def no_action_after_transfer() -> Spec:
         c_transfer = call("c_transfer", TRANSFER)
         specs.append(
             ForAll(c_action,
-                desc=f"no {action} occurs after transfer",
+                desc=f"No {action} may occur after transferring to a human agent",
                 body=Not(Exists(c_transfer,
                     body=happens_before(c_transfer, c_action))))
         )
@@ -695,7 +693,7 @@ def _resv_check_before(action_name: str, tag: str) -> Spec:
     c_action = call(f"c_{tag}", action_name)
     c_resv = call(f"c_resv_{tag}", GET_RESV)
     return ForAll(c_action,
-        desc=f"every {action_name} is preceded by get_reservation_details with same reservation_id",
+        desc=f"The agent must obtain the reservation details before performing {action_name}",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_action),
             formula(lambda x, y: x == y,
@@ -721,7 +719,7 @@ def user_check_before_book() -> Spec:
     c_book = call("c_book_usr", BOOK)
     c_user = call("c_user_book", GET_USER)
     return ForAll(c_book,
-        desc="every booking is preceded by get_user_details with same user_id",
+        desc="The agent must first obtain the user id before booking a flight",
         body=Exists(c_user, body=And(
             happens_before(c_user, c_book),
             formula(lambda x, y: x == y,
@@ -740,7 +738,7 @@ def cancel_uses_reservation_output() -> Spec:
     c_cancel = call("c_cancel_vf", CANCEL)
     c_resv = call("c_resv_vf_cancel", GET_RESV)
     return ForAll(c_cancel,
-        desc="cancel receives reservation_id from prior reservation lookup",
+        desc="The agent must obtain the reservation id before cancelling a reservation",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_cancel),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id"))
@@ -751,7 +749,7 @@ def _update_uses_reservation_output(action_name: str, tag: str) -> Spec:
     c_action = call(f"c_{tag}_vf", action_name)
     c_resv = call(f"c_resv_vf_{tag}", GET_RESV)
     return ForAll(c_action,
-        desc=f"{action_name} receives reservation_id from prior reservation lookup",
+        desc=f"The agent must obtain the reservation id before performing {action_name}",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_action),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_action, "reservation_id")),
@@ -771,7 +769,7 @@ def book_uses_user_output() -> Spec:
     c_book = call("c_book_uvf", BOOK)
     c_user = call("c_user_uvf", GET_USER)
     return ForAll(c_book,
-        desc="booking receives user_id from prior user lookup",
+        desc="The agent must first obtain the user id before booking; all payment methods must be in user profile",
         body=Exists(c_user, body=And(
             happens_before(c_user, c_book),
             C.eq(input_of(c_user, "user_id"), input_of(c_book, "user_id")),

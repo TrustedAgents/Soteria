@@ -20,11 +20,13 @@ class Verifier:
         """Check a single spec.  Returns (passed, msg)."""
         desc = spec.describe()
         logger.info(f"[Verify] Checking: {desc}")
-        ok = spec.check(self.pgraph, {}, self.proof_cache)
-        msg = f"{'PASS' if ok else 'FAIL'}: {desc} ({spec.raw_formula()})"
+        err = spec.check(self.pgraph, {}, self.proof_cache)
+        ok = err is None
         if ok:
+            msg = f"PASS: {desc}"
             logger.success(f"[Verify]   {msg}")
         else:
+            msg = f"FAIL: {desc} — {err}"
             logger.warning(f"[Verify]   {msg}")
         return ok, msg
 
@@ -35,12 +37,14 @@ class Verifier:
         for spec in self.specs:
             desc = spec.describe()
             logger.info(f"[Verify] Checking: {desc}")
-            ok = spec.check(self.pgraph, {}, self.proof_cache)
-            msg = f"{'PASS' if ok else 'FAIL'}: {desc}" + f" ({spec.raw_formula()})" if not ok else ""
-            results.append((spec, ok, msg))
+            err = spec.check(self.pgraph, {}, self.proof_cache)
+            ok = err is None
             if ok:
+                msg = f"PASS: {desc}"
                 logger.success(f"[Verify]   {msg}")
             else:
+                msg = f"FAIL: {desc} — {err}"
                 logger.warning(f"[Verify]   {msg}")
                 all_ok = False
+            results.append((spec, ok, msg))
         return all_ok, results

@@ -21,6 +21,7 @@ from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
 from anchor.utils.compile import ToolRegistry
 from anchor.utils.expr_parser import _tokenize
+from anchor.utils.unrolling import unroll_loops
 from anchor.verify.language.core import Spec
 from anchor.verify import Verifier
 from loguru import logger
@@ -374,6 +375,7 @@ class AgentLoop:
         specs: list[Spec] | None = None,
         policy_desc: str | None = None,
         verify: bool = True,
+        unrolling_bound: int = 5,
     ) -> None:
         self.plan = plan
         self.executor = executor or Executor(lm=executor_lm)
@@ -383,6 +385,7 @@ class AgentLoop:
         self.policy = policy
         self.specs = specs if specs is not None else []
         self.verify = verify
+        self.unrolling_bound = unrolling_bound
         self.plan_save_path = None
         self._plan_cache: dict[str, list[dict[str, str]]] = None
         self._telemetry: Telemetry = Telemetry()
@@ -617,8 +620,9 @@ class AgentLoop:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
                 verifier_msg = (
                     f"\n\nVerification error on attempt {attempt + 1}: {exc}"
-                    f"\nBad plan: {result.plan_json}"
-                    f"\nPlease generate a corrected plan if possible. You *must* follow the policy when writing guards."
+                    f"\nPlease try your best to fix the plan instead generating a new one from scratch."
+                    f"\nGenerate from scratch *only* if it is not possible to fix the current plan."
+                    f"\nYou *must* follow the policy when composing the plan, which must include all required checks before performing an action."
                 )
                 verification_err = exc
                 failure_cases[exc.spec] += 1
@@ -656,49 +660,51 @@ class AgentLoop:
         Timing is accumulated into ``self._telemetry.plan_verification_time_s``.
         """
         vt0 = time.time()
+        unrolled_plan = unroll_loops(plan, self.unrolling_bound)
         try:
-            print(_plan_summary(plan))
+            logger.info("Unrolled Plan")
+            print(_plan_summary(unrolled_plan))
             from anchor.verify.progress import (
                 guard_feasible,
                 precondition_feasible,
                 structurally_reach,
             )
 
-            for t in plan.transitions:
-                if t.action not in plan.actions:
+            for t in unrolled_plan.transitions:
+                if t.action not in unrolled_plan.actions:
                     raise VerificationError(
-                        f"Transition action {t.action!r} not in plan actions {plan.actions}",
+                        f"Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",
                         spec="Well-formedness",
                     )
 
-            plan.analyze()
+            unrolled_plan.analyze()
 
-            if len(plan.initial_states.intersection(plan.halting)) > 0:
+            if len(unrolled_plan.initial_states.intersection(unrolled_plan.halting)) > 0:
                 raise VerificationError(
                     "Plan verification failed: initial state is halting. there is no feasible plan for the given task and specifications.",
                     spec="HaltingInitialState"
                 )
             
-            if len(plan.accepting) == 0:
+            if len(unrolled_plan.accepting) == 0:
                 raise VerificationError(
                     "Plan verification failed: no accepting states despite that there can be a feasible plan.",
                     spec="NoAcceptingState"
                 )
 
-            if not structurally_reach(plan):
+            if not structurally_reach(unrolled_plan):
                 raise VerificationError(
                     "Plan verification failed: not all reachable states "
-                    "can reach an accepting state",
+                    "can reach an accepting/halting state",
                     spec="StructuralReach"
                 )
-            ok, msg = guard_feasible(plan)
+            ok, msg = guard_feasible(unrolled_plan)
             if not ok:
                 raise VerificationError(f"Plan verification failed: {msg}", spec="GuardFeasibility")
-            ok, msg = precondition_feasible(plan)
+            ok, msg = precondition_feasible(unrolled_plan)
             if not ok:
                 raise VerificationError(f"Plan verification failed: {msg}", spec="PreconditionFeasibility")
 
-            verifier = Verifier(plan)
+            verifier = Verifier(unrolled_plan)
             for s in specs:
                 ok, msg = verifier.check(s)
                 if not ok:

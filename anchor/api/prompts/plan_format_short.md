@@ -48,11 +48,12 @@ Please refer to the plan-specific instructions for more detail.
   "states": ["idle", "done"],
   "initial_state": "idle",
   "accepting": ["done"],
-  "variables": {"balance": "int", "amount": "int", "user": "string"},
+  "variables": {"balance": "int", "amount": "int", "user": "string", "some_list_of_ints": "list[int]"},
   "initial_ctx": {
     "balance": 100,
     "amount": 50,
-    "user": "'username1'"
+    "user": "'username1'",
+    "some_list_of_ints": "make_seq(1, 2, 3)"
   },
   "transitions": [{
     "src": "idle", "dst": "done",
@@ -71,3 +72,4 @@ Please refer to the plan-specific instructions for more detail.
 - `"$__result__"` in `update` but no contract registered for that action → add contract
 - Action used in transition not registered as a tool → register it first
 - Variable used in guard/update but not declared in `variables` → declare it
+- Variable used in guard/update but not initialized → include in an `update` before using the variable; treat this as a program.

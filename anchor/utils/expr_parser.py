@@ -81,6 +81,12 @@ class ParserError(Exception):
         self.msg = msg
 
 
+class TokenizationError(Exception):
+    def __init__(self, msg: str):
+        super().__init__(msg)
+        self.msg = msg
+
+
 # ---------------------------------------------------------------------------
 # Tokenizer
 # ---------------------------------------------------------------------------
@@ -119,11 +125,12 @@ class IncompleteContextError(Exception):
 
 
 class _Token:
-    __slots__ = ("kind", "value")
+    __slots__ = ("kind", "value", "pos")
 
-    def __init__(self, kind: str, value: str) -> None:
+    def __init__(self, kind: str, value: str, pos: int = -1) -> None:
         self.kind = kind
         self.value = value
+        self.pos = pos  # character offset in source text
 
     def __repr__(self) -> str:
         return f"Token({self.kind}, {self.value!r})"
@@ -135,29 +142,38 @@ def _tokenize(text: str) -> list[_Token]:
     while pos < len(text):
         m = _TOKEN_RE.match(text, pos)
         if m is None:
-            raise SyntaxError(f"Unexpected character at position {pos}: {text[pos:]!r}")
+            snippet = text[max(0, pos - 10):pos + 10]
+            char = text[pos]
+            raise TokenizationError(
+                f"Unexpected character {char!r} at col {pos} "
+                f"(near ...{snippet!r}...)\n"
+                f"  {text}\n"
+                f"  {' ' * pos}^"
+            )
+        # token_pos = start of the matched group (skip leading whitespace)
+        token_pos = m.start(1) if m.lastindex else m.start()
         if m.group("STRING"):
-            tokens.append(_Token("STRING", m.group("STRING")[1:-1]))
+            tokens.append(_Token("STRING", m.group("STRING")[1:-1], token_pos))
         elif m.group("FLOAT"):
-            tokens.append(_Token("FLOAT", m.group("FLOAT")))
+            tokens.append(_Token("FLOAT", m.group("FLOAT"), token_pos))
         elif m.group("INT"):
-            tokens.append(_Token("INT", m.group("INT")))
+            tokens.append(_Token("INT", m.group("INT"), token_pos))
         elif m.group("OP"):
-            tokens.append(_Token("OP", m.group("OP")))
+            tokens.append(_Token("OP", m.group("OP"), token_pos))
         elif m.group("PAREN"):
-            tokens.append(_Token("PAREN", m.group("PAREN")))
+            tokens.append(_Token("PAREN", m.group("PAREN"), token_pos))
         elif m.group("BRACKET"):
-            tokens.append(_Token("BRACKET", m.group("BRACKET")))
+            tokens.append(_Token("BRACKET", m.group("BRACKET"), token_pos))
         elif m.group("DOT"):
-            tokens.append(_Token("DOT", "."))
+            tokens.append(_Token("DOT", ".", token_pos))
         elif m.group("WORD"):
             w = m.group("WORD")
             if w in _KEYWORDS:
-                tokens.append(_Token("KW", w))
+                tokens.append(_Token("KW", w, token_pos))
             else:
-                tokens.append(_Token("ID", w))
+                tokens.append(_Token("ID", w, token_pos))
         pos = m.end()
-    tokens.append(_Token("EOF", ""))
+    tokens.append(_Token("EOF", "", len(text)))
     return tokens
 
 
@@ -187,11 +203,12 @@ Custom datatype support:
 # ---------------------------------------------------------------------------
 
 class _Parser:
-    def __init__(self, tokens: list[_Token], env: TypeEnv, sort_env: dict[str, z3.SortRef]) -> None:
+    def __init__(self, tokens: list[_Token], env: TypeEnv, sort_env: dict[str, z3.SortRef], source: str = "") -> None:
         self.tokens = tokens
         self.env = env
         self.sort_env = sort_env
         self.pos = 0
+        self.source = source
 
     def peek(self) -> _Token:
         return self.tokens[self.pos]
@@ -201,10 +218,32 @@ class _Parser:
         self.pos += 1
         return tok
 
+    def _loc(self, tok: _Token | None = None) -> str:
+        """Format a location snippet for error messages.
+
+        Shows the source text with a caret pointing at the token position.
+        """
+        if tok is None:
+            tok = self.peek()
+        if not self.source or tok.pos < 0:
+            return ""
+        col = tok.pos
+        return f"\n  {self.source}\n  {' ' * col}^"
+
+    def _error(self, msg: str, tok: _Token | None = None) -> SyntaxError:
+        """Create a SyntaxError with location context."""
+        loc = self._loc(tok)
+        col_info = ""
+        t = tok if tok is not None else self.peek()
+        if t.pos >= 0:
+            col_info = f" (col {t.pos})"
+        return SyntaxError(f"{msg}{col_info}{loc}")
+
     def expect(self, kind: str, value: str | None = None) -> _Token:
         tok = self.advance()
         if tok.kind != kind or (value is not None and tok.value != value):
-            raise SyntaxError(f"Expected {kind} {value!r}, got {tok}")
+            expected = f"{kind} {value!r}" if value is not None else kind
+            raise self._error(f"Expected {expected}, got {tok}", tok)
         return tok
 
     # -- Grammar rules --
@@ -230,19 +269,20 @@ class _Parser:
 
     def parse_not(self) -> z3.ExprRef:
         if self.peek().kind == "KW" and self.peek().value == "NOT":
-            self.advance()
+            not_tok = self.advance()
             operand = self.parse_not()
             try:
                 return z3.Not(operand)
             except z3.z3types.Z3Exception as exc:
-                raise ParserError(f"Error applying operator NOT to operand of sort {operand.sort()}: {exc}")
+                raise self._error(f"Cannot apply NOT to operand of sort {operand.sort()}: {exc}", not_tok)
         return self.parse_cmp()
 
     def parse_cmp(self) -> z3.ExprRef:
         left = self.parse_add()
         tok = self.peek()
         if tok.kind == "OP" and tok.value in (">", "<", ">=", "<=", "==", "!="):
-            op = self.advance().value
+            op_tok = self.advance()
+            op = op_tok.value
             right = self.parse_add()
             try:
                 if op == ">":
@@ -258,13 +298,14 @@ class _Parser:
                 if op == "!=":
                     return left != right
             except z3.z3types.Z3Exception as exc:
-                raise ParserError(f"Error applying operator {op} to operands {left} of type {left.sort()} and {right} of type {right.sort()}: {exc}")
+                raise self._error(f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}", op_tok)
         return left
 
     def parse_add(self) -> z3.ExprRef:
         left = self.parse_mul()
         while self.peek().kind == "OP" and self.peek().value in ("+", "-"):
-            op = self.advance().value
+            op_tok = self.advance()
+            op = op_tok.value
             right = self.parse_mul()
             try:
                 if op == "+":
@@ -280,13 +321,14 @@ class _Parser:
                 else:
                     left = left - right
             except z3.z3types.Z3Exception as exc:
-                raise ParserError(f"Error applying operator {op} to operands {left} of type {left.sort()} and {right} of type {right.sort()}: {exc}")
+                raise self._error(f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}", op_tok)
         return left
 
     def parse_mul(self) -> z3.ExprRef:
         left = self.parse_postfix()
         while self.peek().kind == "OP" and self.peek().value in ("*", "/", "%"):
-            op = self.advance().value
+            op_tok = self.advance()
+            op = op_tok.value
             right = self.parse_postfix()
             try:
                 if op == "*":
@@ -296,7 +338,7 @@ class _Parser:
                 else:
                     left = left % right
             except z3.z3types.Z3Exception as exc:
-                raise ParserError(f"Error applying operator {op} to operands {left} of type {left.sort()} and {right} of type {right.sort()}: {exc}")
+                raise self._error(f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}", op_tok)
         return left
 
     def parse_postfix(self) -> z3.ExprRef:
@@ -315,18 +357,18 @@ class _Parser:
                     node = node[idx]
             # Field projection: expr.field
             elif tok.kind == "DOT":
-                self.advance()
+                dot_tok = self.advance()
                 field_tok = self.peek()
                 if field_tok.kind != "ID":
-                    raise SyntaxError(
-                        f"Expected a field name after '.', got {field_tok!r}"
+                    raise self._error(
+                        f"Expected a field name after '.', got {field_tok!r}", field_tok
                     )
                 self.advance()
                 sort = node.sort()
                 if not isinstance(sort, z3.DatatypeSortRef):
-                    raise TypeError(
-                        f"Dot access ({node}.{field_tok.value}) to requires a datatype sort, but {node} has type {sort!r}. "
-                        "Declare the variable with a custom datatype type in the type environment."
+                    raise self._error(
+                        f"Dot access .{field_tok.value} requires a datatype sort, but expression has type {sort!r}",
+                        dot_tok
                     )
                 ctor_arity = sort.constructor(0).arity()
                 found = False
@@ -338,9 +380,10 @@ class _Parser:
                         break
                 if not found:
                     available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
-                    raise ParserError(
+                    raise self._error(
                         f"Field {field_tok.value!r} not found in datatype {sort}. "
-                        f"Available fields: {available}"
+                        f"Available fields: {available}",
+                        field_tok
                     )
             else:
                 break
@@ -411,7 +454,7 @@ class _Parser:
                 self.advance()          # consume .
                 fn_tok = self.expect("ID")
                 self.expect("PAREN", "(")
-                return self._parse_custom_data_call(tok.value, fn_tok.value)
+                return self._parse_custom_data_call(tok.value, fn_tok.value, tok)
 
         # seq_* builtin functions
         if tok.kind == "ID" and tok.value in _SEQ_BUILTINS:
@@ -432,22 +475,21 @@ class _Parser:
             sort = self.env.get(name)
             if sort is None:
                 raise IncompleteContextError(
-                    f"Unknown variable: {name!r}. "
-                    "Make sure it's included in the type environment with a z3 sort.",
+                    f"Unknown variable: {name!r}{self._loc(tok)}",
                     name
                 )
             if sort.kind() == z3.Z3_ARRAY_SORT:
                 return z3.Array(name, sort.domain(), sort.range())
             return z3.Const(name, sort)
 
-        raise SyntaxError(f"Unexpected token: {tok}")
+        raise self._error(f"Unexpected token: {tok}", tok)
 
     # -- Sequence helpers --
 
     def _parse_make_seq(self) -> z3.ExprRef:
         """make_seq(e1, e2, ...) — called after '(' consumed."""
         if self.peek().kind == "PAREN" and self.peek().value == ")":
-            raise SyntaxError(
+            raise self._error(
                 "make_seq requires at least one element to infer the element sort"
             )
         elems = [self.parse_expr()]
@@ -460,14 +502,14 @@ class _Parser:
         result = z3.Unit(elems[0])
         for e in elems[1:]:
             if e.sort() != elem_sort:
-                raise SyntaxError(
+                raise self._error(
                     f"make_seq: all elements must have the same sort; "
                     f"expected {elem_sort}, got {e.sort()}"
                 )
             result = z3.Concat(result, z3.Unit(e))
         return result
 
-    def _parse_custom_data_call(self, type_name: str, fn_name: str) -> z3.ExprRef:
+    def _parse_custom_data_call(self, type_name: str, fn_name: str, type_tok: _Token) -> z3.ExprRef:
         """Parse ``Type.fn(args)`` after ``(`` is consumed.
 
         Dispatches to one of three operations based on *fn_name*:
@@ -483,13 +525,15 @@ class _Parser:
             if candidates:
                 sort = candidates[0]
             else:
-                raise ParserError(
+                raise self._error(
                     f"Unknown type {type_name!r}. "
-                    "Make sure it is registered in the sort environment."
+                    "Make sure it is registered in the sort environment.",
+                    type_tok
                 )
         if not isinstance(sort, z3.DatatypeSortRef):
-            raise ParserError(
-                f"{type_name!r} is not a datatype sort (got {sort!r})."
+            raise self._error(
+                f"{type_name!r} is not a datatype sort (got {sort!r}).",
+                type_tok
             )
         num_ctors = sort.num_constructors()
 
@@ -508,18 +552,20 @@ class _Parser:
             for i in range(num_ctors):
                 if sort.constructor(i).name() == ctor_name:
                     if len(args) != 1:
-                        raise ParserError(
+                        raise self._error(
                             f"{type_name}.{fn_name}: recognizer takes exactly 1 argument, "
-                            f"got {len(args)}"
+                            f"got {len(args)}",
+                            type_tok
                         )
                     try:
                         return sort.recognizer(i)(args[0])
                     except z3.z3types.Z3Exception as exc:
-                        raise ParserError(f"{type_name}.{fn_name}: Z3 error: {exc}")
+                        raise self._error(f"{type_name}.{fn_name}: Z3 error: {exc}", type_tok)
             available = [sort.constructor(i).name() for i in range(num_ctors)]
-            raise ParserError(
+            raise self._error(
                 f"{type_name}.{fn_name}: no constructor named {ctor_name!r}. "
-                f"Available constructors: {available}"
+                f"Available constructors: {available}",
+                type_tok
             )
 
         # 2. Construction: fn_name is a constructor name
@@ -527,9 +573,10 @@ class _Parser:
             ctor = sort.constructor(i)
             if ctor.name() == fn_name:
                 if len(args) != ctor.arity():
-                    raise ParserError(
+                    raise self._error(
                         f"{type_name}.{fn_name}: constructor takes {ctor.arity()} "
-                        f"argument(s), got {len(args)}"
+                        f"argument(s), got {len(args)}",
+                        type_tok
                     )
                 mismatches = [
                     f"arg {j}: expected {ctor.domain(j)}, got {args[j].sort()}"
@@ -537,19 +584,21 @@ class _Parser:
                     if args[j].sort() != ctor.domain(j)
                 ]
                 if mismatches:
-                    raise ParserError(
-                        f"{type_name}.{fn_name}: sort mismatch — {'; '.join(mismatches)}"
+                    raise self._error(
+                        f"{type_name}.{fn_name}: sort mismatch — {'; '.join(mismatches)}",
+                        type_tok
                     )
                 try:
                     return ctor(*args)
                 except z3.z3types.Z3Exception as exc:
-                    raise ParserError(f"{type_name}.{fn_name}: Z3 error: {exc}")
+                    raise self._error(f"{type_name}.{fn_name}: Z3 error: {exc}", type_tok)
 
         ctors = [sort.constructor(i).name() for i in range(num_ctors)]
-        raise ParserError(
+        raise self._error(
             f"{type_name}.{fn_name!r}: unknown function. "
             f"Available constructors: {ctors}, "
-            f"recognizers: {['is_' + c for c in ctors]}"
+            f"recognizers: {['is_' + c for c in ctors]}",
+            type_tok
         )
 
     def _scan_to_comma_or_close(self) -> int:
@@ -564,7 +613,7 @@ class _Parser:
         while True:
             tok = self.tokens[pos]
             if tok.kind == "EOF":
-                raise SyntaxError("Unterminated expression inside seq operation")
+                raise self._error("Unterminated expression inside seq operation", tok)
             if tok.kind == "PAREN":
                 if tok.value == "(":
                     depth += 1
@@ -670,7 +719,7 @@ class _Parser:
             self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [x])
 
-        raise SyntaxError(f"Unknown seq builtin: {fn!r}")
+        raise self._error(f"Unknown seq builtin: {fn!r}")
 
     def _parse_seq_hof_body(self, fn: str, binder_names: list[str]) -> z3.ExprRef:
         """Parse body + remaining args for a higher-order seq operation.
@@ -687,7 +736,7 @@ class _Parser:
         # Locate end of body (first top-level comma).
         comma_pos = self._scan_to_comma_or_close()
         if self.tokens[comma_pos].value != ",":
-            raise SyntaxError(f"{fn}: expected ',' after body expression")
+            raise self._error(f"{fn}: expected ',' after body expression", self.tokens[comma_pos])
 
         # Skip past body and parse the remaining positional args.
         self.pos = comma_pos + 1
@@ -705,7 +754,7 @@ class _Parser:
 
         # Resolve binder sorts.
         if s.sort().kind() != z3.Z3_SEQ_SORT:
-            raise SyntaxError(
+            raise self._error(
                 f"{fn}: last argument must be a sequence, got sort {s.sort()}"
             )
         elem_sort = s.sort().basis()
@@ -741,7 +790,7 @@ class _Parser:
             ]
 
         else:
-            raise SyntaxError(f"Unhandled HOF: {fn!r}")
+            raise self._error(f"Unhandled HOF: {fn!r}")
 
         # Re-parse body with binders in scope.
         saved_env = self.env
@@ -803,8 +852,8 @@ def parse_expr(text: str, env: TypeEnv | None = None, sort_env: dict[str, z3.Sor
     if sort_env is None:
         sort_env = {}
     tokens = _tokenize(text)
-    parser = _Parser(tokens, env, sort_env)
+    parser = _Parser(tokens, env, sort_env, source=text)
     result = parser.parse_expr()
     if parser.peek().kind != "EOF":
-        raise SyntaxError(f"Unexpected trailing tokens: {parser.peek()}")
+        raise parser._error(f"Unexpected trailing tokens: {parser.peek()}")
     return result

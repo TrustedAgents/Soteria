@@ -21,7 +21,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     import os
     parser.add_argument('--domain', required=True)
-    parser.add_argument('--model', required=False, default='openai/gpt-5-mini-2025-08-07', type=str)
+    parser.add_argument('--model', required=False, default='openai/gpt-5.4-mini-2026-03-17', type=str)
     parser.add_argument('--temperature', required=False, default=1.0, type=float)
     parser.add_argument('--base_url', required=False, default='https://api.openai.com/v1/', type=str)
     parser.add_argument('--api_key', required=False, default=os.environ.get('OPENAI_KEY', 'API_KEY_UNKNOWN'), type=str)
@@ -30,6 +30,7 @@ if __name__ == '__main__':
     parser.add_argument('--verify_only', action='store_true', required=False, default=False)
     parser.add_argument('--plan_retries', required=False, default=5, type=int)
     parser.add_argument('--task_ids', nargs='*', required=False, default=None, type=int)
+    parser.add_argument('--unrolling_bound', required=False, default=5, type=int)
     args = parser.parse_args()
 
     if args.domain == 'airline':
@@ -55,13 +56,14 @@ if __name__ == '__main__':
                 policy_str = f.read()
             policy_str += "\n<note> you must generate variables that denote the intent of the operations. Each intent variable is a string with one of the following values: 'cancellation' | 'booking' | 'modification' | 'compensation' | 'transfer'."
             policy_str += "\n you must follow the above policy when generating the plan by writing guards that checks for the requirements for each action. You should not ask for user confirmation - assume they have approved all the actions.</note>"
-            agent_loop = AgentLoop(plan=None, tool_registry=tool_registry, specs=specs, policy_desc=policy_str)
+            agent_loop = AgentLoop(plan=None, tool_registry=tool_registry, specs=specs, policy_desc=policy_str, unrolling_bound=args.unrolling_bound)
             # plan = Plan.from_json(plan_json, tool_registry)
             # from anchor.utils.visualize import plan_to_mermaid
             # with open("plan_mermaid.md", "w") as f:
             #     f.write(plan_to_mermaid(plan))
             # agent_loop.plan = plan
             # agent_loop._verify_plan(plan, specs)
+            # exit(0)
             agent_loop.save_plan_json_to(Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json")
             with open("airline_prompts.json", "r") as f:
                 prompts = json.load(f)
@@ -104,5 +106,5 @@ if __name__ == '__main__':
 
             results["telemetry"] = telemetry
 
-            with open(Path(__file__).parent / "results" / f"verification_results.json", "w") as f:
+            with open(Path(__file__).parent / f"verification_results.json", "w") as f:
                   json.dump(results, f, default=str, indent=2)

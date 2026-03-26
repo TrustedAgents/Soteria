@@ -540,6 +540,7 @@ def _check_feasibility(
             for p1, t, p2 in zip(nodes[:-1], transitions, nodes[1:])
         ])
         pgraph._fp.assert_exprs(block)
+        print(pgraph._fp.get_ground_sat_answer())
         result = pgraph._fp.query(
             pgraph._fp.get_ground_sat_answer()
         )
@@ -621,48 +622,65 @@ def _collect_base_facts(
 
 
 def _chain_linear_path(edges: set[tuple]) -> tuple[list, list]:
-    """Chain (src, action, dst) edges into an ordered linear path.
+    """Extract a single path from a set of (src, action, dst) edges.
+
+    The edge set may form a DAG or contain cycles (from Z3 proof trees).
+    This function finds one path via DFS, supporting:
+      - Acyclic paths
+      - Lasso paths (stem + loop): the returned *nodes* list ends with the
+        repeated node that closes the loop.
 
     Returns:
         (nodes, actions) where nodes[i] --actions[i]--> nodes[i+1].
-
-    Raises:
-        ValueError: If edges are empty, contain a cycle, or branch (non-linear).
     """
     if not edges:
         return [], []
 
-    succ = {}
-    mid = {}
+    # Build adjacency list: node -> [(action, dst), ...]
+    adj: dict[int, list[tuple[int, int]]] = {}
     for a, c, b in edges:
-        if a in succ:
-            raise ValueError(
-                f"Node {a} has multiple outgoing edges — path is not linear."
-            )
-        succ[a] = b
-        mid[a] = c
+        adj.setdefault(a, []).append((c, b))
 
     all_targets = {b for _, _, b in edges}
-    starts = [a for a in succ if a not in all_targets]
+    all_sources = {a for a, _, _ in edges}
+    starts = [a for a in all_sources if a not in all_targets]
 
-    if len(starts) != 1:
-        raise ValueError(
-            f"Expected exactly one start node, found {starts}. "
-            "The proof may encode a branching or cyclic path."
-        )
+    # Pure cycle: every source is also a target, pick any node
+    if not starts:
+        start = next(iter(all_sources))
+    else:
+        start = starts[0]
 
-    nodes = [starts[0]]
-    middles = []
-    visited: set = {starts[0]}
+    # DFS to find a single maximal path (longest before dead-end or cycle)
+    best_path: list[int] = []
+    best_actions: list[int] = []
 
-    while nodes[-1] in succ:
-        cur = nodes[-1]
-        middles.append(mid[cur])
-        nxt = succ[cur]
-        if nxt in visited:
-            raise ValueError(f"Cycle detected at node {nxt}.")
-        nodes.append(nxt)
-        visited.add(nxt)
+    def dfs(node: int, path: list[int], actions: list[int], visited: set[int]) -> None:
+        nonlocal best_path, best_actions
+        if len(path) > len(best_path):
+            best_path = list(path)
+            best_actions = list(actions)
+        if node not in adj:
+            return
+        for act, dst in adj[node]:
+            if dst in visited:
+                # Cycle: record the lasso and stop
+                candidate_path = path + [dst]
+                candidate_actions = actions + [act]
+                if len(candidate_path) > len(best_path):
+                    best_path = list(candidate_path)
+                    best_actions = list(candidate_actions)
+                continue
+            visited.add(dst)
+            path.append(dst)
+            actions.append(act)
+            dfs(dst, path, actions, visited)
+            path.pop()
+            actions.pop()
+            visited.discard(dst)
 
-    assert len(nodes) == len(middles) + 1, "Number of middles should be one less than number of nodes in path."
-    return nodes, middles
+    dfs(start, [start], [], {start})
+
+    assert len(best_path) == len(best_actions) + 1, \
+        "Number of actions should be one less than number of nodes in path."
+    return best_path, best_actions

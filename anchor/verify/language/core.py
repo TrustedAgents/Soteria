@@ -382,8 +382,8 @@ class Spec(ABC):
     """Base class for specification predicates."""
 
     @abstractmethod
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
-        """Evaluate this spec under *env*.  Returns True iff the spec holds."""
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
+        """Evaluate this spec under *env*.  Returns None iff the spec holds. Returns an error message if it fails."""
         ...
 
     @abstractmethod
@@ -417,24 +417,26 @@ class ForallCall(Spec):
         self.body = body
         self.desc = desc
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         calls = [
             c for c in pgraph.ctx._call_by_id.values()
             if c.transition.action == self.qcall.action
         ]
         if len(calls) == 0:
-            return True
+            return None
         for c in calls:
             if not _is_reachable(c, pgraph):
                 continue
             new_env = {**env, self.qcall.name: c}
-            if not self.body.check(pgraph, new_env, proof_cache):
+            err = self.body.check(pgraph, new_env, proof_cache)
+            if err is not None:
+                binding = f"{c.src.label}--{c.transition.action}-->{c.dst.label}"
                 logger.warning(
                     f"[Spec] ForAll {self.qcall.name}:{self.qcall.action!r} "
-                    f"failed at {c.src.label}--{c.transition.action}-->{c.dst.label}"
+                    f"failed at {binding}"
                 )
-                return False
-        return True
+                return f"`{self.describe()}` (forall {self.qcall.name}:{self.qcall.action}) failed at {binding}: {err}"
+        return None
     
     def describe(self) -> str:
         return self.desc or f"∀ {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
@@ -449,15 +451,17 @@ class ExistsCall(Spec):
         self.body = body
         self.desc = desc
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if len(calls) == 0:
-            return False
+            return f"no call to '{self.qcall.action}' found in plan"
         # Try individual bindings first (fast path for convex cases)
+        last_err = None
         for c in calls:
             new_env = {**env, self.qcall.name: c}
-            if self.body.check(pgraph, new_env, proof_cache):
-                return True
+            last_err = self.body.check(pgraph, new_env, proof_cache)
+            if last_err is None:
+                return None
         # Non-convex fallback: value summaries may be disjunctive across
         # bindings (e.g. no_flown == result1 OR no_flown == result2).
         # Individual binding checks fail because the disjunction doesn't
@@ -465,13 +469,18 @@ class ExistsCall(Spec):
         # z3 predicates jointly.
         z3_preds: list[z3.BoolRef] = []
         all_assumptions: list[z3.BoolRef] = []
+        seen_formula = set()
         for c in calls:
             new_env = {**env, self.qcall.name: c}
             result = self.body.to_z3_pred(pgraph, new_env, proof_cache)
             if result is not None:
                 pred, assumptions = result
                 z3_preds.append(pred)
-                all_assumptions.extend(assumptions)
+                for a in assumptions:
+                    a = z3.simplify(a)
+                    if a.get_id() not in seen_formula:
+                        all_assumptions.append(a)
+                        seen_formula.add(a.get_id())
         if z3_preds:
             disjunction = z3.Or(*z3_preds) if len(z3_preds) > 1 else z3_preds[0]
             with pgraph.begin_scope(f"[Spec] ExistsCall {self.qcall.name} (joint disjunction)"):
@@ -479,10 +488,12 @@ class ExistsCall(Spec):
                     pgraph._solver.add(a)
                 if pgraph._solver.check() == z3.unsat:
                     logger.warning(f"[Spec] Assumptions UNSAT in ExistsCall joint check for {self.qcall.name}")
-                    return False
+                    return f"no satisfying binding for `{self.describe()}` (∃ {self.qcall.name}:{self.qcall.action}) (assumptions UNSAT)"
                 pgraph._solver.add(z3.Not(disjunction))
-                return pgraph._solver.check() == z3.unsat
-        return False
+                if pgraph._solver.check() == z3.unsat:
+                    return None  # proved by joint disjunction
+        bindings = ", ".join(f"{c.src.label}→{c.dst.label}" for c in calls)
+        return f"`{self.describe()}` failed for all {self.qcall.name}:{self.qcall.action}, tried bindings: {bindings}"
 
     def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
         """Extract z3 predicate over all bindings where structural checks pass.
@@ -536,7 +547,7 @@ class ForAllVar(Spec):
         self.where = where
         self.desc = desc
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         sort = self.qvar.resolve_sort(pgraph.plan)
         for vn in pgraph.ctx._var_by_id.values():
             if not _is_state_reachable(vn.at_state, pgraph):
@@ -544,11 +555,12 @@ class ForAllVar(Spec):
             if vn._z3_type != sort:
                 continue
             new_env = {**env, self.qvar.name: vn}
-            if self.where is not None and not self.where.check(pgraph, new_env, proof_cache):
+            if self.where is not None and self.where.check(pgraph, new_env, proof_cache) is not None:
                 continue
-            if not self.body.check(pgraph, new_env, proof_cache):
-                return False
-        return True
+            err = self.body.check(pgraph, new_env, proof_cache)
+            if err is not None:
+                return f"`{self.describe()}` failed at {vn.var_label}@{vn.at_state.label}: {err}"
+        return None
 
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
@@ -581,19 +593,23 @@ class ExistsVar(Spec):
         self.where = where
         self.desc = desc
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         sort = self.qvar.resolve_sort(pgraph.plan)
+        last_err = None
         for vn in pgraph.ctx._var_by_id.values():
             if not _is_state_reachable(vn.at_state, pgraph):
                 continue
             if vn._z3_type != sort:
                 continue
             new_env = {**env, self.qvar.name: vn}
-            if self.where is not None and not self.where.check(pgraph, new_env, proof_cache):
+            if self.where is not None and self.where.check(pgraph, new_env, proof_cache) is not None:
                 continue
-            if self.body.check(pgraph, new_env, proof_cache):
-                return True
-        return False
+            last_err = self.body.check(pgraph, new_env, proof_cache)
+            if last_err is None:
+                return None
+        if last_err is not None:
+            return f"`{self.describe()}` failed: {last_err}"
+        return f"`{self.describe()}` failed: no variable of sort {self.qvar.sort} matches"
 
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
@@ -609,12 +625,13 @@ class ForAllState(Spec):
         self.body = body
         self.desc = desc
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         for s in pgraph.ctx._state_by_id.values():
             new_env = {**env, self.qstate.name: s}
-            if not self.body.check(pgraph, new_env, proof_cache):
-                return False
-        return True
+            err = self.body.check(pgraph, new_env, proof_cache)
+            if err is not None:
+                return f"`{self.describe()}` failed at state {s.label}: {err}"
+        return None
 
     def describe(self) -> str:
         return self.desc or f"∀state {self.qstate.name}. {self.body.describe()}"
@@ -628,12 +645,14 @@ class ExistsState(Spec):
         self.body = body
         self.desc = desc
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
+        last_err = None
         for s in pgraph.ctx._state_by_id.values():
             new_env = {**env, self.qstate.name: s}
-            if self.body.check(pgraph, new_env, proof_cache):
-                return True
-        return False
+            last_err = self.body.check(pgraph, new_env, proof_cache)
+            if last_err is None:
+                return None
+        return f"`{self.describe()}` failed: {last_err}"
 
     def describe(self) -> str:
         return self.desc or f"∃state {self.qstate.name}. {self.body.describe()}"
@@ -647,11 +666,12 @@ class And(Spec):
     def __init__(self, *children: Spec):
         self.children = children
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         for c in self.children:
-            if not c.check(pgraph, env, proof_cache):
-                return False
-        return True
+            err = c.check(pgraph, env, proof_cache)
+            if err is not None:
+                return err
+        return None
 
     def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
         preds: list[z3.BoolRef] = []
@@ -665,7 +685,7 @@ class And(Spec):
             else:
                 # Structural child — check it directly.
                 # If it fails, the whole And is false.
-                if not child.check(pgraph, env, proof_cache):
+                if child.check(pgraph, env, proof_cache) is not None:
                     return None
         if not preds:
             return (z3.BoolVal(True), [])
@@ -682,11 +702,12 @@ class Or(Spec):
     def __init__(self, *children: Spec):
         self.children = children
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         # Collect z3 predicates from children that support it;
         # check non-z3 (structural) children individually.
         z3_preds: list[z3.BoolRef] = []
         all_assumptions: list[z3.BoolRef] = []
+        child_errors: list[str] = []
         for c in self.children:
             result = c.to_z3_pred(pgraph, env, proof_cache)
             if result is not None:
@@ -695,11 +716,13 @@ class Or(Spec):
                 all_assumptions.extend(assumptions)
             else:
                 # Purely structural child — check individually.
-                if c.check(pgraph, env, proof_cache):
-                    return True
+                err = c.check(pgraph, env, proof_cache)
+                if err is None:
+                    return None
+                child_errors.append(err)
 
         if not z3_preds:
-            return False
+            return f"all disjuncts failed: {'; '.join(child_errors)}"
 
         # Check the disjunction jointly: assumptions ∧ ¬(P₁ ∨ … ∨ Pₙ) is UNSAT
         # This avoids the convexity assumption that individual checking requires.
@@ -710,9 +733,11 @@ class Or(Spec):
                 pgraph._solver.add(a)
             if pgraph._solver.check() == z3.unsat:
                 logger.warning("[Spec] Assumptions are UNSAT in Or disjunction check")
-                return False
+                return "Or: assumptions are UNSAT"
             pgraph._solver.add(z3.Not(disjunction))
-            return pgraph._solver.check() == z3.unsat
+            if pgraph._solver.check() == z3.unsat:
+                return None
+        return f"no disjunct holds: {'; '.join(child_errors)}" if child_errors else "no disjunct holds"
 
     def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
         preds: list[z3.BoolRef] = []
@@ -742,8 +767,11 @@ class Not(Spec):
     def __init__(self, child: Spec):
         self.child = child
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
-        return not self.child.check(pgraph, env, proof_cache)
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
+        err = self.child.check(pgraph, env, proof_cache)
+        if err is not None:
+            return None  # child failed => Not succeeds
+        return f"negation failed: `{self.child.describe()}` unexpectedly holds"
 
     def describe(self) -> str:
         return f"\u00ac{self.child.describe()}"
@@ -757,10 +785,13 @@ class Implies(Spec):
         self.premise = premise
         self.conclusion = conclusion
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
-        if not self.premise.check(pgraph, env, proof_cache):
-            return True  # vacuously true
-        return self.conclusion.check(pgraph, env, proof_cache)
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
+        if self.premise.check(pgraph, env, proof_cache) is not None:
+            return None  # premise doesn't hold => vacuously true
+        err = self.conclusion.check(pgraph, env, proof_cache)
+        if err is not None:
+            return f"premise {self.premise.describe()} holds but conclusion fails: {err}"
+        return None
 
     def describe(self) -> str:
         return f"({self.premise.describe()} ⇒ {self.conclusion.describe()})"
@@ -783,13 +814,18 @@ class HappensBefore(Spec):
         self.after = after
         self.cyclic = cyclic
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         before_call = env[self.before.name]
         after_call = env[self.after.name]
         if (after_call.src._id, before_call._id) in proof_cache[HappensBefore]:
-            return proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
-        proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
-        return proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
+            ok = proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
+        else:
+            ok = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
+            proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = ok
+        if ok:
+            return None
+        return (f"'{self.before.action}' at {before_call.src.label}→{before_call.dst.label} "
+                f"does not happen before '{self.after.action}' at {after_call.src.label}→{after_call.dst.label}")
 
     def describe(self) -> str:
         return f"({self.before.name} ≺ {self.after.name})"
@@ -803,10 +839,13 @@ class SameCall(Spec):
         self.call1 = call1
         self.call2 = call2
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         c1 = env[self.call1.name]
         c2 = env[self.call2.name]
-        return c1._id == c2._id
+        if c1._id == c2._id:
+            return None
+        return (f"{self.call1.name} ({c1.transition.action} at {c1.src.label}→{c1.dst.label}) "
+                f"and {self.call2.name} ({c2.transition.action} at {c2.src.label}→{c2.dst.label}) are different calls")
 
     def describe(self) -> str:
         return f"SameCall({self.call1.name}, {self.call2.name})"
@@ -828,18 +867,20 @@ class ValueFlows(Spec):
         self.from_ref = from_ref
         self.to_ref = to_ref
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         srcs = self.from_ref.resolve_all(pgraph, env)
         dsts = self.to_ref.resolve_all(pgraph, env)
         cache = proof_cache[ValueFlows]
         for src in srcs:
             for dst in dsts:
                 if (src.get_id(), dst.get_id()) in cache:
-                    return cache[(src.get_id(), dst.get_id())]
-                cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
-                if cache[(src.get_id(), dst.get_id())]:
-                    return True
-        return False
+                    if cache[(src.get_id(), dst.get_id())]:
+                        return None
+                else:
+                    cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
+                    if cache[(src.get_id(), dst.get_id())]:
+                        return None
+        return f"no data flow from {self.from_ref.describe()} to {self.to_ref.describe()}"
 
     def describe(self) -> str:
         return f"Flows({self.from_ref.describe()} ~> {self.to_ref.describe()})"
@@ -853,7 +894,7 @@ class IsInputOf(Spec):
         self.var_ref = var_ref
         self.call = call
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         call = env[self.call.name]
         cache = proof_cache[IsInputOf]
 
@@ -862,11 +903,11 @@ class IsInputOf(Spec):
 
         for vn in var_nodes:
             if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
-                return True
+                return None
             cache[(vn._id, call_id)] = any(pgraph._uses(vn._id, call_id) for vn in var_nodes)
             if cache[(vn._id, call_id)]:
-                return True
-        return False
+                return None
+        return f"{self.var_ref.describe()} is not an input of {call.transition.action} at {call.src.label}→{call.dst.label}"
 
 
     def describe(self) -> str:
@@ -881,7 +922,7 @@ class IsOutputOf(Spec):
         self.var_ref = var_ref
         self.call = call
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         call: CallNode = env[self.call.name]
         result_var_node = pgraph.get_var_node(call.transition.result_var_name(), call.dst.label)
         cache = proof_cache[IsOutputOf]
@@ -891,12 +932,12 @@ class IsOutputOf(Spec):
 
         for vn in var_nodes:
             if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
-                return True
+                return None
         cache[(vn._id, call_id)] = any(pgraph._defines(vn._id, call_id) for vn in var_nodes)\
                                 or any(pgraph._flows(result_var_node.z3_var, vn.z3_var) for vn in var_nodes)
         if cache[(vn._id, call_id)]:
-            return True
-        return False
+            return None
+        return f"{self.var_ref.describe()} is not an output of {call.transition.action} at {call.src.label}→{call.dst.label}"
 
     def describe(self) -> str:
         return f"IsOutputOf({self.var_ref.describe()}, {self.call.name})"
@@ -982,7 +1023,7 @@ class Constraint(Spec):
                 assumptions.append(node.src.localize(node.transition.guard))
         return pred, assumptions
 
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         pred, assumptions = self._resolve(pgraph, env)
         with pgraph.begin_scope(f"[Spec] Constraint: {self.describe()}"):
             for a in assumptions:
@@ -990,15 +1031,20 @@ class Constraint(Spec):
             # check assumption consistency
             if pgraph._solver.check() == z3.unsat:
                 logger.warning(f"[Spec] Assumptions are UNSAT for {self.describe()}; Env: {env}")
-                return False
+                return f"constraint `{self.describe()}` has unsatisfiable assumptions (unreachable context)"
             if self.mode == "valid":
                 # validity: assumptions /\ ~P is UNSAT
                 pgraph._solver.add(z3.Not(pred))
-                return pgraph._solver.check() == z3.unsat
+                if pgraph._solver.check() == z3.unsat:
+                    return None
+                model = pgraph._solver.model()
+                return f"constraint `{self.describe()}` violated (counterexample: {model})"
             else:
                 # satisfiability: assumptions /\ P is SAT
                 pgraph._solver.add(pred)
-                return pgraph._solver.check() == z3.sat
+                if pgraph._solver.check() == z3.sat:
+                    return None
+                return f"constraint `{self.describe()}` is unsatisfiable under current assumptions"
 
     def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
         if self.mode != "valid":
@@ -1021,14 +1067,18 @@ class HappenedAtState(Spec):
         self.call = call
         self.state = state
     
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         call_node = env[self.call.name]
         state_node = env[self.state.name]
         if (state_node._id, call_node._id) in proof_cache[HappenedAtState]:
-            return proof_cache[HappenedAtState][(state_node._id, call_node._id)]
-        proof_cache[HappenedAtState][(state_node._id, call_node._id)] = _happened(state_node._id, call_node._id, pgraph, depth=0)
-        return proof_cache[HappenedAtState][(state_node._id, call_node._id)]
-    
+            ok = proof_cache[HappenedAtState][(state_node._id, call_node._id)]
+        else:
+            ok = _happened(state_node._id, call_node._id, pgraph, depth=0)
+            proof_cache[HappenedAtState][(state_node._id, call_node._id)] = ok
+        if ok:
+            return None
+        return f"'{self.call.action}' has not happened at state {state_node.label}"
+
     def describe(self) -> str:
         return f"HappenedAtState({self.call.name}, {self.state.name})"
 
@@ -1038,10 +1088,12 @@ class HappenedAtState(Spec):
 class IsAccepting(Spec):
     def __init__(self, state: QState):
         self.state = state
-    
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         state_node = env[self.state.name]
-        return state_node.label in pgraph.plan.accepting
+        if state_node.label in pgraph.plan.accepting:
+            return None
+        return f"state {state_node.label} is not an accepting state (accepting: {', '.join(pgraph.plan.accepting)})"
     
     def describe(self) -> str:
         return f"IsAccepting({self.state.name})"
@@ -1052,10 +1104,12 @@ class IsAccepting(Spec):
 class IsTerminating(Spec):
     def __init__(self, state: QState):
         self.state = state
-    
-    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> bool:
+
+    def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         state_node = env[self.state.name]
-        return state_node.label in pgraph.plan.terminating
+        if state_node.label in pgraph.plan.terminating:
+            return None
+        return f"state {state_node.label} is not a terminating state (terminating: {', '.join(pgraph.plan.terminating)})"
     
     def describe(self) -> str:
         return f"IsTerminating({self.state.name})"

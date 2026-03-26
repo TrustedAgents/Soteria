@@ -195,9 +195,8 @@ class Plan:
             exit(1)
         for k in self.typing_ctx.keys():
             if self.typing_ctx[k].keys() != self.states[k].keys():
-                print(f"State {k} variable keys: {self.states[k].keys()}")
-                print(f"Typing context variables: {self.typing_ctx[k].keys()}")
-                print(f"State variables: {self.states[k].keys()}")
+                logger.error(f"Typing context variables must match state summary variables for state {k} after populating value summaries.")
+                print(set(self.typing_ctx[k].keys()) - set(self.states[k].keys()), set(self.states[k].keys()) - set(self.typing_ctx[k].keys()))
         if any(self.typing_ctx[k].keys() != self.states[k].keys() for k in self.typing_ctx.keys()):
             logger.error("Typing context variables must match state summary variables for each state after populating value summaries.")
             exit(1)
@@ -250,8 +249,12 @@ class Plan:
                         update_bound = z3.substitute(update_expr, (contract.result, t.result_var()))
                         if subs:
                             update_bound = z3.substitute(update_bound, *subs)
-                        var_z3 = Var.z3_var(var, update_bound.sort())
-                        var_formulas.setdefault(var, []).append(var_z3 == update_bound)
+                        z3_var = Var.z3_var(var, update_bound.sort())
+                        upd = (z3_var == update_bound)
+                        if z3.simplify(upd) == z3.BoolVal(False):
+                            var_formulas.setdefault(var, []).append(z3.BoolVal(True))
+                        else:
+                            var_formulas.setdefault(var, []).append(z3_var == update_bound)
                 else:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)
@@ -282,14 +285,20 @@ class Plan:
             else:
                 # All must be BoolRef for disjunction
                 new_state[var] = z3.simplify(z3.Or(*unique))
+        # if label in self.invariants:
+        #     inv = z3.And(*self.invariants[label])
+        #     for var in new_state:
+        #         new_state[var] = z3.simplify(z3.And(new_state[var], inv))
+            
         return new_state
 
     @staticmethod
     def _state_eq(s1: AbsState, s2: AbsState) -> bool:
         """Check if two state summaries are structurally identical."""
+        from anchor.utils.compile import check_tauto
         if s1.keys() != s2.keys():
             return False
-        return all(s1[v].eq(s2[v]) for v in s1)
+        return all(check_tauto(s1[v] == s2[v]) for v in s1)
 
     @staticmethod
     def from_json(plan_json: dict, tool_registry) -> Plan:

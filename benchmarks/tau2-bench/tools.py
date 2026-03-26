@@ -158,7 +158,7 @@ def setup_airline_tools(tool_registry: ToolRegistry):
         return True
     
     def check_no_cancelled(flights: list[ReservationFlight]) -> bool:
-        """Check if any of the flights have been cancelled.
+        """Check if any of the flights have been cancelled by the airline (not the user).
 
         Args:
             flights: List of ReservationFlight objects.
