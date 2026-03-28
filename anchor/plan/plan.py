@@ -258,8 +258,19 @@ class Plan:
                         z3.BoolVal(True)
                     )
             # action output
+            action_post = contract.post
+            # Substitute contract params with actual args (same as update handling)
+            subs = []
+            for i, arg in enumerate(t.args):
+                if i < len(contract.params) and isinstance(arg, Var):
+                    subs.append(
+                        (contract.params[i],
+                         arg.to_z3(contract.params[i].sort()))
+                    )
+            if subs:
+                action_post = z3.substitute(action_post, *subs)
             var_formulas.setdefault(t.result_var_name(), []).append(
-                z3.substitute(contract.post, (contract.result, t.result_var()))
+                z3.substitute(action_post, (contract.result, t.result_var()))
             )
             # Carried-forward variables (in source but not updated)
             for var, summary in src_state.items():
@@ -303,4 +314,10 @@ class Plan:
         from anchor.utils.compile import compile_plan
         from anchor.api.planner import _plan_json_to_def
         return compile_plan(_plan_json_to_def(plan_json), tool_registry)
+    
+    @staticmethod
+    def parse_from(plan_str: str, tool_registry) -> Plan:
+        from anchor.utils.compile import parse_plan, compile_plan
+        plan_def = parse_plan(plan_str)
+        return compile_plan(plan_def, tool_registry)
 

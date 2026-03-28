@@ -22,7 +22,7 @@ if __name__ == '__main__':
    parser = argparse.ArgumentParser()
    import os
    parser.add_argument('--domain', required=True)
-   parser.add_argument('--model', required=False, default='openai/gpt-5.4', type=str)
+   parser.add_argument('--model', required=False, default='openai/gpt-5.4-mini', type=str)
    parser.add_argument('--temperature', required=False, default=1.0, type=float)
    parser.add_argument('--base_url', required=False, default='https://api.openai.com/v1/', type=str)
    parser.add_argument('--api_key', required=False, default=os.environ.get('OPENAI_KEY', 'API_KEY_UNKNOWN'), type=str)
@@ -102,7 +102,11 @@ if __name__ == '__main__':
       update_stats(results)
 
    if args.domain == 'airline':
-      configure_lm(args.model, temperature=args.temperature, api_base=args.base_url, api_key=args.api_key)
+      configure_lm(args.model,
+                   temperature=args.temperature,
+                   api_base=args.base_url,
+                   api_key=args.api_key,
+                   reasoning_effort="medium")
       tool_registry = ToolRegistry()
       tool_defs = setup_airline_tools(tool_registry)
       logger.info("Registered tools")
