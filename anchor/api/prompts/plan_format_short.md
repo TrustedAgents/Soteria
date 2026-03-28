@@ -1,6 +1,7 @@
 # Anchor Plan JSON — Quick Reference
 
-A plan is a finite-state machine. Output raw JSON only.
+A plan is a finite-state machine. You should avoid using loops whenever possible.
+Output raw JSON only.
 
 ## Schema
 ```json
@@ -65,11 +66,9 @@ Please refer to the plan-specific instructions for more detail.
 }
 ```
 
-## Common mistakes
+## Common mistakes and instructions
 - State referenced in transition but missing from `states` → add it
-- `accepting` state not reachable from `initial_state` → fix transition path
-- Refering `$__result__` in `guard`; this is not allowed.
-- `"$__result__"` in `update` but no contract registered for that action → add contract
-- Action used in transition not registered as a tool → register it first
-- Variable used in guard/update but not declared in `variables` → declare it
-- Variable used in guard/update but not initialized → include in an `update` before using the variable; treat this as a program.
+- `accepting` state not reachable from `initial_state` → fix transition path; accepting states and terminal states *must* be reachable from initial states.
+- You must not refer `$__result__` in `guard`.
+- Variable used in guards and updates *must* be declared and updated (via `update`) before using, except the variables in `initial_ctx`. 
+- You *must not* call actions on guards and updates

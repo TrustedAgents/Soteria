@@ -75,16 +75,7 @@ import re
 import z3
 
 
-class ParserError(Exception):
-    def __init__(self, msg: str):
-        super().__init__(msg)
-        self.msg = msg
-
-
-class TokenizationError(Exception):
-    def __init__(self, msg: str):
-        super().__init__(msg)
-        self.msg = msg
+from anchor.utils.exceptions import TokenizationError
 
 
 # ---------------------------------------------------------------------------
@@ -117,11 +108,7 @@ _SEQ_BUILTINS = frozenset({
 })
 
 
-class IncompleteContextError(Exception):
-    def __init__(self, msg: str, missing_var: str):
-        super().__init__(msg)
-        self.msg = msg
-        self.missing_vars = missing_var
+from anchor.utils.exceptions import IncompleteContextError
 
 
 class _Token:

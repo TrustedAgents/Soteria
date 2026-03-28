@@ -27,12 +27,7 @@ from anchor.verify import Verifier
 from loguru import logger
 
 
-class VerificationError(Exception):
-    """Raised when a generated plan fails verification checks."""
-    def __init__(self, message: str, spec: str = "Progress"):
-        super().__init__(message)
-        self.message = message
-        self.spec = spec
+from anchor.utils.exceptions import UnrecoverableError, VerificationError
 
 
 # ---------------------------------------------------------------------------
@@ -394,6 +389,19 @@ class AgentLoop:
     # Public API
     # ------------------------------------------------------------------
 
+    def reset(self) -> None:
+        """Reset the agent loop for a fresh start.
+
+        Clears planner and executor conversation history, cached plan,
+        and telemetry so this instance can be reused for a new task.
+        """
+        self.plan = None
+        self._telemetry = Telemetry()
+        # Clear executor conversation history
+        self.executor.trace = dspy.History(messages=[])
+        # Clear planner turn history
+        self.planner.prev_turns = dspy.History(messages=[])
+
     def save_plan_json_to(self, path: str | Path):
         self.plan_save_path = Path(path)
         if not self.plan_save_path.exists():
@@ -549,21 +557,21 @@ class AgentLoop:
         if "failures" not in self._plan_cache:
             self._plan_cache["failures"] = []
         if verifier_msg is None:
-            curr_hash = hash(json.dumps(plan_result.plan_json))
+            curr_hash = hash(plan_result.plan_str)
             for entry in self._plan_cache["successes"]:
                 if entry["hash"] == curr_hash:
                     logger.info("Plan JSON already exists in cache, skipping save.")
                     return
-            self._plan_cache["__last_success__"] = plan_result.plan_json
+            self._plan_cache["__last_success__"] = plan_result.plan_str
             self._plan_cache["successes"].append({
                 "prompt": prompt,
-                "plan_json": plan_result.plan_json,
+                "plan": plan_result.plan_str,
                 "hash": curr_hash,
             })
         else:
             self._plan_cache["failures"].append({
                 "prompt": prompt,
-                "plan_json": plan_result.plan_json,
+                "plan": plan_result.plan_str,
                 "verdict": verifier_msg,
                 "kind": kind
             })
@@ -618,11 +626,15 @@ class AgentLoop:
                 return result.plan
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
+                fix_instruction = exc.fix or "Review the plan against the specification and correct the violation."
                 verifier_msg = (
-                    f"\n\nVerification error on attempt {attempt + 1}: {exc}"
-                    f"\nPlease try your best to fix the plan instead generating a new one from scratch."
-                    f"\nGenerate from scratch *only* if it is not possible to fix the current plan."
-                    f"\nYou *must* follow the policy when composing the plan, which must include all required checks before performing an action."
+                    f"\n\nVerification failed on attempt {attempt + 1}."
+                    f"\n\n## What went wrong\n{exc.message}"
+                    f"\n\n## How to fix\n{fix_instruction}"
+                    f"\n\n## Instructions"
+                    f"\n- Fix the current plan rather than generating a new one from scratch."
+                    f"\n- Generate from scratch *only when* it is impossible to fix the current plan."
+                    f"\n- The plan must include all required checks before performing an action."
                 )
                 verification_err = exc
                 failure_cases[exc.spec] += 1
@@ -634,8 +646,12 @@ class AgentLoop:
             except Exception as exc:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
-                print(result.plan_json)
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
                 return None
+            except UnrecoverableError as exc:
+                logger.error(f"Unrecoverable error during plan verification: {exc}")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
+                raise
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
         last_error = result.error if (result and not result.ok) else "verification failed"
@@ -675,6 +691,10 @@ class AgentLoop:
                     raise VerificationError(
                         f"Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",
                         spec="Well-formedness",
+                        fix=f"The transition from {t.src!r} to {t.dst!r} uses action "
+                            f"{t.action!r}, which is not a known action. "
+                            f"Use only actions from the available set: "
+                            f"{', '.join(sorted(unrolled_plan.actions))}.",
                     )
 
             unrolled_plan.analyze()
@@ -682,34 +702,66 @@ class AgentLoop:
             if len(unrolled_plan.initial_states.intersection(unrolled_plan.halting)) > 0:
                 raise VerificationError(
                     "Plan verification failed: initial state is halting. there is no feasible plan for the given task and specifications.",
-                    spec="HaltingInitialState"
+                    spec="HaltingInitialState",
+                    fix="The initial state immediately halts, meaning the plan does nothing. "
+                        "Re-read the task and available actions, then build a plan that "
+                        "actually performs the required steps before reaching a terminal state.",
                 )
-            
+
             if len(unrolled_plan.accepting) == 0:
                 raise VerificationError(
                     "Plan verification failed: no accepting states despite that there can be a feasible plan.",
-                    spec="NoAcceptingState"
+                    spec="NoAcceptingState",
+                    fix="The plan has no accepting (success) states. Ensure that at least one "
+                        "execution path leads to a state marked as accepting. Check that "
+                        "the plan includes the necessary actions to reach a successful outcome.",
                 )
 
-            if not structurally_reach(unrolled_plan):
+            reach_ok, dead_ends = structurally_reach(unrolled_plan)
+            if not reach_ok:
+                dead_end_list = ", ".join(sorted(dead_ends))
                 raise VerificationError(
-                    "Plan verification failed: not all reachable states "
-                    "can reach an accepting/halting state",
-                    spec="StructuralReach"
+                    f"Plan verification failed: the following reachable states "
+                    f"cannot reach any accepting/halting state: {dead_end_list}",
+                    spec="StructuralReach",
+                    fix=f"The states [{dead_end_list}] are dead ends — they are reachable "
+                        f"from the initial state but have no path to an accepting or "
+                        f"halting state. Add transitions from these states so that they "
+                        f"can eventually reach an accepting or halting state.",
                 )
             ok, msg = guard_feasible(unrolled_plan)
             if not ok:
-                raise VerificationError(f"Plan verification failed: {msg}", spec="GuardFeasibility")
+                raise VerificationError(
+                    f"Plan verification failed: {msg}",
+                    spec="GuardFeasibility",
+                    fix="At a non-terminal state, no outgoing transition guard is satisfiable "
+                        "given the path condition. This means the plan gets stuck. "
+                        "Revise the guards so that at least one outgoing transition is "
+                        "enabled at every non-terminal state, or add a new transition to "
+                        "handle the uncovered case.",
+                )
             ok, msg = precondition_feasible(unrolled_plan)
             if not ok:
-                raise VerificationError(f"Plan verification failed: {msg}", spec="PreconditionFeasibility")
+                raise VerificationError(
+                    f"Plan verification failed: {msg}",
+                    spec="PreconditionFeasibility",
+                    fix="A transition's guard is satisfiable but the action's precondition "
+                        "is not met under that guard. Ensure the arguments passed to the "
+                        "action satisfy its precondition whenever the guard is true. "
+                        "Check that you are passing the correct variables and that "
+                        "any required prior actions have been performed.",
+                )
 
             verifier = Verifier(unrolled_plan)
             for s in specs:
-                ok, msg = verifier.check(s)
+                ok, msg, fix_prompt = verifier.check(s)
                 if not ok:
-                    raise VerificationError(f"Plan verification failed against spec: {msg}", spec="Safety")
-
+                    raise VerificationError(
+                        f"Plan verification failed against spec: {msg}",
+                        spec="Safety",
+                        fix=fix_prompt,
+                    )
+            verifier.finish()
             logger.info("Plan verification succeeded.")
         finally:
             self._telemetry.plan_verification_time_s += time.time() - vt0

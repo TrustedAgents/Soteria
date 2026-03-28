@@ -569,7 +569,7 @@ def verify_plan() -> str:
     plan.analyze()
 
     # Run checks
-    sr = structurally_reach(plan)
+    sr, _ = structurally_reach(plan)
     gf_ok, gf_msg = guard_feasible(plan)
     pf_ok, pf_msg = precondition_feasible(plan)
 

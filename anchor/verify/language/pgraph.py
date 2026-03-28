@@ -252,10 +252,12 @@ class ProvGraph:
         self.ctx = Context(plan)
         self.plan = plan
         self._solver = z3.Solver()
+        self._solver.set("timeout", 5000)
         self.scope = []
         self.ctx.build()
         # for reachability queries
         self._fp = z3.Fixedpoint(ctx=self._solver.ctx)
+        self._fp.set("timeout", 5000)
 
         # Classify edges via DFS from initial states into ForwardEdge / BackEdge
         self._classify_edges()
@@ -398,6 +400,14 @@ class ProvGraph:
             init_node = self.ctx._state_map[init_label]
             if init_node._id not in visited:
                 dfs(init_node._id)
+
+    def finish(self) -> None:
+        """Clean up Z3 resources associated with this provenance graph."""
+        self._solver.reset()
+        self.scope.clear()
+        del self._fp
+        del self._solver
+        del self.ctx
 
     def begin_scope(self, name: str = "") -> 'ProvGraph':
         self.scope.append(name)

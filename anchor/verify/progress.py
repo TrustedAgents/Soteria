@@ -24,8 +24,12 @@ def _summarize_state(state: dict[str, z3.ExprRef], show_auxiliary: bool) -> str:
     return ", ".join(parts)
 
 
-def structurally_reach(plan: Plan) -> bool:
-    """(1) Every reachable state from an initial state can reach an accepting state."""
+def structurally_reach(plan: Plan) -> tuple[bool, set[str]]:
+    """(1) Every reachable state from an initial state can reach an accepting state.
+
+    Returns (ok, dead_ends) where *dead_ends* is the set of reachable states
+    that cannot reach any accepting or halting state.
+    """
 
     # Forward reachability from initial states
     forward: set[str] = set()
@@ -52,7 +56,8 @@ def structurally_reach(plan: Plan) -> bool:
                 stack.append(t.src)
 
     # Every forward-reachable state must be backward-reachable
-    return forward <= backward
+    dead_ends = forward - backward
+    return len(dead_ends) == 0, dead_ends
 
 
 def guard_feasible(plan: Plan) -> tuple[bool, str]:
@@ -62,6 +67,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
     """
     plan.analyze()
     solver = z3.Solver()
+    solver.set("timeout", 5000)
 
     # (a) Path condition must be satisfiable at each reachable state
     # (b) One of the guards must be satisfiable at each non-accepting state under the assumption of path condition
@@ -76,8 +82,10 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
         if solver.check() == z3.unsat:
             solver.pop()
             return False, (
-                f"Path condition is infeasible at state {s!r}; "
-                f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
+                f"Path condition is infeasible at state {s!r}. "
+                f"The guards along the path to this state are contradictory, "
+                f"so this state can never be reached. "
+                f"Context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
                 f"path condition: {plan.path_conditions[s]}"
             )
         if s in plan.accepting | plan.halting:
@@ -87,7 +95,10 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
         if not outgoing:
             solver.pop()
             return False, (
-                f"Non-accepting state {s!r} has no outgoing transitions"
+                f"Non-accepting state {s!r} has no outgoing transitions. "
+                f"This state is a dead end — add at least one transition from "
+                f"this state, or mark it as accepting/halting if it represents "
+                f"a terminal outcome."
             )
         solver.pop()
     return True, ""
@@ -101,6 +112,8 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
     """
     plan.analyze()
     solver = z3.Solver()
+    solver.set("timeout", 5000)
+
     for s in plan.states:
         outgoing = plan.transitions_from(s)
         if not outgoing:
@@ -154,9 +167,14 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                 )
                 return False, (
                     f"No outgoing transition has a feasible precondition "
-                    f"from state {s!r}; transitions: {diag}; "
-                    f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}"
-                    f"available actions and preconditions: {', '.join(f'({t.action!r}: {plan.contracts[t.action].pre if t.action in plan.contracts else 'true'})' for t, _ in transition_negations)}"
+                    f"from state {s!r}. Every transition's guard is satisfiable "
+                    f"but the action's precondition cannot be met. "
+                    f"Transitions: {diag}; "
+                    f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
+                    f"available actions and preconditions: "
+                    f"{', '.join(f'({t.action!r}: {plan.contracts[t.action].pre if t.action in plan.contracts else 'true'})' for t, _ in transition_negations)}. "
+                    f"Ensure the arguments passed to at least one action satisfy "
+                    f"its precondition under the current state."
                 )
             solver.pop()
         solver.pop()

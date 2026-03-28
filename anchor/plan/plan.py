@@ -190,16 +190,14 @@ class Plan:
                 if not self._state_eq(self.states[label], new_state):
                     self.states[label] = new_state
                     changed = True
-        if self.typing_ctx.keys() != self.states.keys():
-            logger.error("Typing context must be defined for all states after populating value summaries.")
-            exit(1)
         for k in self.typing_ctx.keys():
             if self.typing_ctx[k].keys() != self.states[k].keys():
                 logger.error(f"Typing context variables must match state summary variables for state {k} after populating value summaries.")
                 print(set(self.typing_ctx[k].keys()) - set(self.states[k].keys()), set(self.states[k].keys()) - set(self.typing_ctx[k].keys()))
         if any(self.typing_ctx[k].keys() != self.states[k].keys() for k in self.typing_ctx.keys()):
+            from anchor.utils.exceptions import UnrecoverableError
             logger.error("Typing context variables must match state summary variables for each state after populating value summaries.")
-            exit(1)
+            raise UnrecoverableError("Typing context variables must match state summary variables for each state after populating value summaries.")
 
     def _compute_state_summary(
         self, label: str, incoming: list[Transition], base: AbsState,

@@ -12,12 +12,14 @@ import z3
 import traceback
 
 from anchor.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
-from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef
-from anchor.utils.expr_parser import parse_expr, IncompleteContextError
+from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, ToolDef, ContractDef, TransitionDef
+from anchor.utils.expr_parser import parse_expr
+from anchor.utils.exceptions import IncompleteContextError
 from anchor.plan.transition import AbsState, ActionContract, Transition, Val, Var
 from anchor.plan import Plan
 
 _solver = z3.Solver()
+_solver.set("timeout", 5000)
 
 class SolverWrapper:
     def __enter__(self):
@@ -740,8 +742,9 @@ def compile_plan(
                 args.append(arg_item)
 
         if tdef.action not in contracts:
+            from anchor.utils.exceptions import UnrecoverableError
             logger.error(f"Transition {tdef.src} --[{tdef.action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
-            exit(1)
+            raise UnrecoverableError(f"Transition action {tdef.action!r} has no registered contract; cannot compile transition.")
 
         # Guard and update start as strings; will be parsed iteratively.
         transitions.append(Transition(
@@ -788,7 +791,7 @@ def compile_plan(
     for vname, raw_value in plan_def.initial_ctx.items():
         # construct python literals from values
         z3_value = parse_expr(str(raw_value), {}, custom_sorts)
-        py_value = from_z3(z3_value, var_py_types)
+        py_value = from_z3(z3_value, tool_registry.nominal_pyty_ctx)
         var = vars_by_name[vname]
         initial_ctx[vname] = py_value
 
@@ -878,7 +881,7 @@ def compile_plan(
                 try:
                     if raw_guards[idx] is not None and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
-                            t.guard = parse_expr(raw_guards[idx], ctx, custom_sorts)
+                            t.guard = parse_expr(str(raw_guards[idx]), ctx, custom_sorts)
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
                         except IncompleteContextError as exc:
@@ -895,7 +898,7 @@ def compile_plan(
                             changed = True
                         else:
                             try:
-                                t.update[var_name] = parse_expr(expr_str, ctx | {'$__result__': contract.result.sort()}, custom_sorts)
+                                t.update[var_name] = parse_expr(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
                             except IncompleteContextError as exc:
                                 # print(f"Cannot parse update for variable '{var_name}' on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
@@ -912,7 +915,7 @@ def compile_plan(
                             try:
                                 # Try parsing the arg as an expression in the current context.
                                 # This allows args to refer to variables in the state or to contract results.
-                                processed_args.append(parse_expr(arg, ctx, custom_sorts))
+                                processed_args.append(parse_expr(str(arg), ctx, custom_sorts))
                             except IncompleteContextError:
                                 args_processed = False
                         if args_processed:
@@ -957,3 +960,307 @@ def compile_plan(
     logger.info("Compilation succeeded...")
 
     return plan
+
+
+# ---------------------------------------------------------------------------
+# DSL text → PlanDef extraction
+# ---------------------------------------------------------------------------
+
+import re as _re
+
+
+def _strip_comments(text: str) -> str:
+    """Remove ``#``-style line comments (respecting single-quoted strings)."""
+    lines = []
+    for line in text.splitlines():
+        in_str = False
+        for i, ch in enumerate(line):
+            if ch == "'":
+                in_str = not in_str
+            elif ch == "#" and not in_str:
+                line = line[:i]
+                break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _find_matching_brace(text: str, start: int) -> int:
+    """Return index of the ``}`` matching the ``{`` at *text[start]*."""
+    depth = 0
+    in_str = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch == "'" and not in_str:
+            in_str = True
+        elif ch == "'" and in_str:
+            in_str = False
+        elif not in_str:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+    raise ValueError(f"Unmatched '{{' at position {start}")
+
+
+def _split_call_args(text: str) -> list[str]:
+    """Split a comma-separated argument list, respecting nested parens/brackets."""
+    args: list[str] = []
+    depth = 0
+    current: list[str] = []
+    in_str = False
+    for ch in text:
+        if ch == "'" :
+            in_str = not in_str
+            current.append(ch)
+        elif in_str:
+            current.append(ch)
+        elif ch in ("(", "[", "{"):
+            depth += 1
+            current.append(ch)
+        elif ch in (")", "]", "}"):
+            depth -= 1
+            current.append(ch)
+        elif ch == "," and depth == 0:
+            args.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    tail = "".join(current).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _parse_call_line(line: str) -> tuple[str, list[dict[str, Any]]]:
+    """Parse ``tool(arg, ...) [returns $__result__]`` after the ``call`` keyword.
+
+    Returns ``(tool_name, args_list)`` where each arg is
+    ``{"var": name}`` for bare identifiers or ``{"literal": expr_str}``
+    otherwise.
+    """
+    text = line.strip()
+    # Strip optional 'returns ...' suffix
+    ret_match = _re.search(r"\)\s+returns\s+", text)
+    if ret_match:
+        text = text[: ret_match.end() - len(ret_match.group(0)) + 1]  # keep the ')'
+
+    paren_open = text.index("(")
+    tool_name = text[:paren_open].strip()
+    paren_close = text.rindex(")")
+    args_str = text[paren_open + 1 : paren_close].strip()
+
+    args: list[dict[str, Any]] = []
+    if args_str:
+        for raw_arg in _split_call_args(args_str):
+            raw_arg = raw_arg.strip()
+            # A bare identifier (word chars only, no leading digit) → var reference
+            if _re.fullmatch(r"[A-Za-z_]\w*", raw_arg):
+                args.append({"var": raw_arg})
+            else:
+                args.append({"literal": raw_arg})
+    return tool_name, args
+
+
+def _parse_transition_body(
+    src: str,
+    guard: str | None,
+    body: str,
+) -> TransitionDef:
+    """Extract a single :class:`TransitionDef` from one arm's body text."""
+    action: str | None = None
+    args: list[dict[str, Any]] = []
+    update: dict[str, str] = {}
+    dst: str | None = None
+
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if line.startswith("call "):
+            action, args = _parse_call_line(line[5:])
+        elif line.startswith("goto "):
+            dst = line[5:].strip()
+        else:
+            # Update assignment: ``var = expr``
+            # Match first '=' that is not part of '==', '>=', '<=', '!='
+            m = _re.match(r"^([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$", line)
+            if m:
+                update[m.group(1)] = m.group(2).strip()
+
+    if dst is None:
+        raise ValueError(f"Transition arm in state '{src}' is missing a 'goto' statement")
+    if action is None:
+        action = "noop"
+
+    return TransitionDef(
+        src=src,
+        dst=dst,
+        action=action,
+        args=args,
+        guard=guard if guard else None,
+        update=update,
+    )
+
+
+def _parse_state_block(
+    state_name: str,
+    body: str,
+) -> list[TransitionDef]:
+    """Parse a state block body into a list of :class:`TransitionDef`."""
+    transitions: list[TransitionDef] = []
+    pos = 0
+    text = body
+
+    while pos < len(text):
+        # Skip whitespace
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+        if pos >= len(text):
+            break
+
+        if text[pos] == "{":
+            # Unconditional arm
+            close = _find_matching_brace(text, pos)
+            arm_body = text[pos + 1 : close]
+            pos = close + 1
+            transitions.append(_parse_transition_body(state_name, None, arm_body))
+        else:
+            # Guarded arm: ``guard_expr => { ... }``
+            # Find the `` => `` delimiter (distinct from ``>=`` or ``<=``)
+            arrow = text.find("=>", pos)
+            if arrow == -1:
+                break
+            # Ensure this is really the arm arrow, not part of '>=' read backwards.
+            # '=>' is '=' then '>'; '>=' is '>' then '='. So just check char before.
+            guard_expr = text[pos:arrow].strip()
+            pos = arrow + 2
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text) or text[pos] != "{":
+                raise ValueError(
+                    f"Expected '{{' after '=>' in state '{state_name}', got: {text[pos:pos+20]!r}"
+                )
+            close = _find_matching_brace(text, pos)
+            arm_body = text[pos + 1 : close]
+            pos = close + 1
+            transitions.append(_parse_transition_body(state_name, guard_expr, arm_body))
+
+    return transitions
+
+
+def parse_plan(text: str) -> PlanDef:
+    """Extract a :class:`PlanDef` from a plan written in the Anchor DSL.
+
+    All expression strings (guards, updates, arguments, initial values)
+    are kept as raw strings — :func:`compile_plan` handles parsing them.
+    """
+    text = _strip_comments(text)
+
+    variables: dict[str, str] = {}
+    initial_ctx: dict[str, Any] = {}
+    accepting: list[str] = []
+    halting: list[str] = []
+    transitions: list[TransitionDef] = []
+    state_order: list[str] = []  # tracks declaration order
+
+    def _register_state(label: str) -> None:
+        if label not in state_order:
+            state_order.append(label)
+
+    pos = 0
+    while pos < len(text):
+        # Skip whitespace
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+        if pos >= len(text):
+            break
+
+        # --- terminal declarations: ``accepting <label>`` / ``halting <label>`` ---
+        for keyword, target_list in [("accepting", accepting), ("halting", halting)]:
+            if text[pos:].startswith(keyword) and (
+                pos + len(keyword) < len(text) and text[pos + len(keyword)].isspace()
+            ):
+                rest_start = pos + len(keyword)
+                eol = text.find("\n", rest_start)
+                if eol == -1:
+                    eol = len(text)
+                label = text[rest_start:eol].strip()
+                # Ensure this is not followed by '{' (which would be a state block
+                # named e.g. "accepting_state").
+                peek = eol
+                while peek < len(text) and text[peek].isspace():
+                    peek += 1
+                if peek < len(text) and text[peek] == "{":
+                    break  # not a terminal declaration — fall through to block parsing
+                if label:
+                    target_list.append(label)
+                    _register_state(label)
+                pos = eol
+                break
+        else:
+            # --- block: ``name { ... }`` ---
+            m = _re.match(r"([A-Za-z_]\w*)", text[pos:])
+            if not m:
+                pos += 1
+                continue
+            name = m.group(1)
+            after_name = pos + m.end()
+            # Skip whitespace to find '{'
+            brace_pos = after_name
+            while brace_pos < len(text) and text[brace_pos].isspace():
+                brace_pos += 1
+            if brace_pos >= len(text) or text[brace_pos] != "{":
+                pos = after_name
+                continue
+            close = _find_matching_brace(text, brace_pos)
+            body = text[brace_pos + 1 : close]
+            pos = close + 1
+
+            if name == "inputs":
+                for line in body.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    # ``name: type = expr``
+                    colon = line.index(":")
+                    var_name = line[:colon].strip()
+                    rest = line[colon + 1 :]
+                    # Split on first ' = ' (type never contains ' = ')
+                    eq_match = _re.search(r"\s*=\s*", rest)
+                    if eq_match is None:
+                        raise ValueError(f"Input variable '{var_name}' missing initial value")
+                    type_str = rest[: eq_match.start()].strip()
+                    expr_str = rest[eq_match.end() :].strip()
+                    variables[var_name] = type_str
+                    initial_ctx[var_name] = expr_str
+            elif name == "vars":
+                for line in body.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    # ``name: type``
+                    colon = line.index(":")
+                    var_name = line[:colon].strip()
+                    type_str = line[colon + 1 :].strip()
+                    variables[var_name] = type_str
+            else:
+                # State block
+                _register_state(name)
+                for tdef in _parse_state_block(name, body):
+                    _register_state(tdef.dst)
+                    transitions.append(tdef)
+
+    initial_state = state_order[0] if state_order else ""
+
+    return PlanDef(
+        states=state_order,
+        initial_state=initial_state,
+        accepting=accepting,
+        halting=halting,
+        variables=variables,
+        transitions=transitions,
+        initial_ctx=initial_ctx,
+    )

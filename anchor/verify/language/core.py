@@ -272,8 +272,9 @@ class InputOf(VarRef):
             if param.decl().name() == index:
                 self._arg_index = i
                 return i
+        from anchor.utils.exceptions import UnrecoverableError
         logger.error(f"[Verify] InputOf index {index!r} not found in contract parameters for action {call.transition.action!r}")
-        exit(1)
+        raise UnrecoverableError(f"InputOf index {index!r} not found in contract parameters for action {call.transition.action!r}")
 
     def describe(self) -> str:
         return f"input({self.qcall.name}, {self.index})"
@@ -396,6 +397,11 @@ class Spec(ABC):
         """A raw string representation of the underlying logical formula, for debugging."""
         ...
 
+    @abstractmethod
+    def fix(self) -> str:
+        """Return a string describing how to fix the plan when this spec fails."""
+        ...
+
     def to_z3_pred(
         self, pgraph: ProvGraph, env: Env, proof_cache: dict
     ) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
@@ -412,10 +418,11 @@ class Spec(ABC):
 # -- Quantifiers ------------------------------------------------------------
 
 class ForallCall(Spec):
-    def __init__(self, qcall: QCall, *, body: 'Spec', desc: str | None = None):
+    def __init__(self, qcall: QCall, *, body: 'Spec', fix: str, desc: str | None = None):
         self.qcall = qcall
         self.body = body
         self.desc = desc
+        self.fix_prompt = fix
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         calls = [
@@ -444,12 +451,16 @@ class ForallCall(Spec):
     def raw_formula(self) -> str:
         return f"forall {self.qcall.name}:{self.qcall.action}. ({self.body.raw_formula()})"
 
+    def fix(self) -> str:
+        return self.fix_prompt
+
 
 class ExistsCall(Spec):
-    def __init__(self, qcall: QCall, *, body: 'Spec', desc: str | None = None):
+    def __init__(self, qcall: QCall, *, body: 'Spec', fix: str, desc: str | None = None):
         self.qcall = qcall
         self.body = body
         self.desc = desc
+        self.fix_prompt = fix
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
@@ -493,7 +504,7 @@ class ExistsCall(Spec):
                 if pgraph._solver.check() == z3.unsat:
                     return None  # proved by joint disjunction
         bindings = ", ".join(f"{c.src.label}→{c.dst.label}" for c in calls)
-        return f"`{self.describe()}` failed for all {self.qcall.name}:{self.qcall.action}, tried bindings: {bindings}"
+        return f"`{self.describe()}`, tried bindings: {bindings}"
 
     def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
         """Extract z3 predicate over all bindings where structural checks pass.
@@ -521,6 +532,9 @@ class ExistsCall(Spec):
 
     def raw_formula(self) -> str:
         return f"exists {self.qcall.name}:{self.qcall.action}. ({self.body.raw_formula()})"
+    
+    def fix(self) -> str:
+        return self.fix_prompt
 
 
 class ForAllVar(Spec):
@@ -541,9 +555,10 @@ class ForAllVar(Spec):
         Only variables satisfying the filter are checked against *body*.
     """
 
-    def __init__(self, qvar: QVar, *, body: 'Spec', where: 'Spec | None' = None, desc: str | None = None):
+    def __init__(self, qvar: QVar, *, body: 'Spec', fix: str, where: 'Spec | None' = None, desc: str | None = None):
         self.qvar = qvar
         self.body = body
+        self.fix_prompt = fix
         self.where = where
         self.desc = desc
 
@@ -565,10 +580,13 @@ class ForAllVar(Spec):
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
         return self.desc or f"∀var {self.qvar.name}{w}. {self.body.describe()}"
-    
+
     def raw_formula(self) -> str:
         w = f" | {self.where.raw_formula()}" if self.where else ""
         return f"forall {self.qvar.name}:{self.qvar.sort}{w}. ({self.body.raw_formula()})"
+
+    def fix(self) -> str:
+        return self.fix_prompt
 
 
 class ExistsVar(Spec):
@@ -587,9 +605,10 @@ class ExistsVar(Spec):
         Optional filter predicate.
     """
 
-    def __init__(self, qvar: QVar, *, body: 'Spec', where: 'Spec | None' = None, desc: str | None = None):
+    def __init__(self, qvar: QVar, *, body: 'Spec', fix: str, where: 'Spec | None' = None, desc: str | None = None):
         self.qvar = qvar
         self.body = body
+        self.fix_prompt = fix
         self.where = where
         self.desc = desc
 
@@ -614,15 +633,19 @@ class ExistsVar(Spec):
     def describe(self) -> str:
         w = f" | {self.where.describe()}" if self.where else ""
         return self.desc or f"∃var {self.qvar.name}{w}. {self.body.describe()}"
-    
+
     def raw_formula(self) -> str:
         w = f" | {self.where.raw_formula()}" if self.where else ""
         return f"exists {self.qvar.name}:{self.qvar.sort}{w}. ({self.body.raw_formula()})"
 
+    def fix(self) -> str:
+        return self.fix_prompt
+
 class ForAllState(Spec):
-    def __init__(self, qstate: QState, *, body: 'Spec', desc: str | None = None):
+    def __init__(self, qstate: QState, *, body: 'Spec', fix: str, desc: str | None = None):
         self.qstate = qstate
         self.body = body
+        self.fix_prompt = fix
         self.desc = desc
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
@@ -635,14 +658,18 @@ class ForAllState(Spec):
 
     def describe(self) -> str:
         return self.desc or f"∀state {self.qstate.name}. {self.body.describe()}"
-    
+
     def raw_formula(self) -> str:
         return f"forall_state {self.qstate.name}. ({self.body.raw_formula()})"
-    
+
+    def fix(self) -> str:
+        return self.fix_prompt
+
 class ExistsState(Spec):
-    def __init__(self, qstate: QState, *, body: 'Spec', desc: str | None = None):
+    def __init__(self, qstate: QState, *, body: 'Spec', fix: str, desc: str | None = None):
         self.qstate = qstate
         self.body = body
+        self.fix_prompt = fix
         self.desc = desc
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
@@ -659,6 +686,9 @@ class ExistsState(Spec):
 
     def raw_formula(self) -> str:
         return f"exists_state {self.qstate.name}. ({self.body.raw_formula()})"
+
+    def fix(self) -> str:
+        return self.fix_prompt
 
 # -- Logical connectives ----------------------------------------------------
 
@@ -696,6 +726,10 @@ class And(Spec):
 
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        fixes = [c.fix() for c in self.children]
+        return "All of the following must hold:\n" + "\n".join(f"- {f}" for f in fixes)
 
 
 class Or(Spec):
@@ -762,6 +796,10 @@ class Or(Spec):
     def raw_formula(self) -> str:
         return self.describe()
 
+    def fix(self) -> str:
+        fixes = [c.fix() for c in self.children]
+        return "At least one of the following must hold:\n" + "\n".join(f"- {f}" for f in fixes)
+
 
 class Not(Spec):
     def __init__(self, child: Spec):
@@ -775,9 +813,12 @@ class Not(Spec):
 
     def describe(self) -> str:
         return f"\u00ac{self.child.describe()}"
-    
+
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"The following must NOT hold: {self.child.describe()}. Ensure that `{self.child.describe()}` is violated."
 
 
 class Implies(Spec):
@@ -798,6 +839,9 @@ class Implies(Spec):
 
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"When `{self.premise.describe()}` holds, the following must also hold: {self.conclusion.fix()}"
 
 # -- Predicates -------------------------------------------------------------
 
@@ -832,7 +876,10 @@ class HappensBefore(Spec):
     
     def raw_formula(self) -> str:
         return f"Happens-before({self.before.name}, {self.after.name})"
-    
+
+    def fix(self) -> str:
+        return f"Ensure that action '{self.before.action}' occurs before action '{self.after.action}' in the plan."
+
 class SameCall(Spec):
     """The two QCalls refer to the same call node instance."""
     def __init__(self, call1: QCall, call2: QCall):
@@ -849,9 +896,12 @@ class SameCall(Spec):
 
     def describe(self) -> str:
         return f"SameCall({self.call1.name}, {self.call2.name})"
-    
+
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"Ensure that '{self.call1.name}' and '{self.call2.name}' refer to the same call instance."
 
 
 class ValueFlows(Spec):
@@ -888,6 +938,9 @@ class ValueFlows(Spec):
     def raw_formula(self) -> str:
         return self.describe()
 
+    def fix(self) -> str:
+        return f"Ensure that data flows from {self.from_ref.describe()} to {self.to_ref.describe()}. Pass the value produced at {self.from_ref.describe()} as an argument to {self.to_ref.describe()}."
+
 class IsInputOf(Spec):
     """The variable reference is an input to the given call."""
     def __init__(self, var_ref: VarRef, call: QCall):
@@ -912,9 +965,12 @@ class IsInputOf(Spec):
 
     def describe(self) -> str:
         return f"IsInputOf({self.var_ref.describe()}, {self.call.name})"
-    
+
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"Ensure that {self.var_ref.describe()} is used as an input to action '{self.call.action}'."
 
 class IsOutputOf(Spec):
     """The variable reference is an output of the given call."""
@@ -941,9 +997,12 @@ class IsOutputOf(Spec):
 
     def describe(self) -> str:
         return f"IsOutputOf({self.var_ref.describe()}, {self.call.name})"
-    
+
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"Ensure that {self.var_ref.describe()} is produced as an output of action '{self.call.action}'."
 
 
 class Constraint(Spec):
@@ -1037,8 +1096,11 @@ class Constraint(Spec):
                 pgraph._solver.add(z3.Not(pred))
                 if pgraph._solver.check() == z3.unsat:
                     return None
-                model = pgraph._solver.model()
-                return f"constraint `{self.describe()}` violated (counterexample: {model})"
+                try:
+                    model = pgraph._solver.model()
+                    return f"constraint `{self.describe()}` violated by model: {model}"
+                except Exception as e:
+                    return f"constraint `{self.describe()}` violated"
             else:
                 # satisfiability: assumptions /\ P is SAT
                 pgraph._solver.add(pred)
@@ -1061,6 +1123,9 @@ class Constraint(Spec):
     
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"Ensure that the constraint `{self.describe()}` is satisfied."
 
 class HappenedAtState(Spec):
     def __init__(self, call: QCall, state: QState):
@@ -1085,6 +1150,9 @@ class HappenedAtState(Spec):
     def raw_formula(self) -> str:
         return self.describe()
 
+    def fix(self) -> str:
+        return f"Ensure that action '{self.call.action}' has been executed before reaching state '{self.state.name}'."
+
 class IsAccepting(Spec):
     def __init__(self, state: QState):
         self.state = state
@@ -1100,7 +1168,10 @@ class IsAccepting(Spec):
 
     def raw_formula(self) -> str:
         return self.describe()
-    
+
+    def fix(self) -> str:
+        return f"Ensure that state '{self.state.name}' is an accepting state."
+
 class IsTerminating(Spec):
     def __init__(self, state: QState):
         self.state = state
@@ -1113,9 +1184,12 @@ class IsTerminating(Spec):
     
     def describe(self) -> str:
         return f"IsTerminating({self.state.name})"
-    
+
     def raw_formula(self) -> str:
         return self.describe()
+
+    def fix(self) -> str:
+        return f"Ensure that state '{self.state.name}' is a terminating state."
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1179,20 +1253,20 @@ def _build_quantification(q: _Quantifiers, body: Spec, func: Callable) -> Spec:
             return func(head, body=_build_quantification(tail, body, func))
 
 
-def ForAll(q: _Quantifiers, *, body: Spec, desc: str | None = None) -> Spec:
+def ForAll(q: _Quantifiers, *, body: Spec, fix: str, desc: str | None = None) -> Spec:
     return _build_quantification(q, body,
                                  func=lambda q, body:
-                                    ForallCall(q, body=body, desc=desc)        if isinstance(q, QCall)
-                                    else ForAllVar(q, body=body, desc=desc)    if isinstance(q, QVar)
-                                    else ForAllState(q, body=body, desc=desc))
+                                    ForallCall(q, body=body, fix=fix, desc=desc)        if isinstance(q, QCall)
+                                    else ForAllVar(q, body=body, fix=fix, desc=desc)    if isinstance(q, QVar)
+                                    else ForAllState(q, body=body, fix=fix, desc=desc))
 
 
-def Exists(q: _Quantifiers, *, body: Spec, desc: str | None = None) -> Spec:
+def Exists(q: _Quantifiers, *, body: Spec, fix: str, desc: str | None = None) -> Spec:
     return _build_quantification(q, body,
                                  func=lambda q, body:
-                                    ExistsCall(q, body=body, desc=desc)        if isinstance(q, QCall)
-                                    else ExistsVar(q, body=body, desc=desc)    if isinstance(q, QVar)
-                                    else ExistsState(q, body=body, desc=desc))
+                                    ExistsCall(q, body=body, fix=fix, desc=desc)        if isinstance(q, QCall)
+                                    else ExistsVar(q, body=body, fix=fix, desc=desc)    if isinstance(q, QVar)
+                                    else ExistsState(q, body=body, fix=fix, desc=desc))
 
 @_check_argument(0)
 def output_of(qcall: QCall) -> OutputOf:
