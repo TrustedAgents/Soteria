@@ -99,6 +99,13 @@ class TransitionArg:
 
 
 @dataclass
+class SubPlanCallDef:
+    """A sub-plan invocation in a transition."""
+    plan_name: str
+    args: list[dict[str, Any]]  # same format as TransitionDef.args
+
+
+@dataclass
 class TransitionDef:
     """A transition definition from the plan JSON."""
     src: str
@@ -107,6 +114,9 @@ class TransitionDef:
     args: list[dict[str, Any]] = field(default_factory=list)
     guard: str | None = None  # DSL expression
     update: dict[str, str] = field(default_factory=dict)  # var_name → "$__result__" or DSL expr
+    sub_plan_call: SubPlanCallDef | None = None  # present when this is an invoke
+    invoke_outcome: str | None = None  # "accepted" or "halted"
+    invoke_output_bindings: list[str] | None = None  # output var names for accepted branch
 
 
 @dataclass
@@ -119,3 +129,7 @@ class PlanDef:
     variables: dict[str, str | type]  # var_name → type string
     transitions: list[TransitionDef]
     initial_ctx: dict[str, Any] = field(default_factory=dict)  # var_name → values
+    input_names: list[str] = field(default_factory=list)  # all input variable names (incl. those without values)
+    requires: list[str] = field(default_factory=list)  # precondition expression strings on inputs
+    uses: list[str] = field(default_factory=list)  # sub-plan dependencies
+    outputs: dict[str, str] = field(default_factory=dict)  # output var name → type string

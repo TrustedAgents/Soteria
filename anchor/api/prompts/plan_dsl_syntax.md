@@ -6,26 +6,35 @@ A plan is a **finite-state machine (FSM)**. Avoid loops whenever possible — pr
 
 ## Full Syntax
 
+Every plan is wrapped in a named `plan` block. The plan named **`main`** is the entry point. Sub-plans are defined alongside `main` in the same string and compiled in topological order of their `uses` dependencies (leaves first, `main` last). Recursive dependencies (cycles) are not allowed.
+
 ```
-inputs {
-    <name>: <type> = <expr>
-    ...
+plan <name> {                            # sub-plan (invoked by other plans)
+    inputs { <name>: <type> ... }        # type-only (no concrete values)
+    [requires { <precondition> ... }]    # input preconditions
+    [outputs { <name>: <type> ... }]     # required for plans invoked as sub-plans
+    <state blocks, accepting, halting>
 }
 
-<state_label> {                          # ← first block is the initial state
-    [<guard_expr> =>] {
-        [call <tool>(<arg>, ...)]
-        [<var> = <expr>]
-        ...
-        goto <state_label>
+plan main {                              # ← entry point
+    [uses <dep1>, <dep2>]                # declare sub-plan dependencies
+    inputs { ... }
+
+    <state_label> {                      # first state block is the initial state
+        [<guard_expr> =>] {
+            [call <tool>(<arg>, ...)]
+            [<var> = <expr>]
+            ...
+            goto <state_label>
+        }
+        ...                              # multiple guarded arms allowed
     }
-    ...                                  # multiple guarded arms allowed
+
+    ... more state blocks ...
+
+    accepting <state_label>              # terminal success state
+    halting   <state_label>              # terminal halting state
 }
-
-... more state blocks ...
-
-accepting <state_label>                  # terminal success state
-halting   <state_label>                  # terminal halting state
 ```
 
 ---
@@ -34,7 +43,9 @@ halting   <state_label>                  # terminal halting state
 
 ### `inputs` block
 
-Declares variables that are **available at the initial state** (i.e., user-provided inputs). Every variable here must have an initial value.
+Declares variables that are **available at the initial state**.
+
+In the **`main` plan**, inputs have concrete initial values (user-provided):
 
 ```
 inputs {
@@ -45,10 +56,33 @@ inputs {
 }
 ```
 
+In **sub-plans**, inputs declare types only (values come from the caller):
+
+```
+inputs {
+    reservation_id: str
+    amount: int
+}
+```
+
 - String values must be wrapped in **single quotes**: `'alice'`
 - Numeric and boolean values are written bare: `50`, `3.14`, `true`
 - Lists use `make_seq(v1, v2, ...)`: `make_seq(1, 2, 3)`
 - Only include values the user explicitly provided. Do **not** put computed values here.
+
+### `requires` block
+
+Declares **preconditions** on input variables for sub-plans. Each line is a boolean expression over input variables. These become the sub-plan's contract precondition.
+
+```
+requires {
+    amount > 0
+    seq_len(reservation_id) > 0
+}
+```
+
+- Only meaningful for sub-plans (the `main` plan's inputs are fully concrete).
+- Preconditions are checked at verification time when the parent invokes the sub-plan.
 
 ### State blocks
 
@@ -206,59 +240,238 @@ Zero-argument constructors: `Type.ctor()`.
 
 ---
 
+## Hierarchical Plans (Sub-plan Invocation)
+
+Plans can invoke other plans defined in the same string using the `invoke` keyword. Sub-plans are treated as composite actions with derived contracts — their internal actions are invisible to the parent plan.
+
+### Declaring outputs
+
+Plans invoked as sub-plans must declare their output interface with an `outputs` block. Their `inputs` declare types only (no concrete values) since arguments come from the caller. Optional `requires` blocks specify input preconditions.
+
+```
+plan cancel_reservation {
+    inputs {
+        reservation_id: string
+    }
+
+    requires {
+        seq_len(reservation_id) > 0
+    }
+
+    outputs {
+        refund_amount: int
+    }
+
+    lookup {
+        {
+            call get_reservation(reservation_id)
+            reservation = $__result__
+            goto check
+        }
+    }
+
+    check {
+        reservation.eligible == true => {
+            call process_refund(reservation_id)
+            refund_amount = $__result__
+            goto done
+        }
+        reservation.eligible == false => {
+            goto not_eligible
+        }
+    }
+
+    accepting done
+    halting not_eligible
+}
+```
+
+- **`outputs`**: Declares the variables that constitute the plan's external interface. Only declared outputs participate in the derived contract.
+- **`requires`**: Preconditions on inputs — become the sub-plan contract's precondition.
+- Output variables must be assigned a value on every path to an accepting state.
+- Output variables are NOT required to have values at halting states (halting = failure).
+
+### Declaring sub-plan dependencies
+
+Use `uses` inside a plan block to declare which sub-plans it invokes:
+
+```
+plan main {
+    uses cancel_reservation, validate_account
+    ...
+}
+```
+
+### Invoking a sub-plan (with outcome branching)
+
+Because sub-plans can both accept and halt, the parent must handle both outcomes:
+
+```
+plan main {
+    uses cancel_reservation
+
+    inputs {
+        reservation_id: string = 'res_001'
+    }
+
+    try_cancel {
+        invoke cancel_reservation(reservation_id) {
+            accepted(refund_amount) => {
+                amount = refund_amount
+                goto refund
+            }
+            halted => {
+                goto manual_review
+            }
+        }
+    }
+
+    refund {
+        {
+            call issue_refund(amount)
+            goto done
+        }
+    }
+
+    accepting done
+    halting manual_review
+}
+```
+
+- `invoke plan_name(args) { ... }` — calls the sub-plan with the given arguments.
+- `accepted(out1, out2, ...) => { ... }` — branch taken when the sub-plan reaches an accepting state. Output variables from the sub-plan's `outputs` block are bound to the names in parentheses.
+- `halted => { ... }` — branch taken when the sub-plan reaches a halting state. No output bindings.
+- Each branch must contain a `goto` and may contain variable updates.
+
+### Shorthand (sub-plans without halting states)
+
+When the sub-plan has no halting states, a simpler form is allowed:
+
+```
+state {
+    {
+        invoke validate(account_id)
+        is_valid = $__result__
+        goto next
+    }
+}
+```
+
+This is equivalent to `accepted($__result__) => { ... }` with no `halted` branch.
+
+---
+
 ## Full Example
 
 ```
-inputs {
-    balance: int    = 100
-    amount:  int    = 50
-    user:    string = 'alice'
-}
-
-idle {
-    balance >= amount => {
-        call charge(amount)
-        balance = balance - amount
-        goto done
+plan main {
+    inputs {
+        balance: int    = 100
+        amount:  int    = 50
+        user:    string = 'alice'
     }
-    balance < amount => {
-        goto insufficient_funds
-    }
-}
 
-accepting done
-halting   insufficient_funds
+    idle {
+        balance >= amount => {
+            call charge(amount)
+            balance = balance - amount
+            goto done
+        }
+        balance < amount => {
+            goto insufficient_funds
+        }
+    }
+
+    accepting done
+    halting   insufficient_funds
+}
 ```
 
 ### Example with captured return value
 
 ```
-inputs {
-    user_id: string = 'u42'
-}
-
-vars {
-    account: AccountInfo
-}
-
-lookup {
-    {
-        call get_account(user_id)
-        account = $__result__
-        goto verify
+plan main {
+    inputs {
+        user_id: string = 'u42'
     }
+
+    vars {
+        account: AccountInfo
+    }
+
+    lookup {
+        {
+            call get_account(user_id)
+            account = $__result__
+            goto verify
+        }
+    }
+
+    verify {
+        account.active == true => {
+            call process(account)
+            goto done
+        }
+        account.active == false => {
+            goto halted
+        }
+    }
+
+    accepting done
+    halting   halted
+}
+```
+
+### Example with hierarchical plans
+
+```
+plan check_eligibility {
+    inputs {
+        account_id: string
+    }
+
+    outputs {
+        eligible: bool
+    }
+
+    check {
+        {
+            call get_account(account_id)
+            eligible = $__result__.active
+            goto done
+        }
+    }
+
+    accepting done
 }
 
-verify {
-    account.active == true => {
-        call process(account)
-        goto done
-    }
-    account.active == false => {
-        goto halted
-    }
-}
+plan main {
+    uses check_eligibility
 
-accepting done
-halting   halted
+    inputs {
+        account_id: string = 'acc_001'
+        amount: int = 50
+    }
+
+    start {
+        invoke check_eligibility(account_id) {
+            accepted(is_eligible) => {
+                goto decide
+            }
+        }
+    }
+
+    decide {
+        is_eligible == true => {
+            call charge(account_id, amount)
+            goto done
+        }
+        is_eligible == false => {
+            goto rejected
+        }
+    }
+
+    accepting done
+    halting   rejected
+}
 ```

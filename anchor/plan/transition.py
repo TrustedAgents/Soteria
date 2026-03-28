@@ -172,6 +172,11 @@ class Transition:
     contract: ActionContract
     guard: z3.BoolRef = field(default_factory=lambda: z3.BoolVal(True))
     update: dict[str, z3.ExprRef] = field(default_factory=dict)
+    # Sub-plan invocation fields
+    is_sub_plan: bool = False
+    sub_plan_name: str | None = None
+    invoke_outcome: str | None = None  # "accepted" or "halted"
+    sub_plan_output_bindings: list[str] | None = None
 
     def result_var_name(self) -> str:
         from anchor import RESULT_VAR_NAME

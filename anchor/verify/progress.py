@@ -172,10 +172,34 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Transitions: {diag}; "
                     f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
                     f"available actions and preconditions: "
-                    f"{', '.join(f'({t.action!r}: {plan.contracts[t.action].pre if t.action in plan.contracts else 'true'})' for t, _ in transition_negations)}. "
+                    f"{', '.join('(' + repr(t.action) + ': ' + str(plan.contracts[t.action].pre if t.action in plan.contracts else 'true') + ')' for t, _ in transition_negations)}. "
                     f"Ensure the arguments passed to at least one action satisfy "
                     f"its precondition under the current state."
                 )
             solver.pop()
         solver.pop()
+    return True, ""
+
+
+def sub_plans_verified(plan: Plan, plan_registry=None) -> tuple[bool, str]:
+    """Check that all sub-plans referenced by invoke transitions are registered.
+
+    Returns (True, "") if all sub-plan dependencies are satisfied, or
+    (False, diagnostic) if any are missing.
+    """
+    if plan_registry is None:
+        for t in plan.transitions:
+            if t.is_sub_plan:
+                return False, (
+                    f"Transition {t.src} -> {t.dst} invokes sub-plan "
+                    f"'{t.sub_plan_name}' but no PlanRegistry is available."
+                )
+        return True, ""
+
+    for t in plan.transitions:
+        if t.is_sub_plan and not plan_registry.has(t.sub_plan_name):
+            return False, (
+                f"Transition {t.src} -> {t.dst} invokes sub-plan "
+                f"'{t.sub_plan_name}' which is not registered in the PlanRegistry."
+            )
     return True, ""

@@ -179,6 +179,8 @@ class PGAS:
 
     agent_output_hook: Callable[[Any], Any] = lambda x: None
 
+    plan_registry: Any = None  # Optional PlanRegistry for hierarchical plans
+
     # ------------------------------------------------------------------
     # Initial configuration
     # ------------------------------------------------------------------
@@ -364,8 +366,11 @@ class PGAS:
                     new_in=[self.err_tool_call(f, V_bar, approval.reason)] + In,
                 )
 
-            # Approved — execute
-            result, error = self.eval_action(f, V_bar)
+            # Approved — execute (sub-plan or regular tool)
+            if tau.is_sub_plan and self.plan_registry is not None:
+                result, error = self._execute_sub_plan(tau, V_bar, config)
+            else:
+                result, error = self.eval_action(f, V_bar)
 
             # Rule 3c: Exec-Fail
             if error is not None:
@@ -501,6 +506,77 @@ class PGAS:
                 return result, result.trace
             config = result
         raise RuntimeError(f"Exceeded max_steps={max_steps} without termination")
+
+    # ------------------------------------------------------------------
+    # Sub-plan execution
+    # ------------------------------------------------------------------
+
+    def _execute_sub_plan(
+        self,
+        tau: Transition,
+        args: tuple[Val, ...],
+        parent_config: 'SystemConfig',
+    ) -> tuple[Val, None] | tuple[None, str]:
+        """Execute a sub-plan by running a child PGAS to completion.
+
+        Returns the sub-plan result as a tagged value (Accepted/Halted
+        for plans with halting states, or the raw output otherwise).
+        """
+        sub_plan = self.plan_registry.get_plan(tau.sub_plan_name)
+        result_sort = self.plan_registry.get_result_sort(tau.sub_plan_name)
+
+        # Map parent args to sub-plan input variables
+        input_names = list(sub_plan.concrete_initial_ctx.keys())
+        sub_inputs: ConcreteState = {}
+        for i, val in enumerate(args):
+            if i < len(input_names):
+                sub_inputs[input_names[i]] = val
+
+        # Create child PGAS
+        child = PGAS(
+            plan=sub_plan,
+            plan_registry=self.plan_registry,
+            policy=self.policy,
+            parse_call=self.parse_call,
+            eval_action=self.eval_action,
+            err_tool_call=self.err_tool_call,
+            err_guard=self.err_guard,
+            continue_prompt=self.continue_prompt,
+            tool_registry=self.tool_registry,
+            agent_output_hook=self.agent_output_hook,
+        )
+        child_config = child.initial_config(
+            agent=parent_config.agent,
+            user_context=sub_inputs,
+            user_prompt=f"Execute sub-plan '{tau.sub_plan_name}'",
+        )
+        result_config, trace = child.run(child_config)
+
+        has_halting = len(sub_plan.halting) > 0
+
+        if isinstance(result_config, Halt):
+            if has_halting:
+                # Sub-plan halted — return Halted variant (not an error)
+                from anchor.utils.compile import to_z3
+                halted_ctor = result_sort.constructor(1)  # 'halted' constructor
+                # Return a sentinel that _apply_update can work with
+                return "halted", None
+            return None, f"Sub-plan '{tau.sub_plan_name}' halted unexpectedly"
+
+        if child.is_accepting(result_config):
+            ctx = result_config.plan_id.context
+            output_vars = list(sub_plan.output_vars.keys())
+            output_vals = [ctx.get(v) for v in output_vars]
+
+            if has_halting:
+                # Return as tuple: ("accepted", val1, val2, ...)
+                return ("accepted", *output_vals), None
+            elif len(output_vars) == 1:
+                return output_vals[0], None
+            else:
+                return tuple(output_vals), None
+
+        return None, f"Sub-plan '{tau.sub_plan_name}' neither accepted nor halted"
 
 
 # ===========================================================================
