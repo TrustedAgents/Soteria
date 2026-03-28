@@ -1,6 +1,6 @@
 # Anchor Plan DSL — Reference
 
-A plan is a **finite-state machine (FSM)**. Avoid loops whenever possible — prefer a linear chain of states. The DSL compiles to the Anchor JSON format.
+A plan is a **finite-state machine (FSM)**. Avoid loops whenever possible — prefer a DAG of states.
 
 ---
 

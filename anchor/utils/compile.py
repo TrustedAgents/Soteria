@@ -744,7 +744,10 @@ def compile_plan(
         if tdef.action not in contracts:
             from anchor.utils.exceptions import UnrecoverableError
             logger.error(f"Transition {tdef.src} --[{tdef.action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
-            raise UnrecoverableError(f"Transition action {tdef.action!r} has no registered contract; cannot compile transition.")
+            raise UnrecoverableError(
+                f"Transition action {tdef.action!r} has no registered tool contract; cannot compile transition.\n"
+                f"Fix: use one of the available tools: {', '.join(contracts.keys())}. Check spelling of the tool name."
+            )
 
         # Guard and update start as strings; will be parsed iteratively.
         transitions.append(Transition(
@@ -922,11 +925,13 @@ def compile_plan(
                             plan.transitions[idx].args = tuple(processed_args)
                             args_processed_transitions.add(idx)
                 except SyntaxError as exc:
-                    logger.error(f"Syntax error parsing guard/update on transition {t.src} -> {t.dst}: {exc}")
-                    raise
+                    raise SyntaxError(
+                        f"Error in transition {t.src} -> {t.dst} (action={t.action!r}): {exc}"
+                    ) from exc
                 except z3.Z3Exception as exc:
-                    logger.error(f"Z3 error parsing guard/update on transition {t.src} -> {t.dst}: {exc}")
-                    raise
+                    raise SyntaxError(
+                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}): {exc}"
+                    ) from exc
 
                 queue.append(t.dst)
 
@@ -935,13 +940,23 @@ def compile_plan(
     # ------------------------------------------------------------------
     for idx, t in enumerate(plan.transitions):
         if raw_guards[idx] is not None:
-            raise ValueError(f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]} due to use of undefined/uninitialized variables or sorts!")
+            raise ValueError(
+                f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]}.\n"
+                f"Fix: the guard references a variable that has no value at state '{t.src}'. "
+                f"Declare it in the inputs block or assign it in an earlier state via an update expression."
+            )
         if raw_updates[idx]:
             raise ValueError(
-                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]} due to use of undefined/uninitialized variables or sorts!"
+                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]}.\n"
+                f"Fix: the update expression references a variable that has no type at state '{t.src}'. "
+                f"Ensure all variables used in the RHS are declared in inputs or assigned in a prior state."
             )
         if idx not in args_processed_transitions:
-            raise ValueError(f"Unprocessed args on {t.src}->{t.dst}: {t.args} due to use of undefined/uninitialized variables or sorts!")
+            raise ValueError(
+                f"Unprocessed args on {t.src}->{t.dst}: {t.args}.\n"
+                f"Fix: a call argument references a variable not yet available at state '{t.src}'. "
+                f"Declare it in inputs or assign it in an earlier state before using it as an argument."
+            )
     
         # then, check whether args match the sorts of parameters taken by the action
         contract = contracts.get(t.action)
@@ -949,12 +964,20 @@ def compile_plan(
             for arg, param in zip(t.args, contract.params):
                 if isinstance(arg, _Var):
                     if arg.name not in plan.typing_ctx[t.src]:
-                        raise TypeError(f"Variable argument {arg} in transition {t.src}->{t.dst} is not defined in source state {t.src}")
+                        raise TypeError(
+                            f"Variable argument {arg} in transition {t.src}->{t.dst} is not defined in source state {t.src}.\n"
+                            f"Fix: assign '{arg.name}' a value before state '{t.src}', or declare it in inputs."
+                        )
                     arg_sort = plan.typing_ctx[t.src][arg.name]
                 else:
                     arg_sort = arg.sort()
                 if arg_sort != param.sort():
-                    raise TypeError(f"Type mismatch for argument {arg} of action {t.action} on transition {t.src}->{t.dst}: expected {param.sort()}, got {arg_sort}")
+                    raise TypeError(
+                        f"Type mismatch for argument {arg} of action {t.action} on transition {t.src}->{t.dst}: "
+                        f"expected {param.sort()}, got {arg_sort}.\n"
+                        f"Fix: ensure the argument has the correct type. "
+                        f"Use .field to extract a typed field from a datatype, or convert the value."
+                    )
 
     plan.analyze()
     logger.info("Compilation succeeded...")
@@ -1091,7 +1114,11 @@ def _parse_transition_body(
                 update[m.group(1)] = m.group(2).strip()
 
     if dst is None:
-        raise ValueError(f"Transition arm in state '{src}' is missing a 'goto' statement")
+        raise ValueError(
+            f"Transition arm in state '{src}' is missing a 'goto' statement.\n"
+            f"Fix: every transition body must end with 'goto <state_label>'. "
+            f"Add a goto to specify the next state."
+        )
     if action is None:
         action = "noop"
 
@@ -1231,7 +1258,11 @@ def parse_plan(text: str) -> PlanDef:
                     # Split on first ' = ' (type never contains ' = ')
                     eq_match = _re.search(r"\s*=\s*", rest)
                     if eq_match is None:
-                        raise ValueError(f"Input variable '{var_name}' missing initial value")
+                        raise ValueError(
+                            f"Input variable '{var_name}' missing initial value.\n"
+                            f"Fix: every input must have an initial value, e.g., '{var_name}: string = 'value''. "
+                            f"Use the inputs block only for user-provided values."
+                        )
                     type_str = rest[: eq_match.start()].strip()
                     expr_str = rest[eq_match.end() :].strip()
                     variables[var_name] = type_str

@@ -135,7 +135,9 @@ def _tokenize(text: str) -> list[_Token]:
                 f"Unexpected character {char!r} at col {pos} "
                 f"(near ...{snippet!r}...)\n"
                 f"  {text}\n"
-                f"  {' ' * pos}^"
+                f"  {' ' * pos}^\n"
+                f"Fix: strings must use single quotes ('hello'), not double quotes. "
+                f"Boolean operators must be uppercase (AND, OR, NOT)."
             )
         # token_pos = start of the matched group (skip leading whitespace)
         token_pos = m.start(1) if m.lastindex else m.start()
@@ -230,7 +232,12 @@ class _Parser:
         tok = self.advance()
         if tok.kind != kind or (value is not None and tok.value != value):
             expected = f"{kind} {value!r}" if value is not None else kind
-            raise self._error(f"Expected {expected}, got {tok}", tok)
+            raise self._error(
+                f"Expected {expected}, got {tok}.\n"
+                f"Fix: check for missing commas between arguments, unmatched parentheses, "
+                f"or incorrect argument count in function calls.",
+                tok
+            )
         return tok
 
     # -- Grammar rules --
@@ -261,7 +268,11 @@ class _Parser:
             try:
                 return z3.Not(operand)
             except z3.z3types.Z3Exception as exc:
-                raise self._error(f"Cannot apply NOT to operand of sort {operand.sort()}: {exc}", not_tok)
+                raise self._error(
+                    f"Cannot apply NOT to operand of sort {operand.sort()}: {exc}.\n"
+                    f"Fix: NOT requires a boolean expression. Use comparison operators (==, !=, >, <) to produce a boolean first.",
+                    not_tok
+                )
         return self.parse_cmp()
 
     def parse_cmp(self) -> z3.ExprRef:
@@ -285,7 +296,12 @@ class _Parser:
                 if op == "!=":
                     return left != right
             except z3.z3types.Z3Exception as exc:
-                raise self._error(f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}", op_tok)
+                raise self._error(
+                    f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}.\n"
+                    f"Fix: both sides of '{op}' must have compatible types. "
+                    f"Strings compare with == only. Use .field to extract a typed field from a datatype.",
+                    op_tok
+                )
         return left
 
     def parse_add(self) -> z3.ExprRef:
@@ -308,7 +324,12 @@ class _Parser:
                 else:
                     left = left - right
             except z3.z3types.Z3Exception as exc:
-                raise self._error(f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}", op_tok)
+                raise self._error(
+                    f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}.\n"
+                    f"Fix: arithmetic operators (+, -) require int or real operands. "
+                    f"For sequence concatenation, both sides must be sequences of the same type.",
+                    op_tok
+                )
         return left
 
     def parse_mul(self) -> z3.ExprRef:
@@ -325,7 +346,12 @@ class _Parser:
                 else:
                     left = left % right
             except z3.z3types.Z3Exception as exc:
-                raise self._error(f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}", op_tok)
+                raise self._error(
+                    f"Cannot apply '{op}' to {left.sort()} and {right.sort()}: {exc}.\n"
+                    f"Fix: *, /, % require int or real operands. "
+                    f"Extract numeric fields with .field before arithmetic.",
+                    op_tok
+                )
         return left
 
     def parse_postfix(self) -> z3.ExprRef:
@@ -354,7 +380,9 @@ class _Parser:
                 sort = node.sort()
                 if not isinstance(sort, z3.DatatypeSortRef):
                     raise self._error(
-                        f"Dot access .{field_tok.value} requires a datatype sort, but expression has type {sort!r}",
+                        f"Dot access .{field_tok.value} requires a datatype (struct) sort, but expression has type {sort!r}.\n"
+                        f"Fix: dot access is only valid on tool return values (e.g., reservation.cabin). "
+                        f"For sequences use seq_at(s, i), for arrays use s[i].",
                         dot_tok
                     )
                 ctor_arity = sort.constructor(0).arity()
@@ -368,8 +396,9 @@ class _Parser:
                 if not found:
                     available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
                     raise self._error(
-                        f"Field {field_tok.value!r} not found in datatype {sort}. "
-                        f"Available fields: {available}",
+                        f"Field {field_tok.value!r} not found in datatype {sort}.\n"
+                        f"Fix: use one of the available fields: {available}. "
+                        f"Check spelling and ensure you are accessing the correct variable.",
                         field_tok
                     )
             else:
@@ -461,15 +490,24 @@ class _Parser:
             name = tok.value
             sort = self.env.get(name)
             if sort is None:
+                available = [k for k in self.env if not k.startswith("$")]
                 raise IncompleteContextError(
-                    f"Unknown variable: {name!r}{self._loc(tok)}",
+                    f"Unknown variable {name!r} — not declared in inputs or assigned in a prior state.{self._loc(tok)}\n"
+                    f"Fix: declare '{name}' in the inputs block with an initial value, "
+                    f"or assign it via an update expression (e.g., '{name} = $__result__') in a preceding state. "
+                    f"Available variables: {available}",
                     name
                 )
             if sort.kind() == z3.Z3_ARRAY_SORT:
                 return z3.Array(name, sort.domain(), sort.range())
             return z3.Const(name, sort)
 
-        raise self._error(f"Unexpected token: {tok}", tok)
+        raise self._error(
+            f"Unexpected token: {tok}.\n"
+            f"Fix: check for missing operators between terms, unmatched parentheses, "
+            f"or misspelled variable/function names.",
+            tok
+        )
 
     # -- Sequence helpers --
 
@@ -477,7 +515,8 @@ class _Parser:
         """make_seq(e1, e2, ...) — called after '(' consumed."""
         if self.peek().kind == "PAREN" and self.peek().value == ")":
             raise self._error(
-                "make_seq requires at least one element to infer the element sort"
+                "make_seq requires at least one element to infer the element sort.\n"
+                "Fix: provide at least one element, e.g., make_seq(1) or make_seq('a', 'b')."
             )
         elems = [self.parse_expr()]
         while self.peek().kind == "OP" and self.peek().value == ",":
@@ -490,8 +529,9 @@ class _Parser:
         for e in elems[1:]:
             if e.sort() != elem_sort:
                 raise self._error(
-                    f"make_seq: all elements must have the same sort; "
-                    f"expected {elem_sort}, got {e.sort()}"
+                    f"make_seq: all elements must have the same type; "
+                    f"expected {elem_sort}, got {e.sort()}.\n"
+                    f"Fix: ensure all elements are the same type (all ints, all strings, etc.)."
                 )
             result = z3.Concat(result, z3.Unit(e))
         return result
@@ -742,7 +782,8 @@ class _Parser:
         # Resolve binder sorts.
         if s.sort().kind() != z3.Z3_SEQ_SORT:
             raise self._error(
-                f"{fn}: last argument must be a sequence, got sort {s.sort()}"
+                f"{fn}: last argument must be a sequence (list), got type {s.sort()}.\n"
+                f"Fix: pass a list variable or make_seq(...) expression as the last argument."
             )
         elem_sort = s.sort().basis()
 
@@ -842,5 +883,9 @@ def parse_expr(text: str, env: TypeEnv | None = None, sort_env: dict[str, z3.Sor
     parser = _Parser(tokens, env, sort_env, source=text)
     result = parser.parse_expr()
     if parser.peek().kind != "EOF":
-        raise parser._error(f"Unexpected trailing tokens: {parser.peek()}")
+        raise parser._error(
+            f"Unexpected trailing tokens: {parser.peek()}.\n"
+            f"Fix: check for missing operators (AND, OR, ==, etc.) between expressions, "
+            f"or extra closing parentheses/brackets."
+        )
     return result

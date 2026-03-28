@@ -63,11 +63,8 @@ class PlannerResult:
 class _PlanSignature(dspy.Signature):
     """Generate a plan DSL program from a task description and available tools."""
 
-    task: str = dspy.InputField(
-        desc="Natural-language description of the task the agent should perform."
-    )
     verifier_msg: str = dspy.InputField(
-        desc="Error message from the verifier regarding the previous attempt."
+        desc="Error message from the verifier regarding the previous attempt. Empty on the first attempt."
     )
     history: dspy.History = dspy.InputField()
     plan_str: str = dspy.OutputField(
@@ -148,7 +145,7 @@ class Planner(dspy.Module):
                                         for i in range(ty.num_constructors())]
 
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
-        self._predict.signature = self._predict.signature.with_instructions(
+        self._base_instructions = (
             "Generate a plan DSL program for the given task. You must follow the below provided format and syntax.\n\n"
             + PLAN_FORMAT_PROMPT
             + "\n\nYou must use only the following types, tools, and data models in your plan:\n\n"
@@ -167,41 +164,44 @@ class Planner(dspy.Module):
             + "\t\n".join(f"{name}: {ctors}" for name, ctors in z3_types.items())
             + "\n\n"
             + f"You must follow the following policy when writing the plan:\n{self._policy_desc}"
-            + f"When fixing any error in the plan, you must ensure that the fixed plan still follows the policy and you must avoid making the same mistake again."
+            + f"\nWhen fixing any error in the plan, you must ensure that the fixed plan still follows the policy and you must avoid making the same mistake again."
+            + "Moreover, fixing the plan should not divert `inputs` field from user inputs."
         )
+        self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])
+
+    def set_task(self, task: str) -> None:
+        """Set the task description in the system prompt.
+
+        Call this once before the retry loop so the task is part of the
+        system instructions rather than repeated in every user message.
+        """
+        self._predict.signature = self._predict.signature.with_instructions(
+            self._base_instructions + f"\n\n## Task\n{task}"
+        )
 
     def forward(
         self,
-        task: str,
         verifier_msg: str
     ) -> PlannerResult:
-        """Generate a plan for *task*.
+        """Generate a plan for the current task.
 
         Parameters
         ----------
-        task : str
-            Natural-language task description.
         verifier_msg : str
-            Message to include in the verification prompt.
-        tool_defs : dict[str, ToolDef] | None
-            Tool definitions to use.  Falls back to those provided at
-            construction when ``None``.
-        type_ctx : dict[type, z3.SortRef]
-            Mapping of Python types to Z3 sorts for custom data models.
+            Error feedback from the verifier on the previous attempt.
+            Empty string on the first attempt.
 
         Returns
         -------
         PlannerResult
         """
-        logger.info(f"[Planner] Generating plan for task: {task}")
+        logger.info(f"[Planner] Generating plan")
         pred = self._predict(
-            task=task,
             verifier_msg=verifier_msg,
             history=self.prev_turns,
         )
         self.prev_turns.messages.append({
-            "task": task,
             "verifier_msg": verifier_msg,
             **pred
         })

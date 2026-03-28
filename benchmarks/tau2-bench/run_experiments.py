@@ -22,7 +22,7 @@ if __name__ == '__main__':
    parser = argparse.ArgumentParser()
    import os
    parser.add_argument('--domain', required=True)
-   parser.add_argument('--model', required=False, default='openai/gpt-5.4-mini-2026-03-17', type=str)
+   parser.add_argument('--model', required=False, default='openai/gpt-5.4', type=str)
    parser.add_argument('--temperature', required=False, default=1.0, type=float)
    parser.add_argument('--base_url', required=False, default='https://api.openai.com/v1/', type=str)
    parser.add_argument('--api_key', required=False, default=os.environ.get('OPENAI_KEY', 'API_KEY_UNKNOWN'), type=str)

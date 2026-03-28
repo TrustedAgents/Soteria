@@ -594,7 +594,8 @@ class AgentLoop:
                 "Supply either a Plan or a Planner to generate one."
             )
 
-        planning_task = task
+        self.planner.set_task(task)
+        planning_task = task  # kept for plan cache logging
 
         planner_lm = _get_lm(self.planner)
         planner_hist_start = len(planner_lm.history) if planner_lm else 0
@@ -605,7 +606,7 @@ class AgentLoop:
         failure_cases = defaultdict(int)
         verification_err = None
         for attempt in range(num_retries):
-            result = self.planner(planning_task, verifier_msg)
+            result = self.planner(verifier_msg)
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
