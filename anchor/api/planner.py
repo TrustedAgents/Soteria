@@ -165,7 +165,7 @@ class Planner(dspy.Module):
             + "\n\n"
             + f"You must follow the following policy when writing the plan:\n{self._policy_desc}"
             + f"\nWhen fixing any error in the plan, you must ensure that the fixed plan still follows the policy and you must avoid making the same mistake again."
-            + "Moreover, fixing the plan should not divert `inputs` field from user inputs."
+            + "Moreover, fixing the plan should not drop any input values from user prompt, and `accepting` states *must* complete all user-requested operations."
         )
         self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])

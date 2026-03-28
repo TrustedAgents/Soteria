@@ -44,6 +44,8 @@ class Telemetry:
     planner_output_tokens: int = 0
     executor_input_tokens: int = 0
     executor_output_tokens: int = 0
+    planner_attempts: int = 0
+    executor_retries: int = 0
 
     def to_dict(self) -> dict:
         """Return a JSON-serialisable dictionary of all telemetry fields."""
@@ -59,6 +61,8 @@ class Telemetry:
             "executor_output_tokens": self.executor_output_tokens,
             "total_input_tokens": self.planner_input_tokens + self.executor_input_tokens,
             "total_output_tokens": self.planner_output_tokens + self.executor_output_tokens,
+            "planner_attempts": self.planner_attempts,
+            "executor_retries": self.executor_retries,
         }
 
     def to_json(self, **kwargs) -> str:
@@ -384,6 +388,8 @@ class AgentLoop:
         self.plan_save_path = None
         self._plan_cache: dict[str, list[dict[str, str]]] = None
         self._telemetry: Telemetry = Telemetry()
+        self._planner_attempts = 0
+        self._executor_retries = 0
 
     # ------------------------------------------------------------------
     # Public API
@@ -607,6 +613,7 @@ class AgentLoop:
         verification_err = None
         for attempt in range(num_retries):
             result = self.planner(verifier_msg)
+            self._planner_attempts = attempt + 1
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
@@ -670,6 +677,7 @@ class AgentLoop:
         inp, out = _sum_usage(planner_lm, hist_start)
         self._telemetry.planner_input_tokens = inp
         self._telemetry.planner_output_tokens = out
+        self._telemetry.planner_attempts = self._planner_attempts
 
     def _verify_plan(self, plan: Plan, specs: list[Spec]) -> None:
         """Run well-formedness checks; raise on failure.

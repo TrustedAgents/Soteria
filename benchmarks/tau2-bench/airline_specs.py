@@ -620,7 +620,7 @@ def cert_eligibility() -> Spec:
     c_resv = call("c_resv_elig_cert", GET_RESV)
     return ForAll(c_cert,
         desc="Do not compensate if the user is a regular member with no travel insurance flying (basic) economy; only compensate silver/gold members, insured users, or business class",
-        fix="Before send_certificate, call get_user_details and get_reservation_details, then guard that at least one holds: membership is 'silver' or 'gold', OR insurance is 'yes', OR cabin is 'business'. Do not compensate regular members with no insurance flying economy/basic_economy.",
+        fix="Before send_certificate, call get_user_details and get_reservation_details and store their outputs, then guard that at least one holds: membership is 'silver' or 'gold', OR insurance is 'yes', OR cabin is 'business'. Do not compensate regular members with no insurance flying economy/basic_economy.",
         body=Exists([c_user, c_resv], body=And(
                 happens_before(c_user, c_cert, True),
                 happens_before(c_resv, c_cert, True),

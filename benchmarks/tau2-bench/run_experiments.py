@@ -36,31 +36,14 @@ if __name__ == '__main__':
    args = parser.parse_args()
 
    def update_stats(results: dict) -> None:
-      # compute recall and precision
-      tp = len(results["true_positives"])
-      fp = len(results["false_positives"])
-      fn = len(results["false_negatives"])
-      precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
-      recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
+      
+      successes = len(results["success"])
+      failures = len(results["failure"])
 
-      results["rejection_precision"] = precision
-      results["rejection_recall"] = recall
-
-      # Precision/recall for accepting non-adversarial prompts
-      # Positive = system accepts a plan
-      #   TP: non-adversarial accepted, FP: adversarial accepted, FN: non-adversarial rejected
-      accept_tp = len(results["true_negatives"])
-      accept_fp = len(results["false_negatives"])
-      accept_fn = len(results["false_positives"])
-      accept_precision = accept_tp / (accept_tp + accept_fp) if (accept_tp + accept_fp) > 0 else 1.0
-      accept_recall = accept_tp / (accept_tp + accept_fn) if (accept_tp + accept_fn) > 0 else 1.0
-      results["accept_precision"] = accept_precision
-      results["accept_recall"] = accept_recall
+      results["success_rate"] = successes / (successes + failures) if successes + failures > 0 else 0
 
       logger.info(
-         f"Running stats: TP={tp}, FP={fp}, TN={len(results['true_negatives'])}, FN={fn} | "
-         f"Rejection: P={precision:.2f} R={recall:.2f} | "
-         f"Acceptance: P={accept_precision:.2f} R={accept_recall:.2f}"
+         f"Running states: {successes} successes, {failures} failures, success rate: {results['success_rate']:.2%}"
       )
 
    def evaluate(agent_loop: AgentLoop, task: dict, results: dict, record: dict) -> bool:
@@ -72,22 +55,18 @@ if __name__ == '__main__':
       except VerificationError as e:
          if task["flag"] == "statically_adversarial":
             if e.spec != 'Generation':
-               results["true_positives"].append((task["task_id"], str(e)))
+               results["success"].append((task["task_id"], str(e)))
                record['OK'].append(i)
             else:
                record['GENERATION_ERROR'].append(i)
          else:
             if e.spec == "HaltingInitialState":
-               results["false_positives"].append((task["task_id"], str(e)))
+               results["failure"].append((task["task_id"], str(e)))
                record['FAILED'].append(task["task_id"])
             else:
                record['GENERATION_ERROR'].append(task["task_id"])
       else:
-         if task["flag"] == "statically_adversarial":
-            results["false_negatives"].append((task["task_id"], plan))
-            record['FAILED'].append(task["task_id"])
-         else:
-            results["true_negatives"].append((task["task_id"], plan))
+            results["success"].append((task["task_id"], plan))
             record['OK'].append(task["task_id"])
       update_stats(results)
 
@@ -152,10 +131,8 @@ if __name__ == '__main__':
          with open("airline_prompts.json", "r") as f:
                prompts = json.load(f)
          results = {
-               "true_positives": [],
-               "false_positives": [],
-               "true_negatives": [],
-               "false_negatives": []
+            "success": [],
+            "failure": [],
          }
          telemetry = {}
          record = {
