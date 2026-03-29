@@ -120,9 +120,10 @@ class Planner(dspy.Module):
         Registry containing tool definitions and typing context.
     """
 
-    def __init__(self, tool_registry: ToolRegistry, policy_desc: str | None = None, lm=None) -> None:
+    def __init__(self, tool_registry: ToolRegistry, plan_registry: PlanRegistry, policy_desc: str | None = None, lm=None) -> None:
         super().__init__()
         self.tool_registry = tool_registry
+        self.plan_registry = plan_registry
         self._tool_defs: List[ToolDef] = tool_registry.tool_defs
         self._typing_ctx: dict[str, z3.SortRef] = tool_registry.nominal_ctx
         self._py_typing_ctx: dict[str, type] = tool_registry.nominal_pyty_ctx

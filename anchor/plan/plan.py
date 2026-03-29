@@ -217,7 +217,7 @@ class Plan:
             var_formulas.setdefault(var, []).append(pred)
 
         for t in incoming:
-            contract = self.contracts.get(t.action)
+            contract = self.contracts.get(t.action) or t.contract
             src_state = self.states.get(t.src, {})
 
             # Variables updated by δ_τ

@@ -128,6 +128,7 @@ class PlanDef:
     halting: list[str]
     variables: dict[str, str | type]  # var_name → type string
     transitions: list[TransitionDef]
+    source: str | None = None  # original string of plan
     initial_ctx: dict[str, Any] = field(default_factory=dict)  # var_name → values
     input_names: list[str] = field(default_factory=list)  # all input variable names (incl. those without values)
     requires: list[str] = field(default_factory=list)  # precondition expression strings on inputs

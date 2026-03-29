@@ -434,10 +434,12 @@ class PlanRegistry:
         self._plans: dict[str, 'Plan'] = {}
         self._contracts: dict[str, ActionContract] = {}
         self._result_sorts: dict[str, z3.SortRef] = {}
+        self._pre_defined = set()
+        self._scopes = []
 
     # -- registration -------------------------------------------------------
 
-    def register(self, name: str, plan: 'Plan') -> ActionContract:
+    def register(self, name: str, plan: 'Plan', pre_defined: bool = True) -> ActionContract:
         """Register a verified sub-plan and derive its contract.
 
         The *plan* **must** have ``output_vars`` populated (from the
@@ -463,6 +465,12 @@ class PlanRegistry:
         self._plans[name] = plan
         self._contracts[name] = contract
         self._result_sorts[name] = result_sort
+        if pre_defined:
+            self._pre_defined.add(name)
+        else:
+            if not self._scopes:
+                raise ValueError("No active scope to register sub-plan in: use `with registry ...` to create a scope")
+            self._scopes[-1].add(name)
         return contract
 
     # -- queries ------------------------------------------------------------
@@ -481,7 +489,21 @@ class PlanRegistry:
 
     def has_halting(self, name: str) -> bool:
         return len(self._plans[name].halting) > 0
+    
+    def __enter__(self) -> 'PlanRegistry':
+        self._scopes.append(set())
+        return self
 
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        if self._scopes:
+            for name in self._scopes[-1]:
+                del self._plans[name]
+                del self._contracts[name]
+                del self._result_sorts[name]
+            self._scopes.pop()
+        if exc_type is not None:
+            return False
+        return True
 
 def derive_plan_contract(
     plan: 'Plan',
@@ -940,6 +962,9 @@ def compile_plan(
             expanded_tdefs.append(tdef)
 
     for (src, pname), branches in invoke_groups.items():
+        if pname not in plan_def.uses:
+            raise ValueError(f"Sub-plan '{pname}' used in transitions from state '{src}' is not listed in the plan's 'uses' section."
+                             f"Fix: if {pname} is given, add '{pname}' to the 'uses' list at the top of the plan definition. Otherwise define {pname} first.")
         action_name = f"__invoke__{pname}"
         if len(branches) == 1 and branches[0].invoke_outcome == "accepted" and (
             plan_registry is None or not plan_registry.has_halting(pname)
@@ -1086,8 +1111,6 @@ def compile_plan(
     # ------------------------------------------------------------------
     input_constraints: dict[str, z3.BoolRef] = {}
     initial_ctx: dict[str, Val] = {}
-    if set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys()):
-        raise ValueError(f"Initial context contains variables not declared in plan_def.variables: {set(plan_def.initial_ctx.keys()) - set(vars_by_name.keys())}")
     # Concrete initial values (main plan inputs)
     for vname, raw_value in plan_def.initial_ctx.items():
         z3_value = parse_expr(str(raw_value), {}, custom_sorts)

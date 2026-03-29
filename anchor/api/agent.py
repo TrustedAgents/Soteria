@@ -19,7 +19,7 @@ from anchor.plan.transition import ConcreteState, Val, Var
 from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
-from anchor.utils.compile import ToolRegistry
+from anchor.utils.compile import PlanRegistry, ToolRegistry
 from anchor.utils.expr_parser import _tokenize
 from anchor.utils.unrolling import unroll_loops
 from anchor.verify.language.core import Spec
@@ -370,6 +370,7 @@ class AgentLoop:
         executor_lm: dspy.LM | None = None,
         planner_lm: dspy.LM | None = None,
         tool_registry: ToolRegistry | None = None,
+        plan_registry: PlanRegistry | None = None,
         policy: Callable[[str, str, tuple[Val, ...]], Ann] | None = None,
         specs: list[Spec] | None = None,
         policy_desc: str | None = None,
@@ -381,6 +382,7 @@ class AgentLoop:
         self.planner = planner or (Planner(tool_registry=tool_registry, policy_desc=policy_desc, lm=planner_lm) if planner_lm
                                    else Planner(tool_registry=tool_registry, policy_desc=policy_desc))
         self.tool_registry = tool_registry or ToolRegistry()
+        self.plan_registry = plan_registry or PlanRegistry()
         self.policy = policy
         self.specs = specs if specs is not None else []
         self.verify = verify
