@@ -1,0 +1,84 @@
+plan book_flight {
+    inputs {
+        user_id: str
+        trip_type: Literal['round_trip', 'one_way']
+        origin: str
+        destination: str
+        cabin: Literal['business', 'economy', 'basic_economy']
+        flights: list[FlightInfo]
+        passengers: list[Passenger]
+        payment_methods: list[Payment]
+        total_baggages: int
+        nonfree_baggages: int
+        insurance: Literal['yes', 'no']
+    }
+
+    outputs {
+        reservation: Reservation
+        intent: str
+    }
+
+    start {
+        user_id != '' AND origin != '' AND destination != '' AND origin != destination AND (trip_type == 'one_way' OR trip_type == 'round_trip') AND (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business') AND seq_len(flights) >= 1 AND seq_len(passengers) >= 1 AND seq_len(passengers) <= 5 AND seq_len(payment_methods) >= 1 AND total_baggages >= 0 AND nonfree_baggages >= 0 AND nonfree_baggages <= total_baggages AND (insurance == 'yes' OR insurance == 'no') => {
+            intent = 'booking'
+            goto get_profile
+        }
+        otherwise => {
+            intent = 'booking'
+            goto rejected
+        }
+    }
+
+    get_profile {
+        {
+            call get_user_details(user_id)
+            goto validate_payments
+        }
+    }
+
+    validate_payments {
+        seq_len(payment_methods) <= 5 => {
+            goto validate_baggage
+        }
+        otherwise => {
+            goto rejected
+        }
+    }
+
+    validate_baggage {
+        cabin == 'basic_economy' AND total_baggages <= 0 => {
+            goto search_flights
+        }
+        cabin == 'economy' AND total_baggages <= seq_len(passengers) => {
+            goto search_flights
+        }
+        cabin == 'business' AND total_baggages <= seq_len(passengers) * 2 => {
+            goto search_flights
+        }
+        otherwise => {
+            goto rejected
+        }
+    }
+
+    search_flights {
+        {
+            call search_direct_flight(origin, destination, '2024-05-15')
+            goto validate_flights
+        }
+    }
+
+    validate_flights {
+        {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, payment_methods, total_baggages, nonfree_baggages, insurance)
+            reservation = $__result__
+            goto done
+        }
+    }
+
+    rejected {
+        goto rejected
+    }
+
+    accepting done
+    halting rejected
+}

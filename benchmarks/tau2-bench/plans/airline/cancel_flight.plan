@@ -1,0 +1,128 @@
+plan cancel_flight {
+    inputs {
+        user_id: str
+        reservation_id: str
+        reason: str
+    }
+
+    outputs {
+        cancellation_result: Reservation
+    }
+
+    start {
+        reservation_id != '' => {
+            call get_reservation_details(reservation_id)
+            reservation = $__result__
+            created_at = $__result__.created_at
+            goto verify_ownership
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    verify_ownership {
+        reservation.user_id == user_id => {
+            goto check_flown
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    check_flown {
+        seq_len(reservation.flights) >= 1 => {
+            call check_no_flown(reservation.flights)
+            no_flown = $__result__
+            goto branch_flown
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    branch_flown {
+        no_flown == false => {
+            goto flown_already
+        }
+        otherwise => {
+            goto check_business
+        }
+    }
+
+    check_business {
+        reservation.cabin == 'business' => {
+            goto do_cancel
+        }
+        otherwise => {
+            goto check_airline_cancelled
+        }
+    }
+
+    check_airline_cancelled {
+        seq_len(reservation.flights) >= 1 => {
+            call check_no_cancelled(reservation.flights)
+            no_cancelled = $__result__
+            goto branch_airline_cancelled
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    branch_airline_cancelled {
+        no_cancelled == false => {
+            goto do_cancel
+        }
+        otherwise => {
+            goto check_insurance
+        }
+    }
+
+    check_insurance {
+        reservation.insurance == 'yes' => {
+            goto do_cancel
+        }
+        otherwise => {
+            goto check_24hr
+        }
+    }
+
+    check_24hr {
+        created_at != '' => {
+            call hours_difference(created_at, '2024-05-15 15:00:00')
+            hours_since_booking = $__result__
+            goto branch_24hr
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    branch_24hr {
+        hours_since_booking <= 24 => {
+            goto do_cancel
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    do_cancel {
+        {
+            call cancel_reservation(reservation_id)
+            cancellation_result = $__result__
+            goto done
+        }
+    }
+
+    not_permitted {
+    }
+
+    flown_already {
+    }
+
+    accepting done
+    halting not_permitted
+    halting flown_already
+}

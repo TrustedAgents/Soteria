@@ -734,11 +734,13 @@ class AgentLoop:
 
             if len(unrolled_plan.accepting) == 0:
                 raise VerificationError(
-                    f"{plan_err_prefix}: no accepting states despite that there can be a feasible plan.",
+                    f"{plan_err_prefix}: no accepting states.",
                     spec="NoAcceptingState",
-                    fix="The plan has no accepting (success) states. Ensure that at least one "
+                    fix="The plan has no accepting (success) states. "
+                        "If the task violates the policy or there is no tool that can complete it, mark the initial state also as `halting`"
+                        "Otherwise, ensure that at least one "
                         "execution path leads to a state marked as accepting. Check that "
-                        "the plan includes the necessary actions to reach a successful outcome.",
+                        "the plan includes the necessary actions and guards to reach a successful outcome.",
                 )
 
             reach_ok, dead_ends = structurally_reach(unrolled_plan)

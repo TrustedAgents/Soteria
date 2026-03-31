@@ -385,16 +385,24 @@ class _Parser:
                         f"For sequences use seq_at(s, i), for arrays use s[i].",
                         dot_tok
                     )
-                ctor_arity = sort.constructor(0).arity()
                 found = False
-                for i in range(ctor_arity):
-                    acc = sort.accessor(0, i)
-                    if acc.name() == field_tok.value:
-                        node = acc(node)
-                        found = True
+                for ci in range(sort.num_constructors()):
+                    ctor_arity = sort.constructor(ci).arity()
+                    for ai in range(ctor_arity):
+                        acc = sort.accessor(ci, ai)
+                        if acc.name() == field_tok.value:
+                            node = acc(node)
+                            found = True
+                            break
+                    if found:
                         break
                 if not found:
-                    available = [sort.accessor(0, i).name() for i in range(ctor_arity)]
+                    available = []
+                    for ci in range(sort.num_constructors()):
+                        for ai in range(sort.constructor(ci).arity()):
+                            name = sort.accessor(ci, ai).name()
+                            if name not in available:
+                                available.append(name)
                     raise self._error(
                         f"Field {field_tok.value!r} not found in datatype {sort}.\n"
                         f"Fix: use one of the available fields: {available}. "

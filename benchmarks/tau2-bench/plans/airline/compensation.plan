@@ -1,0 +1,56 @@
+plan compensation {
+    inputs {
+        user_id: str
+        reservation_id: str
+        complaint_type: string
+    }
+
+    requires {
+        user_id != ''
+        reservation_id != ''
+        (complaint_type == 'cancelled_flight' OR complaint_type == 'delayed_flight')
+    }
+
+    outputs {
+        certificate_amount: int
+    }
+
+    start {
+        {
+            call get_user_details(user_id)
+            user = $__result__
+            goto fetch_reservation
+        }
+    }
+
+    fetch_reservation {
+        {
+            call get_reservation_details(reservation_id)
+            reservation = $__result__
+            goto decide_eligibility
+        }
+    }
+
+    decide_eligibility {
+        (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') => {
+            certificate_amount = ite(complaint_type == 'cancelled_flight', seq_len(reservation.passengers) * 100, seq_len(reservation.passengers) * 50)
+            goto issue_certificate
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    issue_certificate {
+        certificate_amount > 0 => {
+            call send_certificate(user_id, certificate_amount)
+            goto done
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    accepting done
+    halting not_eligible
+}
