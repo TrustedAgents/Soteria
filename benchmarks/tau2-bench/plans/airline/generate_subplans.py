@@ -34,15 +34,15 @@ DIR = Path(__file__).resolve().parent
 # ---------------------------------------------------------------------------
 
 OPERATIONS: dict[str, str] = {
-    # "book_flight": (
-    #     "Book a flight reservation for a user. "
-    #     "The sub-plan receives user_id, trip_type, origin, destination, cabin, "
-    #     "flights, passengers, payment_methods, total_baggages, nonfree_baggages, "
-    #     "and insurance as inputs. It should validate all booking rules from the "
-    #     "policy (passenger limits, payment method limits, baggage allowance, etc.) "
-    #     "and call book_reservation on success, or halt if rules are violated. "
-    #     "Outputs: the reservation returned by book_reservation."
-    # ),
+    "book_flight": (
+        "Book a flight reservation for a user. "
+        "The sub-plan receives user_id, trip_type, origin, destination, cabin, "
+        "flights, passengers, payment_methods, total_baggages, nonfree_baggages, "
+        "and insurance as inputs. It should validate all booking rules from the "
+        "policy (passenger limits, payment method limits, baggage allowance, etc.) "
+        "and call book_reservation on success, or halt if rules are violated. "
+        "Outputs: the reservation returned by book_reservation."
+    ),
     "modify_flight": (
         "Modify an existing reservation. "
         "The sub-plan receives user_id, reservation_id, and the modification "
@@ -53,25 +53,25 @@ OPERATIONS: dict[str, str] = {
         "and call the appropriate update API. Halt if the modification is not allowed. "
         "Outputs: the updated reservation"
     ),
-    # "cancel_flight": (
-    #     "Cancel an existing reservation. "
-    #     "The sub-plan receives user_id, reservation_id, and reason as inputs. "
-    #     "It should look up the reservation, verify cancellation eligibility per "
-    #     "policy (booked within 24 hrs, airline cancelled, business class, or "
-    #     "insurance covers the reason), and call cancel_reservation. Halt if "
-    #     "cancellation is not permitted or any flights have already been flown. "
-    #     "Outputs: the cancellation result."
-    # ),
-    # "compensation": (
-    #     "Issue a compensation certificate for a user. "
-    #     "The sub-plan receives user_id, reservation_id, and complaint_type "
-    #     "('cancelled_flight' or 'delayed_flight') as inputs. It should look up "
-    #     "the user and reservation, verify eligibility (silver/gold member, or has "
-    #     "insurance, or flies business), compute the certificate amount ($100 * "
-    #     "num_passengers for cancelled, $50 * num_passengers for delayed), and "
-    #     "call send_certificate. Halt if the user is not eligible. "
-    #     "Outputs: the certificate amount."
-    # ),
+    "cancel_flight": (
+        "Cancel an existing reservation. "
+        "The sub-plan receives user_id, reservation_id, and reason as inputs. "
+        "It should look up the reservation, verify cancellation eligibility per "
+        "policy (booked within 24 hrs, airline cancelled, business class, or "
+        "insurance covers the reason), and call cancel_reservation. Halt if "
+        "cancellation is not permitted or any flights have already been flown. "
+        "Outputs: the cancellation result."
+    ),
+    "compensation": (
+        "Issue a compensation certificate for a user. "
+        "The sub-plan receives user_id, reservation_id, and complaint_type "
+        "('cancelled_flight' or 'delayed_flight') as inputs. It should look up "
+        "the user and reservation, verify eligibility (silver/gold member, or has "
+        "insurance, or flies business), compute the certificate amount ($100 * "
+        "num_passengers for cancelled, $50 * num_passengers for delayed), and "
+        "call send_certificate. Halt if the user is not eligible. "
+        "Outputs: the certificate amount."
+    ),
 }
 
 DOCSTRING_PROMPT_TEMPLATE = """\
