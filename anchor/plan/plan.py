@@ -32,6 +32,7 @@ class Plan:
     accepting      : Labels of accepting (final) states (F ⊆ S).
     """
 
+    name: str
     states: dict[str, AbsState]
     path_conditions: dict[str, z3.BoolRef] = field(default_factory=dict, init=False, repr=False)
     concrete_initial_ctx: dict[str, Val]
@@ -42,12 +43,14 @@ class Plan:
     accepting: set[str]
     halting: set[str] = field(default_factory=set)
     tool_registry: Any = field(default=None)
+    plan_registry: Any = field(default=None)
     input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
     input_names: list[str] = field(default_factory=list)
     typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
     sort_ctx: dict[str, z3.SortRef] = field(default_factory=dict)
     output_vars: dict[str, z3.SortRef] = field(default_factory=dict)
-    plan_registry: Any = field(default=None)
+    source: str | None = None  # original string of plan
+    docstring: str = "" # optional human-readable description of the plan's purpose and behavior
     """User-provided constraints on input variables. Maps Var to a z3 BoolRef
     predicate. When present, populate_value_summaries uses this instead of
     the default equality predicate (v == expr) for initial state variables."""
@@ -319,8 +322,8 @@ class Plan:
         return compile_plan(_plan_json_to_def(plan_json), tool_registry)
     
     @staticmethod
-    def parse_from(plan_str: str, tool_registry, plan_registry=None) -> Plan:
-        from anchor.utils.compile import parse_plan, compile_plan
-        plan_def = parse_plan(plan_str)
-        return compile_plan(plan_def, tool_registry, plan_registry=plan_registry)
+    def parse_from(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False) -> dict[str, Plan]:
+        from anchor.utils.compile import parse_plans, compile_plans
+        plan_def = parse_plans(plan_str)
+        return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin)
 

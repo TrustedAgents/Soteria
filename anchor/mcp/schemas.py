@@ -122,6 +122,7 @@ class TransitionDef:
 @dataclass
 class PlanDef:
     """Plan definition from client LLM JSON."""
+    name: str
     states: list[str]
     initial_state: str
     accepting: list[str]

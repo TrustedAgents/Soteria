@@ -504,7 +504,7 @@ class ExistsCall(Spec):
                 if pgraph._solver.check() == z3.unsat:
                     return None  # proved by joint disjunction
         bindings = ", ".join(f"{c.src.label}→{c.dst.label}" for c in calls)
-        return f"`{self.describe()}`, tried bindings: {bindings}"
+        return f"`{self.describe()}`, tried transitions: {bindings}"
 
     def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
         """Extract z3 predicate over all bindings where structural checks pass.
@@ -878,7 +878,7 @@ class HappensBefore(Spec):
         return f"Happens-before({self.before.name}, {self.after.name})"
 
     def fix(self) -> str:
-        return f"Ensure that action '{self.before.action}' occurs before action '{self.after.action}' in the plan."
+        return f"Ensure that action '{self.before.action}' occurs before action '{self.after.action}' in the plan from a feasible path."
 
 class SameCall(Spec):
     """The two QCalls refer to the same call node instance."""

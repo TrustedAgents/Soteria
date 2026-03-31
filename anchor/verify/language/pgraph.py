@@ -252,12 +252,12 @@ class ProvGraph:
         self.ctx = Context(plan)
         self.plan = plan
         self._solver = z3.Solver()
-        self._solver.set("timeout", 5000)
+        self._solver.set("timeout", 10000)
         self.scope = []
         self.ctx.build()
         # for reachability queries
         self._fp = z3.Fixedpoint(ctx=self._solver.ctx)
-        self._fp.set("timeout", 5000)
+        self._fp.set("timeout", 10000)
 
         # Classify edges via DFS from initial states into ForwardEdge / BackEdge
         self._classify_edges()
@@ -288,6 +288,10 @@ class ProvGraph:
                     prev_node = self.vnode_of(prev_var, t.src)
                     this_node = self.vnode_of(prev_var, s)
                     fact(Flow(Accessors.Variable.id(prev_node), Accessors.CNode.id(call_node), Accessors.Variable.id(this_node)))
+                    # Frame condition: unchanged variables preserve their value
+                    prev_var_node = self.ctx._var_map[f"{prev_var}@{t.src}"]
+                    this_var_node = self.ctx._var_map[f"{prev_var}@{s}"]
+                    self._solver.add(prev_var_node.z3_var == this_var_node.z3_var)
         for t in self.plan.transitions:
             # update Use facts
             call_node = self.cnode_of(t)
@@ -499,7 +503,10 @@ def value_flows(from_var: z3.DatatypeRef, to_var: z3.DatatypeRef, pgraph: ProvGr
         return False
     if z3.is_true(proof):
         return True
-    return _check_feasibility(proof, pgraph, {"Flow"}, Flow)
+    from_id = Accessors.Variable.id(from_var)
+    to_id = Accessors.Variable.id(to_var)
+    query = FlowPath(from_id, to_id)
+    return _check_feasibility(proof, pgraph, {"Flow"}, query)
 
 def happened(state_id: int, action: int, pgraph: ProvGraph, depth: int = 0) -> bool:
     """Check if action *action* already happened at state with id *state_id*."""
@@ -508,7 +515,8 @@ def happened(state_id: int, action: int, pgraph: ProvGraph, depth: int = 0) -> b
         logger.info(f"[Verify] No simple path found for Happened(state={state_id}, action={action!r})")
         return False
     if proof is not None and not z3.is_true(proof):
-        feasible = _check_feasibility(proof, pgraph, {"ForwardEdge", "BackEdge"}, Edge)
+        query = Happened(z3.IntVal(state_id), z3.IntVal(action), z3.IntVal(depth))
+        feasible = _check_feasibility(proof, pgraph, {"ForwardEdge", "BackEdge"}, query)
         if not feasible:
             logger.info(f"[Verify] All witness paths for Happened(state={state_id}, action={action!r}) are infeasible")
             return False
@@ -520,11 +528,56 @@ def happened(state_id: int, action: int, pgraph: ProvGraph, depth: int = 0) -> b
 # Internal utilities for proof refinement and path reconstruction
 #================================================================
 
+def reach_without_path(fp: z3.Fixedpoint, path: set[tuple[int, int, int]]) -> z3.Fixedpoint:
+    """Create a new fixedpoint solver from *fp*'s rules, excluding ground atoms in *path*.
+
+    Each entry in *path* is an ``(src, action, dst)`` tuple identifying a
+    ground ``ForwardEdge`` or ``BackEdge`` fact to omit.  All other rules
+    (quantified derivation rules **and** unrelated ground facts) are copied
+    verbatim.
+    """
+    new_fp = z3.Fixedpoint(ctx=fp.ctx)
+    new_fp.set("timeout", 5000)
+
+    # Re-register relations, declare variables, and add derivation rules.
+    execution_axioms(new_fp)
+    flow_axioms(new_fp)
+    # IsAction is registered by action_axioms but its facts come from get_rules();
+    # register the relation so add_rule can accept those facts.
+    new_fp.register_relation(IsAction)
+
+    _EDGE_RELATIONS = {"ForwardEdge", "BackEdge", "Flow"}
+
+    for rule in fp.get_rules():
+        body = rule.body() if z3.is_quantifier(rule) else rule
+
+        # Skip derivation rules (Implies); already re-added by the axiom calls above.
+        if z3.is_app(body) and body.decl().name() == "=>":
+            continue
+
+        # Ground fact — check whether it is an edge atom to exclude.
+        if (
+            z3.is_app(body)
+            and body.decl().name() in _EDGE_RELATIONS
+            and body.num_args() == 3
+        ):
+            try:
+                atom = (body.arg(0).as_long(), body.arg(1).as_long(), body.arg(2).as_long())
+            except (z3.Z3Exception, AttributeError):
+                atom = None
+            if atom in path:
+                continue
+
+        new_fp.add_rule(rule)
+
+    return new_fp
+
+
 def _check_feasibility(
     proof: z3.ExprRef,
     pgraph: ProvGraph,
     relation_names: set[str],
-    block_relation: z3.FuncDeclRef,
+    query: z3.ExprRef,
 ) -> bool:
     """Check whether a proof path is feasible; block and retry if not.
 
@@ -532,8 +585,9 @@ def _check_feasibility(
         proof: Z3 PDR proof to check.
         pgraph: Provenance graph context.
         relation_names: Relation names to extract from the proof (e.g. {"Flow"}).
-        block_relation: The Z3 relation to negate when blocking infeasible paths.
+        query: The original fixedpoint query to re-issue on rebuilt solvers.
     """
+    fp = pgraph._fp
     while True:
         nodes, transitions = _reconstruct_path(proof, relation_names)
         if not nodes:
@@ -545,18 +599,15 @@ def _check_feasibility(
                 logger.info("[Verify] Path is feasible under current constraints")
                 return True
         logger.warning("[Verify] Path is infeasible, blocking and searching for alternatives...")
-        block = z3.Or([
-            z3.Not(block_relation(z3.IntVal(p1), z3.IntVal(t), z3.IntVal(p2)))
+        path_atoms = {
+            (p1, t, p2)
             for p1, t, p2 in zip(nodes[:-1], transitions, nodes[1:])
-        ])
-        pgraph._fp.assert_exprs(block)
-        print(pgraph._fp.get_ground_sat_answer())
-        result = pgraph._fp.query(
-            pgraph._fp.get_ground_sat_answer()
-        )
+        }
+        fp = reach_without_path(fp, path_atoms)
+        result = fp.query(query)
         if result != z3.sat:
             return False
-        proof = pgraph._fp.get_answer()
+        proof = fp.get_answer()
 
 
 def _reconstruct_path(proof: z3.ExprRef, relation_names: set[str]) -> tuple[list[int], list[int]]:

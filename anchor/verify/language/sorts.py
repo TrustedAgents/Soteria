@@ -48,6 +48,8 @@ Path = z3.Function("Path", z3.IntSort(), z3.IntSort(), z3.BoolSort())
 # d=1: derivation requires a back-edge (cyclic witness)
 Happened = z3.Function("Happened", z3.IntSort(), z3.IntSort(), z3.IntSort(), z3.BoolSort())
 
+NoReach = z3.Function("NoReach", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+
 def check_sort(sort: z3.DatatypeSortRef, eval_func=lambda x: x):
         def decorator(func):
             @functools.wraps(func)
@@ -146,4 +148,4 @@ class Accessors:
 __all__ = ["Variable", "Constraints", "CNode", "Transitions", "SNode",
            "Use", "Define", "Flow", "FlowPath", "IsAction",
            "Edge", "ForwardEdge", "BackEdge", "Path", "Happened",
-           "Accessors"]
+           "Accessors", "NoReach"]

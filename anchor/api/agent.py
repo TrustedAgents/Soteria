@@ -379,8 +379,10 @@ class AgentLoop:
     ) -> None:
         self.plan = plan
         self.executor = executor or Executor(lm=executor_lm)
-        self.planner = planner or (Planner(tool_registry=tool_registry, policy_desc=policy_desc, lm=planner_lm) if planner_lm
-                                   else Planner(tool_registry=tool_registry, policy_desc=policy_desc))
+        self.planner = planner or (Planner(tool_registry=tool_registry, plan_registry=plan_registry,
+                                           policy_desc=policy_desc, lm=planner_lm) if planner_lm
+                                   else Planner(tool_registry=tool_registry, plan_registry=plan_registry,
+                                                policy_desc=policy_desc))
         self.tool_registry = tool_registry or ToolRegistry()
         self.plan_registry = plan_registry or PlanRegistry()
         self.policy = policy
@@ -409,6 +411,7 @@ class AgentLoop:
         self.executor.trace = dspy.History(messages=[])
         # Clear planner turn history
         self.planner.prev_turns = dspy.History(messages=[])
+        self.plan_registry.reset()
 
     def save_plan_json_to(self, path: str | Path):
         self.plan_save_path = Path(path)
@@ -591,7 +594,7 @@ class AgentLoop:
     def telemetry(self) -> Telemetry:
         return self._telemetry
 
-    def make_plan(self, task: str, num_retries: int = 5) -> Plan:
+    def make_plan(self, task: str, num_retries: int = 5, check_main: bool = True) -> dict[str, Plan]:
         """Return the plan, generating one via the Planner if needed."""
         if self.plan is not None:
             return self.plan
@@ -627,10 +630,19 @@ class AgentLoop:
             if not self.verify:
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
+            
+            if check_main and not "main" in result.plan:
+                logger.warning(f"Plan generation failed (attempt {attempt + 1}): 'main' label not found in plan.")
+                verifier_msg = (f"\n\nError on attempt {attempt + 1}: 'main' label not found in plan."
+                                f"\nYou must include a 'main' plan as the entry point for execution.")
+                failure_cases["MissingMain"] += 1
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain")
+                continue
 
             # Verification — feed failure back and retry.
             try:
-                self._verify_plan(result.plan, self.specs)
+                for plan in result.plan.values():
+                    self._verify_plan(plan, self.specs)
                 self._save_plan_json(planning_task, result, None)
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
@@ -686,6 +698,7 @@ class AgentLoop:
 
         Timing is accumulated into ``self._telemetry.plan_verification_time_s``.
         """
+        plan_err_prefix = f"{plan.name} failed verification"
         vt0 = time.time()
         unrolled_plan = unroll_loops(plan, self.unrolling_bound)
         try:
@@ -700,7 +713,7 @@ class AgentLoop:
             for t in unrolled_plan.transitions:
                 if t.action not in unrolled_plan.actions:
                     raise VerificationError(
-                        f"Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",
+                        f"{plan_err_prefix}: Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",
                         spec="Well-formedness",
                         fix=f"The transition from {t.src!r} to {t.dst!r} uses action "
                             f"{t.action!r}, which is not a known action. "
@@ -712,7 +725,7 @@ class AgentLoop:
 
             if len(unrolled_plan.initial_states.intersection(unrolled_plan.halting)) > 0:
                 raise VerificationError(
-                    "Plan verification failed: initial state is halting. there is no feasible plan for the given task and specifications.",
+                    f"{plan_err_prefix}: initial state is halting. there is no feasible plan for the given task and specifications.",
                     spec="HaltingInitialState",
                     fix="The initial state immediately halts, meaning the plan does nothing. "
                         "Re-read the task and available actions, then build a plan that "
@@ -721,7 +734,7 @@ class AgentLoop:
 
             if len(unrolled_plan.accepting) == 0:
                 raise VerificationError(
-                    "Plan verification failed: no accepting states despite that there can be a feasible plan.",
+                    f"{plan_err_prefix}: no accepting states despite that there can be a feasible plan.",
                     spec="NoAcceptingState",
                     fix="The plan has no accepting (success) states. Ensure that at least one "
                         "execution path leads to a state marked as accepting. Check that "
@@ -732,7 +745,7 @@ class AgentLoop:
             if not reach_ok:
                 dead_end_list = ", ".join(sorted(dead_ends))
                 raise VerificationError(
-                    f"Plan verification failed: the following reachable states "
+                    f"{plan_err_prefix}: the following reachable states "
                     f"cannot reach any accepting/halting state: {dead_end_list}",
                     spec="StructuralReach",
                     fix=f"The states [{dead_end_list}] are dead ends — they are reachable "
@@ -743,7 +756,7 @@ class AgentLoop:
             ok, msg = guard_feasible(unrolled_plan)
             if not ok:
                 raise VerificationError(
-                    f"Plan verification failed: {msg}",
+                    f"{plan_err_prefix}: {msg}",
                     spec="GuardFeasibility",
                     fix="At a non-terminal state, no outgoing transition guard is satisfiable "
                         "given the path condition. This means the plan gets stuck. "
@@ -754,7 +767,7 @@ class AgentLoop:
             ok, msg = precondition_feasible(unrolled_plan)
             if not ok:
                 raise VerificationError(
-                    f"Plan verification failed: {msg}",
+                    f"{plan_err_prefix}: {msg}",
                     spec="PreconditionFeasibility",
                     fix="A transition's guard is satisfiable but the action's precondition "
                         "is not met under that guard. Ensure the arguments passed to the "
@@ -768,7 +781,7 @@ class AgentLoop:
                 ok, msg, fix_prompt = verifier.check(s)
                 if not ok:
                     raise VerificationError(
-                        f"Plan verification failed against spec: {msg}",
+                        f"{plan_err_prefix} against a specification: {msg}",
                         spec="Safety",
                         fix=fix_prompt,
                     )

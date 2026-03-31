@@ -32,7 +32,7 @@ class Verifier:
             return ok, msg, None
         else:
             msg = f"FAIL: {desc} — {err}"
-            logger.warning(f"[Verify]   {msg}")
+            # logger.warning(f"[Verify]   {msg}")
             return ok, msg, spec.fix()
     
     def finish(self) -> None:

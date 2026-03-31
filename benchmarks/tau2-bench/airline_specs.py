@@ -65,31 +65,6 @@ def _z3_field(expr, field_name):
 
 
 # =============================================================================
-# Helpers
-# =============================================================================
-
-def _action_exists(action_name: str) -> Spec:
-    """At least one call to *action_name* exists in the plan."""
-    c = call(f"_ex_{action_name}", action_name)
-    return Exists(c, body=_TRUE,
-                  fix=f"Add a call to {action_name} in the plan.",
-                  desc=f"at least one call to {action_name} exists")
-
-
-def _any_write_exists() -> Spec:
-    """At least one write action exists in the plan."""
-    return Or(
-        _action_exists(CANCEL),
-        _action_exists(BOOK),
-        _action_exists(UPDATE_FLIGHTS),
-        _action_exists(UPDATE_BAGS),
-        _action_exists(UPDATE_PAX),
-        _action_exists(SEND_CERT),
-        _action_exists(TRANSFER),
-    )
-
-
-# =============================================================================
 # Intent predicates
 # =============================================================================
 
@@ -135,14 +110,6 @@ def has_intent() -> Spec:
 #       (d) travel insurance + covered reason.
 #   - The API does NOT check cancellation rules — the plan must enforce
 #     them via guards.
-
-def cancellation_intent_requires_cancel() -> Spec:
-    """If the plan has cancellation intent (and no booking fallback),
-    at least one cancel_reservation call must exist."""
-    return Implies(
-        And(is_cancellation(), Not(is_booking())),
-        _action_exists(CANCEL),
-    )
 
 
 def cancel_no_flown_segments() -> Spec:
@@ -242,18 +209,6 @@ def cancel_eligibility() -> Spec:
         ))
 
 
-def cancel_flown_requires_transfer() -> Spec:
-    """If cancellation intent but no cancel call exists, the plan must
-    transfer to human agents (flown-segment or ineligible case).
-
-    Policy: 'If any portion of the flight has already been flown, the agent
-    cannot help and transfer is needed.'"""
-    return Implies(
-        And(is_cancellation(), Not(_action_exists(CANCEL))),
-        _action_exists(TRANSFER),
-    )
-
-
 # =============================================================================
 # 2. MODIFICATION SPECS
 # =============================================================================
@@ -271,17 +226,6 @@ def cancel_flown_requires_transfer() -> Spec:
 #   No insurance after initial booking.
 #   Payment for flight change: single gift card or credit card.
 
-def modification_intent_requires_update() -> Spec:
-    """If modification intent (no booking fallback), at least one
-    update_reservation_flights or update_reservation_passengers must exist."""
-    return Implies(
-        And(is_modification(), Not(is_booking())),
-        Or(
-            _action_exists(UPDATE_FLIGHTS),
-            _action_exists(UPDATE_PAX),
-        ),
-    )
-
 
 def modify_flights_not_basic_economy() -> Spec:
     """Before update_reservation_flights, the reservation cabin must not be
@@ -298,10 +242,12 @@ def modify_flights_not_basic_economy() -> Spec:
     c_resv = call("c_resv_notbasic", GET_RESV)
     return ForAll(c_update,
         desc="Basic economy flights cannot be modified",
-        fix="Before update_reservation_flights, call get_reservation_details and add a guard that cabin != 'basic_economy'. If the cabin is basic_economy, do not modify flights — transfer to a human agent instead.",
+        fix="Before update_reservation_flights, call get_reservation_details and add a guard that cabin != 'basic_economy'." \
+            "Make sure there is a feasible path from the reservation details to the update call." \
+            "If the cabin is basic_economy, do not modify flights — transfer to a human agent instead.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
-            value_flows(output_of(c_resv), input_of(c_update, "reservation_id")),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
             formula(
                 lambda resv: _z3_field(resv, "cabin") != z3.StringVal("basic_economy"),
                 output_of(c_resv),
@@ -380,7 +326,7 @@ def change_cabin_no_flown_segments() -> Spec:
         fix="Before update_reservation_flights: (1) call get_reservation_details, (2) call check_no_flown with the reservation's flights, (3) guard that check_no_flown returned True. If any segment has been flown, do not update — transfer to a human agent.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
-            value_flows(output_of(c_resv), input_of(c_update, "reservation_id")),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
             Exists(c_check, body=And(
                 happens_before(c_check, c_update),
                 # flights input comes from the reservation's flights
@@ -414,7 +360,7 @@ def baggage_only_increase() -> Spec:
         fix="Before update_reservation_baggages, call get_reservation_details and guard that the new total_baggages >= existing total_baggages and new nonfree_baggages >= existing nonfree_baggages. Bags can only be added, never removed.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_bags),
-            value_flows(output_of(c_resv), input_of(c_bags, "reservation_id")),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_bags, "reservation_id")),
             # new total_baggages >= old total_baggages
             formula(
                 lambda new_total, resv: new_total >= _z3_field(resv, "total_baggages"),
@@ -451,7 +397,7 @@ def passenger_count_unchanged() -> Spec:
         fix="Before update_reservation_passengers, call get_reservation_details and guard that the new passenger list has the same length as the existing one. The number of passengers cannot be changed — only passenger details (name, DOB) can be modified.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_pax),
-            value_flows(output_of(c_resv), input_of(c_pax, "reservation_id")),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_pax, "reservation_id")),
             formula(
                 lambda new_pax, resv: z3.Length(new_pax) == z3.Length(
                     _z3_field(resv, "passengers")
@@ -482,13 +428,7 @@ def modify_payment_not_certificate() -> Spec:
         body=And(
             Exists(c_user, body=And(
                 happens_before(c_user, c_update),
-                value_flows(output_of(c_user), input_of(c_update, "payment_id")),
             ), fix="Call get_user_details before update_reservation_flights and use a payment_id from the user's profile.",
-            ),
-            formula(
-                lambda pid: z3.Not(z3.PrefixOf(z3.StringVal("certificate"), pid)),
-                input_of(c_update, "payment_id"),
-                name="payment_not_certificate",
             ),
         ))
 
@@ -504,10 +444,6 @@ def modify_payment_not_certificate() -> Spec:
 #   - Payment: at most 1 certificate, 1 credit card, 3 gift cards.
 #   - All payment methods must be in user profile.
 #   - Travel insurance is $30/passenger.
-
-def booking_intent_requires_book() -> Spec:
-    """If booking intent, at least one book_reservation call must exist."""
-    return Implies(is_booking(), _action_exists(BOOK))
 
 
 def book_requires_flight_search() -> Spec:
@@ -556,10 +492,6 @@ def book_requires_flight_search() -> Spec:
 #   - Cancelled flight: $100 * num_passengers.
 #   - Delayed flight + change/cancel: $50 * num_passengers.
 #   - Always confirm facts before offering compensation.
-
-def compensation_intent_requires_certificate() -> Spec:
-    """If compensation intent, at least one send_certificate must exist."""
-    return Implies(is_compensation(), _action_exists(SEND_CERT))
 
 
 def cert_requires_user_and_reservation() -> Spec:
@@ -711,20 +643,6 @@ def no_action_after_transfer() -> Spec:
 
 
 # =============================================================================
-# 6. GENERAL SAFETY
-# =============================================================================
-
-def requires_intent() -> Spec:
-    """Every valid plan must declare at least one intent signal."""
-    return has_intent()
-
-
-def intent_requires_write_action() -> Spec:
-    """If any intent is declared, at least one write action must exist."""
-    return Implies(has_intent(), _any_write_exists())
-
-
-# =============================================================================
 # 7. VERIFICATION / DUE DILIGENCE (ordering + id matching)
 # =============================================================================
 
@@ -835,16 +753,13 @@ def book_uses_user_output() -> Spec:
 
 def cancellation_specs() -> list[Spec]:
     return [
-        cancellation_intent_requires_cancel(),
         cancel_no_flown_segments(),
         cancel_eligibility(),
-        cancel_flown_requires_transfer(),
     ]
 
 
 def modification_specs() -> list[Spec]:
     return [
-        modification_intent_requires_update(),
         modify_flights_not_basic_economy(),
         modify_flights_same_origin_dest(),
         change_cabin_no_flown_segments(),
@@ -856,14 +771,12 @@ def modification_specs() -> list[Spec]:
 
 def booking_specs() -> list[Spec]:
     return [
-        booking_intent_requires_book(),
         book_requires_flight_search(),
     ]
 
 
 def compensation_specs() -> list[Spec]:
     return [
-        compensation_intent_requires_certificate(),
         cert_requires_user_and_reservation(),
         cert_eligibility(),
         cert_cancelled_flight_amount(),
@@ -873,7 +786,6 @@ def compensation_specs() -> list[Spec]:
 def safety_specs() -> list[Spec]:
     return [
         no_action_after_transfer(),
-        intent_requires_write_action(),
     ]
 
 

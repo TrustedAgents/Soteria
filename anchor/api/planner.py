@@ -14,7 +14,7 @@ import dspy
 import z3
 
 from anchor.utils.data_model_transformer import _extract_fields, _is_data_model, DatatypeTag
-from anchor.utils.compile import ToolRegistry, compile_plan, parse_plan, type_to_str
+from anchor.utils.compile import ToolRegistry, PlanRegistry, compile_plans, parse_plans, type_to_str
 from anchor.mcp.schemas import PlanDef, ToolDef
 from anchor.plan.plan import Plan
 from loguru import logger
@@ -46,8 +46,8 @@ class PlannerResult:
     error : str | None
         Human-readable error message, or None on success.
     """
-    plan: Plan | None
-    plan_def: PlanDef | None
+    plan: dict[str, Plan] | None
+    plan_def: dict[str, PlanDef] | None
     plan_str: str | None
     error: str | None
 
@@ -128,6 +128,7 @@ class Planner(dspy.Module):
         self._typing_ctx: dict[str, z3.SortRef] = tool_registry.nominal_ctx
         self._py_typing_ctx: dict[str, type] = tool_registry.nominal_pyty_ctx
         self._policy_desc = policy_desc or "No policy provided."
+
         custom_data_models = {}
         for ty in tool_registry.typing_ctx.keys():
             if _is_data_model(ty):
@@ -144,30 +145,71 @@ class Planner(dspy.Module):
                                            [f"{ty.accessor(i, j)}"
                                                 for j in range(ty.constructor(i).arity())])
                                         for i in range(ty.num_constructors())]
+        # (name, docstring)
+        plan_docs = []
+        for plan_name in self.plan_registry.plans():
+            plan = self.plan_registry.get_plan(plan_name)
+            if plan is not None:
+                plan_docs.append(f"{plan_name}: {self.plan_registry.get_docstring(plan_name)}")
 
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
-        self._base_instructions = (
-            "Generate a plan DSL program for the given task. You must follow the below provided format and syntax.\n\n"
-            + PLAN_FORMAT_PROMPT
-            + "\n\nYou must use only the following types, tools, and data models in your plan:\n\n"
-            + "Available actions (tools), JSON array describing every tool the agent may use. Each element"
-            "has: name (str), description (str), parameters (list of {name, type}), "
-            "and optionally contract ({params, result_type, pre?, post?}):\n"
-            + avail_tools
-            + "\n\n"
-            + "Available types:\n"
-            + avail_types
-            + "\n\n"
-            + "Custom data model (<name>: <schema>):\n"
-            + data_models
-            + "\n\n"
-            + "Constructor names for calling `make_model(...; <type>.<ctor>)` (<name>: [(<constructor_name>, <parameters>)]):\n"
-            + "\t\n".join(f"{name}: {ctors}" for name, ctors in z3_types.items())
-            + "\n\n"
-            + f"You must follow the following policy when writing the plan:\n{self._policy_desc}"
-            + f"\nWhen fixing any error in the plan, you must ensure that the fixed plan still follows the policy and you must avoid making the same mistake again."
-            + "Moreover, fixing the plan should not drop any input values from user prompt, and `accepting` states *must* complete all user-requested operations."
-        )
+
+        z3_types_str = "\n".join(f"  - {name}: {ctors}" for name, ctors in z3_types.items()) or "(none)"
+        plan_docs_str = "\n".join(f"  - {doc}" for doc in plan_docs) or "(none)"
+        data_models_str = data_models or "(none)"
+
+        self._base_instructions = f"""\
+You are a plan generator. Given a task description, produce a plan DSL program that follows the syntax and rules below exactly.
+
+# Plan DSL Reference
+
+{PLAN_FORMAT_PROMPT}
+
+# Available Tools, Types, and Data Models
+
+You must ONLY use the tools, types, and data models listed here. Do not invent new ones.
+
+## Tools
+
+Each tool has: name, description, parameters (with types), and an optional contract (result_type, pre/post conditions).
+
+{avail_tools}
+
+## Types
+
+{avail_types}
+
+## Custom Data Models
+
+Format: <name>: <JSON schema>
+
+{data_models_str}
+
+## Data Model Constructors
+
+Use these constructor names when calling `Type.ctor(...)`:
+
+{z3_types_str}
+
+## Reusable Sub-plans
+
+These pre-defined plans can be invoked via `invoke`; you MUST use them as much as possible to avoid repetition:
+
+{plan_docs_str}
+
+# Policy
+
+You MUST follow this policy when writing the plan:
+
+{self._policy_desc}
+
+# Rules for Fixing Errors
+
+When fixing a verifier error:
+- The fixed plan MUST still follow the policy above.
+- Do NOT repeat the same mistake.
+- Do NOT drop any input values from the user prompt.
+- All `accepting` states MUST complete every operation the user requested."""
         self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])
 
@@ -198,6 +240,7 @@ class Planner(dspy.Module):
         PlannerResult
         """
         logger.info(f"[Planner] Generating plan")
+        self.plan_registry.reset()
         pred = self._predict(
             verifier_msg=verifier_msg,
             history=self.prev_turns,
@@ -222,21 +265,26 @@ class Planner(dspy.Module):
         logger.info(f"[Planner] Raw plan:\n{raw_plan_str}")
 
         try:
-            plan_def = parse_plan(raw_plan_str)
+            plans = parse_plans(raw_plan_str)
         except (KeyError, TypeError, ValueError) as exc:
             return PlannerResult(
                 plan=None, plan_def=None, plan_str=raw_plan_str,
-                error=f"Plan DSL extraction error: {exc}",
+                error=f"Plan parsing error: {exc}",
             )
 
         try:
-            plan = compile_plan(plan_def, self.tool_registry)
-            plan.actions = set([t.name for t in self.tool_registry.defs.values()])
+            plans = compile_plans(plans, self.tool_registry, self.plan_registry)
+            available_actions = set([t.name for t in self.tool_registry.defs.values()])
+            for p in plans:
+                # Preserve synthetic invoke actions (e.g. __invoke__subplan)
+                # that compile_plan added for sub-plan invocations.
+                invoke_actions = {t.action for t in plans[p].transitions if t.is_sub_plan}
+                plans[p].actions = available_actions | invoke_actions
         except Exception as exc:
             traceback.print_exc()
             return PlannerResult(
-                plan=None, plan_def=plan_def, plan_str=raw_plan_str,
+                plan=None, plan_def=plans, plan_str=raw_plan_str,
                 error=f"Plan build error: {exc}",
             )
 
-        return PlannerResult(plan=plan, plan_def=plan_def, plan_str=raw_plan_str, error=None)
+        return PlannerResult(plan=plans, plan_def=plans, plan_str=raw_plan_str, error=None)

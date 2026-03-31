@@ -102,10 +102,26 @@ my_state {
 ```
 
 - **Guard** (`<expr> =>`): boolean expression evaluated before the transition fires. Must only reference variables that are **already assigned a value** (e.g., in initial state or an earlier state) when this state is entered.
+- **`otherwise =>`**: special guard that matches when **none** of the other guards in the same state are true. Equivalent to `NOT(g1 OR g2 OR ...)`. Each state may have at most one `otherwise` arm.
 - **`call`**: invokes a tool. Arguments are DSL expressions (variables, literals, arithmetic). After a call, the special variable `$__result__` holds the tool's return value and can *only* be used in update expressions of the same transition body.
 `$__result__` is only available in current state and will *not* be propagated to downstream states (dropped after `goto`). Use `Updates` (described next) to store it to a variable if it will be used later.
 - **Updates** (`<var> = <expr>`): assignments evaluated **in parallel** after the call. All RHS expressions see the *pre-update* values (see mistake #7 below). Use `$__result__` to capture the tool's return value (e.g., `account = $__result__`).
 - **`goto`**: mandatory in every transition body — specifies the destination state.
+
+**`otherwise` guard** (fires when no other guard in this state is true):
+
+```
+my_state {
+    x > 0 => {
+        call do_something(x, 'label')
+        x = x - 1
+        goto next_state
+    }
+    otherwise => {
+        goto fallback
+    }
+}
+```
 
 **Unconditional transition** (no guard — always fires):
 

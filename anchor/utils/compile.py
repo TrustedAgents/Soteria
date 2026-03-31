@@ -434,12 +434,12 @@ class PlanRegistry:
         self._plans: dict[str, 'Plan'] = {}
         self._contracts: dict[str, ActionContract] = {}
         self._result_sorts: dict[str, z3.SortRef] = {}
+        self._docstrings: dict[str, str] = {}
         self._pre_defined = set()
-        self._scopes = []
 
     # -- registration -------------------------------------------------------
 
-    def register(self, name: str, plan: 'Plan', pre_defined: bool = True) -> ActionContract:
+    def register(self, name: str, plan: 'Plan', docstring: str = "", pre_defined: bool = False) -> ActionContract:
         """Register a verified sub-plan and derive its contract.
 
         The *plan* **must** have ``output_vars`` populated (from the
@@ -465,15 +465,14 @@ class PlanRegistry:
         self._plans[name] = plan
         self._contracts[name] = contract
         self._result_sorts[name] = result_sort
+        self._docstrings[name] = docstring
         if pre_defined:
             self._pre_defined.add(name)
-        else:
-            if not self._scopes:
-                raise ValueError("No active scope to register sub-plan in: use `with registry ...` to create a scope")
-            self._scopes[-1].add(name)
         return contract
 
-    # -- queries ------------------------------------------------------------
+    def plans(self) -> list[str]:
+        """Return a list of registered plan names."""
+        return list(self._plans.keys())
 
     def get_plan(self, name: str) -> 'Plan':
         return self._plans[name]
@@ -483,6 +482,9 @@ class PlanRegistry:
 
     def get_result_sort(self, name: str) -> z3.SortRef:
         return self._result_sorts[name]
+    
+    def get_docstring(self, name: str) -> str:
+        return self._docstrings[name]
 
     def has(self, name: str) -> bool:
         return name in self._plans
@@ -490,20 +492,18 @@ class PlanRegistry:
     def has_halting(self, name: str) -> bool:
         return len(self._plans[name].halting) > 0
     
-    def __enter__(self) -> 'PlanRegistry':
-        self._scopes.append(set())
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        if self._scopes:
-            for name in self._scopes[-1]:
-                del self._plans[name]
-                del self._contracts[name]
-                del self._result_sorts[name]
-            self._scopes.pop()
-        if exc_type is not None:
-            return False
-        return True
+    def set_docstring(self, name: str, docstring: str) -> None:
+        if name not in self._plans:
+            raise ValueError(f"Plan '{name}' is not registered")
+        self._docstrings[name] = docstring
+    
+    def reset(self) -> None:
+        dels = set(self._plans.keys()) - self._pre_defined
+        for k in dels:
+            del self._plans[k]
+            del self._contracts[k]
+            del self._result_sorts[k]
+            del self._docstrings[k]
 
 def derive_plan_contract(
     plan: 'Plan',
@@ -995,7 +995,7 @@ def compile_plan(
                 dst=intermediate,
                 action=action_name,
                 args=first_branch.args,
-                guard=first_branch.guard if len(branches) == 1 else None,
+                guard=first_branch.guard,
                 update={invoke_result_var: "$__result__"},
                 sub_plan_call=first_branch.sub_plan_call,
                 invoke_outcome=None,  # This is the call transition, not an outcome
@@ -1010,9 +1010,13 @@ def compile_plan(
                         sub_plan = plan_registry.get_plan(pname)
                         out_names = list(sub_plan.output_vars.keys())
                         out_sorts = list(sub_plan.output_vars.values())
+                        # Build binding→field-expression map for substitution.
+                        binding_field_map: dict[str, str] = {}
                         for i, binding in enumerate(branch.invoke_output_bindings):
                             if i < len(out_names):
-                                update[binding] = f"{invoke_result_var}.{out_names[i]}"
+                                field_expr = f"{invoke_result_var}.{out_names[i]}"
+                                update[binding] = field_expr
+                                binding_field_map[binding] = field_expr
                                 # Auto-declare binding variable with sub-plan output sort
                                 if binding not in var_sorts:
                                     sort = out_sorts[i]
@@ -1020,6 +1024,17 @@ def compile_plan(
                                     plan_def.variables[binding] = sort_name
                                     var_sorts[binding] = sort
                                     vars_by_name[binding] = _Var(binding)
+                        for var_name in list(update.keys()):
+                            if var_name in binding_field_map:
+                                continue  # the binding assignment itself
+                            expr_str = update[var_name]
+                            for binding, field_expr in binding_field_map.items():
+                                expr_str = _re.sub(
+                                    r'\b' + _re.escape(binding) + r'\b',
+                                    field_expr,
+                                    expr_str,
+                                )
+                            update[var_name] = expr_str
                     guard_str = f"PResult_{pname}.is_accepted({invoke_result_var})"
                 elif branch.invoke_outcome == "halted":
                     update = dict(branch.update)
@@ -1144,6 +1159,7 @@ def compile_plan(
     invoke_actions = {t.action for t in transitions if t.is_sub_plan}
 
     plan = Plan(
+        name=plan_def.name,
         states=states,
         initial_states={plan_def.initial_state},
         actions={tdef.name for tdef in tool_defs} | invoke_actions,
@@ -1159,6 +1175,7 @@ def compile_plan(
         typing_ctx=typing_ctx,  # also populated iteratively below
         output_vars=output_vars_sorts,
         plan_registry=plan_registry,
+        source=plan_def.source,
     )
 
     # ------------------------------------------------------------------
@@ -1223,9 +1240,11 @@ def compile_plan(
                     continue
 
                 # Guard
+                now_parsing = None
                 try:
-                    if raw_guards[idx] is not None and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
+                    if raw_guards[idx] is not None and raw_guards[idx] != "otherwise" and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
+                            now_parsing = t.guard
                             t.guard = parse_expr(str(raw_guards[idx]), ctx, custom_sorts)
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
@@ -1243,6 +1262,7 @@ def compile_plan(
                             changed = True
                         else:
                             try:
+                                now_parsing = str(expr_str)
                                 t.update[var_name] = parse_expr(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
                             except IncompleteContextError as exc:
@@ -1260,6 +1280,7 @@ def compile_plan(
                             try:
                                 # Try parsing the arg as an expression in the current context.
                                 # This allows args to refer to variables in the state or to contract results.
+                                now_parsing = str(arg)
                                 processed_args.append(parse_expr(str(arg), ctx, custom_sorts))
                             except IncompleteContextError:
                                 args_processed = False
@@ -1268,14 +1289,35 @@ def compile_plan(
                             args_processed_transitions.add(idx)
                 except SyntaxError as exc:
                     raise SyntaxError(
-                        f"Error in transition {t.src} -> {t.dst} (action={t.action!r}): {exc}"
+                        f"Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
                     ) from exc
                 except z3.Z3Exception as exc:
                     raise SyntaxError(
-                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}): {exc}"
+                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
                     ) from exc
 
                 queue.append(t.dst)
+
+    # ------------------------------------------------------------------
+    # 7b. Resolve ``otherwise`` guards
+    # ------------------------------------------------------------------
+    # ``otherwise`` is syntactic sugar for NOT(g1 OR g2 OR ...) where
+    # g1..gN are the other guards leaving the same source state.
+    for idx, t in enumerate(plan.transitions):
+        if raw_guards[idx] == "otherwise":
+            sibling_guards = [
+                other.guard
+                for jdx, other in enumerate(plan.transitions)
+                if other.src == t.src and jdx != idx
+                and isinstance(other.guard, z3.BoolRef)
+                and not z3.is_true(other.guard)
+            ]
+            if not sibling_guards:
+                # No siblings with explicit guards — otherwise is unconditional
+                t.guard = z3.BoolVal(True)
+            else:
+                t.guard = z3.simplify(z3.Not(z3.Or(*sibling_guards)))
+            raw_guards[idx] = None
 
     # ------------------------------------------------------------------
     # 8. Sanity check: no DSL strings remain unparsed; type compatible
@@ -1411,8 +1453,16 @@ def _parse_call_line(line: str) -> tuple[str, list[dict[str, Any]]]:
     if ret_match:
         text = text[: ret_match.end() - len(ret_match.group(0)) + 1]  # keep the ')'
 
+    if "(" not in text:
+        raise ValueError(
+            f"Expected 'tool_name(args)' in call statement, but no '(' found in: {text!r}"
+        )
     paren_open = text.index("(")
     tool_name = text[:paren_open].strip()
+    if ")" not in text:
+        raise ValueError(
+            f"Expected closing ')' in call statement: {text!r}"
+        )
     paren_close = text.rindex(")")
     args_str = text[paren_open + 1 : paren_close].strip()
 
@@ -1541,6 +1591,47 @@ def _parse_transition_body(
     Returns a single ``TransitionDef`` for ``call``/``goto`` arms, or a
     list for ``invoke`` arms with outcome branches.
     """
+    # --- Check for invoke-with-outcome-block syntax in the full body --------
+    # This handles cases like ``{ invoke plan(args) { accepted => {...} } }``
+    # where the invoke is wrapped inside a transition arm.
+    text = body
+    scan = 0
+    while scan < len(text) and text[scan].isspace():
+        scan += 1
+    invoke_match = _re.match(r"invoke\s+", text[scan:])
+    if invoke_match:
+        invoke_start = scan + invoke_match.end()
+        # Find the closing ')' of the argument list.
+        paren_depth = 0
+        found_paren = False
+        header_end = invoke_start
+        for i in range(invoke_start, len(text)):
+            if text[i] == '(':
+                paren_depth += 1
+                found_paren = True
+            elif text[i] == ')':
+                paren_depth -= 1
+                if paren_depth == 0 and found_paren:
+                    header_end = i + 1
+                    break
+        invoke_header = text[invoke_start:header_end].strip()
+        # Skip whitespace after header to check for outcome block '{'.
+        peek = header_end
+        while peek < len(text) and text[peek].isspace():
+            peek += 1
+        if peek < len(text) and text[peek] == "{":
+            # Full form: invoke with outcome branches.
+            close = _find_matching_brace(text, peek)
+            outcome_body = text[peek + 1 : close]
+            transitions = _parse_invoke_block(src, invoke_header, outcome_body)
+            # Apply the outer guard (from the enclosing arm) to all branches.
+            if guard:
+                for t in transitions:
+                    t.guard = guard
+            return transitions
+        # Otherwise fall through to line-by-line processing (shorthand invoke).
+
+    # --- Line-by-line processing for simple transitions ---------------------
     action: str | None = None
     args: list[dict[str, Any]] = []
     update: dict[str, str] = {}
@@ -1662,6 +1753,16 @@ def _parse_state_block(
             # Find the `` => `` delimiter (distinct from ``>=`` or ``<=``)
             arrow = text.find("=>", pos)
             if arrow == -1:
+                # No guard arrow found — treat the remaining body as a single
+                # unconditional transition (the LLM likely omitted the inner
+                # braces that the DSL requires for unconditional arms).
+                remaining = text[pos:].strip()
+                if remaining:
+                    result = _parse_transition_body(state_name, None, remaining)
+                    if isinstance(result, list):
+                        transitions.extend(result)
+                    else:
+                        transitions.append(result)
                 break
             # Ensure this is really the arm arrow, not part of '>=' read backwards.
             # '=>' is '=' then '>'; '>=' is '>' then '='. So just check char before.
@@ -1715,42 +1816,47 @@ def parse_plans(text: str) -> dict[str, PlanDef]:
         close = _find_matching_brace(stripped, brace_pos)
         body = stripped[brace_pos + 1 : close]
         pos = close + 1
-        plans[name] = parse_plan(body)
+        plans[name] = parse_plan(name, body)
     return plans
 
 
 def compile_plans(
     plan_defs: dict[str, PlanDef],
     tool_registry: ToolRegistry,
-) -> tuple[dict[str, 'Plan'], PlanRegistry]:
-    """Compile multiple named plans with automatic dependency resolution.
+    plan_registry: PlanRegistry,
+    is_built_in: bool = False,
+) -> dict[str, 'Plan']:
+    """Compile multiple named plans with dependency resolution.
 
     Plans are compiled in topological order of their ``uses`` dependencies.
     Each compiled plan is registered in a shared :class:`PlanRegistry` so
     that later plans can invoke earlier ones.  Recursive dependencies
     (cycles) are rejected.
 
-    Returns ``(plans_dict, plan_registry)`` where *plans_dict* maps
+    Returns ``plans_dict`` where *plans_dict* maps
     plan names to compiled :class:`Plan` objects.
     """
     # --- build dependency graph and topological sort -------------------------
-    order = _topo_sort_plans(plan_defs)
-
-    plan_registry = PlanRegistry()
+    order = _topo_sort_plans(plan_defs, plan_registry)
     compiled: dict[str, 'Plan'] = {}
 
     for name in order:
         pdef = plan_defs[name]
-        plan = compile_plan(pdef, tool_registry, plan_registry=plan_registry)
-        compiled[name] = plan
-        # Only register plans that declare outputs (i.e. can be invoked as sub-plans).
-        if pdef.outputs:
-            plan_registry.register(name, plan)
+        try:
+            plan = compile_plan(pdef, tool_registry, plan_registry=plan_registry)
+            compiled[name] = plan
+            # Only register plans that declare outputs (i.e. can be invoked as sub-plans).
+            if pdef.outputs:
+                plan_registry.register(name, plan, pre_defined=is_built_in)
+        except Exception as exc:
+            raise type(exc)(
+                f"Error compiling plan '{name}': {exc}"
+            ) from exc
 
-    return compiled, plan_registry
+    return compiled
 
 
-def _topo_sort_plans(plan_defs: dict[str, PlanDef]) -> list[str]:
+def _topo_sort_plans(plan_defs: dict[str, PlanDef], plan_registry: PlanRegistry) -> list[str]:
     """Return plan names in topological order (dependencies first).
 
     Raises :class:`ValueError` on cycles or missing dependencies.
@@ -1758,9 +1864,9 @@ def _topo_sort_plans(plan_defs: dict[str, PlanDef]) -> list[str]:
     # Validate that all uses references exist
     for name, pdef in plan_defs.items():
         for dep in pdef.uses:
-            if dep not in plan_defs:
+            if dep not in plan_defs and not plan_registry.has(dep):
                 raise ValueError(
-                    f"Plan '{name}' uses '{dep}', which is not defined."
+                    f"Plan '{name}' uses '{dep}', which is not defined; available plans: {list(plan_defs.keys()) + list(plan_registry.list_plans())}"
                 )
 
     # Kahn's algorithm
@@ -1768,6 +1874,8 @@ def _topo_sort_plans(plan_defs: dict[str, PlanDef]) -> list[str]:
     dependents: dict[str, list[str]] = {n: [] for n in plan_defs}
     for name, pdef in plan_defs.items():
         for dep in pdef.uses:
+            if dep not in plan_defs:
+                continue  # dependency is pre-registered, not part of this graph
             in_degree[name] += 1
             dependents[dep].append(name)
 
@@ -1790,12 +1898,13 @@ def _topo_sort_plans(plan_defs: dict[str, PlanDef]) -> list[str]:
     return order
 
 
-def parse_plan(text: str) -> PlanDef:
+def parse_plan(name: str, text: str) -> PlanDef:
     """Extract a :class:`PlanDef` from a plan written in the Anchor DSL.
 
     All expression strings (guards, updates, arguments, initial values)
     are kept as raw strings — :func:`compile_plan` handles parsing them.
     """
+    src = text
     text = _strip_comments(text)
 
     variables: dict[str, str] = {}
@@ -1878,6 +1987,10 @@ def parse_plan(text: str) -> PlanDef:
                     if not line:
                         continue
                     # ``name: type [= expr]``
+                    if ":" not in line:
+                        raise ValueError(
+                            f"Expected 'name: type' in inputs block, but no ':' found in: {line!r}"
+                        )
                     colon = line.index(":")
                     var_name = line[:colon].strip()
                     rest = line[colon + 1 :]
@@ -1904,6 +2017,10 @@ def parse_plan(text: str) -> PlanDef:
                     if not line:
                         continue
                     # ``name: type``
+                    if ":" not in line:
+                        raise ValueError(
+                            f"Expected 'name: type' in vars block, but no ':' found in: {line!r}"
+                        )
                     colon = line.index(":")
                     var_name = line[:colon].strip()
                     type_str = line[colon + 1 :].strip()
@@ -1914,6 +2031,10 @@ def parse_plan(text: str) -> PlanDef:
                     if not line:
                         continue
                     # ``name: type``
+                    if ":" not in line:
+                        raise ValueError(
+                            f"Expected 'name: type' in outputs block, but no ':' found in: {line!r}"
+                        )
                     colon = line.index(":")
                     var_name = line[:colon].strip()
                     type_str = line[colon + 1 :].strip()
@@ -1930,6 +2051,7 @@ def parse_plan(text: str) -> PlanDef:
     initial_state = state_order[0] if state_order else ""
 
     return PlanDef(
+        name=name,
         states=state_order,
         initial_state=initial_state,
         accepting=accepting,
@@ -1941,4 +2063,5 @@ def parse_plan(text: str) -> PlanDef:
         requires=requires,
         uses=uses,
         outputs=outputs,
+        source=src,
     )
