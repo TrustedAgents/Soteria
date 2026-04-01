@@ -168,7 +168,14 @@ def type_str_to_sort(
     t = type_str.lower().strip()
     if t in _BUILTIN_TYPES_MAP:
         return _BUILTIN_TYPES_MAP[t]
-    raise ValueError(f"Unknown type string: {type_str!r}")
+    available = list(_BUILTIN_TYPES_MAP.keys())
+    if custom_sorts:
+        available += [k for k in custom_sorts if k not in _BUILTIN_TYPES_MAP]
+    raise ValueError(
+        f"Unknown type: {type_str!r}.\n"
+        f"Fix: use one of the available types: {available}. "
+        f"Check spelling (types are case-sensitive for custom data models)."
+    )
 
 class ToolRegistry:
     """
@@ -193,6 +200,12 @@ class ToolRegistry:
     def register(self, tool_def: ToolDef) -> None:
         self.tools[tool_def.name] = tool_def.callable
         self.defs[tool_def.name] = tool_def
+
+    def get_description(self, tool_name: str) -> str:
+        tool_def = self.defs.get(tool_name)
+        if tool_def is None:
+            raise ValueError(f"Tool '{tool_name}' is not registered")
+        return tool_def.description
 
     def update_typing_ctx(self, new_ctx: dict[type, z3.SortRef]) -> None:
         self.typing_ctx.update(new_ctx)        
@@ -710,7 +723,28 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
             return _to_z3_tuple(value, sort)
         if sort.name().startswith("Union"):
             return _to_z3_either(value, sort)
-        
+
+        # PResult_<plan>: compiler-generated tagged union for sub-plan results.
+        # Constructor layout: accepted(out₁, …) | halted()
+        if sort.name().startswith("PResult_"):
+            # halted() — None maps to the zero-arity constructor
+            if value is None:
+                for i in range(sort.num_constructors()):
+                    if sort.constructor(i).arity() == 0:
+                        return sort.constructor(i)()
+                raise ValueError(f"No zero-arity constructor in {sort.name()} for None value")
+            # accepted(out₁, …) — single value or tuple of values
+            for i in range(sort.num_constructors()):
+                ctor = sort.constructor(i)
+                if ctor.arity() == 0:
+                    continue
+                if ctor.arity() == 1:
+                    return ctor(to_z3(value, ctor.domain(0)))
+                if not isinstance(value, tuple):
+                    raise TypeError(f"Expected tuple for {sort.name()} constructor with arity {ctor.arity()}, got {type(value)}")
+                return ctor(*(to_z3(v, ctor.domain(j)) for j, v in enumerate(value)))
+            raise ValueError(f"No matching constructor in {sort.name()} for value {value!r}")
+
         # A custom data model: verify both type name and field count match the sort.
         if not _is_data_model(type(value)):
             raise ValueError(f"Expected a DataModel for datatype {sort.name()}, got {type(value)}")
@@ -779,6 +813,23 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
                         return make_value_for(field_values, py_args[i])
                     return from_z3(inner_expr, nominal_pyty_ctx)
             raise TypeError(f"Cannot determine active constructor for Union expr {expr}")
+
+        # PResult_<plan>: compiler-generated tagged union for sub-plan results.
+        # Constructor layout: accepted(out₁, …) | halted()
+        if sort.name().startswith("PResult_"):
+            for i in range(sort.num_constructors()):
+                if check_tauto(sort.recognizer(i)(expr)):
+                    ctor = sort.constructor(i)
+                    if ctor.arity() == 0:
+                        # halted() — no output fields
+                        return None
+                    if ctor.arity() == 1:
+                        return from_z3(sort.accessor(i, 0)(expr), nominal_pyty_ctx)
+                    return tuple(
+                        from_z3(sort.accessor(i, j)(expr), nominal_pyty_ctx)
+                        for j in range(ctor.arity())
+                    )
+            raise TypeError(f"Cannot determine active constructor for PResult expr {expr}")
 
         # Custom data model
         if sort.name() not in nominal_pyty_ctx:
@@ -909,7 +960,11 @@ def compile_plan(
         if isinstance(vtype, str):
             var_sorts[vname] = type_str_to_sort(vtype, custom_sorts)
             if vtype not in py_custom_sorts:
-                raise ValueError(f"Missing py_type info of variable {vname}:{vtype}; available types: {', '.join(py_custom_sorts.keys())}")
+                raise ValueError(
+                    f"Unknown type '{vtype}' for variable '{vname}'.\n"
+                    f"Fix: use one of the available types: {', '.join(py_custom_sorts.keys())}. "
+                    f"Check spelling (types are case-sensitive for custom data models)."
+                )
             var_py_types[vname] = py_custom_sorts[vtype]
         elif vtype in custom_sorts:
             var_sorts[vname] = custom_sorts[vtype]
@@ -1323,23 +1378,29 @@ def compile_plan(
     # 8. Sanity check: no DSL strings remain unparsed; type compatible
     # ------------------------------------------------------------------
     for idx, t in enumerate(plan.transitions):
+        avail_at_src = list(plan.typing_ctx.get(t.src, {}).keys())
         if raw_guards[idx] is not None:
             raise ValueError(
-                f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]}.\n"
-                f"Fix: the guard references a variable that has no value at state '{t.src}'. "
-                f"Declare it in the inputs block or assign it in an earlier state via an update expression."
+                f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]!r}.\n"
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: the guard references a variable that is not available at state '{t.src}'. "
+                f"Declare it in the inputs block or assign it via an update expression in a state "
+                f"that precedes '{t.src}'."
             )
         if raw_updates[idx]:
             raise ValueError(
                 f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]}.\n"
-                f"Fix: the update expression references a variable that has no type at state '{t.src}'. "
-                f"Ensure all variables used in the RHS are declared in inputs or assigned in a prior state."
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: the update expression references a variable that is not available at state '{t.src}'. "
+                f"Ensure all variables used in the RHS are declared in inputs or assigned in a state "
+                f"that precedes '{t.src}'."
             )
         if idx not in args_processed_transitions:
             raise ValueError(
                 f"Unprocessed args on {t.src}->{t.dst}: {t.args}.\n"
-                f"Fix: a call argument references a variable not yet available at state '{t.src}'. "
-                f"Declare it in inputs or assign it in an earlier state before using it as an argument."
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: a call argument references a variable not available at state '{t.src}'. "
+                f"Declare it in inputs or assign it in a state that precedes '{t.src}'."
             )
     
         # then, check whether args match the sorts of parameters taken by the action
@@ -1662,10 +1723,13 @@ def _parse_transition_body(
                 update[m.group(1)] = m.group(2).strip()
 
     if dst is None:
+        body_preview = body.strip()[:80]
         raise ValueError(
             f"Transition arm in state '{src}' is missing a 'goto' statement.\n"
+            f"Arm body: {body_preview!r}\n"
             f"Fix: every transition body must end with 'goto <state_label>'. "
-            f"Add a goto to specify the next state."
+            f"Add a goto to specify the next state. "
+            f"Example: 'goto next_state' on its own line after 'call tool(...)' and any updates."
         )
     if action is None:
         action = "noop"
@@ -1771,8 +1835,12 @@ def _parse_state_block(
             while pos < len(text) and text[pos].isspace():
                 pos += 1
             if pos >= len(text) or text[pos] != "{":
+                snippet = text[pos:pos+30].split("\n")[0] if pos < len(text) else "(end of block)"
                 raise ValueError(
-                    f"Expected '{{' after '=>' in state '{state_name}', got: {text[pos:pos+20]!r}"
+                    f"Expected '{{' after '=>' in state '{state_name}', got: {snippet!r}.\n"
+                    f"Guard expression: {guard_expr!r}\n"
+                    f"Fix: each guarded arm must be 'guard_expr => {{ ... }}'. "
+                    f"Ensure the opening brace '{{' follows the '=>' arrow."
                 )
             close = _find_matching_brace(text, pos)
             arm_body = text[pos + 1 : close]
@@ -1806,17 +1874,34 @@ def parse_plans(text: str) -> dict[str, PlanDef]:
             break
         m = _re.match(r"plan\s+([A-Za-z_]\w*)\s*\{", stripped[pos:])
         if not m:
+            line_no = stripped[:pos].count("\n") + 1
+            snippet = stripped[pos:pos+60].split("\n")[0]
             raise ValueError(
-                f"Expected 'plan <name> {{' at position {pos}, got: {stripped[pos:pos+30]!r}"
+                f"Expected 'plan <name> {{' at line {line_no}, got: {snippet!r}.\n"
+                f"Fix: every plan must start with 'plan <name> {{'. Check for typos, "
+                f"missing 'plan' keyword, or unbalanced braces from a previous block."
             )
         name = m.group(1)
         if name in plans:
             raise ValueError(f"Duplicate plan name: '{name}'")
         brace_pos = pos + m.end() - 1  # position of the '{'
-        close = _find_matching_brace(stripped, brace_pos)
+        try:
+            close = _find_matching_brace(stripped, brace_pos)
+        except ValueError:
+            line_no = stripped[:brace_pos].count("\n") + 1
+            raise ValueError(
+                f"Unmatched '{{' for plan '{name}' starting at line {line_no}.\n"
+                f"Fix: ensure every '{{' has a matching '}}'. Check for unclosed "
+                f"state blocks or string literals inside the plan body."
+            )
         body = stripped[brace_pos + 1 : close]
         pos = close + 1
-        plans[name] = parse_plan(name, body)
+        try:
+            plans[name] = parse_plan(name, body)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise type(exc)(
+                f"Error in plan '{name}': {exc}"
+            ) from exc
     return plans
 
 
@@ -1966,8 +2051,13 @@ def parse_plan(name: str, text: str) -> PlanDef:
             # --- block: ``name { ... }`` ---
             m = _re.match(r"([A-Za-z_]\w*)", text[pos:])
             if not m:
-                pos += 1
-                continue
+                # Non-identifier character at current position
+                snippet = text[pos:pos+30].split("\n")[0]
+                raise ValueError(
+                    f"Unexpected character at position {pos}: {snippet!r}.\n"
+                    f"Fix: expected a block name (state, inputs, vars, outputs) or "
+                    f"a terminal declaration (accepting, halting). Remove stray characters."
+                )
             name = m.group(1)
             after_name = pos + m.end()
             # Skip whitespace to find '{'
@@ -1975,8 +2065,13 @@ def parse_plan(name: str, text: str) -> PlanDef:
             while brace_pos < len(text) and text[brace_pos].isspace():
                 brace_pos += 1
             if brace_pos >= len(text) or text[brace_pos] != "{":
-                pos = after_name
-                continue
+                snippet = text[pos:brace_pos+10].split("\n")[0]
+                raise ValueError(
+                    f"Expected '{{' after identifier '{name}' at position {pos}, got: {snippet!r}.\n"
+                    f"Fix: if '{name}' is a state, it must be followed by '{{ ... }}'. "
+                    f"If it is a terminal state, use 'accepting {name}' or 'halting {name}' "
+                    f"on its own line (no braces)."
+                )
             close = _find_matching_brace(text, brace_pos)
             body = text[brace_pos + 1 : close]
             pos = close + 1
@@ -2044,9 +2139,14 @@ def parse_plan(name: str, text: str) -> PlanDef:
             else:
                 # State block
                 _register_state(name)
-                for tdef in _parse_state_block(name, body):
-                    _register_state(tdef.dst)
-                    transitions.append(tdef)
+                try:
+                    for tdef in _parse_state_block(name, body):
+                        _register_state(tdef.dst)
+                        transitions.append(tdef)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"In state '{name}': {exc}"
+                    ) from exc
 
     initial_state = state_order[0] if state_order else ""
 

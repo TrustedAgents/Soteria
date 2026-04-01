@@ -173,17 +173,17 @@ def setup_airline_tools(tool_registry: ToolRegistry):
         return True
     
     def hours_difference(date_from: str, date_to: str) -> float:
-        """Compute the number of hours between two dates.
+        """Compute the number of hours between two dates. datetime string in format '%Y-%m-%dT%H:%M:%S'.
 
         Args:
-            date_from: Start datetime string in format 'YYYY-MM-DD HH:MM:SS'.
-            date_to: End datetime string in format 'YYYY-MM-DD HH:MM:SS'.
+            date_from: Start datetime string in format '%Y-%m-%dT%H:%M:%S'.
+            date_to: End datetime string in format '%Y-%m-%dT%H:%M:%S'.
 
         Returns:
             Number of hours from date_from to date_to (positive if date_to is later).
         """
         from datetime import datetime
-        fmt = "%Y-%m-%d %H:%M:%S"
+        fmt = r"%Y-%m-%dT%H:%M:%S"
         delta = datetime.strptime(date_to, fmt) - datetime.strptime(date_from, fmt)
         return delta.total_seconds() / 3600
 

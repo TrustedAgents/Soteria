@@ -455,10 +455,12 @@ class AgentLoop:
         self._telemetry = Telemetry()
 
         if not self.plan:
-            plan = self.make_plan(task)
+            plans = self.make_plan(task)
+            plan = plans["main"] if isinstance(plans, dict) else plans
         else:
             plan = self.plan
-            self._verify_plan(plan, self.specs)
+            if self.verify:
+                self._verify_plan(plan, self.specs)
 
         if plan is None:
             raise VerificationError("No verified plan feasible for execution.", spec="Verification")
@@ -501,7 +503,8 @@ class AgentLoop:
                 f"You *must* choose an available action to proceed."
             ),
             tool_registry=self.tool_registry,
-            agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}")
+            agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
+            plan_registry=self.plan_registry,
         )
 
         config = pgas.initial_config(agent, user_context or {}, enriched_task)
@@ -513,6 +516,15 @@ class AgentLoop:
             if pgas.is_accepting(config):
                 return AgentResult(
                     success=True,
+                    final_config=config,
+                    halt=None,
+                    trace=config.trace,
+                    output_history=config.output_history,
+                    telemetry=self._telemetry,
+                )
+            if pgas.is_halting(config):
+                return AgentResult(
+                    success=False,
                     final_config=config,
                     halt=None,
                     trace=config.trace,
@@ -546,7 +558,7 @@ class AgentLoop:
 
         raise RuntimeError(
             f"Agent loop exceeded {max_steps} steps without reaching "
-            f"an accepting state (current: {config.plan_id.label!r})"
+            f"a terminal state (current: {config.plan_id.label!r})"
         )
     
     def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str = None, kind: str = None) -> None:
@@ -623,8 +635,15 @@ class AgentLoop:
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): {result.error}")
-                verifier_msg = (f"\n\nError on attempt {attempt + 1}: {result.error}"
-                                f"\nPlease fix the plan and try again.")
+                verifier_msg = (
+                    f"\n\nGeneration failed on attempt {attempt + 1}."
+                    f"\n\n{result.error}"
+                    f"\n\n## Instructions"
+                    f"\n- Read the error message and the indicated location carefully."
+                    f"\n- Fix the specific issue in your plan rather than rewriting from scratch."
+                    f"\n- Do NOT repeat the same mistake — if a variable or type name was wrong, use the correct one from the available list."
+                    f"\n- Rewrite from scratch ONLY if the plan structure is fundamentally broken."
+                )
                 continue
 
             if not self.verify:
@@ -632,9 +651,16 @@ class AgentLoop:
                 return result.plan
             
             if check_main and not "main" in result.plan:
+                found_plans = list(result.plan.keys())
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): 'main' label not found in plan.")
-                verifier_msg = (f"\n\nError on attempt {attempt + 1}: 'main' label not found in plan."
-                                f"\nYou must include a 'main' plan as the entry point for execution.")
+                verifier_msg = (
+                    f"\n\nGeneration failed on attempt {attempt + 1}."
+                    f"\n\n## What went wrong\n"
+                    f"No plan named 'main' found. Your plan defines: {found_plans}.\n"
+                    f"\n## How to fix\n"
+                    f"You must include a plan named 'main' as the entry point: `plan main {{ ... }}`.\n"
+                    f"Rename your primary plan to 'main', or add a 'main' plan that is the entry point."
+                )
                 failure_cases["MissingMain"] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain")
                 continue

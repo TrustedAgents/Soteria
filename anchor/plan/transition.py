@@ -122,8 +122,8 @@ def resolve_args(
     args: tuple[Var | Val, ...],
     sigma: ConcreteState,
     state: TypeEnv,
-    sort_ctx: dict[str, z3.SortRef],
-    nominal_py_ctx: dict[str, type]
+    nominal_py_ctx: dict[str, type],
+    sort_ctx: dict[str, z3.SortRef]
 ) -> tuple[Val, ...] | None:
     """
     Resolve a transition's argument tuple against context sigma.

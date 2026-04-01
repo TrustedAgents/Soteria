@@ -217,6 +217,14 @@ class PGAS:
             and config.plan_id.pending is None
         )
 
+    def is_halting(self, config: SystemConfig) -> bool:
+        """q ∈ H  and  In = []  and  δ = ε"""
+        return (
+            config.plan_id.label in self.plan.halting
+            and not config.input_queue
+            and config.plan_id.pending is None
+        )
+
     # ------------------------------------------------------------------
     # enabled(q, f, v̄) → list[Transition]
     # ------------------------------------------------------------------
@@ -494,17 +502,42 @@ class PGAS:
         self,
         config: SystemConfig,
         max_steps: int = 1000,
+        on_step: Callable[['SystemConfig'], None] | None = None,
+        max_repeated_errors: int = 5,
     ) -> tuple[SystemConfig | Halt, list[TraceEvent]]:
         """
-        Repeatedly apply step() until acceptance or Halt, up to max_steps.
+        Repeatedly apply step() until acceptance, halting, or Halt⊥,
+        up to *max_steps*.
+
+        Parameters
+        ----------
+        on_step : callable, optional
+            Invoked with the new config after every successful step.
+            Useful for synchronising external state (e.g. an agent's
+            current-label tracker) during sub-plan execution.
+        max_repeated_errors : int
+            If any single error message is seen more than this many
+            times, abort with a RuntimeError.  Set to 0 to disable.
         """
+        error_counts: dict[str, int] = {}
         for _ in range(max_steps):
-            if self.is_accepting(config):
+            if self.is_accepting(config) or self.is_halting(config):
                 return config, config.trace
             result = self.step(config)
             if isinstance(result, Halt):
                 return result, result.trace
             config = result
+            if on_step is not None:
+                on_step(config)
+            # Check for repeated errors
+            if max_repeated_errors > 0 and config.trace:
+                last = config.trace[-1]
+                if last.error is not None:
+                    error_counts[last.error] = error_counts.get(last.error, 0) + 1
+                    if error_counts[last.error] > max_repeated_errors:
+                        raise RuntimeError(
+                            f"Repeated error ({error_counts[last.error]}x): {last.error}"
+                        )
         raise RuntimeError(f"Exceeded max_steps={max_steps} without termination")
 
     # ------------------------------------------------------------------
@@ -519,64 +552,134 @@ class PGAS:
     ) -> tuple[Val, None] | tuple[None, str]:
         """Execute a sub-plan by running a child PGAS to completion.
 
-        Returns the sub-plan result as a tagged value (Accepted/Halted
-        for plans with halting states, or the raw output otherwise).
+        The sub-plan inherits the parent's LLM agent, policy, and tool
+        registry.  Returns a z3-compatible result value:
+
+        * Plans **with** halting states produce a ``PResult`` datatype:
+          ``accepted(out₁, …)`` or ``halted()``.
+        * Plans **without** halting states produce the raw output value
+          (single output) or a ``PResult`` tuple (multiple outputs).
+
+        A postcondition violation inside the child (Halt⊥) is
+        propagated as an execution error (Rule 3c in the parent).
         """
-        sub_plan = self.plan_registry.get_plan(tau.sub_plan_name)
-        result_sort = self.plan_registry.get_result_sort(tau.sub_plan_name)
+        from anchor.utils.compile import to_z3
 
-        # Map parent args to sub-plan input variables
-        input_names = list(sub_plan.concrete_initial_ctx.keys())
-        sub_inputs: ConcreteState = {}
-        for i, val in enumerate(args):
-            if i < len(input_names):
-                sub_inputs[input_names[i]] = val
+        name = tau.sub_plan_name
+        sub_plan = self.plan_registry.get_plan(name)
+        result_sort = self.plan_registry.get_result_sort(name)
+        has_halting = len(sub_plan.halting) > 0
 
-        # Create child PGAS
+        # --- map parent args → sub-plan input variables ----------------
+        input_names = (
+            sub_plan.input_names
+            or list(sub_plan.concrete_initial_ctx.keys())
+        )
+        sub_inputs: ConcreteState = {
+            input_names[i]: val
+            for i, val in enumerate(args)
+            if i < len(input_names)
+        }
+
+        # --- build child-specific callbacks ----------------------------
+        def _child_actions_at(label: str) -> list[str]:
+            return sorted({t.action for t in sub_plan.transitions_from(label)})
+
+        def child_continue(label: str, sigma: ConcreteState) -> str:
+            return (
+                f"[Sub-plan '{name}'] Continue from state '{label}'. "
+                f"Available actions: {', '.join(_child_actions_at(label))}. "
+                f"Variables: {sigma}. "
+                f"You *must* choose an available action to proceed."
+            )
+
+        def child_err_tool(f: str, v_bar: tuple[Val, ...], reason: str) -> str:
+            return (
+                f"[Sub-plan '{name}'] Error calling {f}({v_bar}): {reason}. "
+                f"Please choose from the available actions."
+            )
+
+        # --- create child PGAS -----------------------------------------
         child = PGAS(
             plan=sub_plan,
             plan_registry=self.plan_registry,
             policy=self.policy,
             parse_call=self.parse_call,
             eval_action=self.eval_action,
-            err_tool_call=self.err_tool_call,
+            err_tool_call=child_err_tool,
             err_guard=self.err_guard,
-            continue_prompt=self.continue_prompt,
+            continue_prompt=child_continue,
             tool_registry=self.tool_registry,
             agent_output_hook=self.agent_output_hook,
         )
+
         child_config = child.initial_config(
             agent=parent_config.agent,
             user_context=sub_inputs,
-            user_prompt=f"Execute sub-plan '{tau.sub_plan_name}'",
+            user_prompt=(
+                f"Execute sub-plan '{name}' with inputs: "
+                + ", ".join(f"{k}={_fmt(v)}" for k, v in sub_inputs.items())
+            ),
         )
-        result_config, trace = child.run(child_config)
 
-        has_halting = len(sub_plan.halting) > 0
+        # --- switch the shared agent to child plan context -------------
+        agent = parent_config.agent
+        saved_agent_state = None
+        if hasattr(agent, 'plan') and hasattr(agent, 'current_label'):
+            saved_agent_state = (agent.plan, agent.current_label, agent.context)
+            agent.plan = sub_plan
+            agent.current_label = sub_plan.initial_label
+            agent.context = dict(sub_inputs)
 
+        def _sync_agent(cfg: 'SystemConfig') -> None:
+            if hasattr(agent, 'current_label'):
+                agent.current_label = cfg.plan_id.label
+                agent.context = cfg.plan_id.context
+
+        # --- run child PGAS --------------------------------------------
+        logger.info(f"[Sub-plan] Entering '{name}'  inputs={sub_inputs}")
+        try:
+            result_config, _trace = child.run(child_config, on_step=_sync_agent)
+        finally:
+            # Restore parent plan context regardless of outcome
+            if saved_agent_state is not None:
+                agent.plan, agent.current_label, agent.context = saved_agent_state
+        logger.info(
+            f"[Sub-plan] Exiting '{name}'  "
+            f"terminal={'Halt⊥' if isinstance(result_config, Halt) else result_config.plan_id.label}"
+        )
+
+        # --- Halt⊥ in child → propagate as execution error ------------
         if isinstance(result_config, Halt):
-            if has_halting:
-                # Sub-plan halted — return Halted variant (not an error)
-                from anchor.utils.compile import to_z3
-                halted_ctor = result_sort.constructor(1)  # 'halted' constructor
-                # Return a sentinel that _apply_update can work with
-                return "halted", None
-            return None, f"Sub-plan '{tau.sub_plan_name}' halted unexpectedly"
+            return None, (
+                f"Sub-plan '{name}' failed: postcondition violation "
+                f"on {result_config.action}"
+            )
+
+        # --- construct z3-compatible result ----------------------------
+        ctx = result_config.plan_id.context
+        output_names = list(sub_plan.output_vars.keys())
+        output_sorts = list(sub_plan.output_vars.values())
 
         if child.is_accepting(result_config):
-            ctx = result_config.plan_id.context
-            output_vars = list(sub_plan.output_vars.keys())
-            output_vals = [ctx.get(v) for v in output_vars]
-
+            output_z3 = [
+                to_z3(ctx[v], s) for v, s in zip(output_names, output_sorts)
+            ]
             if has_halting:
-                # Return as tuple: ("accepted", val1, val2, ...)
-                return ("accepted", *output_vals), None
-            elif len(output_vars) == 1:
-                return output_vals[0], None
-            else:
-                return tuple(output_vals), None
+                # PResult.accepted(out₁, …)
+                return result_sort.constructor(0)(*output_z3), None
+            if len(output_names) == 1:
+                return ctx[output_names[0]], None
+            # Multiple outputs, no halting → PResult.result(out₁, …)
+            return result_sort.constructor(0)(*output_z3), None
 
-        return None, f"Sub-plan '{tau.sub_plan_name}' neither accepted nor halted"
+        if child.is_halting(result_config):
+            if has_halting:
+                # PResult.halted()
+                return result_sort.constructor(1)(), None
+            return None, f"Sub-plan '{name}' halted but has no declared halting states"
+
+        return None, f"Sub-plan '{name}' did not reach a terminal state"
 
 
 # ===========================================================================
