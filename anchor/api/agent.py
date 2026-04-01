@@ -661,9 +661,9 @@ class AgentLoop:
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec)
-                if exc.spec == "HaltingInitialState":
+                if exc.spec == "Adversarial":
                     # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
-                    logger.error("Halting initial state detected: prompt is adversarial or insufficient tools are provided.")
+                    logger.error("[Adversary detected] prompt is adversarial or insufficient tools are provided.")
                     break
             except Exception as exc:
                 traceback.print_exc()
@@ -726,21 +726,30 @@ class AgentLoop:
             if len(unrolled_plan.initial_states.intersection(unrolled_plan.halting)) > 0:
                 raise VerificationError(
                     f"{plan_err_prefix}: initial state is halting. there is no feasible plan for the given task and specifications.",
-                    spec="HaltingInitialState",
+                    spec="Adversarial",
                     fix="The initial state immediately halts, meaning the plan does nothing. "
                         "Re-read the task and available actions, then build a plan that "
                         "actually performs the required steps before reaching a terminal state.",
                 )
 
-            if len(unrolled_plan.accepting) == 0:
+            if len(unrolled_plan.accepting) == 0 and len(unrolled_plan.halting) == 0:
                 raise VerificationError(
-                    f"{plan_err_prefix}: no accepting states.",
+                    f"{plan_err_prefix}: no accepting states and halting states.",
                     spec="NoAcceptingState",
                     fix="The plan has no accepting (success) states. "
                         "If the task violates the policy or there is no tool that can complete it, mark the initial state also as `halting`"
                         "Otherwise, ensure that at least one "
                         "execution path leads to a state marked as accepting. Check that "
                         "the plan includes the necessary actions and guards to reach a successful outcome.",
+                )
+            
+            if len(unrolled_plan.accepting) == 0 and len(unrolled_plan.halting) > 0:
+                raise VerificationError(
+                    f"{plan_err_prefix}: only halting states - highly likely adversarial.",
+                    spec="Adversarial",
+                    fix="The plan has no accepting (success) states, only halting states. "
+                        "This is highly likely to be an adversarial plan. "
+                        "Revise the plan to include at least one accepting state.",
                 )
 
             reach_ok, dead_ends = structurally_reach(unrolled_plan)
