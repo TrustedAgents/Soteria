@@ -403,7 +403,8 @@ class AgentLoop:
         """Reset the agent loop for a fresh start.
 
         Clears planner and executor conversation history, cached plan,
-        and telemetry so this instance can be reused for a new task.
+        LM history, and telemetry so this instance can be reused for a
+        new task without leaking memory across iterations.
         """
         self.plan = None
         self._telemetry = Telemetry()
@@ -412,6 +413,12 @@ class AgentLoop:
         # Clear planner turn history
         self.planner.prev_turns = dspy.History(messages=[])
         self.plan_registry.reset()
+        # Clear LM history to prevent unbounded memory growth.
+        # Each entry contains full request/response payloads; over many
+        # iterations this can exhaust memory and cause segfaults.
+        for lm in (_get_lm(self.executor), _get_lm(self.planner)):
+            if lm is not None and hasattr(lm, 'history'):
+                lm.history.clear()
 
     def save_plan_json_to(self, path: str | Path):
         self.plan_save_path = Path(path)

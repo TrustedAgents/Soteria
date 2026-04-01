@@ -78,40 +78,13 @@ class _PlanSignature(dspy.Signature):
 
 
 def _format_parse_error(exc: Exception, raw_plan: str) -> str:
-    """Format a plan parsing error with source context for LLM feedback."""
-    lines = raw_plan.splitlines()
-    # Try to extract position from the error message
-    msg = str(exc)
-    # Add numbered source lines for reference
-    numbered = "\n".join(f"  {i+1:3d} | {l}" for i, l in enumerate(lines))
-    return (
-        f"## Parse error\n{msg}\n\n"
-        f"## Your plan source (with line numbers)\n{numbered}\n\n"
-        f"## How to fix\n"
-        f"- Check that every block uses correct syntax: `plan name {{ ... }}`, `inputs {{ ... }}`, `state_name {{ ... }}`\n"
-        f"- Ensure all braces `{{` `}}` are balanced and properly nested\n"
-        f"- Every variable declaration must be `name: type` (with a colon)\n"
-        f"- Every transition arm must end with `goto state_label`\n"
-        f"- Guard arrows use `=>` (not `->` or `=`)\n"
-    )
+    """Format a plan parsing error for LLM feedback."""
+    return f"Parse error: {exc}"
 
 
 def _format_compile_error(exc: Exception, raw_plan: str, category: str = "Compilation error") -> str:
-    """Format a plan compilation error with source context for LLM feedback."""
-    lines = raw_plan.splitlines()
-    msg = str(exc)
-    numbered = "\n".join(f"  {i+1:3d} | {l}" for i, l in enumerate(lines))
-    return (
-        f"## {category}\n{msg}\n\n"
-        f"## Your plan source (with line numbers)\n{numbered}\n\n"
-        f"## How to fix\n"
-        f"- Read the error message carefully — it identifies the exact transition or expression that failed\n"
-        f"- Check that all variable names match their declarations in `inputs` or `vars` blocks\n"
-        f"- Check that all type names match the available types listed in the prompt\n"
-        f"- Check that tool names match the available tools exactly (case-sensitive)\n"
-        f"- Ensure field accessors (`.field`) use the correct field name for the datatype\n"
-        f"- Ensure constructor calls (`Type.ctor(...)`) use the right constructor name and argument count\n"
-    )
+    """Format a plan compilation error for LLM feedback."""
+    return f"{category}: {exc}"
 
 
 def _tool_defs_to_json(tool_defs: List[ToolDef]) -> str:

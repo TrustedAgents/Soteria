@@ -1378,7 +1378,7 @@ def compile_plan(
     # 8. Sanity check: no DSL strings remain unparsed; type compatible
     # ------------------------------------------------------------------
     for idx, t in enumerate(plan.transitions):
-        avail_at_src = list(plan.typing_ctx.get(t.src, {}).keys())
+        avail_at_src = [k for k in plan.typing_ctx.get(t.src, {}) if k == "$__result__" or not k.startswith("$")]
         if raw_guards[idx] is not None:
             raise ValueError(
                 f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]!r}.\n"

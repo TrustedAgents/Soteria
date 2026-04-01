@@ -339,6 +339,10 @@ class PGAS:
             new_in: list[Any] | None = None,
             new_out: list[Any] | None = None,
         ) -> SystemConfig:
+            # Append in-place instead of copying the full trace list on
+            # every step.  The previous ``tr + [event]`` was O(n) per step,
+            # leading to O(n²) total memory for an n-step execution.
+            tr.append(event)
             return SystemConfig(
                 agent=config.agent,
                 plan_id=PlanID(
@@ -348,7 +352,7 @@ class PGAS:
                 ),
                 input_queue=new_in if new_in is not None else In,
                 output_history=new_out if new_out is not None else Out,
-                trace=tr + [event],
+                trace=tr,
             )
 
         # ==============================================================
@@ -397,12 +401,13 @@ class PGAS:
             if contract is not None and not _check_post(contract, V_bar, result):
                 # Rule 3b: Post-Fail → Halt⊥
                 logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)}  -> HALT")
+                tr.append(TraceEvent(
+                    rule=Rule.POST_FAIL, src_label=label,
+                    action=f, args=V_bar, result=result,
+                ))
                 return Halt(
                     action=f, args=V_bar, result=result,
-                    trace=tr + [TraceEvent(
-                        rule=Rule.POST_FAIL, src_label=label,
-                        action=f, args=V_bar, result=result,
-                    )],
+                    trace=tr,
                 )
 
             # Rule 3: Call — success
