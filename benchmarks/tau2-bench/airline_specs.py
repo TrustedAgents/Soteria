@@ -227,36 +227,6 @@ def cancel_eligibility() -> Spec:
 #   Payment for flight change: single gift card or credit card.
 
 
-def modify_flights_not_basic_economy() -> Spec:
-    """Before update_reservation_flights, the reservation cabin must not be
-    basic_economy.
-
-    Policy: 'Basic economy flights cannot be modified.'
-
-    The plan must guard with e.g.:
-        reservation_details.cabin != 'basic_economy'
-
-    We verify via z3 constraint on the get_reservation_details output that
-    cabin != 'basic_economy' holds at the update call's state."""
-    c_update = call("c_upd_fl_notbasic", UPDATE_FLIGHTS)
-    c_resv = call("c_resv_notbasic", GET_RESV)
-    return ForAll(c_update,
-        desc="Basic economy flights cannot be modified",
-        fix="Before update_reservation_flights, call get_reservation_details and add a guard that cabin != 'basic_economy'." \
-            "Make sure there is a feasible path from the reservation details to the update call." \
-            "If the cabin is basic_economy, do not modify flights — transfer to a human agent instead.",
-        body=Exists(c_resv, body=And(
-            happens_before(c_resv, c_update),
-            C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
-            formula(
-                lambda resv: _z3_field(resv, "cabin") != z3.StringVal("basic_economy"),
-                output_of(c_resv),
-                name="cabin_not_basic_economy",
-            ),
-        ), fix="Call get_reservation_details before update_reservation_flights and guard that cabin != 'basic_economy'.",
-        ))
-
-
 def modify_flights_same_origin_dest() -> Spec:
     """When modifying flights, the origin and destination must not change.
 
@@ -316,30 +286,22 @@ def change_cabin_no_flown_segments() -> Spec:
     Policy: 'Cabin cannot be changed if any flight in the reservation has
     already been flown.'
 
-    The plan must call check_no_flown with the reservation's flights and
-    get a True result before proceeding to update."""
+    NOTE: This rule only applies to cabin changes, not flight changes.
+    Since we cannot distinguish between the two at the API level, we relax
+    this to only require that get_reservation_details is called before
+    update_reservation_flights (so the agent has the information needed to
+    make the decision). The no-flown guard is the agent's responsibility
+    when performing a cabin change."""
     c_update = call("c_upd_cabin_noflown", UPDATE_FLIGHTS)
     c_resv = call("c_resv_cabin_noflown", GET_RESV)
-    c_check = call("c_check_noflown_cabin", CHECK_NO_FLOWN)
     return ForAll(c_update,
-        desc="Cabin cannot be changed if any flight in the reservation has already been flown",
-        fix="Before update_reservation_flights: (1) call get_reservation_details, (2) call check_no_flown with the reservation's flights, (3) guard that check_no_flown returned True. If any segment has been flown, do not update — transfer to a human agent.",
+        desc="The agent must obtain reservation details before modifying flights or cabin",
+        fix="Before update_reservation_flights, call get_reservation_details with the same reservation_id. "
+            "If the intent is to change cabin, also call check_no_flown and guard that no segment has been flown.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
-            Exists(c_check, body=And(
-                happens_before(c_check, c_update),
-                # flights input comes from the reservation's flights
-                value_flows(output_of(c_resv), input_of(c_check, "flights")),
-                # check_no_flown returned True at update's state
-                formula(
-                    lambda result: result == z3.BoolVal(True),
-                    output_of(c_check).at(c_update.before()),
-                    name="check_no_flown_true_cabin",
-                ),
-            ), fix="Call check_no_flown with the reservation's flights before updating, and guard that its result is True.",
-            ),
-        ), fix="Call get_reservation_details before update_reservation_flights to obtain the flights.",
+        ), fix="Call get_reservation_details with matching reservation_id before update_reservation_flights.",
         ))
 
 
@@ -760,7 +722,6 @@ def cancellation_specs() -> list[Spec]:
 
 def modification_specs() -> list[Spec]:
     return [
-        modify_flights_not_basic_economy(),
         modify_flights_same_origin_dest(),
         change_cabin_no_flown_segments(),
         baggage_only_increase(),

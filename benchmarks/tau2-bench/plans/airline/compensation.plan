@@ -2,7 +2,7 @@ plan compensation {
     inputs {
         user_id: str
         reservation_id: str
-        complaint_type: string
+        complaint_type: str
     }
 
     requires {
@@ -17,23 +17,37 @@ plan compensation {
 
     start {
         {
+            intent = 'compensation'
             call get_user_details(user_id)
             user = $__result__
-            goto fetch_reservation
+            goto lookup_reservation
         }
     }
 
-    fetch_reservation {
+    lookup_reservation {
         {
             call get_reservation_details(reservation_id)
             reservation = $__result__
-            goto decide_eligibility
+            goto check_eligibility
         }
     }
 
-    decide_eligibility {
-        (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') => {
-            certificate_amount = ite(complaint_type == 'cancelled_flight', seq_len(reservation.passengers) * 100, seq_len(reservation.passengers) * 50)
+    check_eligibility {
+        reservation.user_id == user.user_id AND (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') => {
+            goto compute_amount
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    compute_amount {
+        complaint_type == 'cancelled_flight' AND seq_len(reservation.passengers) >= 1 => {
+            amount = 100 * seq_len(reservation.passengers)
+            goto issue_certificate
+        }
+        complaint_type == 'delayed_flight' AND seq_len(reservation.passengers) >= 1 => {
+            amount = 50 * seq_len(reservation.passengers)
             goto issue_certificate
         }
         otherwise => {
@@ -42,8 +56,9 @@ plan compensation {
     }
 
     issue_certificate {
-        certificate_amount > 0 => {
-            call send_certificate(user_id, certificate_amount)
+        amount > 0 => {
+            call send_certificate(user.user_id, amount)
+            certificate_amount = amount
             goto done
         }
         otherwise => {

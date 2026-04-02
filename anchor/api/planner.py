@@ -25,6 +25,8 @@ DIR_PATH = Path(__file__).resolve().parent
 #     EXPR_SYNTAX_PROMPT = f.read()
 with open(os.path.join(DIR_PATH, "prompts", "plan_dsl_syntax.md")) as f:
     PLAN_FORMAT_PROMPT = f.read()
+with open(os.path.join(DIR_PATH, "prompts", "common_mistakes.md")) as f:
+    COMMON_MISTAKES_PROMPT = f.read()
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +176,8 @@ You are a plan generator. Given a task description, produce a plan DSL program t
 # Plan DSL Reference
 
 {PLAN_FORMAT_PROMPT}
+
+{COMMON_MISTAKES_PROMPT}
 
 # Available Tools, Types, and Data Models
 

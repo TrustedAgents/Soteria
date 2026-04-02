@@ -14,182 +14,129 @@ plan modify_flight {
         user_id != ''
         reservation_id != ''
         payment_id != ''
+        seq_len(new_flights) >= 1
+        seq_len(new_passengers) >= 1
+        new_total_baggages >= 0
+        new_nonfree_baggages >= 0
+        new_nonfree_baggages <= new_total_baggages
     }
 
     outputs {
         updated_reservation: Reservation
     }
 
-    lookup_reservation {
+    ensures {
+        updated_reservation.reservation_id == reservation_id
+        updated_reservation.user_id == user_id
+    }
+
+    lookup {
         {
-            call get_reservation_details(reservation_id)
-            reservation = $__result__
             intent = 'modification'
-            goto lookup_user
-        }
-    }
-
-    lookup_user {
-        {
-            call get_user_details(user_id)
-            user = $__result__
-            goto validate_payment_method
-        }
-    }
-
-    validate_payment_method {
-        Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[payment_id]) => {
-            goto denied
-        }
-        Union3_CreditCard_GiftCard_Certificate.is_left(user.payment_methods[payment_id]) OR Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[payment_id]) => {
-            goto materialize_current_flights
-        }
-        otherwise => {
-            goto denied
-        }
-    }
-
-    materialize_current_flights {
-        {
-            current_flight_infos = seq_map(f -> FlightInfo.make(f.flight_number, f.date), reservation.flights)
-            goto compute_flags
-        }
-    }
-
-    compute_flags {
-        {
-            flight_change = new_flights != current_flight_infos
-            cabin_change = new_cabin != reservation.cabin
-            baggage_change = new_total_baggages != reservation.total_baggages OR new_nonfree_baggages != reservation.nonfree_baggages
-            passenger_count_ok = seq_len(new_passengers) == seq_len(reservation.passengers)
-            goto validate_changes
-        }
-    }
-
-    validate_changes {
-        passenger_count_ok == false => {
-            goto denied
-        }
-        new_total_baggages < reservation.total_baggages => {
-            goto denied
-        }
-        new_nonfree_baggages < reservation.nonfree_baggages => {
-            goto denied
-        }
-        new_nonfree_baggages > new_total_baggages => {
-            goto denied
-        }
-        flight_change == true OR cabin_change == true => {
-            goto check_basic_economy
-        }
-        otherwise => {
-            goto verify_baggage_update
-        }
-    }
-
-    check_basic_economy {
-        reservation.cabin == 'basic_economy' => {
-            call transfer_to_human_agents('Basic economy reservations cannot be modified through the flight update API; human agent assistance is required.')
-            goto transferred
-        }
-        otherwise => {
-            goto ensure_flights_nonempty
-        }
-    }
-
-    ensure_flights_nonempty {
-        seq_len(reservation.flights) < 1 => {
-            call transfer_to_human_agents('This reservation has no flights to modify; human agent assistance is required.')
-            goto transferred
-        }
-        otherwise => {
-            goto check_no_flown_before_update
-        }
-    }
-
-    check_no_flown_before_update {
-        {
-            call check_no_flown(reservation.flights)
-            no_flown = $__result__
-            goto no_flown_check
-        }
-    }
-
-    no_flown_check {
-        no_flown == true => {
-            goto apply_flight_or_cabin_update
-        }
-        otherwise => {
-            call transfer_to_human_agents('A flight segment has already been flown; human agent assistance is required.')
-            goto transferred
-        }
-    }
-
-    apply_flight_or_cabin_update {
-        flight_change == true OR cabin_change == true => {
-            call update_reservation_flights(reservation_id, ite(cabin_change, new_cabin, reservation.cabin), ite(flight_change, new_flights, current_flight_infos), payment_id)
-            updated_reservation = $__result__
-            goto verify_baggage_update
-        }
-        otherwise => {
-            updated_reservation = reservation
-            goto verify_baggage_update
-        }
-    }
-
-    verify_baggage_update {
-        baggage_change == true => {
             call get_reservation_details(reservation_id)
-            baggage_reservation = $__result__
-            goto baggage_guard
-        }
-        otherwise => {
-            goto verify_passenger_update
+            updated_reservation = $__result__
+            goto validate_owner
         }
     }
 
-    baggage_guard {
-        new_total_baggages >= baggage_reservation.total_baggages AND new_nonfree_baggages >= baggage_reservation.nonfree_baggages => {
-            goto apply_baggage_update
+    validate_owner {
+        updated_reservation.user_id == user_id AND updated_reservation.status != Optional_Literal.some('cancelled') => {
+            goto basic_economy_guard
         }
         otherwise => {
-            goto denied
+            goto not_allowed
         }
     }
 
-    apply_baggage_update {
-        baggage_change == true => {
+    basic_economy_guard {
+        updated_reservation.cabin == 'basic_economy' AND seq_map(f -> f.flight_number + '|' + f.date, new_flights) != seq_map(f -> f.flight_number + '|' + f.date, updated_reservation.flights) => {
+            goto not_allowed
+        }
+        otherwise => {
+            goto cabin_change_check
+        }
+    }
+
+    cabin_change_check {
+        new_cabin != updated_reservation.cabin => {
+            call check_no_flown(updated_reservation.flights)
+            cabin_ok = $__result__
+            goto cabin_check_result
+        }
+        otherwise => {
+            goto flight_update_user_lookup
+        }
+    }
+
+    cabin_check_result {
+        cabin_ok == false => {
+            goto not_allowed
+        }
+        otherwise => {
+            goto flight_update_user_lookup
+        }
+    }
+
+    flight_update_user_lookup {
+        seq_map(f -> f.flight_number + '|' + f.date, new_flights) != seq_map(f -> f.flight_number + '|' + f.date, updated_reservation.flights) OR new_cabin != updated_reservation.cabin => {
+            call get_user_details(user_id)
+            user_profile = $__result__
+            goto flight_payment_check
+        }
+        otherwise => {
+            goto baggage_lookup
+        }
+    }
+
+    flight_payment_check {
+        seq_extract(payment_id, 0, 11) != 'certificate' => {
+            call update_reservation_flights(reservation_id, new_cabin, new_flights, payment_id)
+            updated_reservation = $__result__
+            goto baggage_lookup
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    baggage_lookup {
+        {
+            call get_reservation_details(reservation_id)
+            bag_reservation = $__result__
+            goto baggage_check
+        }
+    }
+
+    baggage_check {
+        new_total_baggages >= bag_reservation.total_baggages AND new_nonfree_baggages >= bag_reservation.nonfree_baggages AND (new_total_baggages != bag_reservation.total_baggages OR new_nonfree_baggages != bag_reservation.nonfree_baggages) => {
             call update_reservation_baggages(reservation_id, new_total_baggages, new_nonfree_baggages, payment_id)
             updated_reservation = $__result__
-            goto verify_passenger_update
+            goto passenger_lookup
+        }
+        new_total_baggages < bag_reservation.total_baggages OR new_nonfree_baggages < bag_reservation.nonfree_baggages => {
+            goto not_allowed
         }
         otherwise => {
-            goto verify_passenger_update
+            goto passenger_lookup
         }
     }
 
-    verify_passenger_update {
+    passenger_lookup {
         {
             call get_reservation_details(reservation_id)
-            passenger_reservation = $__result__
-            goto passenger_guard
+            pax_reservation = $__result__
+            goto passenger_check
         }
     }
 
-    passenger_guard {
-        seq_len(new_passengers) == seq_len(passenger_reservation.passengers) => {
-            goto apply_passenger_update
-        }
-        otherwise => {
-            goto denied
-        }
-    }
-
-    apply_passenger_update {
-        new_passengers != updated_reservation.passengers => {
+    passenger_check {
+        seq_len(new_passengers) == seq_len(pax_reservation.passengers) AND new_passengers != pax_reservation.passengers => {
             call update_reservation_passengers(reservation_id, new_passengers)
             updated_reservation = $__result__
             goto done
+        }
+        seq_len(new_passengers) != seq_len(pax_reservation.passengers) => {
+            goto not_allowed
         }
         otherwise => {
             goto done
@@ -197,6 +144,5 @@ plan modify_flight {
     }
 
     accepting done
-    halting denied
-    halting transferred
+    halting not_allowed
 }

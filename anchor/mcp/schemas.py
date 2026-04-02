@@ -81,10 +81,12 @@ class VerificationResult:
     guard_feasible_msg: str
     precondition_feasible: bool
     precondition_feasible_msg: str
+    ensures_hold: bool = True
+    ensures_hold_msg: str = ""
 
     @property
     def all_passed(self) -> bool:
-        return self.structural_reach and self.guard_feasible and self.precondition_feasible
+        return self.structural_reach and self.guard_feasible and self.precondition_feasible and self.ensures_hold
 
 
 # ---------------------------------------------------------------------------
@@ -133,5 +135,6 @@ class PlanDef:
     initial_ctx: dict[str, Any] = field(default_factory=dict)  # var_name → values
     input_names: list[str] = field(default_factory=list)  # all input variable names (incl. those without values)
     requires: list[str] = field(default_factory=list)  # precondition expression strings on inputs
+    ensures: list[str] = field(default_factory=list)  # postcondition expression strings on inputs+outputs
     uses: list[str] = field(default_factory=list)  # sub-plan dependencies
     outputs: dict[str, str] = field(default_factory=dict)  # output var name → type string

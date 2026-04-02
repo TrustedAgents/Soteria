@@ -41,6 +41,7 @@ from anchor.verify.progress import (
     guard_feasible,
     precondition_feasible,
     structurally_reach,
+    ensures_hold,
 )
 
 from ..utils.expr_parser import parse_expr, type_str_to_sort
@@ -572,6 +573,7 @@ def verify_plan() -> str:
     sr, _ = structurally_reach(plan)
     gf_ok, gf_msg = guard_feasible(plan)
     pf_ok, pf_msg = precondition_feasible(plan)
+    eh_ok, eh_msg = ensures_hold(plan)
 
     result = VerificationResult(
         structural_reach=sr,
@@ -579,6 +581,8 @@ def verify_plan() -> str:
         guard_feasible_msg=gf_msg,
         precondition_feasible=pf_ok,
         precondition_feasible_msg=pf_msg,
+        ensures_hold=eh_ok,
+        ensures_hold_msg=eh_msg,
     )
     state.verification = result
 
@@ -590,6 +594,8 @@ def verify_plan() -> str:
         "guard_feasible_msg": gf_msg,
         "precondition_feasible": pf_ok,
         "precondition_feasible_msg": pf_msg,
+        "ensures_hold": eh_ok,
+        "ensures_hold_msg": eh_msg,
     })
 
 @mcp.tool

@@ -741,6 +741,7 @@ class AgentLoop:
                 guard_feasible,
                 precondition_feasible,
                 structurally_reach,
+                ensures_hold,
             )
 
             for t in unrolled_plan.transitions:
@@ -818,6 +819,16 @@ class AgentLoop:
                         "action satisfy its precondition whenever the guard is true. "
                         "Check that you are passing the correct variables and that "
                         "any required prior actions have been performed.",
+                )
+            ok, msg = ensures_hold(unrolled_plan)
+            if not ok:
+                raise VerificationError(
+                    f"{plan_err_prefix}: {msg}",
+                    spec="EnsuresPostcondition",
+                    fix="An ensures postcondition is not satisfied at an accepting state. "
+                        "Ensure that the postcondition holds on every execution path that "
+                        "reaches an accepting state. Check that the relevant output "
+                        "variables are assigned correct values before reaching acceptance.",
                 )
 
             verifier = Verifier(unrolled_plan)

@@ -163,6 +163,7 @@ def unroll_loops(plan: Plan, b: int) -> Plan:
     )
 
     return Plan(
+        name=plan.name,
         states=states,
         concrete_initial_ctx=dict(plan.concrete_initial_ctx),
         initial_states=set(plan.initial_states),
@@ -172,9 +173,13 @@ def unroll_loops(plan: Plan, b: int) -> Plan:
         accepting=accepting,
         halting=halting,
         tool_registry=plan.tool_registry,
+        plan_registry=plan.plan_registry,
         input_constraints=dict(plan.input_constraints),
+        input_names=list(plan.input_names),
         typing_ctx=typing_ctx,
         sort_ctx=dict(plan.sort_ctx),
+        output_vars=dict(plan.output_vars),
+        ensures=list(plan.ensures),
     )
 
 

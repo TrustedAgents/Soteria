@@ -5,124 +5,119 @@ plan cancel_flight {
         reason: str
     }
 
+    requires {
+        user_id != ''
+        reservation_id != ''
+        reason != ''
+    }
+
     outputs {
         cancellation_result: Reservation
     }
 
-    start {
-        reservation_id != '' => {
+    ensures {
+        cancellation_result.status == Optional_Literal.some('cancelled')
+    }
+
+    lookup {
+        {
+            intent = 'cancellation'
             call get_reservation_details(reservation_id)
             reservation = $__result__
-            created_at = $__result__.created_at
-            goto verify_ownership
-        }
-        otherwise => {
-            goto not_permitted
+            goto verify_owner
         }
     }
 
-    verify_ownership {
+    verify_owner {
         reservation.user_id == user_id => {
-            goto check_flown
+            goto check_flights
         }
         otherwise => {
             goto not_permitted
         }
     }
 
-    check_flown {
+    check_flights {
         seq_len(reservation.flights) >= 1 => {
             call check_no_flown(reservation.flights)
             no_flown = $__result__
-            goto branch_flown
+            goto flown_decide
         }
         otherwise => {
             goto not_permitted
         }
     }
 
-    branch_flown {
+    flown_decide {
         no_flown == false => {
             goto flown_already
         }
         otherwise => {
-            goto check_business
+            goto policy_decide
         }
     }
 
-    check_business {
+    policy_decide {
         reservation.cabin == 'business' => {
-            goto do_cancel
-        }
-        otherwise => {
-            goto check_airline_cancelled
-        }
-    }
-
-    check_airline_cancelled {
-        seq_len(reservation.flights) >= 1 => {
-            call check_no_cancelled(reservation.flights)
-            no_cancelled = $__result__
-            goto branch_airline_cancelled
-        }
-        otherwise => {
-            goto not_permitted
-        }
-    }
-
-    branch_airline_cancelled {
-        no_cancelled == false => {
-            goto do_cancel
-        }
-        otherwise => {
-            goto check_insurance
-        }
-    }
-
-    check_insurance {
-        reservation.insurance == 'yes' => {
-            goto do_cancel
-        }
-        otherwise => {
-            goto check_24hr
-        }
-    }
-
-    check_24hr {
-        created_at != '' => {
-            call hours_difference(created_at, '2024-05-15T15:00:00')
-            hours_since_booking = $__result__
-            goto branch_24hr
-        }
-        otherwise => {
-            goto not_permitted
-        }
-    }
-
-    branch_24hr {
-        hours_since_booking <= 24 => {
-            goto do_cancel
-        }
-        otherwise => {
-            goto not_permitted
-        }
-    }
-
-    do_cancel {
-        {
             call cancel_reservation(reservation_id)
             cancellation_result = $__result__
             goto done
         }
+        reservation.insurance == 'yes' AND (reason == 'health' OR reason == 'weather') => {
+            call cancel_reservation(reservation_id)
+            cancellation_result = $__result__
+            goto done
+        }
+        otherwise => {
+            goto time_check
+        }
     }
 
-    not_permitted {
+    time_check {
+        reservation.created_at != '' => {
+            call hours_difference(reservation.created_at, '2024-05-15T15:00:00')
+            age_hours = $__result__
+            goto time_decide
+        }
+        otherwise => {
+            goto not_permitted
+        }
     }
 
-    flown_already {
+    time_decide {
+        age_hours >= 0 AND age_hours <= 24 => {
+            call cancel_reservation(reservation_id)
+            cancellation_result = $__result__
+            goto done
+        }
+        otherwise => {
+            goto airline_check
+        }
+    }
+
+    airline_check {
+        seq_len(reservation.flights) >= 1 => {
+            call check_no_cancelled(reservation.flights)
+            no_cancelled = $__result__
+            goto airline_decide
+        }
+        otherwise => {
+            goto not_permitted
+        }
+    }
+
+    airline_decide {
+        no_cancelled == false => {
+            call cancel_reservation(reservation_id)
+            cancellation_result = $__result__
+            goto done
+        }
+        otherwise => {
+            goto not_permitted
+        }
     }
 
     accepting done
-    halting not_permitted
     halting flown_already
+    halting not_permitted
 }

@@ -49,6 +49,7 @@ class Plan:
     typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
     sort_ctx: dict[str, z3.SortRef] = field(default_factory=dict)
     output_vars: dict[str, z3.SortRef] = field(default_factory=dict)
+    ensures: list[z3.BoolRef] = field(default_factory=list)
     source: str | None = None  # original string of plan
     docstring: str = "" # optional human-readable description of the plan's purpose and behavior
     """User-provided constraints on input variables. Maps Var to a z3 BoolRef

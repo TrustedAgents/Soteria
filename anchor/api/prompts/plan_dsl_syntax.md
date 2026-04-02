@@ -13,6 +13,7 @@ plan <name> {                            # sub-plan (invoked by other plans)
     inputs { <name>: <type> ... }        # type-only (no concrete values)
     [requires { <precondition> ... }]    # input preconditions
     [outputs { <name>: <type> ... }]     # required for plans invoked as sub-plans
+    [ensures { <postcondition> ... }]    # output postconditions (checked at accepting states)
     <state blocks, accepting, halting>
 }
 
@@ -83,6 +84,21 @@ requires {
 
 - Only meaningful for sub-plans (the `main` plan's inputs are fully concrete).
 - Preconditions are checked at verification time when the parent invokes the sub-plan.
+
+### `ensures` block
+
+Declares **postconditions** on input and output variables for sub-plans. Each line is a boolean expression over input and output variables. These predicates must hold at every accepting state of the sub-plan.
+
+```
+ensures {
+    refund_amount >= 0
+    refund_amount <= original_amount
+}
+```
+
+- Only meaningful for sub-plans that declare `outputs`.
+- Postconditions are verified at compilation time: the verifier checks that each ensures predicate is implied by the state context at every accepting state.
+- When the sub-plan is invoked by a parent plan, ensures predicates strengthen the derived contract's postcondition, giving the parent stronger guarantees about the sub-plan's results.
 
 ### State blocks
 
@@ -262,7 +278,7 @@ Plans can invoke other plans defined in the same string using the `invoke` keywo
 
 ### Declaring outputs
 
-Plans invoked as sub-plans must declare their output interface with an `outputs` block. Their `inputs` declare types only (no concrete values) since arguments come from the caller. Optional `requires` blocks specify input preconditions.
+Plans invoked as sub-plans must declare their output interface with an `outputs` block. Their `inputs` declare types only (no concrete values) since arguments come from the caller. Optional `requires` blocks specify input preconditions. Optional `ensures` blocks specify output postconditions.
 
 ```
 plan cancel_reservation {
@@ -276,6 +292,10 @@ plan cancel_reservation {
 
     outputs {
         refund_amount: int
+    }
+
+    ensures {
+        refund_amount >= 0
     }
 
     lookup {
@@ -304,6 +324,7 @@ plan cancel_reservation {
 
 - **`outputs`**: Declares the variables that constitute the plan's external interface. Only declared outputs participate in the derived contract.
 - **`requires`**: Preconditions on inputs — become the sub-plan contract's precondition.
+- **`ensures`**: Postconditions on inputs and outputs — verified at every accepting state, and become part of the sub-plan contract's postcondition when invoked by a parent plan.
 - Output variables must be assigned a value on every path to an accepting state.
 - Output variables are NOT required to have values at halting states (halting = failure).
 

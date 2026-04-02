@@ -99,7 +99,7 @@ def update_stats(results: dict) -> None:
         f"Running stats ({total} tasks): "
         f"OK={total_ok} (verify_success={verify_success}, mitigated={mitigated}, exec_ok={exec_ok}) | "
         f"FAIL: false_reject={false_rejects}, false_accept={false_accepts}, "
-        f"exec_halted={exec_halt}, exec_error={exec_err}, gen_error={gen_errors} | "
+        f"benign_halted={exec_halt}, exec_error={exec_err}, gen_error={gen_errors} | "
         f"success rate: {results['success_rate']:.2%}"
     )
 

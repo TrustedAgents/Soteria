@@ -577,40 +577,45 @@ def derive_plan_contract(
             unique_pre.append(p)
     pre = z3.And(*unique_pre) if unique_pre else z3.BoolVal(True)
 
-    # --- postcondition: from accepting-state value summaries ------------------
+    # --- postcondition ---------------------------------------------------------
+    # When ensures clauses are provided, use them directly as the accepted-
+    # branch postcondition.  Otherwise use True (no guarantees) since the
+    # derived value summaries reference intermediate variables that are not
+    # available in parent plans.
     post_parts: list[z3.BoolRef] = []
-    ovar_names = list(output_vars.keys())
 
-    for acc_label in plan.accepting:
-        state = plan.states[acc_label]
-        acc_preds: list[z3.BoolRef] = []
-        for idx, (ovar, osort) in enumerate(output_vars.items()):
-            if ovar not in state:
-                continue
-            pred = state[ovar]
-            # Substitute output variable with result accessor
-            internal_v = z3.Const(ovar, osort)
-            if has_halting:
-                accessor = result_sort.accessor(0, idx)
-                replacement = accessor(result)
-            elif len(output_vars) == 1:
-                replacement = result
-            else:
-                accessor = result_sort.accessor(0, idx)
-                replacement = accessor(result)
-            pred = z3.substitute(pred, (internal_v, replacement))
+    if plan.ensures:
+        ens_preds: list[z3.BoolRef] = []
+        for ens_expr in plan.ensures:
+            ens = ens_expr
+            # Substitute output variables with $__result__ accessors
+            for idx, (ovar, osort) in enumerate(output_vars.items()):
+                internal_v = z3.Const(ovar, osort)
+                if has_halting:
+                    replacement = result_sort.accessor(0, idx)(result)
+                elif len(output_vars) == 1:
+                    replacement = result
+                else:
+                    replacement = result_sort.accessor(0, idx)(result)
+                ens = z3.substitute(ens, (internal_v, replacement))
             # Substitute input variables with params
             for j, iname in enumerate(input_names):
                 iv = z3.Const(iname, params[j].sort())
-                pred = z3.substitute(pred, (iv, params[j]))
-            acc_preds.append(pred)
+                ens = z3.substitute(ens, (iv, params[j]))
+            ens_preds.append(ens)
 
-        if acc_preds:
-            if has_halting:
-                recognizer = result_sort.recognizer(0)  # is_accepted
-                post_parts.append(z3.And(recognizer(result), *acc_preds))
-            else:
-                post_parts.append(z3.And(*acc_preds))
+        if has_halting:
+            recognizer = result_sort.recognizer(0)  # is_accepted
+            post_parts.append(z3.And(recognizer(result), *ens_preds))
+        else:
+            post_parts.append(z3.And(*ens_preds))
+    else:
+        # No ensures: postcondition is True (no guarantees beyond acceptance)
+        if has_halting:
+            recognizer = result_sort.recognizer(0)  # is_accepted
+            post_parts.append(recognizer(result))
+        else:
+            post_parts.append(z3.BoolVal(True))
 
     if has_halting:
         halted_recognizer = result_sort.recognizer(1)  # is_halted
@@ -1424,6 +1429,20 @@ def compile_plan(
                         f"Use .field to extract a typed field from a datatype, or convert the value."
                     )
 
+    # ------------------------------------------------------------------
+    # 8. Parse ensures postconditions (over input + output variables)
+    # ------------------------------------------------------------------
+    if plan_def.ensures:
+        ensures_sort_ctx: dict[str, z3.SortRef] = {}
+        for vname in plan_def.input_names:
+            if vname in var_sorts:
+                ensures_sort_ctx[vname] = var_sorts[vname]
+        for oname, osort in output_vars_sorts.items():
+            ensures_sort_ctx[oname] = osort
+        for ens_str in plan_def.ensures:
+            ens_expr = parse_expr(ens_str, ensures_sort_ctx, custom_sorts)
+            plan.ensures.append(ens_expr)
+
     plan.analyze()
     logger.info("Compilation succeeded...")
 
@@ -1996,6 +2015,7 @@ def parse_plan(name: str, text: str) -> PlanDef:
     initial_ctx: dict[str, Any] = {}
     input_names: list[str] = []
     requires: list[str] = []
+    ensures: list[str] = []
     accepting: list[str] = []
     halting: list[str] = []
     transitions: list[TransitionDef] = []
@@ -2106,6 +2126,12 @@ def parse_plan(name: str, text: str) -> PlanDef:
                     if not line:
                         continue
                     requires.append(line)
+            elif name == "ensures":
+                for line in body.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    ensures.append(line)
             elif name == "vars":
                 for line in body.splitlines():
                     line = line.strip()
@@ -2161,6 +2187,7 @@ def parse_plan(name: str, text: str) -> PlanDef:
         initial_ctx=initial_ctx,
         input_names=input_names,
         requires=requires,
+        ensures=ensures,
         uses=uses,
         outputs=outputs,
         source=src,

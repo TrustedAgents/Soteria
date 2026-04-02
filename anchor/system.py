@@ -400,7 +400,7 @@ class PGAS:
             contract = self.plan.contracts.get(f)
             if contract is not None and not _check_post(contract, V_bar, result):
                 # Rule 3b: Post-Fail → Halt⊥
-                logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)}  -> HALT")
+                logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)} (post={contract.post.sexpr()})  -> HALT")
                 tr.append(TraceEvent(
                     rule=Rule.POST_FAIL, src_label=label,
                     action=f, args=V_bar, result=result,

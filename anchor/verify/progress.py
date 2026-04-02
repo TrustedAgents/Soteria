@@ -181,6 +181,45 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
     return True, ""
 
 
+def ensures_hold(plan: Plan) -> tuple[bool, str]:
+    """Check that ensures postconditions hold at every accepting state.
+
+    For each accepting state *s* and each ensures predicate *e*:
+        path_condition(s) ∧ state_context(s) ∧ ¬e  must be UNSAT
+    (i.e., the state implies the postcondition).
+
+    Returns (True, "") if all pass, or (False, diagnostic) if not.
+    """
+    if not plan.ensures:
+        return True, ""
+
+    plan.analyze()
+    solver = z3.Solver()
+    solver.set("timeout", 5000)
+
+    for acc_label in plan.accepting:
+        state = plan.states[acc_label]
+        for ens_idx, ens_expr in enumerate(plan.ensures):
+            solver.push()
+            solver.add(plan.path_conditions[acc_label])
+            for val in state.values():
+                solver.add(val)
+            solver.add(z3.Not(ens_expr))
+            result = solver.check()
+            if result == z3.sat:
+                solver.pop()
+                return False, (
+                    f"Ensures postcondition #{ens_idx + 1} ({ens_expr}) does not hold "
+                    f"at accepting state {acc_label!r}. "
+                    f"Context: {_summarize_state(state, show_auxiliary=False)}; "
+                    f"path condition: {plan.path_conditions[acc_label]}. "
+                    f"Fix: ensure the postcondition is satisfied on every path "
+                    f"to this accepting state, or weaken the ensures clause."
+                )
+            solver.pop()
+    return True, ""
+
+
 def sub_plans_verified(plan: Plan, plan_registry=None) -> tuple[bool, str]:
     """Check that all sub-plans referenced by invoke transitions are registered.
 
