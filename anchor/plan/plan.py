@@ -121,16 +121,23 @@ class Plan:
             self.populate_value_summaries()
             self.analyzed = True
     
-    def compute_path_conditions(self) -> None:
-        """Iteratively compute path conditions for each state until fixpoint."""
+    def compute_path_conditions(self, max_iterations: int = 50) -> None:
+        """Iteratively compute path conditions for each state until fixpoint.
+
+        Parameters
+        ----------
+        max_iterations : int
+            Safety cap on fixpoint iterations.  For acyclic plans the loop
+            converges in O(depth) passes; the cap guards against non-
+            termination when Z3 cannot prove equivalence within its timeout.
+        """
         from anchor.utils.compile import check_tauto
         self.path_conditions = {
             label: z3.BoolVal(False) for label in self.states
         }
         self.path_conditions[self.initial_label] = z3.BoolVal(True)
 
-        changed = True
-        while changed:
+        for _iter in range(max_iterations):
             changed = False
             for label in self.states:
                 for t in self.transitions_to(label):
@@ -139,12 +146,20 @@ class Plan:
                     if not check_tauto(new_pc == self.path_conditions[label]):
                         self.path_conditions[label] = new_pc
                         changed = True
+            if not changed:
+                break
+        else:
+            logger.warning(
+                f"compute_path_conditions did not converge after "
+                f"{max_iterations} iterations; proceeding with approximate "
+                f"path conditions."
+            )
     
     # ----------------------------------------------------------------
     # Symbolic execution
     # ----------------------------------------------------------------
 
-    def populate_value_summaries(self) -> None:
+    def populate_value_summaries(self, max_iterations: int = 50) -> None:
         """Iteratively propagate value summaries until fixpoint.
 
         For each variable at a state:
@@ -158,6 +173,12 @@ class Plan:
         Handles cycles by iterating until no state summary changes.
         Initial state summaries are converted to equality predicates
         (v == expr) and serve as boundary conditions in the fixpoint.
+
+        Parameters
+        ----------
+        max_iterations : int
+            Safety cap on fixpoint iterations to prevent non-termination
+            when Z3 cannot prove equivalence within its timeout.
         """
         # Step 1: Convert initial state summaries to predicates.
         # For each variable in an initial state:
@@ -184,8 +205,7 @@ class Plan:
             init_summaries[label] = dict(pred_state)
 
         # Step 2: Fixpoint iteration
-        changed = True
-        while changed:
+        for _iter in range(max_iterations):
             changed = False
             for label in self.states:
                 incoming = self.transitions_to(label)
@@ -197,6 +217,14 @@ class Plan:
                 if not self._state_eq(self.states[label], new_state):
                     self.states[label] = new_state
                     changed = True
+            if not changed:
+                break
+        else:
+            logger.warning(
+                f"populate_value_summaries did not converge after "
+                f"{max_iterations} iterations; proceeding with approximate "
+                f"summaries."
+            )
         for k in self.typing_ctx.keys():
             if self.typing_ctx[k].keys() != self.states[k].keys():
                 logger.error(f"Typing context variables must match state summary variables for state {k} after populating value summaries.")
@@ -310,11 +338,22 @@ class Plan:
 
     @staticmethod
     def _state_eq(s1: AbsState, s2: AbsState) -> bool:
-        """Check if two state summaries are structurally identical."""
+        """Check if two state summaries are equal.
+
+        Uses Z3 structural identity (``eq``) as a fast path before
+        falling back to the solver-based ``check_tauto``.
+        """
         from anchor.utils.compile import check_tauto
         if s1.keys() != s2.keys():
             return False
-        return all(check_tauto(s1[v] == s2[v]) for v in s1)
+        for v in s1:
+            # Fast path: identical Z3 AST nodes
+            if s1[v].eq(s2[v]):
+                continue
+            # Slow path: ask the solver
+            if not check_tauto(s1[v] == s2[v]):
+                return False
+        return True
 
     @staticmethod
     def from_json(plan_json: dict, tool_registry) -> Plan:

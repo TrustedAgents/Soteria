@@ -81,12 +81,22 @@ You previously generated the following verified sub-plan for the "{op_name}" ope
 {plan_text}
 ```
 
-Write a concise one-paragraph docstring for this sub-plan. The docstring should describe:
-- What the plan does
-- Its inputs and outputs
-- Key preconditions and when it halts
+Write a structured docstring for this sub-plan using EXACTLY the following format.
+Extract all information directly from the plan source above.
 
-Respond with ONLY the docstring text, no quotes or formatting."""
+1. A one-line summary of what the plan does.
+2. An "Inputs (in order):" section listing every input from the `inputs` block, \
+numbered in declaration order, each as: `  N. name: type — brief description`
+3. A "Preconditions:" section listing every expression from the `requires` block \
+(if any) or the initial-state guard, each as a bullet: `  - expression`
+4. An "Output:" section listing every variable from the `outputs` block, \
+each as: `  - name: type — brief description`
+5. A "Postconditions (guaranteed at accepting states):" section listing every \
+expression from the `ensures` block, each as a bullet: `  - expression`
+6. A short paragraph describing the plan's behavior: what it checks, what tools \
+it calls, and when it halts vs. accepts.
+
+Respond with ONLY the docstring text. No markdown fences, no quotes."""
 
 
 def main() -> None:

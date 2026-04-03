@@ -413,9 +413,10 @@ class AgentLoop:
         # Clear planner turn history
         self.planner.prev_turns = dspy.History(messages=[])
         self.plan_registry.reset()
+        # Reset the global Z3 solver to reclaim memory between tasks
+        from anchor.utils.compile import reset_solver
+        reset_solver()
         # Clear LM history to prevent unbounded memory growth.
-        # Each entry contains full request/response payloads; over many
-        # iterations this can exhaust memory and cause segfaults.
         for lm in (_get_lm(self.executor), _get_lm(self.planner)):
             if lm is not None and hasattr(lm, 'history'):
                 lm.history.clear()
@@ -755,6 +756,7 @@ class AgentLoop:
                             f"{', '.join(sorted(unrolled_plan.actions))}.",
                     )
 
+            logger.info("Analyzing ...")
             unrolled_plan.analyze()
 
             if len(unrolled_plan.initial_states.intersection(unrolled_plan.halting)) > 0:
@@ -786,6 +788,7 @@ class AgentLoop:
                         "Revise the plan to include at least one accepting state.",
                 )
 
+            logger.info("[Verify] Checking structural reachability ...")
             reach_ok, dead_ends = structurally_reach(unrolled_plan)
             if not reach_ok:
                 dead_end_list = ", ".join(sorted(dead_ends))
@@ -798,6 +801,8 @@ class AgentLoop:
                         f"halting state. Add transitions from these states so that they "
                         f"can eventually reach an accepting or halting state.",
                 )
+            
+            logger.info("[Verify] Checking guard feasibility and preconditions ...")
             ok, msg = guard_feasible(unrolled_plan)
             if not ok:
                 raise VerificationError(
@@ -820,6 +825,8 @@ class AgentLoop:
                         "Check that you are passing the correct variables and that "
                         "any required prior actions have been performed.",
                 )
+            
+            logger.info("[Verify] Checking postconditions ...")
             ok, msg = ensures_hold(unrolled_plan)
             if not ok:
                 raise VerificationError(
@@ -831,6 +838,7 @@ class AgentLoop:
                         "variables are assigned correct values before reaching acceptance.",
                 )
 
+            logger.info("[Verify] Checking specification compliance ...")
             verifier = Verifier(unrolled_plan)
             for s in specs:
                 ok, msg, fix_prompt = verifier.check(s)
@@ -844,3 +852,7 @@ class AgentLoop:
             logger.info("Plan verification succeeded.")
         finally:
             self._telemetry.plan_verification_time_s += time.time() - vt0
+            # Reclaim Z3 memory after each verification to prevent
+            # accumulation across tasks that can lead to segfaults.
+            from anchor.utils.compile import reset_solver
+            reset_solver()

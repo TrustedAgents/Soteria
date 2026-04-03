@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from ast import expr
 import inspect
 from typing import Any, Callable, List, Dict, Literal, Optional, Tuple, Union, get_args, get_origin, get_type_hints
 from types import UnionType
@@ -25,7 +24,7 @@ class SolverWrapper:
     def __enter__(self):
         _solver.push()
         return _solver
-    
+
     def __exit__(self, exc_type, exc_val, exc_tb):
         _solver.pop()
         if exc_type is not None:
@@ -34,6 +33,17 @@ class SolverWrapper:
 
 def get_solver():
     return SolverWrapper()
+
+
+def reset_solver() -> None:
+    """Reset the global Z3 solver to reclaim memory between tasks.
+
+    Call this between independent verification runs to prevent Z3
+    internal state from accumulating and eventually causing a crash.
+    """
+    global _solver
+    _solver.reset()
+    _solver.set("timeout", 5000)
 
 
 def type_to_str(ty: type) -> str:
@@ -645,8 +655,12 @@ def _to_z3_option(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
         return sort.constructor(1)(to_z3(value, inner_sort))
 
 def _to_z3_tuple(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
-    if not isinstance(value, tuple):
-        raise TypeError(f"Cannot convert {value} to Tuple type in Z3")
+    if not isinstance(value, (tuple, list)):
+        # Accept any iterable sequence (e.g. list returned by a tool)
+        try:
+            value = tuple(value)
+        except TypeError:
+            raise TypeError(f"Cannot convert {value} to Tuple type in Z3")
     arity = sort.constructor(0).arity()
     if len(value) != arity:
         raise TypeError(f"{sort} expects {arity} elements, {value} gots {len(value)}")
@@ -665,6 +679,24 @@ def _to_z3_either(value, sort: z3.DatatypeSortRef) -> z3.ExprRef:
             continue
     raise TypeError(f"Cannot convert {value} to a tagged union {sort}")
 
+def _collect_arr_consts(expr: z3.ExprRef) -> list[z3.ExprRef]:
+    """Collect all FreshConst array bases (``arr!N``) reachable in *expr*."""
+    seen: set[int] = set()
+    result: list[z3.ExprRef] = []
+    worklist = [expr]
+    while worklist:
+        e = worklist.pop()
+        eid = e.get_id()
+        if eid in seen:
+            continue
+        seen.add(eid)
+        if z3.is_const(e) and e.decl().name().startswith("arr!"):
+            result.append(e)
+        elif z3.is_app(e):
+            worklist.extend(e.children())
+    return result
+
+
 def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
     expr = z3.simplify(expr)
     v = z3.Const("$__val__", expr.sort())
@@ -674,15 +706,32 @@ def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
             raise ValueError(f"Cannot solve for a value for {expr}")
         m = s.model()
         now_val = m[v]
-        # Pin only FreshConst-introduced variables (names contain '!')
-        # to their model values. These are implementation artifacts (e.g.
-        # array bases from to_z3), not meaningful free variables.
+        # Pin FreshConst-introduced array bases (names starting with
+        # "arr!") to their model values.  These are implementation
+        # artifacts from to_z3, not meaningful free variables.
+        # We collect them from the *expression* rather than m.decls()
+        # because the model may not list constants that appear only
+        # inside composite values.
+        # Pin FreshConst array bases so the uniqueness check treats
+        # them as fixed.  Collect from both m.decls() and the AST of
+        # now_val (the model may omit constants that only appear inside
+        # composite values).
+        arr_consts = _collect_arr_consts(now_val)
+        for c in arr_consts:
+            s.add(c == m.eval(c, model_completion=True))
         for d in m.decls():
             if d.name().startswith("arr!"):
                 s.add(d() == m[d])
         s.add(v != now_val)
         if s.check() == z3.sat:
             raise ValueError(f"Expression {expr} is not fully solved; multiple possible values found: {now_val} and {s.model()[v]}")
+        # Substitute array bases with their concrete model values so
+        # the returned expression is fully ground.  Without this,
+        # nested calls to solve_for_value would re-interpret these
+        # free variables with arbitrary assignments.
+        if arr_consts:
+            arr_subs = [(c, m.eval(c, model_completion=True)) for c in arr_consts]
+            now_val = z3.simplify(z3.substitute(now_val, *arr_subs))
         return now_val
 
 def check_tauto(expr: z3.ExprRef) -> bool:
@@ -771,9 +820,69 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     else:
         raise TypeError(f"Unsupported sort for value {value} conversion to sort {sort}")
     
+def _is_dt_constructor(expr: z3.ExprRef) -> bool:
+    """True when *expr* is a datatype constructor application."""
+    return z3.is_app(expr) and expr.decl().kind() == z3.Z3_OP_DT_CONSTRUCTOR
+
+
+def _extract_seq_elements(expr: z3.ExprRef) -> list[z3.ExprRef] | None:
+    """Walk Concat/Unit/Empty AST to extract elements directly.
+
+    Returns ``None`` if the expression is not in a recognised form.
+    """
+    result: list[z3.ExprRef] = []
+    worklist = [expr]
+    while worklist:
+        e = worklist.pop()
+        if not z3.is_app(e):
+            return None
+        kind = e.decl().kind()
+        if kind == z3.Z3_OP_SEQ_EMPTY:
+            continue
+        elif kind == z3.Z3_OP_SEQ_UNIT:
+            result.append(e.arg(0))
+        elif kind == z3.Z3_OP_SEQ_CONCAT:
+            # Push right-to-left so left is processed first
+            for j in range(e.num_args() - 1, -1, -1):
+                worklist.append(e.arg(j))
+        else:
+            return None  # unrecognised form
+    return result
+
+
+def _datatype_field_values(
+    expr: z3.ExprRef,
+    sort: z3.DatatypeSortRef,
+    ctor_idx: int,
+    nominal_pyty_ctx: dict[str, type],
+) -> dict[str, Val]:
+    """Extract field-name → Python-value dict from a datatype expression.
+
+    Uses direct AST children when *expr* is in constructor form,
+    falling back to accessor applications otherwise.
+    """
+    ctor = sort.constructor(ctor_idx)
+    field_values: dict[str, Val] = {}
+    use_ast = _is_dt_constructor(expr) and expr.decl() == ctor
+    for j in range(ctor.arity()):
+        field_name = sort.accessor(ctor_idx, j).name()
+        child = expr.arg(j) if use_ast else sort.accessor(ctor_idx, j)(expr)
+        field_values[field_name] = from_z3(child, nominal_pyty_ctx)
+    return field_values
+
+
 def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
-    """Convert a simplified z3 expression back to a Python value."""
-    expr = solve_for_value(expr)
+    """Convert a Z3 expression back to a Python value.
+
+    Prefers direct AST walking after ``z3.simplify`` to avoid sending
+    expressions with free array bases (``arr!N``) through the solver,
+    which can introduce spurious Store entries.  Falls back to
+    ``solve_for_value`` only for opaque expressions that
+    ``z3.simplify`` cannot reduce to a walkable form.
+    """
+    expr = z3.simplify(expr)
+
+    # --- Leaf values ---
     if z3.is_int_value(expr):
         return expr.as_long()
     if z3.is_true(expr):
@@ -784,49 +893,65 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         return expr.as_string()
     if z3.is_rational_value(expr):
         return float(expr.as_fraction())
+
+    # --- Datatypes ---
     if expr.sort().kind() == z3.Z3_DATATYPE_SORT:
         sort: z3.DatatypeSortRef = expr.sort()
+        is_ctor = _is_dt_constructor(expr)
 
         if sort.name().startswith("Optional"):
-            # constructor(0) is None, constructor(1) is Some(value)
-            recognizer_none = sort.recognizer(0)
-            if check_tauto(recognizer_none(expr)):
+            # constructor(0) = None, constructor(1) = Some(value)
+            if is_ctor:
+                if expr.decl() == sort.constructor(0):
+                    return None
+                return from_z3(expr.arg(0), nominal_pyty_ctx)
+            if check_tauto(sort.recognizer(0)(expr)):
                 return None
             return from_z3(sort.accessor(1, 0)(expr), nominal_pyty_ctx)
 
         if sort.name().startswith("Tuple"):
             arity = sort.constructor(0).arity()
+            if is_ctor:
+                return tuple(from_z3(expr.arg(i), nominal_pyty_ctx) for i in range(arity))
             return tuple(from_z3(sort.accessor(0, i)(expr), nominal_pyty_ctx) for i in range(arity))
 
         if sort.name().startswith("Union"):
-            # Look up the Python Union type by Z3 sort name so we can recover
-            # the concrete per-constructor Python type via get_args()[i].
             union_py_type = nominal_pyty_ctx.get(sort.name())
             py_args = get_args(union_py_type) if union_py_type is not None else []
+
+            def _union_inner(i: int, inner_expr: z3.ExprRef) -> Val:
+                inner_expr = z3.simplify(inner_expr)
+                if i < len(py_args) and _is_data_model(py_args[i]):
+                    inner_sort: z3.DatatypeSortRef = inner_expr.sort()
+                    fv = _datatype_field_values(inner_expr, inner_sort, 0, nominal_pyty_ctx)
+                    return make_value_for(fv, py_args[i])
+                return from_z3(inner_expr, nominal_pyty_ctx)
+
+            if is_ctor:
+                for i in range(sort.num_constructors()):
+                    if expr.decl() == sort.constructor(i):
+                        return _union_inner(i, expr.arg(0))
             for i in range(sort.num_constructors()):
                 if check_tauto(sort.recognizer(i)(expr)):
-                    inner_expr = solve_for_value(sort.accessor(i, 0)(expr))
-                    # When we know the concrete Python type for this constructor,
-                    # use it directly — the inner Z3 sort name may map to the
-                    # wrong Python type when multiple variants share the same sort.
-                    if i < len(py_args) and _is_data_model(py_args[i]):
-                        inner_sort: z3.DatatypeSortRef = inner_expr.sort()
-                        field_values = {}
-                        for j in range(inner_sort.constructor(0).arity()):
-                            acc = inner_sort.accessor(0, j)
-                            field_values[acc.name()] = from_z3(acc(inner_expr), nominal_pyty_ctx)
-                        return make_value_for(field_values, py_args[i])
-                    return from_z3(inner_expr, nominal_pyty_ctx)
+                    return _union_inner(i, sort.accessor(i, 0)(expr))
             raise TypeError(f"Cannot determine active constructor for Union expr {expr}")
 
         # PResult_<plan>: compiler-generated tagged union for sub-plan results.
         # Constructor layout: accepted(out₁, …) | halted()
         if sort.name().startswith("PResult_"):
+            if is_ctor:
+                for i in range(sort.num_constructors()):
+                    if expr.decl() == sort.constructor(i):
+                        n = expr.num_args()
+                        if n == 0:
+                            return None
+                        if n == 1:
+                            return from_z3(expr.arg(0), nominal_pyty_ctx)
+                        return tuple(from_z3(expr.arg(j), nominal_pyty_ctx) for j in range(n))
             for i in range(sort.num_constructors()):
                 if check_tauto(sort.recognizer(i)(expr)):
                     ctor = sort.constructor(i)
                     if ctor.arity() == 0:
-                        # halted() — no output fields
                         return None
                     if ctor.arity() == 1:
                         return from_z3(sort.accessor(i, 0)(expr), nominal_pyty_ctx)
@@ -838,36 +963,46 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
 
         # Custom data model
         if sort.name() not in nominal_pyty_ctx:
-            raise TypeError(f"No Python type found for Z3 datatype {sort.name()}; available types: {', '.join(nominal_pyty_ctx.keys())}")
-        constructor = sort.constructor(0)  # single constructor for data models
-        field_values = {}
-        for i in range(constructor.arity()):
-            accessor = sort.accessor(0, i)
-            field_name = accessor.name()
-            field_expr = accessor(expr)
-            field_values[field_name] = from_z3(field_expr, nominal_pyty_ctx)
+            raise TypeError(
+                f"No Python type found for Z3 datatype {sort.name()}; "
+                f"available types: {', '.join(nominal_pyty_ctx.keys())}"
+            )
         py_type = nominal_pyty_ctx[sort.name()]
-        assert _is_data_model(py_type), f"Expected a data model type for Z3 datatype {sort.name()}, got {py_type}"
-        # print(field_values, py_type)
+        assert _is_data_model(py_type), (
+            f"Expected a data model type for Z3 datatype {sort.name()}, got {py_type}"
+        )
+        field_values = _datatype_field_values(expr, sort, 0, nominal_pyty_ctx)
         return make_value_for(field_values, py_type)
+
+    # --- Arrays (dicts) ---
     if z3.is_array(expr):
-        # Traverse nested Store(base, key, val) applications to collect entries.
         stores: list[tuple[z3.ExprRef, z3.ExprRef]] = []
         cur = expr
         while z3.is_app(cur) and cur.decl().kind() == z3.Z3_OP_STORE:
             stores.append((cur.arg(1), cur.arg(2)))
             cur = cur.arg(0)
-        sort = expr.sort()
         arr_dict: dict[Any, Any] = {}
         for key_expr, val_expr in stores:
             arr_dict[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
         return arr_dict
+
+    # --- Sequences ---
     if z3.is_seq(expr):
-        elems = []
-        for i in range(solve_for_value(z3.Length(expr)).as_long()):
-            elems.append(from_z3(expr[i], nominal_pyty_ctx))
-        return elems
-    raise TypeError(f"Unsupported Z3 expression type for conversion: {expr} of sort {expr.sort()}")
+        direct = _extract_seq_elements(expr)
+        if direct is not None:
+            return [from_z3(e, nominal_pyty_ctx) for e in direct]
+        # Fallback: solver-based indexing
+        length = solve_for_value(z3.Length(expr)).as_long()
+        return [from_z3(expr[i], nominal_pyty_ctx) for i in range(length)]
+
+    # --- Opaque expression: need the solver ---
+    solved = solve_for_value(expr)
+    if solved.eq(expr):
+        raise TypeError(
+            f"Unsupported Z3 expression type for conversion: "
+            f"{expr} of sort {expr.sort()}"
+        )
+    return from_z3(solved, nominal_pyty_ctx)
     
 def make_value_for(raw_value: Val, pyty: type):
     if _is_data_model(pyty):
@@ -1630,6 +1765,22 @@ def _parse_invoke_block(
                 continue
             if line.startswith("goto "):
                 dst = line[5:].strip()
+            elif line.startswith("call "):
+                raise ValueError(
+                    f"'call' statements are not allowed inside invoke "
+                    f"'{outcome}' branches at state '{src}'. "
+                    f"Only variable updates and 'goto' are permitted. "
+                    f"Move the tool call to a separate state that the "
+                    f"'{outcome}' branch transitions to via 'goto'."
+                )
+            elif line.startswith("invoke "):
+                raise ValueError(
+                    f"'invoke' statements are not allowed inside invoke "
+                    f"'{outcome}' branches at state '{src}'. "
+                    f"Only variable updates and 'goto' are permitted. "
+                    f"Move the invoke to a separate state that the "
+                    f"'{outcome}' branch transitions to via 'goto'."
+                )
             else:
                 m = _re.match(r"^([A-Za-z_]\w*)\s*=(?!=)\s*(.+)$", line)
                 if m:

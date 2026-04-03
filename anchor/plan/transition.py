@@ -138,6 +138,8 @@ def resolve_args(
     resolved: list[Val] = []
     for a in args:
         if isinstance(a, Var):
+            if a.name not in sigma:
+                return None
             resolved.append(sigma[a.name])
         else:
             resolved.append(eval_expr(str(a), sigma, state, nominal_py_ctx, sort_ctx))

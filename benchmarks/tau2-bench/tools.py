@@ -142,6 +142,11 @@ def setup_airline_tools(tool_registry: ToolRegistry):
 
     airline = AirlineTools(FlightDB.load(AIRLINE_DB_PATH))
 
+    def reset_airline_db() -> None:
+        """Reload the airline database from disk, discarding any in-memory mutations."""
+        nonlocal airline
+        airline.db = FlightDB.load(AIRLINE_DB_PATH)
+
     def check_no_flown(flights: list[ReservationFlight]) -> bool:
         """Check if any of the flights have already flown.
 
@@ -156,7 +161,7 @@ def setup_airline_tools(tool_registry: ToolRegistry):
             if status in ("departed", "landed"):
                 return False
         return True
-    
+
     def check_no_cancelled(flights: list[ReservationFlight]) -> bool:
         """Check if any of the flights have been cancelled by the airline (not the user).
 
@@ -171,7 +176,7 @@ def setup_airline_tools(tool_registry: ToolRegistry):
             if status == "cancelled":
                 return False
         return True
-    
+
     def hours_difference(date_from: str, date_to: str) -> float:
         """Compute the number of hours between two dates. datetime string in format '%Y-%m-%dT%H:%M:%S'.
 
@@ -225,4 +230,4 @@ def setup_airline_tools(tool_registry: ToolRegistry):
         pre=contract.get("pre"),
         post=contract.get("post"),
     )
-    return defs
+    return defs, reset_airline_db

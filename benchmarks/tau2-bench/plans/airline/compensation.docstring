@@ -1,1 +1,19 @@
-Handles flight compensation requests by verifying a user and reservation, checking whether the complaint is for a cancelled or delayed flight, and determining whether the reservation qualifies for compensation based on the user’s membership, insurance, cabin class, and reservation ownership. Inputs are user_id, reservation_id, and complaint_type; the output is certificate_amount, the value of the issued compensation certificate. The plan requires non-empty IDs and a complaint_type of cancelled_flight or delayed_flight, then fetches user and reservation details, computes a per-passenger amount (100 for cancelled_flight, 50 for delayed_flight), and sends a certificate if eligible. It halts at not_eligible if any precondition fails, the reservation is not owned by the user, eligibility checks fail, the complaint type is unsupported, there are no passengers, or the computed amount is not positive.
+A compensation plan that checks reservation and flight status eligibility, then computes and issues a compensation certificate if the complaint is valid.
+
+Inputs (in order):
+  1. user_id: str — user identifier used to look up user details
+  2. reservation_id: str — reservation identifier used to look up reservation details
+  3. complaint_type: str — complaint category, must be a flight cancellation or delay complaint
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - complaint_type == 'cancelled_flight' OR complaint_type == 'delayed_flight'
+
+Output:
+  - amount: int — compensation amount to be issued
+
+Postconditions (guaranteed at accepting states):
+  - amount > 0
+
+This plan looks up the user and reservation, checks whether the user or reservation qualifies for compensation, verifies that the reservation has at least one flight with a valid number and date, then queries the flight status. If the complaint type matches the actual flight status, it computes an amount based on the number of passengers, sends a certificate for that amount, and accepts. If any eligibility, verification, or status check fails, it halts at not_eligible.

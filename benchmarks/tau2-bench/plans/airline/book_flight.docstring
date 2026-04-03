@@ -1,1 +1,38 @@
-Book a flight reservation for a user by validating booking intent and basic request constraints, looking up the user, searching for a direct flight on the requested date, and then creating the reservation. Inputs include user_id, trip_type, origin, destination, cabin, a list of flights, passengers, payment methods, baggage counts, and insurance preference; the output is a Reservation object. The plan requires a nonempty user ID, distinct nonempty origin and destination, trip_type of one_way or round_trip, cabin in basic_economy/economy/business, at least one flight with a date, 1–5 passengers, 1–5 payment methods, nonnegative baggage counts with nonfree_baggages <= total_baggages, and insurance set to yes or no. If these preconditions hold, it proceeds through user lookup, flight search, and booking; otherwise it halts at invalid, and it also halts successfully at done after producing a reservation with a generated reservation_id and fields matching the requested booking details.
+Books a flight reservation after validating the user, route availability, cabin, baggage allowance, payment methods, and membership-based booking rules.
+
+Inputs (in order):
+  1. user_id: str — user identifier
+  2. trip_type: Literal['round_trip', 'one_way'] — requested trip type
+  3. origin: str — departure location
+  4. destination: str — arrival location
+  5. cabin: Literal['business', 'economy', 'basic_economy'] — requested cabin class
+  6. flights: list[FlightInfo] — requested flight information
+  7. passengers: list[Passenger] — passengers for the booking
+  8. payment_methods: list[Payment] — payment methods to use
+  9. total_baggages: int — total baggage count
+  10. nonfree_baggages: int — count of non-free baggages
+  11. insurance: Literal['yes', 'no'] — insurance selection
+
+Preconditions:
+  - user_id != '' AND origin != '' AND destination != '' AND origin != destination AND (trip_type == 'one_way' OR trip_type == 'round_trip') AND (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business') AND seq_len(flights) >= 1 AND flights[0].date != '' AND seq_len(passengers) >= 1 AND seq_len(passengers) <= 5 AND seq_len(payment_methods) >= 1 AND seq_len(payment_methods) <= 5 AND total_baggages >= 0 AND nonfree_baggages >= 0 AND nonfree_baggages <= total_baggages AND (insurance == 'yes' OR insurance == 'no') => {
+            goto lookup_user
+        }
+        otherwise => {
+            goto invalid_booking
+        }
+
+Output:
+  - reservation: Reservation — resulting reservation record
+
+Postconditions (guaranteed at accepting states):
+  - reservation.reservation_id != ''
+  - reservation.user_id == user_id
+  - reservation.origin == origin
+  - reservation.destination == destination
+  - reservation.flight_type == trip_type
+  - reservation.cabin == cabin
+  - reservation.total_baggages == total_baggages
+  - reservation.nonfree_baggages == nonfree_baggages
+  - reservation.insurance == insurance
+
+The plan first checks that the booking request is well-formed, then calls get_user_details(user_id) to fetch the user profile. It converts the provided payment methods into profile-linked payment methods, searches for a direct flight with search_direct_flight(origin, destination, flights[0].date), and if none is found it searches with search_onestop_flight(...). If no matching itinerary exists, it halts in invalid_booking. If a matching itinerary exists, it validates the user’s membership tier and cabin-specific baggage rules, and on success calls book_reservation(...) to create the reservation, then accepts in booked.

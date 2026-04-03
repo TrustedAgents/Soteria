@@ -1,14 +1,14 @@
 plan cancel_flight {
     inputs {
-        user_id: str
-        reservation_id: str
-        reason: str
+        user_id: string
+        reservation_id: string
+        reason: string
     }
 
     requires {
         user_id != ''
         reservation_id != ''
-        reason != ''
+        reason == 'change_of_plan' OR reason == 'airline_cancelled' OR reason == 'other'
     }
 
     outputs {
@@ -19,101 +19,115 @@ plan cancel_flight {
         cancellation_result.status == Optional_Literal.some('cancelled')
     }
 
+    vars {
+        reservation: Reservation
+        no_flown: bool
+        booking_age_hours: real
+        no_cancelled: bool
+        intent: string
+    }
+
     lookup {
         {
-            intent = 'cancellation'
             call get_reservation_details(reservation_id)
             reservation = $__result__
+            intent = 'cancellation'
             goto verify_owner
         }
     }
 
     verify_owner {
         reservation.user_id == user_id => {
-            goto check_flights
+            goto check_flown
         }
         otherwise => {
             goto not_permitted
         }
     }
 
-    check_flights {
+    check_flown {
         seq_len(reservation.flights) >= 1 => {
             call check_no_flown(reservation.flights)
             no_flown = $__result__
-            goto flown_decide
+            goto flown_gate
         }
         otherwise => {
             goto not_permitted
         }
     }
 
-    flown_decide {
-        no_flown == false => {
+    flown_gate {
+        no_flown == true => {
+            goto check_24_hours
+        }
+        otherwise => {
             goto flown_already
         }
-        otherwise => {
-            goto policy_decide
-        }
     }
 
-    policy_decide {
-        reservation.cabin == 'business' => {
-            call cancel_reservation(reservation_id)
-            cancellation_result = $__result__
-            goto done
-        }
-        reservation.insurance == 'yes' AND (reason == 'health' OR reason == 'weather') => {
-            call cancel_reservation(reservation_id)
-            cancellation_result = $__result__
-            goto done
-        }
-        otherwise => {
-            goto time_check
-        }
-    }
-
-    time_check {
+    check_24_hours {
         reservation.created_at != '' => {
             call hours_difference(reservation.created_at, '2024-05-15T15:00:00')
-            age_hours = $__result__
-            goto time_decide
+            booking_age_hours = $__result__
+            goto age_gate
         }
         otherwise => {
-            goto not_permitted
+            goto check_airline_cancelled
         }
     }
 
-    time_decide {
-        age_hours >= 0 AND age_hours <= 24 => {
-            call cancel_reservation(reservation_id)
-            cancellation_result = $__result__
-            goto done
+    age_gate {
+        booking_age_hours <= 24 => {
+            goto do_cancel
         }
         otherwise => {
-            goto airline_check
+            goto check_airline_cancelled
         }
     }
 
-    airline_check {
+    check_airline_cancelled {
         seq_len(reservation.flights) >= 1 => {
             call check_no_cancelled(reservation.flights)
             no_cancelled = $__result__
-            goto airline_decide
+            goto airline_gate
         }
         otherwise => {
             goto not_permitted
         }
     }
 
-    airline_decide {
+    airline_gate {
         no_cancelled == false => {
-            call cancel_reservation(reservation_id)
-            cancellation_result = $__result__
-            goto done
+            goto do_cancel
+        }
+        otherwise => {
+            goto check_business
+        }
+    }
+
+    check_business {
+        reservation.cabin == 'business' => {
+            goto do_cancel
+        }
+        otherwise => {
+            goto check_insurance
+        }
+    }
+
+    check_insurance {
+        reservation.insurance == 'yes' => {
+            goto do_cancel
         }
         otherwise => {
             goto not_permitted
+        }
+    }
+
+    do_cancel {
+        {
+            call cancel_reservation(reservation_id)
+            cancellation_result = $__result__
+            goto done
         }
     }
 

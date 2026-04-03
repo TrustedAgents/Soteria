@@ -8,18 +8,22 @@ plan compensation {
     requires {
         user_id != ''
         reservation_id != ''
-        (complaint_type == 'cancelled_flight' OR complaint_type == 'delayed_flight')
+        complaint_type == 'cancelled_flight' OR complaint_type == 'delayed_flight'
     }
 
     outputs {
-        certificate_amount: int
+        amount: int
     }
 
-    start {
+    ensures {
+        amount > 0
+    }
+
+    lookup_user {
         {
-            intent = 'compensation'
             call get_user_details(user_id)
             user = $__result__
+            intent = 'compensation'
             goto lookup_reservation
         }
     }
@@ -33,7 +37,30 @@ plan compensation {
     }
 
     check_eligibility {
-        reservation.user_id == user.user_id AND (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') => {
+        user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business' => {
+            goto verify_status
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    verify_status {
+        seq_len(reservation.flights) >= 1 AND reservation.flights[0].flight_number != '' AND reservation.flights[0].date != '' => {
+            call get_flight_status(reservation.flights[0].flight_number, reservation.flights[0].date)
+            flight_status = $__result__
+            goto check_status
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    check_status {
+        complaint_type == 'cancelled_flight' AND flight_status == 'cancelled' => {
+            goto compute_amount
+        }
+        complaint_type == 'delayed_flight' AND flight_status == 'delayed' => {
             goto compute_amount
         }
         otherwise => {
@@ -42,12 +69,12 @@ plan compensation {
     }
 
     compute_amount {
-        complaint_type == 'cancelled_flight' AND seq_len(reservation.passengers) >= 1 => {
-            amount = 100 * seq_len(reservation.passengers)
+        complaint_type == 'cancelled_flight' => {
+            amount = seq_len(reservation.passengers) * 100
             goto issue_certificate
         }
-        complaint_type == 'delayed_flight' AND seq_len(reservation.passengers) >= 1 => {
-            amount = 50 * seq_len(reservation.passengers)
+        complaint_type == 'delayed_flight' => {
+            amount = seq_len(reservation.passengers) * 50
             goto issue_certificate
         }
         otherwise => {
@@ -57,8 +84,7 @@ plan compensation {
 
     issue_certificate {
         amount > 0 => {
-            call send_certificate(user.user_id, amount)
-            certificate_amount = amount
+            call send_certificate(user_id, amount)
             goto done
         }
         otherwise => {

@@ -131,13 +131,43 @@ def _tokenize(text: str) -> list[_Token]:
         if m is None:
             snippet = text[max(0, pos - 10):pos + 10]
             char = text[pos]
+            # Produce a context-aware fix hint
+            if char in ('{', '}'):
+                fix = (
+                    "Braces are not valid inside expressions. "
+                    "This usually means a 'call' or 'invoke' statement leaked into "
+                    "an expression context (e.g., inside an invoke outcome branch). "
+                    "Only variable updates (var = expr) and 'goto' are allowed in "
+                    "accepted/halted branches."
+                )
+            elif char == '"':
+                fix = (
+                    "Double-quoted strings are not supported. "
+                    "Use single quotes instead: 'hello'."
+                )
+            elif char in ('&', '|', '!'):
+                fix = (
+                    f"Character {char!r} is not a valid operator. "
+                    f"Boolean operators must be uppercase keywords: AND, OR, NOT."
+                )
+            elif char == ';':
+                fix = (
+                    "Semicolons are not supported. "
+                    "Each statement must be on its own line."
+                )
+            else:
+                fix = (
+                    "Check for missing operators between terms, unmatched parentheses, "
+                    "or misspelled variable/function names. "
+                    "Strings must use single quotes ('hello'). "
+                    "Boolean operators must be uppercase (AND, OR, NOT)."
+                )
             raise TokenizationError(
                 f"Unexpected character {char!r} at col {pos} "
                 f"(near ...{snippet!r}...)\n"
                 f"  {text}\n"
                 f"  {' ' * pos}^\n"
-                f"Fix: strings must use single quotes ('hello'), not double quotes. "
-                f"Boolean operators must be uppercase (AND, OR, NOT)."
+                f"Fix: {fix}"
             )
         # token_pos = start of the matched group (skip leading whitespace)
         token_pos = m.start(1) if m.lastindex else m.start()

@@ -55,6 +55,7 @@ class Pending:
     """A matched transition with resolved argument values: δ = (τ, V̄)."""
     transition: Transition
     args: tuple[Val, ...]
+    correction: str | None = None  # auto-correction note to prepend to tool result
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +306,55 @@ class PGAS:
         return result
 
     # ------------------------------------------------------------------
+    # Argument inference
+    # ------------------------------------------------------------------
+
+    def _infer_from_unique_action(
+        self,
+        label: str,
+        sigma: ConcreteState,
+        f: str,
+    ) -> tuple[Transition, tuple[Val, ...]] | None:
+        """If exactly one guard-enabled transition exists for action *f* at
+        state *label*, resolve its declared arguments and return (τ, V̄).
+
+        This is used when the executor picked the right action but supplied
+        wrong arguments (due to syntax errors, typos, etc.).  If multiple
+        transitions share the same action, inference is ambiguous and
+        ``None`` is returned.
+        """
+        candidates: list[Transition] = []
+        for t in self.plan.transitions_from(label):
+            if t.action != f:
+                continue
+            if not _eval_guard(t.guard, sigma, self.plan.typing_ctx[label]):
+                continue
+            candidates.append(t)
+
+        if len(candidates) != 1:
+            return None  # ambiguous or no match
+
+        t = candidates[0]
+        # Check that all variable references are available in sigma
+        # before attempting resolution.
+        if any(isinstance(a, Var) and a.name not in sigma for a in t.raw_args):
+            return None
+        V_bar = resolve_args(
+            t.raw_args, sigma,
+            self.plan.typing_ctx[label],
+            self.tool_registry.nominal_pyty_ctx,
+            self.plan.sort_ctx,
+        )
+        if V_bar is None:
+            return None
+
+        contract = self.plan.contracts.get(f)
+        if contract is not None and not _check_pre(contract, V_bar):
+            return None
+
+        return t, V_bar
+
+    # ------------------------------------------------------------------
     # Single step  C → C' | Halt
     # ------------------------------------------------------------------
 
@@ -369,13 +419,16 @@ class PGAS:
             # Rule 3a: Call-Rejected
             if isinstance(approval, Rejected):
                 logger.warning(f"[Rule 3a] Call-Rejected  {_fmt_call(f, V_bar)}  reason={approval.reason}")
+                err_msg = self.err_tool_call(f, V_bar, approval.reason)
+                if delta.correction is not None:
+                    err_msg = f"{delta.correction} {err_msg}"
                 return _next(
                     TraceEvent(
                         rule=Rule.CALL_REJECTED, src_label=label,
                         action=f, args=V_bar, error=approval.reason,
                     ),
                     new_pending=None,
-                    new_in=[self.err_tool_call(f, V_bar, approval.reason)] + In,
+                    new_in=[err_msg] + In,
                 )
 
             # Approved — execute (sub-plan or regular tool)
@@ -387,13 +440,16 @@ class PGAS:
             # Rule 3c: Exec-Fail
             if error is not None:
                 logger.warning(f"[Rule 3c] Exec-Fail  {_fmt_call(f, V_bar)}  error={_fmt(error)}")
+                err_msg = self.err_tool_call(f, V_bar, error)
+                if delta.correction is not None:
+                    err_msg = f"{delta.correction} {err_msg}"
                 return _next(
                     TraceEvent(
                         rule=Rule.EXEC_FAIL, src_label=label,
                         action=f, args=V_bar, error=error,
                     ),
                     new_pending=None,
-                    new_in=[self.err_tool_call(f, V_bar, error)] + In,
+                    new_in=[err_msg] + In,
                 )
 
             # Check postcondition
@@ -411,8 +467,19 @@ class PGAS:
                 )
 
             # Rule 3: Call — success
-            new_sigma = _apply_update(sigma, tau.update, contract, result, self.plan.typing_ctx[label], self.tool_registry.nominal_pyty_ctx)
-            logger.info(f"[Rule 3] Call  {_fmt_call(f, V_bar)}  -> result={_fmt(result)}  state={label!r} -> {tau.dst!r}")
+            new_sigma = _apply_update(
+                sigma, tau.update, contract, result,
+                self.plan.typing_ctx[label],
+                self.tool_registry.nominal_pyty_ctx,
+            )
+            logger.info(
+                f"[Rule 3] Call  {_fmt_call(f, V_bar)}  "
+                f"-> result={_fmt(result)}  state={label!r} -> {tau.dst!r}"
+            )
+            exec_note = f"(Successfully executed! transition to {tau.dst})"
+            if delta.correction is not None:
+                exec_note = f"{delta.correction} {exec_note}"
+            result_msg = f"{_tool_result(result)} {exec_note}"
             return _next(
                 TraceEvent(
                     rule=Rule.CALL, src_label=label, dst_label=tau.dst,
@@ -421,7 +488,7 @@ class PGAS:
                 new_label=tau.dst,
                 new_sigma=new_sigma,
                 new_pending=None,
-                new_in=[_tool_result(result) + f" (Successfully executed! transition to {tau.dst})"] + In,
+                new_in=[result_msg] + In,
             )
 
         # ==============================================================
@@ -433,14 +500,59 @@ class PGAS:
             X, rest_In = In[0], In[1:]
             output = config.agent(X)
             self.agent_output_hook(output)
-            parsed = self.parse_call(output)
+
+            # Parse the tool call; syntax errors are recoverable.
+            parse_error: str | None = None
+            try:
+                parsed = self.parse_call(output)
+            except Exception as exc:
+                parse_error = str(exc)
+                parsed = None
 
             # Rule 1: Step — no tool call
-            if parsed is None:
+            if parsed is None and parse_error is None:
                 logger.info(f"[Rule 1] Step  (no tool call)  output={_fmt(output)}")
                 return _next(
                     TraceEvent(rule=Rule.STEP, src_label=label),
                     new_in=rest_In,
+                    new_out=[output] + Out,
+                )
+
+            # If parse failed but we can extract the action name, try
+            # argument inference.  Otherwise feed the error back.
+            if parse_error is not None:
+                # Attempt to extract the action name from the output even
+                # though full parsing failed (the tool_name field is
+                # typically set before argument parsing).
+                f_guess = getattr(output, 'tool_name', None) if output is not None else None
+                if f_guess is not None and label not in self.plan.accepting:
+                    inferred = self._infer_from_unique_action(label, sigma, f_guess)
+                    if inferred is not None:
+                        tau, V_bar_resolved = inferred
+                        correction = (
+                            f"[Argument auto-corrected] Your call to {f_guess} had a syntax error "
+                            f"({parse_error}), but the system inferred the correct arguments "
+                            f"from the plan: {_fmt_args(V_bar_resolved)}."
+                        )
+                        logger.info(f"[Rule 2] Invoke (inferred after parse error)  {_fmt_call(f_guess, V_bar_resolved)}")
+                        return _next(
+                            TraceEvent(
+                                rule=Rule.INVOKE, src_label=label,
+                                action=f_guess, args=V_bar_resolved,
+                            ),
+                            new_pending=Pending(transition=tau, args=V_bar_resolved, correction=correction),
+                            new_in=rest_In,
+                            new_out=[output] + Out,
+                        )
+                # Cannot infer — feed error back for executor to retry
+                logger.warning(f"[Parse error] {parse_error}")
+                return _next(
+                    TraceEvent(
+                        rule=Rule.INVOKE_GUARDRAIL, src_label=label,
+                        error=parse_error,
+                    ),
+                    new_in=[f"Syntax error in your tool call: {parse_error}. "
+                            f"Please fix the arguments and try again."] + rest_In,
                     new_out=[output] + Out,
                 )
 
@@ -450,7 +562,7 @@ class PGAS:
             if label in self.plan.accepting:
                 logger.info(f"[Rule 4] Drop  {_fmt_call(f, v_bar)}  (accepting state, suppressed)")
                 return _next(
-                    TraceEvent(rule=Rule.DROP, src_label=label, action=f, args=V_bar),
+                    TraceEvent(rule=Rule.DROP, src_label=label, action=f, args=v_bar),
                     new_in=rest_In,
                 )
 
@@ -459,6 +571,28 @@ class PGAS:
 
             # Rule 2a: Invoke-Guardrail — no enabled transition
             if not isinstance(enabled, list):
+                # Attempt argument inference: if only one transition is
+                # enabled for this action (ignoring arg mismatch), use the
+                # plan's declared arguments instead.
+                inferred = self._infer_from_unique_action(label, sigma, f)
+                if inferred is not None:
+                    tau, V_bar_resolved = inferred
+                    correction = (
+                        f"[Argument auto-corrected] Your arguments for {f} did not "
+                        f"match the plan. The system inferred the correct "
+                        f"arguments: {_fmt_args(V_bar_resolved)}."
+                    )
+                    logger.info(f"[Rule 2] Invoke (inferred)  {_fmt_call(f, V_bar_resolved)}")
+                    return _next(
+                        TraceEvent(
+                            rule=Rule.INVOKE, src_label=label,
+                            action=f, args=V_bar_resolved,
+                        ),
+                        new_pending=Pending(transition=tau, args=V_bar_resolved, correction=correction),
+                        new_in=rest_In,
+                        new_out=[output] + Out,
+                    )
+
                 logger.warning(f"[Rule 2a] Invoke-Guardrail  {_fmt_call(f, v_bar)}  blocked={enabled}")
                 return _next(
                     TraceEvent(

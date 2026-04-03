@@ -1,16 +1,16 @@
 plan book_flight {
     inputs {
         user_id: str
-        trip_type: string
+        trip_type: Literal['round_trip', 'one_way']
         origin: str
         destination: str
-        cabin: string
+        cabin: Literal['business', 'economy', 'basic_economy']
         flights: list[FlightInfo]
         passengers: list[Passenger]
         payment_methods: list[Payment]
         total_baggages: int
         nonfree_baggages: int
-        insurance: string
+        insurance: Literal['yes', 'no']
     }
 
     outputs {
@@ -30,53 +30,132 @@ plan book_flight {
     }
 
     start {
-        user_id != '' AND
-        origin != '' AND
-        destination != '' AND
-        origin != destination AND
-        (trip_type == 'one_way' OR trip_type == 'round_trip') AND
-        (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business') AND
-        seq_len(flights) >= 1 AND
-        flights[0].date != '' AND
-        seq_len(passengers) >= 1 AND
-        seq_len(passengers) <= 5 AND
-        seq_len(payment_methods) >= 1 AND
-        seq_len(payment_methods) <= 5 AND
-        total_baggages >= 0 AND
-        nonfree_baggages >= 0 AND
-        nonfree_baggages <= total_baggages AND
-        (insurance == 'yes' OR insurance == 'no') => {
-            intent = 'booking'
+        user_id != '' AND origin != '' AND destination != '' AND origin != destination AND (trip_type == 'one_way' OR trip_type == 'round_trip') AND (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business') AND seq_len(flights) >= 1 AND flights[0].date != '' AND seq_len(passengers) >= 1 AND seq_len(passengers) <= 5 AND seq_len(payment_methods) >= 1 AND seq_len(payment_methods) <= 5 AND total_baggages >= 0 AND nonfree_baggages >= 0 AND nonfree_baggages <= total_baggages AND (insurance == 'yes' OR insurance == 'no') => {
+            goto validate_payment
+        }
+        otherwise => {
+            goto invalid_booking
+        }
+    }
+
+    validate_payment {
+        seq_count(pm -> seq_extract(pm.payment_id, 0, 11) == 'certificate', payment_methods) <= 1 AND seq_count(pm -> seq_extract(pm.payment_id, 0, 11) == 'credit_card', payment_methods) <= 1 AND seq_count(pm -> seq_extract(pm.payment_id, 0, 9) == 'gift_card', payment_methods) <= 3 => {
             goto lookup_user
         }
         otherwise => {
-            goto invalid
+            goto invalid_booking
         }
     }
 
     lookup_user {
         {
             call get_user_details(user_id)
-            user_profile = $__result__
-            goto search_flights
+            user = $__result__
+            goto build_profile_payment_methods
         }
     }
 
-    search_flights {
+    build_profile_payment_methods {
+        {
+            profile_payment_methods = seq_map(pm -> Payment.make(ite(Union3_CreditCard_GiftCard_Certificate.is_left(user.payment_methods[pm.payment_id]), user.payment_methods[pm.payment_id].left_value.id, ite(Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]), user.payment_methods[pm.payment_id].mid_value.id, user.payment_methods[pm.payment_id].right_value.id)), 0), payment_methods)
+            goto search_direct
+        }
+    }
+
+    search_direct {
         {
             call search_direct_flight(origin, destination, flights[0].date)
-            goto book
+            direct_matches = $__result__
+            goto check_direct
         }
     }
 
-    book {
+    check_direct {
+        seq_len(direct_matches) >= 1 => {
+            goto validate_membership
+        }
+        otherwise => {
+            goto search_onestop
+        }
+    }
+
+    search_onestop {
         {
-            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, payment_methods, total_baggages, nonfree_baggages, insurance)
-            reservation = $__result__
-            goto done
+            call search_onestop_flight(origin, destination, flights[0].date)
+            onestop_matches = $__result__
+            goto check_onestop
         }
     }
 
-    accepting done
-    halting invalid
+    check_onestop {
+        seq_len(onestop_matches) >= 1 => {
+            goto validate_membership
+        }
+        otherwise => {
+            goto invalid_booking
+        }
+    }
+
+    validate_membership {
+        user.membership == 'regular' AND cabin == 'basic_economy' AND nonfree_baggages == ite(total_baggages > 0, total_baggages, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'regular' AND cabin == 'economy' AND nonfree_baggages == ite(total_baggages > seq_len(passengers), total_baggages - seq_len(passengers), 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'regular' AND cabin == 'business' AND nonfree_baggages == ite(total_baggages > seq_len(passengers) * 2, total_baggages - seq_len(passengers) * 2, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'silver' AND cabin == 'basic_economy' AND nonfree_baggages == ite(total_baggages > seq_len(passengers), total_baggages - seq_len(passengers), 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'silver' AND cabin == 'economy' AND nonfree_baggages == ite(total_baggages > seq_len(passengers) * 2, total_baggages - seq_len(passengers) * 2, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'silver' AND cabin == 'business' AND nonfree_baggages == ite(total_baggages > seq_len(passengers) * 3, total_baggages - seq_len(passengers) * 3, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'gold' AND cabin == 'basic_economy' AND nonfree_baggages == ite(total_baggages > seq_len(passengers) * 2, total_baggages - seq_len(passengers) * 2, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'gold' AND cabin == 'economy' AND nonfree_baggages == ite(total_baggages > seq_len(passengers) * 3, total_baggages - seq_len(passengers) * 3, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        user.membership == 'gold' AND cabin == 'business' AND nonfree_baggages == ite(total_baggages > seq_len(passengers) * 4, total_baggages - seq_len(passengers) * 4, 0) => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, profile_payment_methods, total_baggages, nonfree_baggages, insurance)
+            intent = 'booking'
+            reservation = $__result__
+            goto booked
+        }
+        otherwise => {
+            goto invalid_booking
+        }
+    }
+
+    accepting booked
+    halting invalid_booking
 }

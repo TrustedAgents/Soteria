@@ -275,13 +275,27 @@ class ProvGraph:
                 output_id = Accessors.Variable.id(self.vnode_of(t.result_var_name(), s))
                 fact(Define(output_id, Accessors.CNode.id(call_node)))
                 defines = { t.result_var_name() }
+                # Collect RHS→LHS dependency flows; emit after defines is finalized
+                pending_dep_flows: list[tuple[str, str, VarNode]] = []
                 for uname, expr in t.update.items():
                     var_node = self.vnode_of(uname, s)
                     fv = _free_vars(expr)
-                    # def if RESULT_VAR_NAME in fv
                     if RESULT_VAR_NAME in fv:
                         defines.add(uname)
                         fact(FlowPath(output_id, Accessors.Variable.id(var_node)))
+                    for dep_name in fv:
+                        if dep_name == RESULT_VAR_NAME:
+                            continue
+                        if dep_name in self.plan.states.get(t.src, {}):
+                            pending_dep_flows.append((dep_name, uname, var_node))
+                # Emit dependency flows, skipping those already covered by frame
+                for dep_name, uname, var_node in pending_dep_flows:
+                    # Frame loop below adds Flow(v@src → v@dst) for v not in defines;
+                    # skip the self-edge case to avoid duplicates
+                    if dep_name == uname and uname not in defines:
+                        continue
+                    dep_node = self.vnode_of(dep_name, t.src)
+                    fact(Flow(Accessors.Variable.id(dep_node), Accessors.CNode.id(call_node), Accessors.Variable.id(var_node)))
                 for prev_var in self.plan.states[t.src].keys():
                     if prev_var in defines:
                         continue

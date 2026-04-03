@@ -1,1 +1,31 @@
-Modifies an existing flight reservation for the authenticated user by optionally changing flights, cabin class, baggage counts, and passenger list, using reservation_id, user_id, new_flights, new_cabin, new_total_baggages, new_nonfree_baggages, new_passengers, and payment_id as inputs and returning the updated_reservation. It requires non-empty user/reservation/payment identifiers, at least one flight and passenger, and baggage counts that are nonnegative with nonfree baggage not exceeding total baggage. The plan first retrieves and verifies the reservation belongs to the user and is not cancelled, blocks flight changes on basic_economy reservations, requires no flights to have already been flown before a cabin change, disallows certificate payments for flight updates, rejects any baggage reduction, and only permits passenger updates when the passenger count is unchanged. It halts at not_allowed whenever these validations fail, otherwise it completes successfully with the updated reservation.
+Modify an existing flight reservation by validating route, cabin, passenger, and baggage constraints, then updating flights, passengers, and baggage as allowed.
+
+Inputs (in order):
+  1. user_id: str — identifier for the user requesting the modification
+  2. reservation_id: str — identifier for the reservation to modify
+  3. new_flights: list[FlightInfo] — replacement flight itinerary
+  4. new_cabin: Literal['business', 'economy', 'basic_economy'] — requested cabin class
+  5. new_total_baggages: int — requested total baggage count
+  6. new_nonfree_baggages: int — requested count of non-free baggages
+  7. new_passengers: list[Passenger] — replacement passenger list
+  8. payment_id: str — payment identifier to use for the modification
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - payment_id != ''
+  - seq_len(new_flights) >= 1
+  - seq_len(new_passengers) >= 1
+  - new_total_baggages >= 0
+  - new_nonfree_baggages >= 0
+  - new_nonfree_baggages <= new_total_baggages
+
+Output:
+  - updated_reservation: Reservation — the reservation after modification
+
+Postconditions (guaranteed at accepting states):
+  - updated_reservation.reservation_id == reservation_id
+  - updated_reservation.total_baggages == new_total_baggages
+  - updated_reservation.nonfree_baggages == new_nonfree_baggages
+
+This plan first retrieves the reservation details, initializes the working state, and then validates passenger count, baggage changes, and route restrictions for basic-economy itineraries. If the cabin is being changed, it checks whether the reservation has not been flown yet before continuing. It then retrieves the user details, updates flights, passengers, and baggage in sequence, and accepts only after successful updates. It halts early on denied conditions for passenger count, baggage reductions, route violations, or cabin changes that are not permitted.

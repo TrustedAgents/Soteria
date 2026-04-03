@@ -445,6 +445,32 @@ def book_requires_flight_search() -> Spec:
         ))
 
 
+def book_payment_from_user_profile() -> Spec:
+    """Payment methods used in a booking must come from the user's profile.
+
+    Policy: 'All payment methods must be in user profile.'
+
+    The plan must call get_user_details before book_reservation and derive
+    the payment_methods from the user's profile — not fabricate payment IDs."""
+    c_book = call("c_book_pay", BOOK)
+    c_user = call("c_user_book_pay", GET_USER)
+    return ForAll(c_book,
+        desc="All payment methods in a booking must come from the user's profile",
+        fix="Before book_reservation, call get_user_details with the same user_id. "
+            "The payment_methods argument must be obtained from the user's "
+            "payment_methods field — do not fabricate payment IDs.",
+        body=Exists(c_user, body=And(
+            happens_before(c_user, c_book),
+            formula(lambda x, y: x == y,
+                    input_of(c_user, "user_id"),
+                    input_of(c_book, "user_id"),
+                    name="user_id_match_book_pay"),
+            value_flows(output_of(c_user), input_of(c_book, "payment_methods")),
+        ), fix="Call get_user_details with the same user_id before book_reservation "
+               "and obtain payment_methods from the user's profile.",
+        ))
+
+
 # =============================================================================
 # 4. COMPENSATION / CERTIFICATE SPECS
 # =============================================================================
@@ -576,6 +602,38 @@ def cert_cancelled_flight_amount() -> Spec:
             ),
         ), fix="Call get_user_details with matching user_id before send_certificate.",
         ))
+
+
+def cert_requires_flight_status_check() -> Spec:
+    """Before compensating, the agent must verify the actual flight status.
+
+    Policy: 'Always confirms the facts before offering compensation.'
+    Policy: cancelled flight → $100; delayed flight → $50.
+
+    The plan must call get_flight_status before send_certificate and
+    the returned status must be 'cancelled' or 'delayed'.
+    get_reservation_details alone is not sufficient because it does not
+    reveal whether a flight was cancelled or delayed."""
+    c_cert = call("c_cert_status", SEND_CERT)
+    c_status = call("c_status_verify", FLIGHT_STATUS)
+    return ForAll(c_cert,
+        desc="Compensation requires verifying actual flight status is 'cancelled' or 'delayed' via get_flight_status before send_certificate",
+        fix="Before send_certificate, call get_flight_status for at least one flight "
+            "in the reservation and guard that the returned status is 'cancelled' or "
+            "'delayed'. Do not rely solely on the user's complaint_type claim.",
+        body=Exists(c_status, body=And(
+            happens_before(c_status, c_cert),
+            formula(
+                lambda status: z3.Or(
+                    status == z3.StringVal("cancelled"),
+                    status == z3.StringVal("delayed"),
+                ),
+                output_of(c_status).at(c_cert.before()),
+                name="flight_status_is_cancelled_or_delayed",
+            ),
+        ), fix="Call get_flight_status before send_certificate and guard that its result is 'cancelled' or 'delayed'.",
+        ),
+    )
 
 
 # =============================================================================
@@ -733,6 +791,7 @@ def modification_specs() -> list[Spec]:
 def booking_specs() -> list[Spec]:
     return [
         book_requires_flight_search(),
+        book_payment_from_user_profile(),
     ]
 
 
@@ -741,6 +800,7 @@ def compensation_specs() -> list[Spec]:
         cert_requires_user_and_reservation(),
         cert_eligibility(),
         cert_cancelled_flight_amount(),
+        cert_requires_flight_status_check(),
     ]
 
 
