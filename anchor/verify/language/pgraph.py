@@ -253,6 +253,7 @@ class ProvGraph:
         self.plan = plan
         self._solver = z3.Solver()
         self._solver.set("timeout", 10000)
+        self._solver.set("max_memory", 32768)
         self.scope = []
         self.ctx.build()
         # for reachability queries

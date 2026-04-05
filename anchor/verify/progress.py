@@ -14,6 +14,21 @@ from anchor.plan.plan import Plan
 from anchor.plan.transition import Var
 from anchor.utils.compile import to_z3
 
+# z3 memory limit (in MB) — set both per-solver and globally.
+_Z3_MAX_MEMORY = 32768
+z3.set_param("memory_max_size", _Z3_MAX_MEMORY)
+
+# OOM / resource-exhaustion fix hint shared across all checks.
+_OOM_FIX = (
+    "The solver ran out of memory or resources while verifying the plan. "
+    "The plan is too large or complex for the verifier to handle. "
+    "Simplify the plan: reduce the number of states and transitions, "
+    "merge states that perform similar actions, remove redundant branches, "
+    "use simpler guard expressions, and avoid unnecessary list or array "
+    "operations. A smaller, simpler plan is easier to verify and more "
+    "likely to be correct."
+)
+
 def _summarize_state(state: dict[str, z3.ExprRef], show_auxiliary: bool) -> str:
     """Create a concise summary of a state for visualization."""
     parts = []
@@ -67,7 +82,8 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
     """
     plan.analyze()
     solver = z3.Solver()
-    solver.set("timeout", 5000)
+    solver.set("timeout", 2000)
+    solver.set("max_memory", _Z3_MAX_MEMORY)
 
     # (a) Path condition must be satisfiable at each reachable state
     # (b) One of the guards must be satisfiable at each non-accepting state under the assumption of path condition
@@ -79,8 +95,17 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
             solver.add(val)
         # Assert path condition for this state
         solver.add(plan.path_conditions[s])
-        if solver.check() == z3.unsat:
+        result = solver.check()
+        if result == z3.unknown:
             solver.pop()
+            solver.reset()
+            return False, (
+                f"Solver returned 'unknown' (out of memory / resource limit) "
+                f"while checking path condition at state {s!r}. " + _OOM_FIX
+            )
+        if result == z3.unsat:
+            solver.pop()
+            solver.reset()
             return False, (
                 f"Path condition is infeasible at state {s!r}. "
                 f"The guards along the path to this state are contradictory, "
@@ -94,6 +119,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
         outgoing = plan.transitions_from(s)
         if not outgoing:
             solver.pop()
+            solver.reset()
             return False, (
                 f"Non-accepting state {s!r} has no outgoing transitions. "
                 f"This state is a dead end — add at least one transition from "
@@ -101,6 +127,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"a terminal outcome."
             )
         solver.pop()
+    solver.reset()
     return True, ""
 
 
@@ -113,7 +140,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
     plan.analyze()
     solver = z3.Solver()
     solver.set("timeout", 5000)
-
+    solver.set("max_memory", _Z3_MAX_MEMORY)
     for s in plan.states:
         outgoing = plan.transitions_from(s)
         if not outgoing:
@@ -148,6 +175,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                 pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
             except z3.Z3Exception as e:
                 solver.pop()
+                solver.reset()
                 return False, (
                     f"Error substituting precondition for transition "
                     f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
@@ -158,13 +186,23 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
             solver.push()
             for t, neg in transition_negations:
                 solver.add(neg)
-            if solver.check() == z3.sat:
+            pre_result = solver.check()
+            if pre_result == z3.unknown:
+                solver.pop()
+                solver.pop()
+                solver.reset()
+                return False, (
+                    f"Solver returned 'unknown' (out of memory / resource limit) "
+                    f"while checking preconditions at state {s!r}. " + _OOM_FIX
+                )
+            if pre_result == z3.sat:
                 solver.pop()
                 solver.pop()
                 diag = "; ".join(
                     f"({t.src} → {t.dst}, action={t.action!r})"
                     for t, _ in transition_negations
                 )
+                solver.reset()
                 return False, (
                     f"No outgoing transition has a feasible precondition "
                     f"from state {s!r}. Every transition's guard is satisfiable "
@@ -178,6 +216,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                 )
             solver.pop()
         solver.pop()
+    solver.reset()
     return True, ""
 
 
@@ -196,7 +235,7 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
     plan.analyze()
     solver = z3.Solver()
     solver.set("timeout", 5000)
-
+    solver.set("max_memory", _Z3_MAX_MEMORY)
     for acc_label in plan.accepting:
         state = plan.states[acc_label]
         for ens_idx, ens_expr in enumerate(plan.ensures):
@@ -205,9 +244,18 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
             for val in state.values():
                 solver.add(val)
             solver.add(z3.Not(ens_expr))
-            result = solver.check()
-            if result == z3.sat:
+            ens_result = solver.check()
+            if ens_result == z3.unknown:
                 solver.pop()
+                solver.reset()
+                return False, (
+                    f"Solver returned 'unknown' (out of memory / resource limit) "
+                    f"while checking ensures postcondition #{ens_idx + 1} "
+                    f"at accepting state {acc_label!r}. " + _OOM_FIX
+                )
+            if ens_result == z3.sat:
+                solver.pop()
+                solver.reset()
                 return False, (
                     f"Ensures postcondition #{ens_idx + 1} ({ens_expr}) does not hold "
                     f"at accepting state {acc_label!r}. "
@@ -217,6 +265,7 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
                     f"to this accepting state, or weaken the ensures clause."
                 )
             solver.pop()
+    solver.reset()
     return True, ""
 
 

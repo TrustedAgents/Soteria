@@ -147,6 +147,50 @@ def resolve_args(
 
 
 # ---------------------------------------------------------------------------
+# LLM-Eval specification
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class LLMEvalSpec:
+    """Compiled specification for an llm_eval construct.
+
+    At verification time, ``ensures`` is assumed as an axiom (postcondition).
+    At runtime, the LLM is prompted to produce values satisfying ``ensures``,
+    and the postcondition is checked concretely.
+
+    Attributes
+    ----------
+    output_names : tuple[str, ...]
+        Names of the output variables (in declaration order).
+    output_sorts : tuple[z3.SortRef, ...]
+        Z3 sorts for each output variable.
+    output_type_strs : tuple[str, ...]
+        DSL type strings for each output (used in prompt construction).
+    arg_names : tuple[str, ...]
+        Names of context arguments passed to the LLM.
+    ensures : z3.BoolRef
+        Postcondition φ over output variables and args.
+    ensures_str : str
+        Original DSL string of the ensures clause (used in prompt construction).
+    hint : str | None
+        Optional natural-language instruction for the LLM.
+    retries : int
+        Max retries on ensures failure (default 3).
+    model : str | None
+        Optional model identifier (None = use system default).
+    """
+    output_names: tuple[str, ...]
+    output_sorts: tuple[z3.SortRef, ...]
+    output_type_strs: tuple[str, ...]
+    arg_names: tuple[str, ...]
+    ensures: z3.BoolRef
+    ensures_str: str
+    hint: str | None = None
+    retries: int = 3
+    model: str | None = None
+
+
+# ---------------------------------------------------------------------------
 # Transition
 # ---------------------------------------------------------------------------
 

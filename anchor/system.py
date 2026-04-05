@@ -95,7 +95,14 @@ class Rule(enum.Enum):
 
 @dataclass(frozen=True)
 class TraceEvent:
-    """One logged step: which rule fired and relevant runtime data."""
+    """One logged step: which rule fired and relevant runtime data.
+
+    Provenance fields (populated for CALL / POST_FAIL rules):
+      provenance  — maps each output variable to the set of input variable
+                    names it depends on (use-define + update dependency flows).
+      input_vars  — maps each parameter index to the set of variable names
+                    used by that argument (for precise InputOf resolution).
+    """
     rule: Rule
     src_label: str
     dst_label: str | None = None
@@ -103,6 +110,8 @@ class TraceEvent:
     args: tuple[Val, ...] | None = None
     result: Val | None = None
     error: str | None = None
+    provenance: dict[str, frozenset[str]] | None = None
+    input_vars: tuple[frozenset[str], ...] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -432,8 +441,9 @@ class PGAS:
                 )
 
             # Approved — execute (sub-plan or regular tool)
+            child_trace: list[TraceEvent] | None = None
             if tau.is_sub_plan and self.plan_registry is not None:
-                result, error = self._execute_sub_plan(tau, V_bar, config)
+                result, error, child_trace = self._execute_sub_plan(tau, V_bar, config)
             else:
                 result, error = self.eval_action(f, V_bar)
 
@@ -454,13 +464,18 @@ class PGAS:
 
             # Check postcondition
             contract = self.plan.contracts.get(f)
+            prov, prov_input_vars = _transition_provenance(tau, set(sigma.keys()))
             if contract is not None and not _check_post(contract, V_bar, result):
                 # Rule 3b: Post-Fail → Halt⊥
                 logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)} (post={contract.post.sexpr()})  -> HALT")
                 tr.append(TraceEvent(
                     rule=Rule.POST_FAIL, src_label=label,
                     action=f, args=V_bar, result=result,
+                    provenance=prov, input_vars=prov_input_vars,
                 ))
+                # Insert child trace after the POST_FAIL event
+                if child_trace:
+                    tr.extend(child_trace)
                 return Halt(
                     action=f, args=V_bar, result=result,
                     trace=tr,
@@ -480,16 +495,21 @@ class PGAS:
             if delta.correction is not None:
                 exec_note = f"{delta.correction} {exec_note}"
             result_msg = f"{_tool_result(result)} {exec_note}"
-            return _next(
+            new_config = _next(
                 TraceEvent(
                     rule=Rule.CALL, src_label=label, dst_label=tau.dst,
                     action=f, args=V_bar, result=result,
+                    provenance=prov, input_vars=prov_input_vars,
                 ),
                 new_label=tau.dst,
                 new_sigma=new_sigma,
                 new_pending=None,
                 new_in=[result_msg] + In,
             )
+            # Append child sub-plan trace AFTER the CALL event
+            if child_trace:
+                tr.extend(child_trace)
+            return new_config
 
         # ==============================================================
         # Phase 2: no pending action  δ = ε
@@ -688,7 +708,7 @@ class PGAS:
         tau: Transition,
         args: tuple[Val, ...],
         parent_config: 'SystemConfig',
-    ) -> tuple[Val, None] | tuple[None, str]:
+    ) -> tuple[Val, None, list[TraceEvent]] | tuple[None, str, list[TraceEvent]]:
         """Execute a sub-plan by running a child PGAS to completion.
 
         The sub-plan inherits the parent's LLM agent, policy, and tool
@@ -778,7 +798,7 @@ class PGAS:
         # --- run child PGAS --------------------------------------------
         logger.info(f"[Sub-plan] Entering '{name}'  inputs={sub_inputs}")
         try:
-            result_config, _trace = child.run(child_config, on_step=_sync_agent)
+            result_config, child_trace = child.run(child_config, on_step=_sync_agent)
         finally:
             # Restore parent plan context regardless of outcome
             if saved_agent_state is not None:
@@ -793,7 +813,7 @@ class PGAS:
             return None, (
                 f"Sub-plan '{name}' failed: postcondition violation "
                 f"on {result_config.action}"
-            )
+            ), child_trace
 
         # --- construct z3-compatible result ----------------------------
         ctx = result_config.plan_id.context
@@ -806,19 +826,19 @@ class PGAS:
             ]
             if has_halting:
                 # PResult.accepted(out₁, …)
-                return result_sort.constructor(0)(*output_z3), None
+                return result_sort.constructor(0)(*output_z3), None, child_trace
             if len(output_names) == 1:
-                return ctx[output_names[0]], None
+                return ctx[output_names[0]], None, child_trace
             # Multiple outputs, no halting → PResult.result(out₁, …)
-            return result_sort.constructor(0)(*output_z3), None
+            return result_sort.constructor(0)(*output_z3), None, child_trace
 
         if child.is_halting(result_config):
             if has_halting:
                 # PResult.halted()
-                return result_sort.constructor(1)(), None
-            return None, f"Sub-plan '{name}' halted but has no declared halting states"
+                return result_sort.constructor(1)(), None, child_trace
+            return None, f"Sub-plan '{name}' halted but has no declared halting states", child_trace
 
-        return None, f"Sub-plan '{name}' did not reach a terminal state"
+        return None, f"Sub-plan '{name}' did not reach a terminal state", child_trace
 
 
 # ===========================================================================
@@ -851,6 +871,55 @@ def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
         for p, v in zip(contract.params, V_bar)
     ]
     return check_tauto(z3.substitute(contract.pre, *subs))
+
+
+def _transition_provenance(
+    tau: Transition, src_state_vars: set[str],
+) -> tuple[dict[str, frozenset[str]], tuple[frozenset[str], ...]]:
+    """Build provenance map and per-arg variable names for a transition.
+
+    Returns ``(provenance, input_vars)`` where:
+
+    * *provenance* maps each output variable to the set of input variable
+      names it depends on (use-define + update dependency flows).
+    * *input_vars* has one entry per action parameter: the set of
+      variable names that argument references.
+    """
+    from anchor import RESULT_VAR_NAME
+    from anchor.verify.language.pgraph import _free_vars
+
+    # Per-arg variable names
+    per_arg: list[frozenset[str]] = []
+    all_arg_vars: set[str] = set()
+    for i, arg in enumerate(tau.raw_args):
+        names: set[str] = set()
+        if isinstance(arg, Var):
+            names.add(arg.name)
+        elif isinstance(arg, z3.ExprRef):
+            names = _free_vars(arg)
+        elif i < len(tau.args) and isinstance(tau.args[i], z3.ExprRef):
+            names = _free_vars(tau.args[i])
+        per_arg.append(frozenset(names))
+        all_arg_vars |= names
+
+    result_var = tau.result_var_name()
+    provenance: dict[str, frozenset[str]] = {}
+
+    # 1. Use-Define: result_var depends on all arg vars
+    provenance[result_var] = frozenset(all_arg_vars)
+
+    # 2. Dependency flows from update expressions
+    for uname, expr in tau.update.items():
+        fv = _free_vars(expr)
+        deps: set[str] = set()
+        for v in fv:
+            if v == RESULT_VAR_NAME:
+                deps |= all_arg_vars
+            elif v in src_state_vars:
+                deps.add(v)
+        provenance[uname] = frozenset(deps)
+
+    return provenance, tuple(per_arg)
 
 
 def _check_post(

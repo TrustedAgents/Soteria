@@ -119,6 +119,28 @@ class TransitionDef:
     sub_plan_call: SubPlanCallDef | None = None  # present when this is an invoke
     invoke_outcome: str | None = None  # "accepted" or "halted"
     invoke_output_bindings: list[str] | None = None  # output var names for accepted branch
+    llm_eval_def: LLMEvalDef | None = None  # present when this is an llm_eval transition
+
+
+@dataclass
+class LLMEvalOutputDef:
+    """One output variable of an llm_eval construct."""
+    name: str
+    type: str  # DSL type string
+
+
+@dataclass
+class LLMEvalDef:
+    """Raw llm_eval definition from the DSL (before Z3 compilation).
+
+    Represents: ``llm_eval (out1: T1, ...) = infer(arg1, ...) [hint '...'] ensures { φ } [retries N] [model '...']``
+    """
+    outputs: list[LLMEvalOutputDef]  # output variable names and types
+    args: list[str]                   # context argument variable names
+    ensures: str                      # DSL boolean expression (postcondition)
+    hint: str | None = None           # optional natural-language instruction for the LLM
+    retries: int = 3                  # max retries on ensures failure
+    model: str | None = None          # optional model identifier (None = use system agent)
 
 
 @dataclass
