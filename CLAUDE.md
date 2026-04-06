@@ -1,0 +1,156 @@
+# Anchor — Plan-Guarded Agentic Systems
+
+Anchor is a framework for building **formally verified agentic systems**. An LLM agent is guided by a **plan** (a finite-state machine with guards and contracts), and its actions are verified against **specifications** using Z3 SMT solving.
+
+## Architecture Overview
+
+```
+User/LLM  -->  AgentLoop (system.py)  -->  Plan FSM (plan/)
+                    |                          |
+                    v                          v
+              Tool Execution            Verification (verify/)
+              (eval_action)             (progress, specs, pgraph)
+                    |                          |
+                    v                          v
+              State Updates             Z3 Solver
+              (eval_z3)                 (guards, contracts, axioms)
+```
+
+## Core Modules
+
+### `anchor/system.py` — Runtime Engine
+The Plan-Guarded Agentic System (PGAS). Implements transition rules 1-5:
+- **Rule 1 (Step)**: LLM generates text, no tool call
+- **Rule 2 (Invoke)**: LLM requests tool call, finds enabled transition via guard check
+- **Rule 3 (Call)**: Tool executed, postcondition checked, state updated via `_apply_update`
+- **Rule 4 (Drop)**: Tool call suppressed at accepting state
+- **Rule 5 (Continue)**: Empty queue at non-accepting state
+
+Key runtime function: `_apply_update()` uses `eval_z3()` (not `from_z3()`) to evaluate update expressions that may contain list higher-order operations.
+
+### `anchor/plan/` — Plan Data Structures
+- **`plan.py`**: `Plan` dataclass — states, transitions, contracts, path conditions, value summaries, axioms. Key methods: `analyze()`, `compute_path_conditions()`, `populate_value_summaries()`.
+- **`transition.py`**: `Transition`, `Var`, `ActionContract`, `AbsState`, `ConcreteState`, `LLMEvalSpec`.
+
+### `anchor/utils/` — Compiler, Z3 Encoding, Parsing
+
+The utils package is split into focused modules:
+
+**`z3_types.py`** — Z3 type encodings (no anchor dependencies):
+- Solver wrapper: `SolverWrapper`, `get_solver`, `reset_solver`
+- List encoding: `ListArr_T { mk_list(list_elems: Array(Int, T), list_len: Int) }`
+  - Helpers: `list_sort()`, `is_list_sort()`, `list_elem_sort()`, `list_elems()`, `list_len()`, `list_get()`, `list_append()`, `list_concat()`, `list_set()`, `list_head()`, `list_last()`, `list_reverse()`, `list_distinct()`, `list_subset()`
+- Dict encoding: `DictMap_K_V { mk_dict(dict_vals: Array(K,V), dict_keys: Array(K,Bool)) }`
+  - Helpers: `dict_sort()`, `is_dict_sort()`, `dict_get()`, `dict_put()`, `has_key()`, `dict_remove()`, `dict_get_or()`, `dict_keys_subset()`
+- List HOF operations (three tiers):
+  1. **Fully defined** (native Array semantics): `list_map_expr`, `list_mapi_expr` — `mk_list(Lambda([i], f(elems[i])), len)`
+  2. **Axiomatized RecFunctions**: `list_fold_uf`, `list_foldi_uf`, `list_count_uf` — recursive Z3 definitions
+  3. **Axiomatized UF**: `list_indexof_uf` — UF with first-occurrence specification axiom
+- All axiomatized UFs return `(expr, axioms: list[BoolRef])`
+
+**`z3_eval.py`** — Z3↔Python conversion and runtime evaluation:
+- `type_to_str`: Python type → DSL type string
+- `to_z3` / `from_z3`: Python value ↔ Z3 expression conversion
+- `eval_z3`: Runtime evaluator extending `from_z3` with concrete UF evaluation. Recursively walks AST via `_contains_eval_uf()` to handle nested UFs.
+- `solve_for_value`, `check_tauto`: Solver-based helpers
+- `make_value_for`: Construct Python data model instances from Z3 values
+- `eval_expr`: Evaluate a DSL expression string in a concrete state
+
+**`registry.py`** — Tool and plan registries:
+- `ToolRegistry`: Maps action names to callables, manages typing context
+- `PlanRegistry`: Registers verified sub-plans, derives contracts
+- `type_str_to_sort`: DSL type string → Z3 sort conversion
+- `tool_def_from_callable`: Creates ToolDef from Python callables
+- `derive_plan_contract`: Derive ActionContract from a compiled sub-plan
+
+**`dsl_parser.py`** — Plan DSL text parsing:
+- `parse_plan` / `parse_plans`: Parse plan source text into `PlanDef` structures
+- `compile_plans`: Topologically sort and compile multiple plan definitions
+- Internal parsers: `_parse_state_block`, `_parse_transition_body`, `_parse_invoke_block`, `_parse_llm_eval_block`, `_parse_call_line`
+
+**`compile.py`** — Plan compiler and re-export hub:
+- `compile_plan()`: Iterative type-context propagation compiler. Parses DSL strings for guards, updates, ensures, pre/post conditions via `_parse()` which wraps `parse_expr_with_axioms()` to collect UF axioms.
+- Re-exports all public symbols from the modules above for backward compatibility. Existing `from anchor.utils.compile import X` statements continue to work.
+
+**`expr_parser.py`** — DSL Expression Parser:
+- Parses plan DSL expressions into Z3 ASTs. Grammar: `expr → or → and → not → cmp → add → mul → postfix → atom`.
+- `seq_*` builtins dispatch to list operations (ListArr) or native Z3 Seq ops (strings) based on argument sort via `_is_z3_seq()`.
+- `parse_expr_with_axioms()` returns `(expr, axioms)` — axioms from axiomatized UFs.
+- `parse_expr()` backward-compatible wrapper that discards axioms.
+- Dict builtins: `has_key`, `dict_get_or`, `dict_remove`, `dict_keys_subset`.
+- List builtins: `seq_head`, `seq_last`, `seq_set`, `seq_reverse`, `seq_distinct`, `seq_subset`.
+
+**`data_model_transformer.py`** — Python→Z3 Type Mapping:
+- Converts Python types (including Pydantic/dataclass models) to Z3 sorts.
+
+### `anchor/verify/` — Verification Pipeline
+- **`progress.py`**: Well-formedness checks — `guard_feasible()`, `precondition_feasible()`, `ensures_hold()`. Each creates a Z3 Solver, asserts `plan.axioms`, and checks conditions.
+- **`verifier.py`**: Spec checker entry point. Creates `ProvGraph`, checks specs.
+- **`language/pgraph.py`**: Provenance graph for dataflow analysis. Solver and Fixedpoint for reachability/flow queries. Asserts `plan.axioms` at construction. Flow axioms include `FlowPath-Chain` for composing `FlowPath` segments.
+- **`language/core.py`**: Spec DSL nodes — `ForAll`, `Exists`, `And`, `Or`, `Implies`, `HappensBefore`, `ValueFlows`, `Constraint`.
+- **`language/sorts.py`**: Z3 sorts for provenance graph nodes (SNode, CNode, Variable).
+- **`correctness.py`**: Spec helper functions.
+- **`trace.py`**: Runtime trace validation against specs.
+
+### `anchor/api/` — Agent API
+- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. `_verify_plan()` runs the full verification pipeline: structural reachability, guard feasibility, precondition feasibility, ensures, and spec compliance.
+- **`planner.py`**: LLM-based plan generation.
+- **`executor.py`**: Plan execution engine.
+
+### `anchor/mcp/` — MCP Server (outdated, to be removed)
+Model Context Protocol server. `plan_builder.py` contains `compile_contract()` (still used) and `build_plan()` (legacy).
+
+## Key Design Decisions
+
+1. **Lists and dicts use Z3 Datatypes wrapping native Arrays** (not Z3 Sequences). This gives efficient O(1) Select/Store operations via Z3's Array theory decision procedure.
+
+2. **`seq_map` is fully defined** via Lambda over the backing Array. The solver natively proves `list_get(map(f,s), i) == f(list_get(s, i))` by construction — no axioms needed.
+
+3. **`seq_fold_left`, `seq_count` use RecFunction** — recursive Z3 definitions that the solver can unfold. `seq_indexof` uses an uninterpreted function with a first-occurrence specification axiom (quantified).
+
+4. **`eval_z3` is the runtime evaluator**, used in `_apply_update()` and `eval_expr()`. It handles nested UFs by recursively walking the AST (`_contains_eval_uf`), evaluating children to concrete values, and rebuilding expressions.
+
+5. **`seq_*` operations are overloaded** — they dispatch to ListArr operations or native Z3 Seq operations depending on whether the argument is a list or a string. Check `_is_z3_seq()` in the parser.
+
+6. **Axioms are collected during compilation** via `parse_expr_with_axioms()` and stored on `Plan.axioms`. All verification solvers assert these axioms.
+
+7. **`compute_path_conditions` uses structural convergence** for DAG states (no solver calls) and falls back to `check_tauto` only for states involved in cycles. This avoids expensive solver-based equivalence checks that dominated compilation time with the Datatype-based encoding.
+
+8. **`llm_eval` blocks support variable updates** after the `ensures` clause. References to llm_eval output names in update RHS are rewritten to `$__result__` (single output) or `$__result__._f_<name>` (multi-output).
+
+9. **Provenance graph `FlowPath-Chain` rule** — `FlowPath(x, z) :- FlowPath(x, y), FlowPath(y, z)` enables composing flow segments across action boundaries (e.g., tool output → llm_eval → variable update).
+
+## Maintenance
+
+**Keep `anchor/api/prompts/plan_dsl_syntax.md` in sync** whenever the DSL parser or compiler changes. This file is the LLM-facing reference for plan syntax and is used to generate plans. Changes to:
+- Expression parser (`expr_parser.py`): update the grammar and expression sections
+- Type system (`z3_types.py`, `data_model_transformer.py`): update the Types table
+- List/dict operations (`z3_types.py`): update the Lists/Dicts sections
+- `llm_eval` parsing (`dsl_parser.py`): update the LLM-Eval section
+
+**Keep `airline_specs.py` in sync** when changing Z3 encodings. Specs that directly use Z3 operations (e.g., `z3.Length`) must be updated to use the corresponding helpers (e.g., `list_len` from `z3_types`).
+
+**Backward compatibility**: `compile.py` re-exports all public symbols from `z3_types`, `z3_eval`, `registry`, and `dsl_parser`. Existing `from anchor.utils.compile import X` works. New code should import from the specific module directly.
+
+## Testing
+
+```bash
+# Unit tests (list/dict encoding, all tiers)
+python -m pytest tests/test_list_dict_encoding.py -v
+
+# End-to-end verification (from benchmarks/tau2-bench/)
+python verify_plan.py <plan_file> --no-specs
+python verify_plan.py plans/airline/modify_flight.plan -v  # with specs
+```
+
+## Plan DSL Quick Reference
+
+See `anchor/api/prompts/plan_dsl_syntax.md` for the full grammar. Key constructs:
+- `plan main { inputs { ... } <states> accepting <s> halting <s> }`
+- Guards: `guard_expr => { ... goto state }`
+- Tool calls: `call tool(args)` / `invoke sub_plan(args) { accepted => ... halted => ... }`
+- Updates: `var = $__result__` / `var = expr`
+- List ops: `seq_len(s)`, `s[i]`, `make_seq(1,2,3)`, `seq_map(x -> f(x), s)`, `seq_fold_left(acc, x -> f(acc,x), init, s)`, `seq_contains(s, e)`, `seq_all(x -> pred(x), s)`, `seq_any(x -> pred(x), s)`, `seq_head(s)`, `seq_last(s)`, `seq_distinct(s)`, `seq_subset(s1, s2)`, `seq_set(s, i, v)`, `seq_reverse(s)`
+- Dict: `d['key']`, `has_key(d, k)`, `dict_get_or(d, k, default)`, `dict_remove(d, k)`, `dict_keys_subset(d1, d2)`
+- LLM eval: `llm_eval var: Type = infer(args) { ensures { ... } [var = expr] goto state }`
+- Conditionals: `ite(cond, then, else)`
