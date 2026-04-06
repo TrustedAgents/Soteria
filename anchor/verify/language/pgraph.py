@@ -313,14 +313,31 @@ class ProvGraph:
         for t in self.plan.transitions:
             # update Use facts
             call_node = self.cnode_of(t)
-            for arg in t.args:
-                if isinstance(arg, Var):
-                    var_node = self.vnode_of(arg.name, t.src)
-                    fact(Use(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
-                else:
-                    for name in _free_vars(arg):
+            if t.foreach_spec is not None:
+                # Foreach: the list variable and any free vars in args_template are used
+                fs = t.foreach_spec
+                for name in _free_vars(fs.list_expr):
+                    if name in self.plan.states.get(t.src, {}):
                         var_node = self.vnode_of(name, t.src)
                         fact(Use(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
+                for arg in fs.args_template:
+                    if isinstance(arg, z3.ExprRef):
+                        for name in _free_vars(arg):
+                            if name != fs.elem_var and name in self.plan.states.get(t.src, {}):
+                                try:
+                                    var_node = self.vnode_of(name, t.src)
+                                    fact(Use(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
+                                except KeyError:
+                                    pass  # Variable not in provenance graph (e.g., internal)
+            else:
+                for arg in t.args:
+                    if isinstance(arg, Var):
+                        var_node = self.vnode_of(arg.name, t.src)
+                        fact(Use(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
+                    else:
+                        for name in _free_vars(arg):
+                            var_node = self.vnode_of(name, t.src)
+                            fact(Use(Accessors.Variable.id(var_node), Accessors.CNode.id(call_node)))
 
         action_axioms(self._fp, {Accessors.CNode.id(c) : Accessors.CNode.action(c) for c in self.ctx._cnodes.values()})
         execution_axioms(self._fp)

@@ -430,12 +430,17 @@ class PGAS:
             )
 
         # ==============================================================
-        # Phase 0: Auto-fire llm_eval transitions (Rule 6)
+        # Phase 0: Auto-fire llm_eval and foreach transitions (Rule 6)
         # ==============================================================
         if delta is None:
             for t in self.plan.transitions_from(label):
                 if t.llm_eval_spec is not None and _eval_guard(t.guard, sigma, self.plan.typing_ctx[label]):
                     result = self._execute_llm_eval(t, sigma, config)
+                    if isinstance(result, Halt):
+                        return result
+                    return result
+                if t.foreach_spec is not None and _eval_guard(t.guard, sigma, self.plan.typing_ctx[label]):
+                    result = self._execute_foreach(t, sigma, config)
                     if isinstance(result, Halt):
                         return result
                     return result
@@ -865,6 +870,102 @@ class PGAS:
             return None, f"Sub-plan '{name}' halted but has no declared halting states", child_trace
 
         return None, f"Sub-plan '{name}' did not reach a terminal state", child_trace
+
+    # ------------------------------------------------------------------
+    # Foreach execution
+    # ------------------------------------------------------------------
+
+    def _execute_foreach(
+        self,
+        transition: Transition,
+        sigma: ConcreteState,
+        config: SystemConfig,
+    ):
+        """Execute a foreach loop: call the tool for each list element."""
+        from anchor.utils.compile import eval_z3, to_z3, from_z3
+        fs = transition.foreach_spec
+        label = transition.src
+        pyty_ctx = self.plan.tool_registry.nominal_pyty_ctx if self.plan.tool_registry else {}
+        z3ty_ctx = self.plan.typing_ctx.get(label, {})
+
+        # Evaluate list expression to get concrete list
+        subs = []
+        for v, val in sigma.items():
+            if v in z3ty_ctx:
+                subs.append((z3.Const(v, z3ty_ctx[v]), to_z3(val, z3ty_ctx[v])))
+        list_z3 = z3.simplify(z3.substitute(fs.list_expr, *subs)) if subs else fs.list_expr
+        concrete_list = eval_z3(list_z3, pyty_ctx)
+        if not isinstance(concrete_list, list):
+            concrete_list = [concrete_list]
+
+        # Evaluate elem guard and call tool for each element
+        results = []
+        elem_sort = fs.tool_contract.result.sort()  # tool return sort
+        for elem in concrete_list:
+            # Check elem guard if present
+            if fs.elem_guard is not None:
+                from anchor.utils.z3_types import list_elem_sort
+                es = list_elem_sort(fs.list_expr.sort())
+                elem_z3 = to_z3(elem, es)
+                guard_subs = subs + [(z3.Const(fs.elem_var, es), elem_z3)]
+                guard_val = z3.simplify(z3.substitute(fs.elem_guard, *guard_subs))
+                if not z3.is_true(guard_val):
+                    # Try eval
+                    guard_py = eval_z3(guard_val, pyty_ctx)
+                    if guard_py is not True:
+                        continue  # Skip this element
+
+            # Resolve args for this element
+            from anchor.utils.z3_types import list_elem_sort as _les
+            es = _les(fs.list_expr.sort())
+            elem_z3 = to_z3(elem, es)
+            resolved_args = []
+            for arg in fs.args_template:
+                if isinstance(arg, Var):
+                    if arg.name == fs.elem_var:
+                        resolved_args.append(elem)
+                    elif arg.name in sigma:
+                        resolved_args.append(sigma[arg.name])
+                    else:
+                        resolved_args.append(arg)
+                elif isinstance(arg, z3.ExprRef):
+                    arg_sub = z3.simplify(z3.substitute(arg, *subs, (z3.Const(fs.elem_var, es), elem_z3)))
+                    resolved_args.append(eval_z3(arg_sub, pyty_ctx))
+                else:
+                    resolved_args.append(arg)
+
+            # Call the tool
+            tool_result, error = self.eval_action(fs.action, tuple(resolved_args))
+            if error is not None:
+                logger.warning(f"[Foreach] Error calling {fs.action} for element {elem}: {error}")
+                return Halt(label, f"foreach error: {error}")
+            results.append(tool_result)
+
+        # Apply update: result_var = results list
+        new_sigma = dict(sigma)
+        new_sigma[fs.result_var] = results
+
+        # Apply any additional updates from the transition
+        if transition.update:
+            for var, expr in transition.update.items():
+                if var == fs.result_var:
+                    continue  # Already handled
+                val_subs = [(z3.Const(v, z3ty_ctx[v]), to_z3(new_sigma[v], z3ty_ctx[v])) for v in new_sigma if v in z3ty_ctx]
+                evaluated = z3.simplify(z3.substitute(expr, *val_subs))
+                new_sigma[var] = eval_z3(evaluated, pyty_ctx)
+
+        logger.info(f"[Foreach] {fs.action} called {len(results)} times, results → {fs.result_var}")
+
+        return self._next(
+            TraceEvent(
+                rule=Rule.CALL, src_label=label, dst_label=transition.dst,
+                action=fs.action, args=(), result=results,
+            ),
+            new_sigma=new_sigma,
+            new_label=transition.dst,
+            new_pending=None,
+            new_in=self._state.In,
+        )
 
     # ------------------------------------------------------------------
     # LLM-Eval execution

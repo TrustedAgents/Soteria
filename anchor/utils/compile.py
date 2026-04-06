@@ -318,6 +318,25 @@ def compile_plan(
                 post=z3.BoolVal(True),
             )
             tdef_action = contract_key
+
+        # --- Handle $foreach transitions: create placeholder, defer to iterative phase ---
+        elif tdef.action == "$foreach" and tdef.foreach_def is not None:
+            fdef = tdef.foreach_def
+            # Register result variable
+            # Result sort will be determined during iterative phase once the
+            # tool's return type is known. Use a placeholder for now.
+            if fdef.result_var not in var_sorts:
+                # We don't know the tool's return type yet; mark for deferred.
+                pass
+            contract_key = f"$foreach_{tdef.src}_{i}"
+            # Placeholder contract — real one built in iterative phase.
+            contracts[contract_key] = ActionContract(
+                params=(),
+                result=z3.Const("$__foreach_results__", z3.IntSort()),  # placeholder sort
+                pre=z3.BoolVal(True),
+                post=z3.BoolVal(True),
+            )
+            tdef_action = contract_key
         else:
             tdef_action = tdef.action
 
@@ -333,14 +352,16 @@ def compile_plan(
         sub_plan_name = tdef.sub_plan_call.plan_name if tdef.sub_plan_call else None
 
         # Guard and update start as strings; will be parsed iteratively.
+        # For foreach transitions, args are in foreach_spec.args_template, not t.args.
+        t_args = () if tdef.foreach_def is not None else tuple(args)
         transitions.append(Transition(
             src=tdef.src,
             dst=tdef.dst,
             action=tdef_action,
-            args=tuple(args), # compiled to Z3 below
+            args=t_args,
             return_type=contracts[tdef_action].result.sort(),
             contract=contracts[tdef_action],
-            raw_args=tuple(args),
+            raw_args=t_args,
             is_sub_plan=is_sub_plan,
             sub_plan_name=sub_plan_name,
             invoke_outcome=tdef.invoke_outcome,
@@ -621,6 +642,74 @@ def compile_plan(
                         f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
                     ) from exc
 
+                # Deferred foreach compilation
+                if (t.foreach_spec is None
+                    and hasattr(expanded_tdefs[idx], 'foreach_def')
+                    and expanded_tdefs[idx].foreach_def is not None):
+                    from anchor.plan.transition import ForeachSpec as _ForeachSpec
+                    fdef = expanded_tdefs[idx].foreach_def
+                    try:
+                        list_z3 = _parse(fdef.list_expr, ctx, custom_sorts)
+                    except Exception:
+                        pass  # Not ready yet
+                    else:
+                        from anchor.utils.z3_types import is_list_sort, list_elem_sort, list_sort as _list_sort
+                        if is_list_sort(list_z3.sort()):
+                            elem_sort = list_elem_sort(list_z3.sort())
+                            elem_guard_z3 = None
+                            if fdef.elem_guard:
+                                elem_ctx = dict(ctx)
+                                elem_ctx[fdef.elem_var] = elem_sort
+                                try:
+                                    elem_guard_z3 = _parse(fdef.elem_guard, elem_ctx, custom_sorts)
+                                except Exception:
+                                    pass
+                            tool_contract = contracts.get(fdef.action)
+                            if tool_contract is not None:
+                                tool_return_sort = tool_contract.result.sort()
+                                result_sort = _list_sort(tool_return_sort)
+                                if fdef.result_var not in var_sorts:
+                                    var_sorts[fdef.result_var] = result_sort
+                                    plan_def.variables[fdef.result_var] = str(result_sort)
+                                    vars_by_name[fdef.result_var] = _Var(fdef.result_var)
+                                result_const = z3.Const("$__foreach_results__", result_sort)
+                                foreach_contract = ActionContract(
+                                    params=tool_contract.params,
+                                    result=result_const,
+                                    pre=tool_contract.pre,
+                                    post=z3.BoolVal(True),
+                                )
+                                contracts[t.action] = foreach_contract
+                                t.contract = foreach_contract
+                                t.return_type = result_sort
+                                # Parse args with elem in scope
+                                elem_ctx = dict(ctx)
+                                elem_ctx[fdef.elem_var] = elem_sort
+                                args_template = []
+                                for arg_dict in fdef.args:
+                                    if isinstance(arg_dict, dict):
+                                        if "var" in arg_dict:
+                                            args_template.append(Var(arg_dict["var"]))
+                                        elif "literal" in arg_dict:
+                                            try:
+                                                args_template.append(_parse(str(arg_dict["literal"]), elem_ctx, custom_sorts))
+                                            except Exception:
+                                                args_template.append(arg_dict["literal"])
+                                    else:
+                                        args_template.append(arg_dict)
+                                t.foreach_spec = _ForeachSpec(
+                                    elem_var=fdef.elem_var,
+                                    list_expr=list_z3,
+                                    elem_guard=elem_guard_z3,
+                                    action=fdef.action,
+                                    tool_contract=tool_contract,
+                                    args_template=tuple(args_template),
+                                    result_sort=result_sort,
+                                    result_var=fdef.result_var,
+                                )
+                                t.update[fdef.result_var] = result_const
+                                args_processed_transitions.add(idx)
+
                 queue.append(t.dst)
 
     # ------------------------------------------------------------------
@@ -665,7 +754,7 @@ def compile_plan(
                 f"Ensure all variables used in the RHS are declared in inputs or assigned in a state "
                 f"that precedes '{t.src}'."
             )
-        if idx not in args_processed_transitions and t.llm_eval_spec is None:
+        if idx not in args_processed_transitions and t.llm_eval_spec is None and t.foreach_spec is None:
             raise ValueError(
                 f"Unprocessed args on {t.src}->{t.dst}: {t.args}.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"
@@ -685,8 +774,9 @@ def compile_plan(
             )
 
         # then, check whether args match the sorts of parameters taken by the action
+        # (skip for foreach — args are templates with elem_var, not resolved)
         contract = contracts.get(t.action)
-        if contract is not None:
+        if contract is not None and t.foreach_spec is None:
             for arg, param in zip(t.args, contract.params):
                 if isinstance(arg, _Var):
                     if arg.name not in plan.typing_ctx[t.src]:

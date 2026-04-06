@@ -7,7 +7,7 @@ from typing import Any
 from typing import TYPE_CHECKING
 
 from anchor.mcp.schemas import (
-    ContractDef, LLMEvalDef, LLMEvalOutputDef, ParamDef,
+    ContractDef, ForeachDef, LLMEvalDef, LLMEvalOutputDef, ParamDef,
     PlanDef, SubPlanCallDef, ToolDef, TransitionDef,
 )
 
@@ -447,6 +447,103 @@ def _parse_llm_eval_block(src: str, guard: str | None, body: str) -> TransitionD
     )
 
 
+def _parse_foreach_block(src: str, guard: str | None, body: str) -> TransitionDef:
+    """Parse a foreach construct from a transition arm body.
+
+    Syntax::
+
+        foreach <elem> in <list_expr> [when <elem_guard>] {
+            call <tool>(<args>)
+        }
+        <result_var> = $__foreach_results__
+        goto <next_state>
+    """
+    text = body.strip()
+
+    # --- Match: foreach <elem> in <list_expr> [when <guard>] { ---
+    m = _re.match(
+        r"foreach\s+(\w+)\s+in\s+(.+?)(?:\s+when\s+(.+?))?\s*\{",
+        text,
+        _re.DOTALL,
+    )
+    if m is None:
+        raise ValueError(
+            f"foreach in state '{src}': could not parse header.\n"
+            f"Fix: use 'foreach elem in list_expr [when guard] {{ call tool(...) }}'."
+        )
+    elem_var = m.group(1)
+    list_expr = m.group(2).strip()
+    elem_guard = m.group(3).strip() if m.group(3) else None
+
+    # --- Find matching closing brace for the foreach body ---
+    brace_start = m.end() - 1  # position of '{'
+    brace_close = _find_matching_brace(text, brace_start)
+    foreach_body = text[brace_start + 1 : brace_close].strip()
+
+    # --- Parse body: must contain exactly one 'call' ---
+    call_match = _re.search(r"^call\s+(.+)$", foreach_body, _re.MULTILINE)
+    if call_match is None:
+        raise ValueError(
+            f"foreach in state '{src}': body must contain exactly one 'call' statement.\n"
+            f"Got: {foreach_body!r}"
+        )
+    action, args = _parse_call_line(call_match.group(1).strip())
+
+    # --- Parse rest (after foreach block): updates + goto ---
+    rest = text[brace_close + 1 :].strip()
+    dst: str | None = None
+    update: dict[str, str] = {}
+    result_var: str | None = None
+
+    for raw_line in rest.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("goto "):
+            dst = line[5:].strip()
+        elif "=" in line and not line.startswith("="):
+            eq_idx = line.index("=")
+            # Check it's not == (comparison)
+            if eq_idx + 1 < len(line) and line[eq_idx + 1] == "=":
+                continue
+            lhs = line[:eq_idx].strip()
+            rhs = line[eq_idx + 1 :].strip()
+            if rhs == "$__foreach_results__":
+                result_var = lhs
+            else:
+                update[lhs] = rhs
+
+    if dst is None:
+        raise ValueError(
+            f"foreach in state '{src}': missing 'goto' after foreach block.\n"
+            f"Fix: add 'goto <state_label>' after the foreach block."
+        )
+    if result_var is None:
+        raise ValueError(
+            f"foreach in state '{src}': must assign $__foreach_results__ to a variable.\n"
+            f"Fix: add '<var> = $__foreach_results__' after the foreach block."
+        )
+
+    foreach_def = ForeachDef(
+        elem_var=elem_var,
+        list_expr=list_expr,
+        elem_guard=elem_guard,
+        action=action,
+        args=args,
+        result_var=result_var,
+    )
+
+    return TransitionDef(
+        src=src,
+        dst=dst,
+        action="$foreach",
+        args=args,
+        guard=guard,
+        update=update,
+        foreach_def=foreach_def,
+    )
+
+
 def _parse_transition_body(
     src: str,
     guard: str | None,
@@ -501,6 +598,11 @@ def _parse_transition_body(
     llm_eval_match = _re.match(r"llm_eval\s+", text[scan:])
     if llm_eval_match:
         return _parse_llm_eval_block(src, guard, body)
+
+    # --- Check for foreach construct ------------------------------------------
+    foreach_match = _re.match(r"foreach\s+", text[scan:])
+    if foreach_match:
+        return _parse_foreach_block(src, guard, body)
 
     # --- Line-by-line processing for simple transitions ---------------------
     action: str | None = None

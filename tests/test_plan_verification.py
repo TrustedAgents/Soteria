@@ -692,3 +692,110 @@ class TestCancellationFlownSpec:
         """)
         ok, err = env.verify(plan, [cancel_no_flown_segments()])
         assert not ok, "Expected failure: no flown check before cancel"
+
+
+# ===========================================================================
+# FOREACH CONSTRUCT
+# ===========================================================================
+
+class TestForeach:
+
+    def test_foreach_compiles(self, env):
+        """foreach block compiles and produces ForeachSpec."""
+        plan = env.compile("""
+        plan main {
+            inputs { reservation_id: string = 'R1' }
+            vars {
+                reservation: Reservation
+                statuses: list[str]
+            }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(reservation.flights) >= 1 => {
+                    foreach f in reservation.flights when f.flight_number != '' {
+                        call get_flight_status(f.flight_number, f.date)
+                    }
+                    statuses = $__foreach_results__
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        # Find the foreach transition
+        foreach_t = [t for t in plan.transitions if t.foreach_spec is not None]
+        assert len(foreach_t) == 1, f"Expected 1 foreach transition, got {len(foreach_t)}"
+        fs = foreach_t[0].foreach_spec
+        assert fs.elem_var == "f"
+        assert fs.action == "get_flight_status"
+        assert fs.result_var == "statuses"
+
+    def test_foreach_verifies(self, env):
+        """foreach plan passes well-formedness verification."""
+        plan = env.compile("""
+        plan main {
+            inputs { reservation_id: string = 'R1' }
+            vars {
+                reservation: Reservation
+                statuses: list[str]
+            }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(reservation.flights) >= 1 => {
+                    foreach f in reservation.flights when f.flight_number != '' {
+                        call get_flight_status(f.flight_number, f.date)
+                    }
+                    statuses = $__foreach_results__
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_foreach_without_guard(self, env):
+        """foreach without 'when' guard compiles."""
+        plan = env.compile("""
+        plan main {
+            inputs { reservation_id: string = 'R1' }
+            vars {
+                reservation: Reservation
+                statuses: list[str]
+            }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(reservation.flights) >= 1 => {
+                    foreach f in reservation.flights {
+                        call get_flight_status(f.flight_number, f.date)
+                    }
+                    statuses = $__foreach_results__
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        assert plan is not None
+        foreach_t = [t for t in plan.transitions if t.foreach_spec is not None]
+        assert len(foreach_t) == 1
+        assert foreach_t[0].foreach_spec.elem_guard is None

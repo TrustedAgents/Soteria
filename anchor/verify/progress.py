@@ -162,6 +162,39 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
         # ≡ state ∧ path_condition ∧ (⋀t ∈ outgoing, t.guard ∧ ¬Pre_{t.f}) is UNSAT
         transition_negations = []
         for t in outgoing:
+            # Foreach transitions: guard-gated universal precondition
+            if t.foreach_spec is not None:
+                fs = t.foreach_spec
+                from anchor.utils.z3_types import list_elems, list_len, list_elem_sort
+                elems = list_elems(fs.list_expr)
+                length = list_len(fs.list_expr)
+                es = list_elem_sort(fs.list_expr.sort())
+                i_var = z3.FreshInt("fi")
+                elem_var = z3.Const(fs.elem_var, es)
+                # Substitute elem into tool precondition args
+                tool_pre = fs.tool_contract.pre
+                arg_subs = []
+                for j, arg in enumerate(fs.args_template):
+                    if j >= len(fs.tool_contract.params):
+                        break
+                    param = fs.tool_contract.params[j]
+                    if isinstance(arg, z3.ExprRef):
+                        arg_subs.append((param, z3.substitute(arg, (elem_var, z3.Select(elems, i_var)))))
+                    elif isinstance(arg, Var) and arg.name == fs.elem_var:
+                        arg_subs.append((param, z3.Select(elems, i_var)))
+                pre_at_i = z3.substitute(tool_pre, *arg_subs) if arg_subs else tool_pre
+                # Guard condition per element
+                guard_at_i = z3.BoolVal(True)
+                if fs.elem_guard is not None:
+                    guard_at_i = z3.substitute(fs.elem_guard, (elem_var, z3.Select(elems, i_var)))
+                # ForAll i: 0<=i<len AND guard(list[i]) => Pre(args[elem:=list[i]])
+                universal_pre = z3.ForAll([i_var], z3.Implies(
+                    z3.And(i_var >= 0, i_var < length, guard_at_i),
+                    pre_at_i,
+                ))
+                transition_negations.append((t, z3.And(t.guard, z3.Not(universal_pre))))
+                continue
+
             contract = plan.contracts.get(t.action)
             if contract is None:
                 continue

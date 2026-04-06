@@ -155,4 +155,5 @@ See `anchor/api/prompts/plan_dsl_syntax.md` for the full grammar. Key constructs
 - List ops: `seq_len(s)`, `s[i]`, `make_seq(1,2,3)`, `seq_map(x -> f(x), s)`, `seq_fold_left(acc, x -> f(acc,x), init, s)`, `seq_contains(s, e)`, `seq_all(x -> pred(x), s)`, `seq_any(x -> pred(x), s)`, `seq_head(s)`, `seq_last(s)`, `seq_distinct(s)`, `seq_subset(s1, s2)`, `seq_set(s, i, v)`, `seq_reverse(s)`
 - Dict: `d['key']`, `has_key(d, k)`, `dict_get_or(d, k, default)`, `dict_remove(d, k)`, `dict_keys_subset(d1, d2)`
 - LLM eval: `llm_eval var: Type = infer(args) { ensures { ... } [var = expr] goto state }`
+- Foreach: `foreach elem in list [when guard] { call tool(args) } var = $__foreach_results__ goto state`
 - Conditionals: `ite(cond, then, else)`

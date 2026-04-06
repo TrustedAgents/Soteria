@@ -108,6 +108,20 @@ class SubPlanCallDef:
 
 
 @dataclass
+class ForeachDef:
+    """A foreach loop definition from the plan DSL.
+
+    ``foreach elem in list_expr [when guard] { call tool(args) }``
+    """
+    elem_var: str                               # bound element variable name
+    list_expr: str                              # DSL expression for the list
+    elem_guard: str | None                      # optional element-level filter
+    action: str                                 # tool to call inside the loop body
+    args: list[dict[str, Any]]                  # call arguments (may reference elem_var)
+    result_var: str                             # variable to store $__foreach_results__
+
+
+@dataclass
 class TransitionDef:
     """A transition definition from the plan JSON."""
     src: str
@@ -120,6 +134,7 @@ class TransitionDef:
     invoke_outcome: str | None = None  # "accepted" or "halted"
     invoke_output_bindings: list[str] | None = None  # output var names for accepted branch
     llm_eval_def: LLMEvalDef | None = None  # present when this is an llm_eval transition
+    foreach_def: ForeachDef | None = None  # present when this is a foreach transition
 
 
 @dataclass

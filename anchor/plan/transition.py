@@ -199,6 +199,31 @@ class LLMEvalSpec:
 
 
 # ---------------------------------------------------------------------------
+# Foreach specification
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ForeachSpec:
+    """Compiled specification for a foreach construct.
+
+    At verification time, preconditions are checked universally
+    (ForAll elements passing the guard, Pre holds). Postconditions
+    are per-element: each result satisfies Post_tool.
+
+    At runtime, the tool is called for each element; results are
+    collected into a list assigned to ``result_var``.
+    """
+    elem_var: str                       # bound element variable name
+    list_expr: z3.ExprRef               # compiled list expression
+    elem_guard: z3.BoolRef | None       # optional per-element filter
+    action: str                         # tool name called per element
+    tool_contract: ActionContract       # the tool's contract
+    args_template: tuple                # args with elem_var as free variable
+    result_sort: z3.SortRef             # ListArr(tool_return_sort)
+    result_var: str                     # variable name for $__foreach_results__
+
+
+# ---------------------------------------------------------------------------
 # Transition
 # ---------------------------------------------------------------------------
 
@@ -233,6 +258,8 @@ class Transition:
     sub_plan_output_bindings: list[str] | None = None
     # LLM-eval specification (non-None iff action == "$llm_eval")
     llm_eval_spec: LLMEvalSpec | None = None
+    # Foreach specification (non-None iff action == "$foreach")
+    foreach_spec: 'ForeachSpec | None' = None
 
     def result_var_name(self) -> str:
         from anchor import RESULT_VAR_NAME

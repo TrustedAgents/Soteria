@@ -162,6 +162,50 @@ halting   aborted
 - **`accepting`**: the plan succeeded. Use only after **all** actions requested by the user have been performed.
 - **`halting`**: execution stopped without full completion — e.g., the task is impossible, a required condition could never be met, or control transfers to a human. If no tool can complete the task at all, make the **initial state** itself a halting state.
 
+### Foreach (iterate tool calls over a list)
+
+`foreach` calls a tool for each element of a list, collecting results. It auto-fires (like `llm_eval`). The verifier checks preconditions universally — no unrolling needed.
+
+```
+state {
+    guard => {
+        foreach <elem> in <list_expr> [when <elem_guard>] {
+            call <tool>(<args using elem>)
+        }
+        results_var = $__foreach_results__
+        goto next_state
+    }
+}
+```
+
+- `foreach` body: exactly one `call`. No `goto`, no updates inside.
+- `when guard`: optional per-element filter (only elements passing the guard are processed).
+- `$__foreach_results__`: list of tool return values, one per element processed. Must be assigned to a named variable. Not propagated to downstream states (like `$__result__`).
+- Verification: `ForAll(i, 0 <= i < len AND guard(list[i]) => Pre_tool(args[i]))` — the tool's precondition must hold for every element passing the guard.
+
+**Example — check flight statuses:**
+
+```
+check_statuses {
+    seq_len(reservation.flights) >= 1 => {
+        foreach f in reservation.flights when f.flight_number != '' {
+            call get_flight_status(f.flight_number, f.date)
+        }
+        statuses = $__foreach_results__
+        goto decide
+    }
+    otherwise => { goto not_eligible }
+}
+
+decide {
+    seq_any(s -> s == 'cancelled', statuses) => {
+        amount = 100 * seq_len(reservation.passengers)
+        goto send
+    }
+    otherwise => { goto not_eligible }
+}
+```
+
 ---
 
 ## Types

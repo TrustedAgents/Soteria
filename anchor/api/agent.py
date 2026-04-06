@@ -311,7 +311,7 @@ def _plan_summary(plan: Plan) -> str:
     ]
     for t in plan.transitions:
         args_str = ", ".join(
-            f"{a.name}" if isinstance(a, Var) else a.sexpr()
+            f"{a.name}" if isinstance(a, Var) else (a.sexpr() if hasattr(a, 'sexpr') else repr(a))
             for a in t.args
         )
         guard_str = f" [when {t.guard.sexpr()}]" if not z3.is_true(t.guard) else ""
@@ -748,6 +748,8 @@ class AgentLoop:
             for t in unrolled_plan.transitions:
                 if t.llm_eval_spec is not None:
                     continue  # $llm_eval is a plan-internal construct, not a registered tool
+                if t.foreach_spec is not None:
+                    continue  # $foreach is a plan-internal construct, not a registered tool
                 if t.action not in unrolled_plan.actions:
                     raise VerificationError(
                         f"{plan_err_prefix}: Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",
