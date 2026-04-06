@@ -247,7 +247,7 @@ No chained comparisons — write `x > 0 AND x < 10`, not `0 < x < 10`.
 | `seq_len(s)` | Length |
 | `seq_at(s, i)` | Single-element sub-sequence at index `i` — returns `Seq[T]`, **not** `T` |
 | `seq_extract(s, offset, length)` | Sub-sequence |
-| `seq_contains(s, sub)` | Boolean containment test |
+| `seq_contains(s, sub)` | Sequence containment test |
 | `seq_indexof(s, sub, offset)` | First occurrence of `sub` from `offset`; −1 if absent |
 | `seq_replace(s, src, dst)` | Replace first occurrence of `src` with `dst` |
 | `seq_map(x -> body, s)` | Map `body` over each element `x` |
@@ -398,6 +398,99 @@ This is equivalent to `accepted($__result__) => { ... }` with no `halted` branch
 
 ---
 
+## LLM-Eval (Inline LLM-Computed Values)
+
+`llm_eval` is a plan construct that delegates value computation to the LLM at runtime. Unlike `call` (which invokes external tools), `llm_eval` asks the LLM to produce values satisfying an inline postcondition (`ensures`). This is useful when the computation is inherently LLM-native (extraction, classification, summarization, computations for optimal values, etc.) and hard to express with DSL expressions.
+
+At **verification time**, the `ensures` clause is assumed as an axiom — downstream states can rely on it. At **runtime**, the ensures clause is checked concretely against the LLM's output; failures trigger retries.
+
+### Single output
+
+```
+state_label {
+    [guard =>] {
+        llm_eval var_name: Type = infer(arg1, arg2, ...)
+            ensures { φ(var_name, arg1, arg2, ...) }
+        goto next_state
+    }
+}
+```
+
+- `var_name: Type` — the output variable and its type (same type syntax as `inputs`).
+- `infer(arg1, arg2, ...)` — context arguments (existing plan variables) passed to the LLM.
+- `ensures { φ }` — boolean DSL expression that the output must satisfy. References `var_name` and args directly.
+
+**Example — extracting a flight number:**
+
+```
+parse_request {
+    {
+        llm_eval flight_number: str = infer(user_message)
+            ensures { seq_len(flight_number) > 0 AND seq_len(flight_number) <= 10 }
+        goto lookup_flight
+    }
+}
+```
+
+### Multiple outputs
+
+```
+state_label {
+    [guard =>] {
+        llm_eval (var1: Type1, var2: Type2) = infer(arg1, ...)
+            ensures { φ(var1, var2, arg1, ...) }
+        goto next_state
+    }
+}
+```
+
+Parentheses around the output list distinguish multi-output from single-output. Each output variable is automatically declared as a plan variable.
+
+**Example — extracting structured info:**
+
+```
+extract_info {
+    {
+        llm_eval (flight_number: str, passenger_name: str) = infer(user_message)
+            ensures { seq_len(flight_number) > 0 AND seq_len(passenger_name) > 0 }
+        goto process
+    }
+}
+```
+
+### Optional clauses
+
+These clauses can appear after `ensures` and before `goto`:
+
+| Clause | Default | Description |
+|--------|---------|-------------|
+| `hint 'text'` | none | Natural-language instruction for the LLM (can also appear before `ensures`) |
+| `retries N` | 3 | Max retries when ensures check fails |
+| `model 'name'` | system agent | Model identifier for this eval (dispatched via `llm_eval_fn`) |
+
+**Example with all options:**
+
+```
+classify {
+    {
+        llm_eval intent: str = infer(user_message, valid_intents)
+            hint 'Classify the user intent into one of the valid categories'
+            ensures { seq_contains(valid_intents, make_seq(intent)) }
+            retries 5
+            model 'gpt-4o-mini'
+        goto route
+    }
+}
+```
+
+### Behavior
+
+- **Auto-fires**: `llm_eval` transitions fire automatically when the system enters a state with a guard-satisfied `llm_eval` transition. The agent does not need to request it.
+- **Prompt construction**: The system constructs a prompt including the output type specification, context argument values, the `hint` (if any), and the constraint (ensures clause). Format/type instructions are generated automatically — do not include them in the hint.
+- **Verification**: The `ensures` clause is treated as a postcondition with `pre = true`. The verifier propagates it to downstream path conditions, and optionally checks satisfiability.
+
+---
+
 ## Full Example
 
 ```
@@ -456,6 +549,52 @@ plan main {
 
     accepting done
     halting   halted
+}
+```
+
+### Example with llm_eval
+
+```
+plan main {
+    inputs {
+        user_message: str = 'I want to cancel flight AA123 and get a refund'
+        max_refund: int = 500
+    }
+
+    extract {
+        {
+            llm_eval flight_number: str = infer(user_message)
+                hint 'Extract the airline flight number from the message'
+                ensures { seq_len(flight_number) > 0 }
+            goto lookup
+        }
+    }
+
+    lookup {
+        {
+            call get_reservation(flight_number)
+            reservation = $__result__
+            goto compute_refund
+        }
+    }
+
+    compute_refund {
+        {
+            llm_eval refund_amount: int = infer(reservation, max_refund)
+                hint 'Determine the appropriate refund amount based on the reservation details and policy'
+                ensures { refund_amount >= 0 AND refund_amount <= max_refund }
+            goto issue
+        }
+    }
+
+    issue {
+        {
+            call process_refund(flight_number, refund_amount)
+            goto done
+        }
+    }
+
+    accepting done
 }
 ```
 

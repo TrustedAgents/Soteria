@@ -9,7 +9,7 @@ from anchor.api.agent import AgentResult, _get_lm
 from anchor.utils.compile import ToolRegistry, PlanRegistry
 from loguru import logger
 from tools import setup_airline_tools
-from airline_specs import all_specs
+from airline_specs import all_specs, modify_flights_same_origin_dest
 from anchor.plan import Plan
 from anchor.utils.exceptions import VerificationError
 from anchor.verify.trace import (
@@ -823,7 +823,7 @@ if __name__ == '__main__':
                 else:
                     logger.warning("No last successful plan found in cache, generating from scratch...")
 
-        specs = all_specs()
+        specs = [modify_flights_same_origin_dest()]
 
         with open("plans/airline/policy.md") as f:
             policy_str = f.read()

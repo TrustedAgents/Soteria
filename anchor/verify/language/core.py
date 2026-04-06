@@ -445,6 +445,44 @@ class ForallCall(Spec):
                 return f"`{self.describe()}` (forall {self.qcall.name}:{self.qcall.action}) failed at {binding}: {err}"
         return None
     
+    def to_z3_pred(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> tuple[z3.BoolRef, list[z3.BoolRef]] | None:
+        """Extract z3 predicate as conjunction of all instantiations.
+
+        For each matching call node, extract the body's z3 predicate.
+        Returns the conjunction (reflecting the universal: *every* binding
+        must satisfy the body).  If any binding cannot be extracted,
+        returns ``None`` to fall back to the per-binding ``check`` path.
+        """
+        calls = [
+            c for c in pgraph.ctx._call_by_id.values()
+            if c.transition.action == self.qcall.action
+        ]
+        if not calls:
+            # Vacuously true — no instances to check.
+            return (z3.BoolVal(True), [])
+        preds: list[z3.BoolRef] = []
+        all_assumptions: list[z3.BoolRef] = []
+        seen_formula: set[int] = set()
+        for c in calls:
+            if not _is_reachable(c, pgraph):
+                continue
+            new_env = {**env, self.qcall.name: c}
+            result = self.body.to_z3_pred(pgraph, new_env, proof_cache)
+            if result is None:
+                # Cannot extract z3 pred for this binding — fall back.
+                return None
+            pred, assumptions = result
+            preds.append(pred)
+            for a in assumptions:
+                a = z3.simplify(a)
+                if a.get_id() not in seen_formula:
+                    all_assumptions.append(a)
+                    seen_formula.add(a.get_id())
+        if not preds:
+            return (z3.BoolVal(True), [])
+        conjunction = z3.And(*preds) if len(preds) > 1 else preds[0]
+        return (conjunction, all_assumptions)
+
     def describe(self) -> str:
         return self.desc or f"∀ {self.qcall.name}:{self.qcall.action!r}. {self.body.describe()}"
 
@@ -473,11 +511,6 @@ class ExistsCall(Spec):
             last_err = self.body.check(pgraph, new_env, proof_cache)
             if last_err is None:
                 return None
-        # Non-convex fallback: value summaries may be disjunctive across
-        # bindings (e.g. no_flown == result1 OR no_flown == result2).
-        # Individual binding checks fail because the disjunction doesn't
-        # imply either disjunct.  Check the disjunction of all bindings'
-        # z3 predicates jointly.
         z3_preds: list[z3.BoolRef] = []
         all_assumptions: list[z3.BoolRef] = []
         seen_formula = set()

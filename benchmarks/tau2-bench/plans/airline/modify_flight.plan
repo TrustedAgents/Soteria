@@ -101,7 +101,7 @@ plan modify_flight {
     }
 
     update_flights {
-        seq_len(new_flights) >= 1 AND payment_id != '' AND seq_extract(payment_id, 0, 11) != 'certificate' AND (new_cabin == 'basic_economy' OR new_cabin == 'economy' OR new_cabin == 'business') => {
+        seq_len(new_flights) >= 1 AND payment_id != '' AND NOT seq_contains(payment_id, 'certificate') AND seq_extract(payment_id, 0, 11) != 'certificate' AND (new_cabin == 'basic_economy' OR new_cabin == 'economy' OR new_cabin == 'business') => {
             call update_reservation_flights(reservation_id, new_cabin, new_flights, payment_id)
             updated_reservation = $__result__
             goto update_passengers

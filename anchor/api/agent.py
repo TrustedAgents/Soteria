@@ -746,6 +746,8 @@ class AgentLoop:
             )
 
             for t in unrolled_plan.transitions:
+                if t.llm_eval_spec is not None:
+                    continue  # $llm_eval is a plan-internal construct, not a registered tool
                 if t.action not in unrolled_plan.actions:
                     raise VerificationError(
                         f"{plan_err_prefix}: Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",

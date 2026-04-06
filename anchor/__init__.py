@@ -7,6 +7,7 @@ from .system import (
     SystemConfig,
     PGAS,
 )
+from .plan.transition import LLMEvalSpec
 from .verify import (Verifier, And, Or, Not, Implies, ForAll, Exists, call, var, happens_before, formula, value_flows, input_of, output_of)
 from loguru import logger
 import sys

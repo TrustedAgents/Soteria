@@ -1252,7 +1252,8 @@ def compile_plan(
     # ------------------------------------------------------------------
     transitions: list[Transition] = []
     typing_ctx: dict[str, dict[str, z3.SortRef]] = { s : {} for s in plan_def.states }
-    for tdef in expanded_tdefs:
+    _llm_eval_sort_keys: list[str] = []  # synthetic sorts to remove from custom_sorts after compilation
+    for (i, tdef) in enumerate(expanded_tdefs):
         args: list[_Var | Any] = []
         for arg_item in tdef.args:
             if isinstance(arg_item, dict):
@@ -1265,11 +1266,53 @@ def compile_plan(
             else:
                 args.append(arg_item)
 
-        if tdef.action not in contracts:
+        # --- Handle $llm_eval transitions: create placeholder, defer to iterative phase ---
+        llm_eval_spec_compiled = None
+        if tdef.action == "$llm_eval" and tdef.llm_eval_def is not None:
+            eval_def = tdef.llm_eval_def
+
+            # Resolve output sorts and register output variables eagerly
+            # (output types are always known from the declaration).
+            out_sorts: list[z3.SortRef] = []
+            for odef in eval_def.outputs:
+                osort = type_str_to_sort(odef.type, custom_sorts)
+                out_sorts.append(osort)
+                if odef.name not in var_sorts:
+                    var_sorts[odef.name] = osort
+                    plan_def.variables[odef.name] = odef.type
+                    vars_by_name[odef.name] = _Var(odef.name)
+
+            # Build result sort (needed for placeholder contract).
+            if len(eval_def.outputs) == 1:
+                result_sort = out_sorts[0]
+            else:
+                dt_name = f"LLMEval_{tdef.src}"
+                dt = z3.Datatype(dt_name)
+                field_list = [(f"_f_{odef.name}", out_sorts[i]) for i, odef in enumerate(eval_def.outputs)]
+                dt.declare("mk", *field_list)
+                result_sort = dt.create()
+                custom_sorts[dt_name] = result_sort
+                _llm_eval_sort_keys.append(dt_name)
+
+            result_const = z3.Const("$__result__", result_sort)
+
+            # Placeholder contract — real contract built in iterative phase.
+            contract_key = f"$llm_eval_{tdef.src}_{i}"
+            contracts[contract_key] = ActionContract(
+                params=(),
+                result=result_const,
+                pre=z3.BoolVal(True),
+                post=z3.BoolVal(True),
+            )
+            tdef_action = contract_key
+        else:
+            tdef_action = tdef.action
+
+        if tdef_action not in contracts:
             from anchor.utils.exceptions import UnrecoverableError
-            logger.error(f"Transition {tdef.src} --[{tdef.action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
+            logger.error(f"Transition {tdef.src} --[{tdef_action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
             raise UnrecoverableError(
-                f"Transition action {tdef.action!r} has no registered tool contract; cannot compile transition.\n"
+                f"Transition action {tdef_action!r} has no registered tool contract; cannot compile transition.\n"
                 f"Fix: use one of the available tools: {', '.join(contracts.keys())}. Check spelling of the tool name."
             )
 
@@ -1280,15 +1323,16 @@ def compile_plan(
         transitions.append(Transition(
             src=tdef.src,
             dst=tdef.dst,
-            action=tdef.action,
+            action=tdef_action,
             args=tuple(args), # compiled to Z3 below
-            return_type=contracts[tdef.action].result.sort(),
-            contract=contracts[tdef.action],
+            return_type=contracts[tdef_action].result.sort(),
+            contract=contracts[tdef_action],
             raw_args=tuple(args),
             is_sub_plan=is_sub_plan,
             sub_plan_name=sub_plan_name,
             invoke_outcome=tdef.invoke_outcome,
             sub_plan_output_bindings=tdef.invoke_output_bindings,
+            llm_eval_spec=llm_eval_spec_compiled,
             # Leave guard/update as defaults; parsed below.
         ))
         typing_ctx[tdef.dst] |= {
@@ -1350,14 +1394,15 @@ def compile_plan(
     for oname, otype in plan_def.outputs.items():
         output_vars_sorts[oname] = type_str_to_sort(otype, custom_sorts)
 
-    # Include sub-plan invoke actions in the action set
+    # Include sub-plan invoke actions and llm_eval actions in the action set
     invoke_actions = {t.action for t in transitions if t.is_sub_plan}
+    llm_eval_actions = {t.action for t in transitions if t.llm_eval_spec is not None}
 
     plan = Plan(
         name=plan_def.name,
         states=states,
         initial_states={plan_def.initial_state},
-        actions={tdef.name for tdef in tool_defs} | invoke_actions,
+        actions={tdef.name for tdef in tool_defs} | invoke_actions | llm_eval_actions,
         contracts=contracts,
         transitions=transitions,
         accepting=set(plan_def.accepting),
@@ -1482,6 +1527,80 @@ def compile_plan(
                         if args_processed:
                             plan.transitions[idx].args = tuple(processed_args)
                             args_processed_transitions.add(idx)
+
+                    # Deferred llm_eval compilation: build the real contract
+                    # and LLMEvalSpec once the full type context is available.
+                    if (t.llm_eval_spec is None
+                        and hasattr(expanded_tdefs[idx], 'llm_eval_def')
+                        and expanded_tdefs[idx].llm_eval_def is not None):
+                        from anchor.plan.transition import LLMEvalSpec as _LLMEvalSpec
+                        eval_def = expanded_tdefs[idx].llm_eval_def
+
+                        # Check that all infer args have known sorts now.
+                        all_arg_sorts = {}
+                        for aname in eval_def.args:
+                            if aname in ctx:
+                                all_arg_sorts[aname] = ctx[aname]
+                            elif aname in var_sorts:
+                                all_arg_sorts[aname] = var_sorts[aname]
+                        if len(all_arg_sorts) == len(eval_def.args):
+                            now_parsing = eval_def.ensures
+                            # Build ensures env from full context + outputs.
+                            ensures_env = dict(ctx)
+                            ensures_env.update(all_arg_sorts)
+                            out_sorts_iter = []
+                            out_type_strs_iter = []
+                            for odef in eval_def.outputs:
+                                osort = type_str_to_sort(odef.type, custom_sorts)
+                                out_sorts_iter.append(osort)
+                                out_type_strs_iter.append(odef.type)
+                                ensures_env[odef.name] = osort
+
+                            result_sort = t.return_type
+                            result_const = z3.Const("$__result__", result_sort)
+                            if len(eval_def.outputs) == 1:
+                                ensures_env["$__result__"] = result_sort
+
+                            ensures_expr = parse_expr(eval_def.ensures, ensures_env, custom_sorts)
+
+                            # Substitute output var names → $__result__ in postcondition
+                            if len(eval_def.outputs) == 1:
+                                oname = eval_def.outputs[0].name
+                                ensures_post = z3.substitute(
+                                    ensures_expr,
+                                    (z3.Const(oname, out_sorts_iter[0]), result_const),
+                                )
+                            else:
+                                subs = []
+                                for i, odef in enumerate(eval_def.outputs):
+                                    accessor = result_sort.accessor(0, i)
+                                    subs.append((z3.Const(odef.name, out_sorts_iter[i]), accessor(result_const)))
+                                ensures_post = z3.substitute(ensures_expr, *subs)
+
+                            param_consts = [z3.Const(a, all_arg_sorts[a]) for a in eval_def.args]
+                            synthetic_contract = ActionContract(
+                                params=tuple(param_consts),
+                                result=result_const,
+                                pre=z3.BoolVal(True),
+                                post=ensures_post,
+                            )
+                            contracts[t.action] = synthetic_contract
+                            t.contract = synthetic_contract
+
+                            t.llm_eval_spec = _LLMEvalSpec(
+                                output_names=tuple(o.name for o in eval_def.outputs),
+                                output_sorts=tuple(out_sorts_iter),
+                                output_type_strs=tuple(out_type_strs_iter),
+                                arg_names=tuple(eval_def.args),
+                                arg_sorts=tuple(all_arg_sorts[a] for a in eval_def.args),
+                                ensures=ensures_expr,
+                                ensures_str=eval_def.ensures,
+                                hint=eval_def.hint,
+                                retries=eval_def.retries,
+                                model=eval_def.model,
+                            )
+                            changed = True
+
                 except SyntaxError as exc:
                     raise SyntaxError(
                         f"Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
@@ -1535,14 +1654,25 @@ def compile_plan(
                 f"Ensure all variables used in the RHS are declared in inputs or assigned in a state "
                 f"that precedes '{t.src}'."
             )
-        if idx not in args_processed_transitions:
+        if idx not in args_processed_transitions and t.llm_eval_spec is None:
             raise ValueError(
                 f"Unprocessed args on {t.src}->{t.dst}: {t.args}.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"
                 f"Fix: a call argument references a variable not available at state '{t.src}'. "
                 f"Declare it in inputs or assign it in a state that precedes '{t.src}'."
             )
-    
+        # Check that deferred llm_eval was compiled.
+        if (t.llm_eval_spec is None
+            and idx < len(expanded_tdefs)
+            and hasattr(expanded_tdefs[idx], 'llm_eval_def')
+            and expanded_tdefs[idx].llm_eval_def is not None):
+            raise ValueError(
+                f"llm_eval on {t.src}->{t.dst} could not be compiled: "
+                f"not all infer arguments have known types at state '{t.src}'.\n"
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: ensure all infer(...) arguments are declared or assigned before state '{t.src}'."
+            )
+
         # then, check whether args match the sorts of parameters taken by the action
         contract = contracts.get(t.action)
         if contract is not None:
@@ -1812,6 +1942,186 @@ def _parse_invoke_block(
     return transitions
 
 
+def _parse_llm_eval_block(src: str, guard: str | None, body: str) -> TransitionDef:
+    """Parse an llm_eval construct from a transition arm body.
+
+    Syntax::
+
+        llm_eval var: Type = infer(arg1, arg2, ...)
+            [hint 'instruction text']
+            ensures { φ }
+            [retries N]
+            [model 'model-name']
+        goto next_state
+
+    Multi-output::
+
+        llm_eval (var1: Type1, var2: Type2) = infer(arg1, ...)
+            ensures { φ }
+        goto next_state
+    """
+    from anchor.mcp.schemas import LLMEvalDef, LLMEvalOutputDef
+
+    text = body.strip()
+
+    # --- Extract the llm_eval header (everything before 'ensures') ----------
+    # Find 'ensures' keyword at line start or after whitespace
+    ensures_match = _re.search(r'\bensures\s*\{', text)
+    if ensures_match is None:
+        raise ValueError(
+            f"llm_eval in state '{src}' is missing an 'ensures {{ ... }}' block.\n"
+            f"Fix: every llm_eval must have an ensures clause specifying the postcondition."
+        )
+
+    header_text = text[:ensures_match.start()].strip()
+
+    # Remove the 'llm_eval' prefix
+    if header_text.startswith("llm_eval"):
+        header_text = header_text[len("llm_eval"):].strip()
+
+    # --- Parse outputs and infer args from header ---------------------------
+    # Header is either:
+    #   var: Type = infer(arg1, arg2, ...)
+    #   (var1: Type1, var2: Type2) = infer(arg1, arg2, ...)
+    eq_match = _re.search(r'\s*=\s*infer\s*\(', header_text)
+    if eq_match is None:
+        raise ValueError(
+            f"llm_eval in state '{src}': expected '= infer(...)' after output declarations.\n"
+            f"Got: {header_text!r}\n"
+            f"Fix: use 'llm_eval var: Type = infer(arg1, arg2, ...)'."
+        )
+
+    outputs_text = header_text[:eq_match.start()].strip()
+    # Find the closing ')' for infer(...)
+    infer_paren_start = eq_match.end() - 1  # position of '(' in 'infer('
+    # Count from the original text to find matching paren
+    infer_abs_start = header_text.index("infer(") + len("infer(") - 1
+    paren_depth = 1
+    i = infer_abs_start + 1
+    while i < len(header_text) and paren_depth > 0:
+        if header_text[i] == '(':
+            paren_depth += 1
+        elif header_text[i] == ')':
+            paren_depth -= 1
+        i += 1
+    args_text = header_text[infer_abs_start + 1 : i - 1].strip()
+
+    # Parse output declarations
+    outputs: list[LLMEvalOutputDef] = []
+    if outputs_text.startswith("(") and outputs_text.endswith(")"):
+        # Multi-output: (var1: Type1, var2: Type2)
+        inner = outputs_text[1:-1].strip()
+        for part in inner.split(","):
+            part = part.strip()
+            if ":" not in part:
+                raise ValueError(
+                    f"llm_eval output '{part}' must have a type annotation (e.g., 'var: Type')."
+                )
+            colon = part.index(":")
+            oname = part[:colon].strip()
+            otype = part[colon + 1:].strip()
+            outputs.append(LLMEvalOutputDef(name=oname, type=otype))
+    else:
+        # Single output: var: Type
+        if ":" not in outputs_text:
+            raise ValueError(
+                f"llm_eval output '{outputs_text}' must have a type annotation (e.g., 'var: Type')."
+            )
+        colon = outputs_text.index(":")
+        oname = outputs_text[:colon].strip()
+        otype = outputs_text[colon + 1:].strip()
+        outputs.append(LLMEvalOutputDef(name=oname, type=otype))
+
+    # Parse infer arguments
+    arg_names: list[str] = []
+    if args_text:
+        for a in args_text.split(","):
+            a = a.strip()
+            if a:
+                arg_names.append(a)
+
+    # --- Parse ensures block ------------------------------------------------
+    ensures_brace = text.index("{", ensures_match.start())
+    ensures_close = _find_matching_brace(text, ensures_brace)
+    ensures_str = text[ensures_brace + 1 : ensures_close].strip()
+
+    # --- Parse optional trailing clauses (hint, retries, model, goto) -------
+    rest = text[ensures_close + 1:]
+    hint: str | None = None
+    retries: int = 3
+    model: str | None = None
+    dst: str | None = None
+
+    for raw_line in rest.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("hint "):
+            # hint 'text' or hint "text"
+            hint_val = line[5:].strip()
+            if (hint_val.startswith("'") and hint_val.endswith("'")) or \
+               (hint_val.startswith('"') and hint_val.endswith('"')):
+                hint_val = hint_val[1:-1]
+            hint = hint_val
+        elif line.startswith("retries "):
+            retries = int(line[8:].strip())
+        elif line.startswith("model "):
+            model_val = line[6:].strip()
+            if (model_val.startswith("'") and model_val.endswith("'")) or \
+               (model_val.startswith('"') and model_val.endswith('"')):
+                model_val = model_val[1:-1]
+            model = model_val
+        elif line.startswith("goto "):
+            dst = line[5:].strip()
+
+    # Check for hint BEFORE ensures (between header and ensures)
+    pre_ensures = text[eq_match.end():ensures_match.start()].strip()
+    # After the infer(...) closing paren and before ensures
+    after_infer = text[text.index(")", eq_match.end()) + 1 : ensures_match.start()].strip()
+    for raw_line in after_infer.splitlines():
+        line = raw_line.strip()
+        if line.startswith("hint "):
+            hint_val = line[5:].strip()
+            if (hint_val.startswith("'") and hint_val.endswith("'")) or \
+               (hint_val.startswith('"') and hint_val.endswith('"')):
+                hint_val = hint_val[1:-1]
+            hint = hint_val
+
+    if dst is None:
+        raise ValueError(
+            f"llm_eval in state '{src}' is missing a 'goto' statement.\n"
+            f"Fix: every llm_eval block must end with 'goto <state_label>'."
+        )
+
+    llm_eval_def = LLMEvalDef(
+        outputs=outputs,
+        args=arg_names,
+        ensures=ensures_str,
+        hint=hint,
+        retries=retries,
+        model=model,
+    )
+
+    # Build update: each output variable gets stored from $__result__
+    update: dict[str, str] = {}
+    if len(outputs) == 1:
+        update[outputs[0].name] = "$__result__"
+    else:
+        # Use prefixed field names (_f_<name>) to match the synthetic datatype.
+        for out in outputs:
+            update[out.name] = f"$__result__._f_{out.name}"
+
+    return TransitionDef(
+        src=src,
+        dst=dst,
+        action="$llm_eval",
+        args=[{"var": a} for a in arg_names],
+        guard=guard if guard else None,
+        update=update,
+        llm_eval_def=llm_eval_def,
+    )
+
+
 def _parse_transition_body(
     src: str,
     guard: str | None,
@@ -1861,6 +2171,11 @@ def _parse_transition_body(
                     t.guard = guard
             return transitions
         # Otherwise fall through to line-by-line processing (shorthand invoke).
+
+    # --- Check for llm_eval construct -----------------------------------------
+    llm_eval_match = _re.match(r"llm_eval\s+", text[scan:])
+    if llm_eval_match:
+        return _parse_llm_eval_block(src, guard, body)
 
     # --- Line-by-line processing for simple transitions ---------------------
     action: str | None = None
@@ -2104,9 +2419,8 @@ def compile_plans(
             if pdef.outputs:
                 plan_registry.register(name, plan, pre_defined=is_built_in)
         except Exception as exc:
-            raise type(exc)(
-                f"Error compiling plan '{name}': {exc}"
-            ) from exc
+            exc.add_note(f"Error compiling plan '{name}'")
+            raise
 
     return compiled
 

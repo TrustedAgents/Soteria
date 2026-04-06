@@ -377,19 +377,19 @@ def modify_payment_not_certificate() -> Spec:
     credit card — not a certificate.
 
     Policy: 'the user needs to provide a single gift card or credit card for
-    payment or refund method.'
-
-    Payment IDs follow the format 'credit_card_XXX', 'gift_card_XXX', or
-    'certificate_XXX'. We verify the payment_id does not start with
-    'certificate' and that it flows from the user's profile."""
+    payment or refund method.'"""
     c_update = call("c_upd_fl_pay", UPDATE_FLIGHTS)
     c_user = call("c_user_pay", GET_USER)
     return ForAll(c_update,
         desc="If flights are changed, the user must provide a single gift card or credit card for payment (not a certificate), and it must be in the user profile",
-        fix="When updating flights, the payment_id must come from the user's profile (call get_user_details first) and must be a gift card or credit card — not a certificate. Guard that payment_id does not start with 'certificate'.",
+        fix="When updating flights, the payment_id must come from the user's profile (call get_user_details first) and must be a gift card or credit card — not a certificate. Guard that payment_id is not a certificate (via seq.contains).",
         body=And(
+            formula(
+                    lambda payment_id: z3.Not(z3.Contains(payment_id, z3.StringVal("certificate"))),
+                    input_of(c_update, "payment_id"),
+            ),
             Exists(c_user, body=And(
-                happens_before(c_user, c_update),
+                value_flows(output_of(c_user), input_of(c_update, "payment_id"))
             ), fix="Call get_user_details before update_reservation_flights and use a payment_id from the user's profile.",
             ),
         ))

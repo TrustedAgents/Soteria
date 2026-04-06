@@ -91,6 +91,8 @@ class Rule(enum.Enum):
     EXEC_FAIL         = "Exec-Fail"          # 3c
     DROP              = "Drop"               # 4
     CONTINUE          = "Continue"           # 5
+    LLM_EVAL          = "LLM-Eval"           # 6
+    LLM_EVAL_FAIL     = "LLM-Eval-Fail"     # 6a
 
 
 @dataclass(frozen=True)
@@ -190,6 +192,19 @@ class PGAS:
     agent_output_hook: Callable[[Any], Any] = lambda x: None
 
     plan_registry: Any = None  # Optional PlanRegistry for hierarchical plans
+
+    llm_eval_fn: Callable[[str, Any], str] | None = None
+    """Optional raw-string LLM callable for llm_eval transitions.
+
+    Signature: (prompt: str, spec: LLMEvalSpec) -> str
+
+    When set, bypasses DSPy and uses this callable directly.
+    The spec carries the optional ``model`` field so the implementer can
+    dispatch to different models per-eval site."""
+
+    llm_eval_lm: Any = None
+    """Optional ``dspy.LM`` instance for llm_eval transitions.
+    If None, uses ``dspy.settings.lm``."""
 
     # ------------------------------------------------------------------
     # Initial configuration
@@ -413,6 +428,17 @@ class PGAS:
                 output_history=new_out if new_out is not None else Out,
                 trace=tr,
             )
+
+        # ==============================================================
+        # Phase 0: Auto-fire llm_eval transitions (Rule 6)
+        # ==============================================================
+        if delta is None:
+            for t in self.plan.transitions_from(label):
+                if t.llm_eval_spec is not None and _eval_guard(t.guard, sigma, self.plan.typing_ctx[label]):
+                    result = self._execute_llm_eval(t, sigma, config)
+                    if isinstance(result, Halt):
+                        return result
+                    return result
 
         # ==============================================================
         # Phase 1: pending action  δ = (τ, V̄)  → Rules 3, 3a, 3b, 3c
@@ -839,6 +865,400 @@ class PGAS:
             return None, f"Sub-plan '{name}' halted but has no declared halting states", child_trace
 
         return None, f"Sub-plan '{name}' did not reach a terminal state", child_trace
+
+    # ------------------------------------------------------------------
+    # LLM-Eval execution
+    # ------------------------------------------------------------------
+
+    def _execute_llm_eval(
+        self,
+        tau: Transition,
+        sigma: ConcreteState,
+        config: SystemConfig,
+    ) -> 'SystemConfig | Halt':
+        """Execute an llm_eval transition by prompting the LLM and checking ensures.
+
+        Auto-fires the transition: constructs a prompt from the spec, calls the
+        LLM, parses the result, checks the postcondition (ensures), and applies
+        the state update.  Retries up to ``spec.retries`` times on failure.
+
+        Returns the successor SystemConfig on success, or Halt on
+        postcondition violation after all retries are exhausted.
+        """
+        from anchor.utils.compile import to_z3, from_z3, check_tauto
+        from anchor.plan.transition import LLMEvalSpec
+
+        spec: LLMEvalSpec = tau.llm_eval_spec
+        label = config.plan_id.label
+        In = config.input_queue
+        Out = config.output_history
+        tr = config.trace
+
+        # Resolve argument values from sigma.
+        arg_values: dict[str, Val] = {}
+        for aname in spec.arg_names:
+            if aname in sigma:
+                arg_values[aname] = sigma[aname]
+
+        # Call the LLM and parse structured output.
+        last_error: str | None = None
+        eval_history = None  # dspy.History for retry context
+        for attempt in range(spec.retries + 1):
+            try:
+                if self.llm_eval_fn is not None:
+                    # Custom callable path.
+                    prompt = _build_llm_eval_prompt(spec, arg_values)
+                    if last_error is not None:
+                        prompt += f"\n\n[Previous attempt failed: {last_error}. Please try again.]"
+                    raw_response = self.llm_eval_fn(prompt, spec)
+                    parsed_values = _parse_llm_eval_response(
+                        raw_response, spec,
+                        self.tool_registry.nominal_pyty_ctx,
+                        self.plan.sort_ctx,
+                    )
+                else:
+                    # DSPy structured output path with history for retries.
+                    parsed_values, eval_history = _dspy_llm_eval(
+                        spec, arg_values,
+                        self.tool_registry.nominal_pyty_ctx,
+                        self.plan.sort_ctx,
+                        lm=self.llm_eval_lm,
+                        last_error=last_error,
+                        history=eval_history,
+                    )
+            except Exception as exc:
+                last_error = f"Parse error: {exc}"
+                logger.warning(f"[Rule 6a] LLM-Eval parse error (attempt {attempt+1}/{spec.retries+1}): {exc}")
+                continue
+
+            # Check ensures postcondition concretely.
+            if _check_llm_eval_ensures(spec, parsed_values, arg_values, self.plan.sort_ctx):
+                # Success — apply update and transition.
+                if len(spec.output_names) == 1:
+                    result_val = parsed_values[spec.output_names[0]]
+                    contract = tau.contract
+                    new_sigma = _apply_update(
+                        sigma, tau.update, contract, result_val,
+                        self.plan.typing_ctx[label],
+                        self.tool_registry.nominal_pyty_ctx,
+                    )
+                else:
+                    # Multi-output: directly assign each output variable
+                    # to sigma, bypassing the synthetic datatype round-trip.
+                    new_sigma = dict(sigma)
+                    for oname in spec.output_names:
+                        new_sigma[oname] = parsed_values[oname]
+
+                logger.info(
+                    f"[Rule 6] LLM-Eval  outputs={parsed_values}  "
+                    f"state={label!r} -> {tau.dst!r}"
+                )
+                prov, prov_input_vars = _transition_provenance(tau, set(sigma.keys()))
+                tr.append(TraceEvent(
+                    rule=Rule.LLM_EVAL, src_label=label, dst_label=tau.dst,
+                    action=tau.action, args=tuple(arg_values.values()),
+                    result=parsed_values,
+                    provenance=prov, input_vars=prov_input_vars,
+                ))
+                return SystemConfig(
+                    agent=config.agent,
+                    plan_id=PlanID(
+                        label=tau.dst,
+                        context=new_sigma,
+                        pending=None,
+                    ),
+                    input_queue=In,
+                    output_history=Out,
+                    trace=tr,
+                )
+            else:
+                last_error = f"ensures check failed for values {parsed_values}"
+                logger.warning(
+                    f"[Rule 6a] LLM-Eval ensures failed (attempt {attempt+1}/{spec.retries+1}): "
+                    f"values={parsed_values}"
+                )
+
+        # All retries exhausted — halt.
+        logger.error(f"[Rule 6a] LLM-Eval failed after {spec.retries+1} attempts at state {label!r}")
+        tr.append(TraceEvent(
+            rule=Rule.LLM_EVAL_FAIL, src_label=label,
+            action=tau.action, error=last_error,
+        ))
+        return Halt(
+            action=tau.action,
+            args=tuple(arg_values.values()),
+            result=None,
+            trace=tr,
+        )
+
+
+# ===========================================================================
+# LLM-Eval: DSPy structured output
+# ===========================================================================
+
+import dspy as _dspy
+
+
+class _LLMEvalSignature(_dspy.Signature):
+    """Compute values from context.  Return ONLY the JSON object."""
+    task: str = _dspy.InputField(desc="Instructions, output schema, and constraints.")
+    context: str = _dspy.InputField(desc="Variable bindings available as context.")
+    error_feedback: str = _dspy.InputField(desc="Error from the previous attempt, or empty if first try.")
+    history: _dspy.History = _dspy.InputField()
+    result_json: dict = _dspy.OutputField(desc="JSON object matching the schema in task. Must include ALL requested fields.")
+
+
+def _dspy_llm_eval(
+    spec: 'LLMEvalSpec',
+    arg_values: dict[str, Val],
+    pyty_ctx: dict[str, type],
+    sort_ctx: dict[str, 'z3.SortRef'],
+    lm: Any = None,
+    last_error: str | None = None,
+    history: '_dspy.History | None' = None,
+) -> tuple[dict[str, Val], '_dspy.History']:
+    """Execute an llm_eval via DSPy with a typed ``dict`` output field.
+
+    Returns ``(parsed_values, updated_history)`` so the caller can feed
+    history back on retry — matching the pattern in
+    :class:`~anchor.api.planner.Planner`.
+    """
+    import json as _json
+    from anchor.utils.compile import make_value_for
+
+    if history is None:
+        history = _dspy.History(messages=[])
+
+    # Build a concrete task description with an example of the expected output.
+    example_obj = {}
+    for oname, otype in zip(spec.output_names, spec.output_type_strs):
+        if otype in ("int",):
+            example_obj[oname] = 0
+        elif otype in ("real", "float"):
+            example_obj[oname] = 0.0
+        elif otype in ("bool",):
+            example_obj[oname] = True
+        else:
+            example_obj[oname] = f"<{otype}>"
+
+    task_lines: list[str] = []
+    if spec.hint:
+        task_lines.append(f"Task: {spec.hint}")
+    task_lines.append(f"Output schema (you MUST return ALL these fields): {_json.dumps(example_obj)}")
+    task_lines.append(f"Constraint on the output: {spec.ensures_str}")
+
+    # Build context string.
+    ctx_parts = [f"{a} = {v}" for a, v in arg_values.items()]
+    context_str = "\n".join(ctx_parts) if ctx_parts else "(none)"
+
+    # Build actionable error feedback.
+    error_str = ""
+    if last_error:
+        error_str = (
+            f"{last_error}\n"
+            f"You MUST return a JSON object with these exact keys: {list(spec.output_names)}"
+        )
+
+    # Call DSPy.
+    predictor = _dspy.Predict(_LLMEvalSignature)
+    if lm is not None:
+        predictor = _dspy.Predict(_LLMEvalSignature, lm=lm)
+
+    pred = predictor(
+        task="\n".join(task_lines),
+        context=context_str,
+        error_feedback=error_str,
+        history=history,
+    )
+
+    # Append this turn to history for potential retry.
+    history.messages.append({
+        "error_feedback": error_str,
+        **pred,
+    })
+
+    result_dict: dict = pred.result_json
+
+    # Convert raw dict values to typed Python values.
+    parsed: dict[str, Val] = {}
+    for oname, osort, otype in zip(spec.output_names, spec.output_sorts, spec.output_type_strs):
+        if oname not in result_dict:
+            raise ValueError(
+                f"Missing output field '{oname}' in LLM response. "
+                f"Got keys: {list(result_dict.keys())}. "
+                f"Expected keys: {list(spec.output_names)}."
+            )
+        raw_val = result_dict[oname]
+
+        # Data model (dict → Python data model instance)
+        if isinstance(raw_val, dict) and osort.kind() == z3.Z3_DATATYPE_SORT:
+            py_type = pyty_ctx.get(otype) or pyty_ctx.get(osort.name())
+            if py_type is not None:
+                parsed[oname] = make_value_for(raw_val, py_type)
+                continue
+
+        # Primitives
+        if osort == z3.StringSort():
+            parsed[oname] = str(raw_val)
+        elif osort == z3.IntSort():
+            parsed[oname] = int(raw_val)
+        elif osort == z3.RealSort():
+            parsed[oname] = float(raw_val)
+        elif osort == z3.BoolSort():
+            parsed[oname] = bool(raw_val) if isinstance(raw_val, bool) else str(raw_val).lower() == "true"
+        else:
+            from anchor.utils.compile import from_z3, to_z3
+            parsed[oname] = from_z3(to_z3(raw_val, osort), pyty_ctx)
+
+    return parsed, history
+
+
+# ===========================================================================
+# LLM-Eval: legacy prompt construction and response parsing (llm_eval_fn)
+# ===========================================================================
+
+def _build_llm_eval_prompt(
+    spec: 'LLMEvalSpec',
+    arg_values: dict[str, Val],
+) -> str:
+    """Build the prompt sent to the LLM for an llm_eval transition."""
+    from anchor.plan.transition import LLMEvalSpec
+
+    lines: list[str] = []
+
+    # Instruction
+    if spec.hint:
+        lines.append(f"Task: {spec.hint}")
+        lines.append("")
+
+    # Output specification
+    if len(spec.output_names) == 1:
+        oname = spec.output_names[0]
+        otype = spec.output_type_strs[0]
+        lines.append(f"Produce a single value of type `{otype}`.")
+    else:
+        lines.append("Produce values for the following variables:")
+        for oname, otype in zip(spec.output_names, spec.output_type_strs):
+            lines.append(f"  - {oname}: {otype}")
+
+    # Context
+    if arg_values:
+        lines.append("")
+        lines.append("Given context:")
+        for aname, aval in arg_values.items():
+            lines.append(f"  - {aname} = {aval}")
+
+    # Constraints
+    lines.append("")
+    lines.append(f"Constraint: the output must satisfy: {spec.ensures_str}")
+
+    return "\n".join(lines)
+
+
+def _parse_llm_eval_response(
+    raw: str,
+    spec: 'LLMEvalSpec',
+    pyty_ctx: dict[str, type],
+    sort_ctx: dict[str, 'z3.SortRef'],
+) -> dict[str, Val]:
+    """Parse the LLM's raw text response into typed Python values.
+
+    Uses the existing ``parse_expr`` / ``from_z3`` / ``make_value_for``
+    pipeline from :mod:`anchor.utils.compile` so that all types
+    (primitives, sequences, custom datatypes / data models, etc.)
+    are handled uniformly.
+    """
+    from anchor.utils.compile import from_z3, to_z3, make_value_for
+    from anchor.utils.expr_parser import parse_expr
+    import json as _json
+
+    raw = raw.strip()
+
+    def _parse_single(raw_val: Any, sort: 'z3.SortRef', type_str: str) -> Val:
+        """Convert a raw value (string or JSON-parsed) to a typed Python value."""
+        # Data model (dict from JSON → Python data model instance)
+        if isinstance(raw_val, dict) and sort.kind() == z3.Z3_DATATYPE_SORT:
+            py_type = pyty_ctx.get(type_str) or pyty_ctx.get(sort.name())
+            if py_type is not None:
+                return make_value_for(raw_val, py_type)
+
+        # Primitives: coerce directly without Z3 round-trip.
+        if sort == z3.StringSort():
+            return str(raw_val)
+        if sort == z3.IntSort():
+            return int(raw_val)
+        if sort == z3.RealSort():
+            return float(raw_val)
+        if sort == z3.BoolSort():
+            if isinstance(raw_val, bool):
+                return raw_val
+            return str(raw_val).strip().lower() == "true"
+
+        # Complex types (sequences, dicts, custom datatypes, etc.).
+        if isinstance(raw_val, str):
+            # Parse as a DSL expression (e.g. "make_seq(1, 2, 3)").
+            z3_val = parse_expr(raw_val.strip(), {}, sort_ctx)
+            return from_z3(z3_val, pyty_ctx)
+        # Already a parsed JSON value (list, dict, etc.) — convert via Z3.
+        return from_z3(to_z3(raw_val, sort), pyty_ctx)
+
+    if len(spec.output_names) == 1:
+        oname = spec.output_names[0]
+        osort = spec.output_sorts[0]
+        otype = spec.output_type_strs[0]
+        # For single output: if the sort is a datatype, try parsing as JSON first.
+        if osort.kind() == z3.Z3_DATATYPE_SORT:
+            try:
+                obj = _json.loads(raw)
+                return {oname: _parse_single(obj, osort, otype)}
+            except (_json.JSONDecodeError, ValueError):
+                pass
+        return {oname: _parse_single(raw, osort, otype)}
+    else:
+        # Multi-output: parse JSON.
+        # Strip markdown code fences if present.
+        if raw.startswith("```"):
+            lines = raw.split("\n")
+            lines = [l for l in lines if not l.strip().startswith("```")]
+            raw = "\n".join(lines)
+
+        obj = _json.loads(raw)
+        result: dict[str, Val] = {}
+        for oname, osort, otype in zip(spec.output_names, spec.output_sorts, spec.output_type_strs):
+            if oname not in obj:
+                raise ValueError(f"Missing output field '{oname}' in LLM response")
+            result[oname] = _parse_single(obj[oname], osort, otype)
+        return result
+
+
+def _check_llm_eval_ensures(
+    spec: 'LLMEvalSpec',
+    parsed_values: dict[str, Val],
+    arg_values: dict[str, Val],
+    sort_ctx: dict[str, 'z3.SortRef'],
+) -> bool:
+    """Check the ensures postcondition against concrete values.
+
+    Substitutes output variable names and arg variable names in the
+    ensures expression with their concrete values and checks tautology.
+    """
+    from anchor.utils.compile import to_z3, check_tauto
+    import z3
+
+    subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+
+    # Substitute output variables
+    for oname, osort in zip(spec.output_names, spec.output_sorts):
+        if oname in parsed_values:
+            subs.append((z3.Const(oname, osort), to_z3(parsed_values[oname], osort)))
+
+    # Substitute arg variables (sorts are stored in spec.arg_sorts)
+    for aname, asort in zip(spec.arg_names, spec.arg_sorts):
+        if aname in arg_values:
+            subs.append((z3.Const(aname, asort), to_z3(arg_values[aname], asort)))
+
+    result = z3.substitute(spec.ensures, *subs) if subs else spec.ensures
+    return check_tauto(result)
 
 
 # ===========================================================================

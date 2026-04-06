@@ -178,11 +178,14 @@ class LLMEvalSpec:
         Max retries on ensures failure (default 3).
     model : str | None
         Optional model identifier (None = use system default).
+    arg_sorts : tuple[z3.SortRef, ...]
+        Z3 sorts for each context argument (parallel to arg_names).
     """
     output_names: tuple[str, ...]
     output_sorts: tuple[z3.SortRef, ...]
     output_type_strs: tuple[str, ...]
     arg_names: tuple[str, ...]
+    arg_sorts: tuple[z3.SortRef, ...]
     ensures: z3.BoolRef
     ensures_str: str
     hint: str | None = None
@@ -223,6 +226,8 @@ class Transition:
     sub_plan_name: str | None = None
     invoke_outcome: str | None = None  # "accepted" or "halted"
     sub_plan_output_bindings: list[str] | None = None
+    # LLM-eval specification (non-None iff action == "$llm_eval")
+    llm_eval_spec: LLMEvalSpec | None = None
 
     def result_var_name(self) -> str:
         from anchor import RESULT_VAR_NAME
