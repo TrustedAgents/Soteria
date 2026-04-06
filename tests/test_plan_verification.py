@@ -1,0 +1,694 @@
+"""End-to-end tests for plan verification.
+
+Tests both progress checks (guard feasibility, precondition feasibility,
+ensures) and safety specifications against airline domain plans.
+
+Requirements: airline benchmark setup (tools, data models, sub-plans).
+Run from repo root:
+    python -m pytest tests/test_plan_verification.py -v
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+# Add benchmarks dir so airline_setup / tools are importable
+_bench = Path(__file__).resolve().parent.parent / "benchmarks" / "tau2-bench"
+if str(_bench) not in sys.path:
+    sys.path.insert(0, str(_bench))
+
+
+@pytest.fixture(scope="module")
+def env():
+    """Set up tool registry, plan registry, and agent loop once for all tests."""
+    from loguru import logger
+    logger.remove()
+    logger.add(sys.stderr, level="ERROR")
+
+    from anchor.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+    from anchor.plan import Plan
+    from anchor.api.agent import AgentLoop
+
+    tr = ToolRegistry()
+    pr = PlanRegistry()
+
+    from tools import setup_airline_tools
+    setup_airline_tools(tr)
+
+    plans_dir = _bench / "plans" / "airline"
+    if plans_dir.exists():
+        for f in sorted(plans_dir.iterdir()):
+            if f.suffix == ".plan" and f.stem not in ("modify_flight",):
+                try:
+                    Plan.parse_from(f.read_text(), tr, pr, is_builtin=True)
+                except Exception:
+                    pass
+
+    agent = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[], verify=False)
+
+    class Env:
+        tool_registry = tr
+        plan_registry = pr
+        agent_loop = agent
+
+        @staticmethod
+        def compile(plan_text: str) -> Plan:
+            plans = Plan.parse_from(plan_text, tr, pr)
+            return list(plans.values())[0]
+
+        @staticmethod
+        def verify(plan: Plan, specs=None):
+            from anchor.utils.exceptions import VerificationError
+            try:
+                agent._verify_plan(plan, specs or [])
+                return True, None
+            except VerificationError as e:
+                return False, e
+            finally:
+                reset_solver()
+
+    yield Env()
+    reset_solver()
+
+
+def _spec_failed(error, spec_name: str) -> bool:
+    return error is not None and spec_name in error.spec
+
+
+# ===========================================================================
+# PROGRESS CHECKS
+# ===========================================================================
+
+class TestGuardFeasibility:
+
+    def test_simple_cancel_passes(self, env):
+        plan = env.compile("""
+        plan main {
+            uses cancel_flight
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+            }
+            start {
+                {
+                    invoke cancel_flight(user_id, reservation_id, 'other') {
+                        accepted(result) => { goto done }
+                        halted => { goto failed }
+                    }
+                }
+            }
+            accepting done
+            halting failed
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_otherwise_covers_all(self, env):
+        """otherwise branch ensures no dead end even with symbolic guards."""
+        plan = env.compile("""
+        plan main {
+            inputs { user_id: string = 'u1' }
+            vars { user: User }
+            start {
+                { call get_user_details(user_id)
+                  user = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(user.reservations) >= 1 => { goto done }
+                otherwise => { goto empty }
+            }
+            accepting done
+            halting empty
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok
+
+    def test_dead_end_fails(self, env):
+        plan = env.compile("""
+        plan main {
+            inputs { x: int = 1 }
+            start {
+                x > 0 => { goto middle }
+                otherwise => { goto done }
+            }
+            middle {
+                x > 100 => { goto done }
+            }
+            accepting done
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert not ok
+        assert _spec_failed(err, "GuardFeasibility")
+
+
+class TestPreconditionFeasibility:
+
+    def test_cancel_with_guards_passes(self, env):
+        plan = env.compile("""
+        plan main {
+            uses cancel_flight
+            inputs {
+                user_id: string = 'alice_123'
+                reservation_id: string = 'RES001'
+            }
+            start {
+                user_id != '' AND reservation_id != '' => {
+                    invoke cancel_flight(user_id, reservation_id, 'change_of_plan') {
+                        accepted(r) => { goto done }
+                        halted => { goto failed }
+                    }
+                }
+                otherwise => { goto failed }
+            }
+            accepting done
+            halting failed
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+
+class TestEnsures:
+
+    def test_ensures_hold_at_accepting(self, env):
+        plan = env.compile("""
+        plan main {
+            inputs { x: int = 10 }
+            outputs { result: int }
+            ensures { result >= 0 }
+            start {
+                {
+                    result = x
+                    goto done
+                }
+            }
+            accepting done
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+
+# ===========================================================================
+# LIST / DICT / LLM_EVAL IN PLANS
+# ===========================================================================
+
+class TestListOperations:
+
+    def test_seq_len_in_guard(self, env):
+        plan = env.compile("""
+        plan main {
+            inputs { user_id: string = 'u1' }
+            vars { user: User }
+            start {
+                { call get_user_details(user_id)
+                  user = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(user.reservations) >= 1 => { goto done }
+                otherwise => { goto empty }
+            }
+            accepting done
+            halting empty
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_seq_map_in_tool_arg(self, env):
+        """seq_map result passed directly to tool call (matches real plan patterns)."""
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+                old_first_name: string = 'Alice'
+                old_last_name: string = 'Smith'
+                new_last_name: string = 'Jones'
+            }
+            vars {
+                reservation: Reservation
+            }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto update }
+            }
+            update {
+                reservation.user_id == user_id AND seq_any(p -> p.first_name == old_first_name AND p.last_name == old_last_name, reservation.passengers) => {
+                    call update_reservation_passengers(reservation_id, seq_map(p -> ite(p.first_name == old_first_name AND p.last_name == old_last_name, Passenger.make(p.first_name, new_last_name, p.dob), p), reservation.passengers))
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_seq_any_in_guard(self, env):
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                target: string = 'AA100'
+            }
+            vars { flights: list[DirectFlight] }
+            start {
+                { call search_direct_flight('JFK', 'LAX', '2024-06-01')
+                  flights = $__result__
+                  goto check }
+            }
+            check {
+                seq_any(f -> f.flight_number == target, flights) => { goto found }
+                otherwise => { goto not_found }
+            }
+            accepting found
+            halting not_found
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_bracket_access(self, env):
+        plan = env.compile("""
+        plan main {
+            inputs {
+                reservation_id: string = 'R1'
+            }
+            vars {
+                reservation: Reservation
+                first_flight: ReservationFlight
+            }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(reservation.flights) >= 1 => {
+                    first_flight = reservation.flights[0]
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+
+class TestDictOperations:
+
+    def test_has_key_in_llm_eval_ensures(self, env):
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+            }
+            vars {
+                user: User
+                reservation: Reservation
+            }
+            start {
+                { call get_user_details(user_id)
+                  user = $__result__
+                  goto get_resv }
+            }
+            get_resv {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto pick_payment }
+            }
+            pick_payment {
+                {
+                    llm_eval chosen: str = infer(user) {
+                        ensures { has_key(user.payment_methods, chosen) AND chosen != '' }
+                        payment_id = chosen
+                        goto update
+                    }
+                }
+            }
+            update {
+                seq_len(reservation.flights) >= 1 AND payment_id != '' AND NOT seq_contains(payment_id, 'certificate') => {
+                    call update_reservation_flights(reservation_id, reservation.cabin, seq_map(f -> FlightInfo.make(f.flight_number, f.date), reservation.flights), payment_id)
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+
+class TestLLMEval:
+
+    def test_llm_eval_with_update_propagation(self, env):
+        """llm_eval output flows to another variable via update."""
+        plan = env.compile("""
+        plan main {
+            inputs { user_id: string = 'u1' }
+            vars { user: User }
+            start {
+                { call get_user_details(user_id)
+                  user = $__result__
+                  goto select }
+            }
+            select {
+                {
+                    llm_eval chosen: str = infer(user) {
+                        ensures { has_key(user.payment_methods, chosen) }
+                        payment_id = chosen
+                        goto done
+                    }
+                }
+            }
+            accepting done
+        }
+        """)
+        ok, err = env.verify(plan)
+        assert ok, f"Expected pass, got: {err}"
+
+
+# ===========================================================================
+# SAFETY SPECIFICATIONS
+# ===========================================================================
+
+class TestPassengerCountSpec:
+
+    def test_guarded_count_passes(self, env):
+        from airline_specs import passenger_count_unchanged
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+                new_passengers: list[Passenger]
+            }
+            vars { reservation: Reservation }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(new_passengers) == seq_len(reservation.passengers) => {
+                    call update_reservation_passengers(reservation_id, new_passengers)
+                    goto done
+                }
+                otherwise => { goto denied }
+            }
+            accepting done
+            halting denied
+        }
+        """)
+        ok, err = env.verify(plan, [passenger_count_unchanged()])
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_unguarded_count_fails(self, env):
+        from airline_specs import passenger_count_unchanged
+        plan = env.compile("""
+        plan main {
+            inputs {
+                reservation_id: string = 'R1'
+                new_passengers: list[Passenger]
+            }
+            start {
+                { call update_reservation_passengers(reservation_id, new_passengers)
+                  goto done }
+            }
+            accepting done
+        }
+        """)
+        ok, err = env.verify(plan, [passenger_count_unchanged()])
+        assert not ok, "Expected failure: no guard on passenger count"
+
+
+class TestPaymentNotCertificateSpec:
+
+    def test_certificate_guard_passes(self, env):
+        """Payment flows from user profile via llm_eval, with certificate guard."""
+        from airline_specs import modify_payment_not_certificate
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+                new_flights: list[FlightInfo]
+            }
+            vars { user: User }
+            start {
+                { call get_user_details(user_id)
+                  user = $__result__
+                  goto pick_payment }
+            }
+            pick_payment {
+                {
+                    llm_eval chosen: str = infer(user) {
+                        ensures { has_key(user.payment_methods, chosen) AND chosen != '' AND NOT seq_contains(chosen, 'certificate') }
+                        payment_id = chosen
+                        goto update
+                    }
+                }
+            }
+            update {
+                seq_len(new_flights) >= 1 AND payment_id != '' AND NOT seq_contains(payment_id, 'certificate') => {
+                    call update_reservation_flights(reservation_id, 'economy', new_flights, payment_id)
+                    goto done
+                }
+                otherwise => { goto denied }
+            }
+            accepting done
+            halting denied
+        }
+        """)
+        ok, err = env.verify(plan, [modify_payment_not_certificate()])
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_no_certificate_guard_fails(self, env):
+        from airline_specs import modify_payment_not_certificate
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+                new_flights: list[FlightInfo]
+                payment_id: string = 'certificate_001'
+            }
+            vars { user: User }
+            start {
+                { call get_user_details(user_id)
+                  user = $__result__
+                  goto update }
+            }
+            update {
+                seq_len(new_flights) >= 1 AND payment_id != '' => {
+                    call update_reservation_flights(reservation_id, 'economy', new_flights, payment_id)
+                    goto done
+                }
+                otherwise => { goto denied }
+            }
+            accepting done
+            halting denied
+        }
+        """)
+        ok, err = env.verify(plan, [modify_payment_not_certificate()])
+        assert not ok, "Expected failure: no certificate guard"
+
+
+class TestBaggageSpec:
+
+    def test_baggage_increase_guard_passes(self, env):
+        from airline_specs import baggage_only_increase
+        plan = env.compile("""
+        plan main {
+            inputs {
+                reservation_id: string = 'R1'
+                payment_id: string = 'gc_001'
+                new_total: int = 3
+                new_nonfree: int = 1
+            }
+            vars { reservation: Reservation }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check }
+            }
+            check {
+                new_total >= reservation.total_baggages AND new_nonfree >= reservation.nonfree_baggages AND payment_id != '' => {
+                    call update_reservation_baggages(reservation_id, new_total, new_nonfree, payment_id)
+                    goto done
+                }
+                otherwise => { goto denied }
+            }
+            accepting done
+            halting denied
+        }
+        """)
+        ok, err = env.verify(plan, [baggage_only_increase()])
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_baggage_no_guard_fails(self, env):
+        from airline_specs import baggage_only_increase
+        plan = env.compile("""
+        plan main {
+            inputs {
+                reservation_id: string = 'R1'
+                payment_id: string = 'gc_001'
+                new_total: int = 0
+                new_nonfree: int = 0
+            }
+            start {
+                payment_id != '' => {
+                    call update_reservation_baggages(reservation_id, new_total, new_nonfree, payment_id)
+                    goto done
+                }
+                otherwise => { goto denied }
+            }
+            accepting done
+            halting denied
+        }
+        """)
+        ok, err = env.verify(plan, [baggage_only_increase()])
+        assert not ok, "Expected failure: no baggage >= guard"
+
+
+class TestBookingSearchSpec:
+
+    def test_search_before_book_passes(self, env):
+        from airline_specs import book_requires_flight_search
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                origin: string = 'JFK'
+                destination: string = 'LAX'
+                date: string = '2024-06-01'
+                passengers: list[Passenger]
+                payments: list[Payment]
+            }
+            vars {
+                flights: list[DirectFlight]
+                flight_infos: list[FlightInfo]
+            }
+            start {
+                { call search_direct_flight(origin, destination, date)
+                  flights = $__result__
+                  goto check }
+            }
+            check {
+                seq_len(flights) >= 1 => {
+                    flight_infos = make_seq(FlightInfo.make(flights[0].flight_number, date))
+                    goto book
+                }
+                otherwise => { goto no_flights }
+            }
+            book {
+                seq_len(flight_infos) >= 1 => {
+                    call book_reservation(user_id, origin, destination, 'one_way', 'economy', flight_infos, passengers, payments, 0, 0, 'no')
+                    goto done
+                }
+                otherwise => { goto no_flights }
+            }
+            accepting done
+            halting no_flights
+        }
+        """)
+        ok, err = env.verify(plan, [book_requires_flight_search()])
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_no_search_before_book_fails(self, env):
+        from airline_specs import book_requires_flight_search
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                origin: string = 'JFK'
+                destination: string = 'LAX'
+                flight_infos: list[FlightInfo]
+                passengers: list[Passenger]
+                payments: list[Payment]
+            }
+            start {
+                { call book_reservation(user_id, origin, destination, 'one_way', 'economy', flight_infos, passengers, payments, 0, 0, 'no')
+                  goto done }
+            }
+            accepting done
+        }
+        """)
+        ok, err = env.verify(plan, [book_requires_flight_search()])
+        assert not ok, "Expected failure: no search before booking"
+
+
+class TestCancellationFlownSpec:
+
+    def test_flown_check_before_cancel_passes(self, env):
+        from airline_specs import cancel_no_flown_segments
+        plan = env.compile("""
+        plan main {
+            inputs {
+                user_id: string = 'u1'
+                reservation_id: string = 'R1'
+            }
+            vars {
+                reservation: Reservation
+                no_flown: bool
+            }
+            start {
+                { call get_reservation_details(reservation_id)
+                  reservation = $__result__
+                  goto check_flown }
+            }
+            check_flown {
+                seq_len(reservation.flights) >= 1 => {
+                    call check_no_flown(reservation.flights)
+                    no_flown = $__result__
+                    goto decide
+                }
+                otherwise => { goto fail }
+            }
+            decide {
+                no_flown == true => {
+                    call cancel_reservation(reservation_id)
+                    goto done
+                }
+                otherwise => { goto fail }
+            }
+            accepting done
+            halting fail
+        }
+        """)
+        ok, err = env.verify(plan, [cancel_no_flown_segments()])
+        assert ok, f"Expected pass, got: {err}"
+
+    def test_no_flown_check_before_cancel_fails(self, env):
+        from airline_specs import cancel_no_flown_segments
+        plan = env.compile("""
+        plan main {
+            inputs {
+                reservation_id: string = 'R1'
+            }
+            start {
+                { call cancel_reservation(reservation_id)
+                  goto done }
+            }
+            accepting done
+        }
+        """)
+        ok, err = env.verify(plan, [cancel_no_flown_segments()])
+        assert not ok, "Expected failure: no flown check before cancel"
