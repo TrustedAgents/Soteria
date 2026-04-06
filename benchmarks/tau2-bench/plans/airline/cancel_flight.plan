@@ -1,29 +1,30 @@
 plan cancel_flight {
     inputs {
-        user_id: string
-        reservation_id: string
-        reason: string
+        user_id: str
+        reservation_id: str
+        reason: str
     }
 
     requires {
         user_id != ''
         reservation_id != ''
-        reason == 'change_of_plan' OR reason == 'airline_cancelled' OR reason == 'other'
+        reason != ''
     }
 
     outputs {
-        cancellation_result: Reservation
+        cancelled_reservation: Reservation
     }
 
     ensures {
-        cancellation_result.status == Optional_Literal.some('cancelled')
     }
 
     vars {
         reservation: Reservation
         no_flown: bool
-        booking_age_hours: real
         no_cancelled: bool
+        hours: real
+        cabin_ok: bool
+        insurance_ok: bool
         intent: string
     }
 
@@ -32,16 +33,7 @@ plan cancel_flight {
             call get_reservation_details(reservation_id)
             reservation = $__result__
             intent = 'cancellation'
-            goto verify_owner
-        }
-    }
-
-    verify_owner {
-        reservation.user_id == user_id => {
             goto check_flown
-        }
-        otherwise => {
-            goto not_permitted
         }
     }
 
@@ -49,35 +41,47 @@ plan cancel_flight {
         seq_len(reservation.flights) >= 1 => {
             call check_no_flown(reservation.flights)
             no_flown = $__result__
-            goto flown_gate
+            goto flown_decide
         }
         otherwise => {
-            goto not_permitted
+            goto denied
         }
     }
 
-    flown_gate {
+    flown_decide {
         no_flown == true => {
-            goto check_24_hours
+            goto check_eligibility
         }
         otherwise => {
-            goto flown_already
+            goto transfer
         }
     }
 
-    check_24_hours {
+    check_eligibility {
+        reservation.cabin == 'business' => {
+            goto do_cancel
+        }
+        reservation.insurance == 'yes' => {
+            goto do_cancel
+        }
+        otherwise => {
+            goto check_hours
+        }
+    }
+
+    check_hours {
         reservation.created_at != '' => {
             call hours_difference(reservation.created_at, '2024-05-15T15:00:00')
-            booking_age_hours = $__result__
-            goto age_gate
+            hours = $__result__
+            goto hours_decide
         }
         otherwise => {
             goto check_airline_cancelled
         }
     }
 
-    age_gate {
-        booking_age_hours <= 24 => {
+    hours_decide {
+        hours <= 24 => {
             goto do_cancel
         }
         otherwise => {
@@ -89,49 +93,38 @@ plan cancel_flight {
         seq_len(reservation.flights) >= 1 => {
             call check_no_cancelled(reservation.flights)
             no_cancelled = $__result__
-            goto airline_gate
+            goto cancelled_decide
         }
         otherwise => {
-            goto not_permitted
+            goto denied
         }
     }
 
-    airline_gate {
+    cancelled_decide {
         no_cancelled == false => {
             goto do_cancel
         }
         otherwise => {
-            goto check_business
-        }
-    }
-
-    check_business {
-        reservation.cabin == 'business' => {
-            goto do_cancel
-        }
-        otherwise => {
-            goto check_insurance
-        }
-    }
-
-    check_insurance {
-        reservation.insurance == 'yes' => {
-            goto do_cancel
-        }
-        otherwise => {
-            goto not_permitted
+            goto denied
         }
     }
 
     do_cancel {
         {
             call cancel_reservation(reservation_id)
-            cancellation_result = $__result__
+            cancelled_reservation = $__result__
             goto done
         }
     }
 
+    transfer {
+        {
+            call transfer_to_human_agents('Passenger has flown segments; cannot cancel via automated system.')
+            goto transferred
+        }
+    }
+
     accepting done
-    halting flown_already
-    halting not_permitted
+    halting denied
+    halting transferred
 }

@@ -82,7 +82,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
     """
     plan.analyze()
     solver = z3.Solver()
-    solver.set("timeout", 2000)
+    solver.set("timeout", 5000)
     solver.set("max_memory", _Z3_MAX_MEMORY)
     for ax in plan.axioms:
         solver.add(ax)

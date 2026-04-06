@@ -120,6 +120,8 @@ Model Context Protocol server. `plan_builder.py` contains `compile_contract()` (
 
 9. **Provenance graph `FlowPath-Chain` rule** — `FlowPath(x, z) :- FlowPath(x, y), FlowPath(y, z)` enables composing flow segments across action boundaries (e.g., tool output → llm_eval → variable update).
 
+10. **`seq_map` causes solver timeouts when stored in intermediate variables** — the Lambda expression on complex Datatypes creates formulas too large for the guard feasibility solver. Pass `seq_map` results directly as tool call arguments in the same transition instead. See "Verification-Friendly Patterns" in `plan_dsl_syntax.md`.
+
 ## Maintenance
 
 **Keep `anchor/api/prompts/plan_dsl_syntax.md` in sync** whenever the DSL parser or compiler changes. This file is the LLM-facing reference for plan syntax and is used to generate plans. Changes to:

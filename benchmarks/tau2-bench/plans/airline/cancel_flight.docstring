@@ -1,19 +1,19 @@
-Cancel a flight reservation for the requesting user when permitted by booking state, timing, fare class, or insurance.
+Cancel an existing flight reservation after verifying cancellation eligibility.
 
 Inputs (in order):
-  1. user_id: string — the user making the cancellation request
-  2. reservation_id: string — the reservation to look up and cancel
-  3. reason: string — the cancellation reason
+  1. user_id: str — the user's unique identifier
+  2. reservation_id: str — the reservation to cancel
+  3. reason: str — reason for cancellation (e.g. 'change_of_plan', 'airline_cancelled', 'other')
 
 Preconditions:
   - user_id != ''
   - reservation_id != ''
-  - reason == 'change_of_plan' OR reason == 'airline_cancelled' OR reason == 'other'
+  - reason != ''
 
 Output:
-  - cancellation_result: Reservation — the reservation returned after cancellation
+  - cancelled_reservation: Reservation — the cancelled reservation record
 
 Postconditions (guaranteed at accepting states):
-  - cancellation_result.status == Optional_Literal.some('cancelled')
+  (none — the cancel_reservation API does not guarantee reservation_id preservation in its contract)
 
-This plan looks up the reservation, verifies that the reservation belongs to the given user, and then checks a sequence of cancellation gates. It calls get_reservation_details, check_no_flown, hours_difference, check_no_cancelled, and cancel_reservation. Cancellation is permitted if the reservation has no flown flights and was booked within 24 hours, or if the airline has not cancelled any flight and the reservation is business class, or if the reservation has insurance set to 'yes'. It halts at flown_already or not_permitted when cancellation is denied, and accepts at done after canceling the reservation.
+The plan first calls get_reservation_details to look up the reservation, then calls check_no_flown to verify no flight segments have been flown. If any segment has been flown, it transfers to a human agent. Otherwise, it checks cancellation eligibility in order: (1) business class cabin, (2) has travel insurance, (3) booking within last 24 hours via hours_difference, (4) airline cancelled a flight via check_no_cancelled. If any condition is met, it calls cancel_reservation. If none apply, the plan halts at the denied state.

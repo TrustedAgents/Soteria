@@ -1,38 +1,35 @@
-Books a flight reservation after validating the user, route availability, cabin, baggage allowance, payment methods, and membership-based booking rules.
+Book a flight reservation after searching for available flights and selecting payment methods from the user's profile.
 
 Inputs (in order):
-  1. user_id: str — user identifier
-  2. trip_type: Literal['round_trip', 'one_way'] — requested trip type
-  3. origin: str — departure location
-  4. destination: str — arrival location
-  5. cabin: Literal['business', 'economy', 'basic_economy'] — requested cabin class
-  6. flights: list[FlightInfo] — requested flight information
-  7. passengers: list[Passenger] — passengers for the booking
-  8. payment_methods: list[Payment] — payment methods to use
-  9. total_baggages: int — total baggage count
-  10. nonfree_baggages: int — count of non-free baggages
-  11. insurance: Literal['yes', 'no'] — insurance selection
+  1. user_id: str — the user's unique identifier
+  2. trip_type: Literal['round_trip', 'one_way'] — type of trip
+  3. origin: str — IATA code for departure airport
+  4. destination: str — IATA code for arrival airport
+  5. cabin: Literal['business', 'economy', 'basic_economy'] — cabin class
+  6. passengers: list[Passenger] — list of passengers (1–5)
+  7. total_baggages: int — total checked bags
+  8. nonfree_baggages: int — number of non-free checked bags
+  9. insurance: Literal['yes', 'no'] — whether to add travel insurance
+  10. outbound_date: str — departure date for outbound flight
+  11. return_date: str — return date (used only for round_trip)
 
 Preconditions:
-  - user_id != '' AND origin != '' AND destination != '' AND origin != destination AND (trip_type == 'one_way' OR trip_type == 'round_trip') AND (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business') AND seq_len(flights) >= 1 AND flights[0].date != '' AND seq_len(passengers) >= 1 AND seq_len(passengers) <= 5 AND seq_len(payment_methods) >= 1 AND seq_len(payment_methods) <= 5 AND total_baggages >= 0 AND nonfree_baggages >= 0 AND nonfree_baggages <= total_baggages AND (insurance == 'yes' OR insurance == 'no') => {
-            goto lookup_user
-        }
-        otherwise => {
-            goto invalid_booking
-        }
+  - user_id != ''
+  - origin != '' AND destination != '' AND origin != destination
+  - outbound_date != ''
+  - 1 <= seq_len(passengers) <= 5
+  - total_baggages >= 0, nonfree_baggages >= 0, nonfree_baggages <= total_baggages
 
 Output:
-  - reservation: Reservation — resulting reservation record
+  - booked_reservation: Reservation — the newly created reservation
 
 Postconditions (guaranteed at accepting states):
-  - reservation.reservation_id != ''
-  - reservation.user_id == user_id
-  - reservation.origin == origin
-  - reservation.destination == destination
-  - reservation.flight_type == trip_type
-  - reservation.cabin == cabin
-  - reservation.total_baggages == total_baggages
-  - reservation.nonfree_baggages == nonfree_baggages
-  - reservation.insurance == insurance
+  - booked_reservation.user_id == user_id
+  - booked_reservation.origin == origin
+  - booked_reservation.destination == destination
+  - booked_reservation.cabin == cabin
+  - booked_reservation.total_baggages == total_baggages
+  - booked_reservation.nonfree_baggages == nonfree_baggages
+  - booked_reservation.insurance == insurance
 
-The plan first checks that the booking request is well-formed, then calls get_user_details(user_id) to fetch the user profile. It converts the provided payment methods into profile-linked payment methods, searches for a direct flight with search_direct_flight(origin, destination, flights[0].date), and if none is found it searches with search_onestop_flight(...). If no matching itinerary exists, it halts in invalid_booking. If a matching itinerary exists, it validates the user’s membership tier and cabin-specific baggage rules, and on success calls book_reservation(...) to create the reservation, then accepts in booked.
+The plan first calls get_user_details to verify the user and obtain their payment methods. It then searches for outbound flights via search_direct_flight, and for round trips also searches the return leg. An llm_eval step selects the appropriate flights from the search results. Another llm_eval step selects payment methods from the user's profile. Finally, it calls book_reservation with all the assembled inputs. The plan halts at no_flights if no outbound results are found or if flight/payment selection fails the guard checks.

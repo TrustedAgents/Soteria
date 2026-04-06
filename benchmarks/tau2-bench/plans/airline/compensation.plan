@@ -8,15 +8,23 @@ plan compensation {
     requires {
         user_id != ''
         reservation_id != ''
-        complaint_type == 'cancelled_flight' OR complaint_type == 'delayed_flight'
+        complaint_type != ''
     }
 
     outputs {
-        amount: int
+        cert_amount: int
     }
 
     ensures {
-        amount > 0
+        cert_amount > 0
+    }
+
+    vars {
+        user: User
+        reservation: Reservation
+        flight_status: string
+        amount: int
+        intent: string
     }
 
     lookup_user {
@@ -37,7 +45,13 @@ plan compensation {
     }
 
     check_eligibility {
-        user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business' => {
+        user.membership == 'silver' OR user.membership == 'gold' => {
+            goto verify_status
+        }
+        reservation.insurance == 'yes' => {
+            goto verify_status
+        }
+        reservation.cabin == 'business' => {
             goto verify_status
         }
         otherwise => {
@@ -46,45 +60,34 @@ plan compensation {
     }
 
     verify_status {
-        seq_len(reservation.flights) >= 1 AND reservation.flights[0].flight_number != '' AND reservation.flights[0].date != '' => {
+        seq_len(reservation.flights) >= 1 => {
             call get_flight_status(reservation.flights[0].flight_number, reservation.flights[0].date)
             flight_status = $__result__
-            goto check_status
+            goto status_decide
         }
         otherwise => {
             goto not_eligible
         }
     }
 
-    check_status {
-        complaint_type == 'cancelled_flight' AND flight_status == 'cancelled' => {
-            goto compute_amount
+    status_decide {
+        flight_status == 'cancelled' => {
+            amount = 100 * seq_len(reservation.passengers)
+            goto send
         }
-        complaint_type == 'delayed_flight' AND flight_status == 'delayed' => {
-            goto compute_amount
-        }
-        otherwise => {
-            goto not_eligible
-        }
-    }
-
-    compute_amount {
-        complaint_type == 'cancelled_flight' => {
-            amount = seq_len(reservation.passengers) * 100
-            goto issue_certificate
-        }
-        complaint_type == 'delayed_flight' => {
-            amount = seq_len(reservation.passengers) * 50
-            goto issue_certificate
+        flight_status == 'delayed' => {
+            amount = 50 * seq_len(reservation.passengers)
+            goto send
         }
         otherwise => {
             goto not_eligible
         }
     }
 
-    issue_certificate {
+    send {
         amount > 0 => {
             call send_certificate(user_id, amount)
+            cert_amount = amount
             goto done
         }
         otherwise => {

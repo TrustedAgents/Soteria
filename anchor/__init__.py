@@ -12,8 +12,10 @@ from .verify import (Verifier, And, Or, Not, Implies, ForAll, Exists, call, var,
 from loguru import logger
 import sys
 
-logger.remove(0)
+try:
+    logger.remove(0)
+except ValueError:
+    pass
 logger.add(sys.stderr, format="<level>{level: <8}</level> | <level>{message}</level>", colorize=True)
 
-RESULT_VAR_NAME = "$__result__"
-ANCHOR_DT_TAG = "__anchor_tagged__"
+from .constants import RESULT_VAR_NAME, ANCHOR_DT_TAG  # noqa: F401

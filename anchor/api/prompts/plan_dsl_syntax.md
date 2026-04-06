@@ -713,3 +713,123 @@ plan main {
     halting   rejected
 }
 ```
+
+---
+
+## Verification-Friendly Patterns
+
+The plan verifier uses Z3 SMT solving. Some patterns are efficient for the solver; others cause timeouts. Follow these guidelines:
+
+### Avoid storing `seq_map` results in intermediate variables
+
+When the verifier propagates value summaries through states, expressions containing `seq_map` on complex datatypes create formulas too large for the solver. Instead, **pass `seq_map` results directly as tool call arguments** in the same transition.
+
+```
+# BAD — seq_map stored in variable, then referenced in a later state guard.
+# The solver must reason about the Lambda expression in the path condition.
+build {
+    flight_infos = seq_map(f -> FlightInfo.make(f.flight_number, f.date), reservation.flights)
+    goto update
+}
+update {
+    seq_len(flight_infos) >= 1 => {   # solver struggles here
+        call update_reservation_flights(reservation_id, cabin, flight_infos, payment_id)
+        goto done
+    }
+}
+
+# GOOD — seq_map passed inline as a tool argument. Guard uses the source list.
+update {
+    seq_len(reservation.flights) >= 1 => {
+        call update_reservation_flights(reservation_id, cabin,
+            seq_map(f -> FlightInfo.make(f.flight_number, f.date), reservation.flights),
+            payment_id)
+        goto done
+    }
+}
+```
+
+The same applies to `seq_map` with `ite` for conditional element updates:
+
+```
+# GOOD — seq_map with ite passed directly to tool call
+update_name {
+    seq_any(p -> p.first_name == old_first AND p.last_name == old_last, reservation.passengers) => {
+        call update_reservation_passengers(reservation_id,
+            seq_map(p -> ite(p.first_name == old_first AND p.last_name == old_last,
+                             Passenger.make(p.first_name, new_last, p.dob), p),
+                    reservation.passengers))
+        goto done
+    }
+}
+```
+
+### Use `seq_len` and `seq_any` in guards, not `seq_count` or `seq_fold_left`
+
+`seq_len` is a simple accessor (instant for the solver). `seq_any` and `seq_all` use quantifiers that Z3 handles well. But `seq_count` and `seq_fold_left` use recursive definitions that can slow verification.
+
+```
+# GOOD — seq_any in guard (quantifier-based, efficient)
+seq_any(f -> f.flight_number == target, flights) => { ... }
+
+# GOOD — seq_len in guard (accessor, instant)
+seq_len(reservation.flights) >= 1 => { ... }
+
+# AVOID in guards if possible — seq_count (recursive definition)
+seq_count(p -> p.first_name == 'Alice', passengers) >= 1 => { ... }
+# BETTER — use seq_any instead
+seq_any(p -> p.first_name == 'Alice', passengers) => { ... }
+```
+
+### Keep list operations close to the tool call
+
+If you need to compute a value from a list (e.g., sum of prices via `seq_fold_left`), do it in the **same state** as the tool call that uses the result, not in a prior state.
+
+### Split states for type resolution, not for list processing
+
+When a tool call returns a complex type (e.g., `Reservation`), you must split into a separate state to access its fields (updates see pre-update values). But **don't** create extra intermediate states for list transformations — keep the transformation and the tool call together.
+
+```
+# GOOD — split only for type resolution
+start {
+    { call get_reservation_details(reservation_id)
+      reservation = $__result__
+      goto update }
+}
+update {
+    reservation.user_id == user_id => {
+        call update_reservation_passengers(reservation_id,
+            seq_map(p -> Passenger.make(p.first_name, new_last, p.dob),
+                    reservation.passengers))
+        goto done
+    }
+}
+
+# BAD — unnecessary intermediate state for seq_map
+start { ... goto build }
+build {
+    mapped = seq_map(...)  # stored in variable → value summary grows
+    goto update
+}
+update {
+    seq_len(mapped) >= 1 => { ...  # solver struggles with mapped in path condition
+    }
+}
+```
+
+### Fall back to `llm_eval` for complex computations
+
+When a DSL expression causes solver timeouts, use `llm_eval` with an `ensures` clause instead. The verifier trusts `ensures` as an axiom without proving how the value was computed; the runtime checks it concretely.
+
+```
+# Instead of: best = seq_fold_left(acc, f -> ite(f.price < acc, f.price, acc), 99999, flights)
+# Use llm_eval:
+pick {
+    {
+        llm_eval best: int = infer(flights) {
+            ensures { best >= 0 AND seq_any(f -> f.price == best, flights) }
+            goto book
+        }
+    }
+}
+```

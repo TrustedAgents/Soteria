@@ -8,7 +8,6 @@ z3 constraints on inputs/outputs) for each action.
 import z3
 from anchor.verify import *
 import anchor.verify.correctness as C
-from anchor.utils.compile import list_len as _list_len
 
 
 # =============================================================================
@@ -362,7 +361,7 @@ def passenger_count_unchanged() -> Spec:
             happens_before(c_resv, c_pax),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_pax, "reservation_id")),
             formula(
-                lambda new_pax, resv: _list_len(new_pax) == _list_len(
+                lambda new_pax, resv: list_len(new_pax) == list_len(
                     _z3_field(resv, "passengers")
                 ),
                 input_of(c_pax, "passengers"),
@@ -375,15 +374,25 @@ def passenger_count_unchanged() -> Spec:
 
 def modify_payment_not_certificate() -> Spec:
     """When flights are changed, the payment method must be a gift card or
-    credit card — not a certificate.
+    credit card — not a certificate — and must come from the user's profile.
 
     Policy: 'the user needs to provide a single gift card or credit card for
-    payment or refund method.'"""
+    payment or refund method. The payment method must already be in user
+    profile for safety reasons.'
+
+    We check two things:
+    1. The payment_id does not contain 'certificate' (guards not-a-certificate).
+    2. The payment_id flows from get_user_details output (derived from user
+       profile). This holds for plans that use llm_eval to pick from user's
+       payment_methods dict, since the FlowPath-Chain rule composes:
+       get_user_details output → user → llm_eval(user) → chosen → payment_id."""
     c_update = call("c_upd_fl_pay", UPDATE_FLIGHTS)
     c_user = call("c_user_pay", GET_USER)
     return ForAll(c_update,
         desc="If flights are changed, the user must provide a single gift card or credit card for payment (not a certificate), and it must be in the user profile",
-        fix="When updating flights, the payment_id must come from the user's profile (call get_user_details first) and must be a gift card or credit card — not a certificate. Guard that payment_id is not a certificate (via seq.contains).",
+        fix="When updating flights, the payment_id must come from the user's profile "
+            "(call get_user_details first, then select a payment via llm_eval or "
+            "from user.payment_methods) and must not be a certificate.",
         body=And(
             formula(
                     lambda payment_id: z3.Not(z3.Contains(payment_id, z3.StringVal("certificate"))),
@@ -391,7 +400,7 @@ def modify_payment_not_certificate() -> Spec:
             ),
             Exists(c_user, body=And(
                 value_flows(output_of(c_user), input_of(c_update, "payment_id"))
-            ), fix="Call get_user_details before update_reservation_flights and use a payment_id from the user's profile.",
+            ), fix="Call get_user_details before update_reservation_flights and derive payment_id from the user's profile (e.g., via llm_eval with has_key ensures).",
             ),
         ))
 
@@ -592,8 +601,8 @@ def cert_cancelled_flight_amount() -> Spec:
                 # 50 * passengers (delayed)
                 formula(
                     lambda amt, resv: z3.Or(
-                        amt == 100 * _list_len(_z3_field(resv, "passengers")),
-                        amt == 50 * _list_len(_z3_field(resv, "passengers")),
+                        amt == 100 * list_len(_z3_field(resv, "passengers")),
+                        amt == 50 * list_len(_z3_field(resv, "passengers")),
                     ),
                     input_of(c_cert, "amount"),
                     output_of(c_resv).at(c_cert.before()),
