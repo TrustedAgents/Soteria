@@ -56,17 +56,22 @@ class Var:
             sort = z3.IntSort()
         return z3.Const(self.name, sort)
 
-    def to_z3_array(self, elem_sort: z3.SortRef = None) -> z3.ArrayRef:
-        """Create a z3 Array constant for Int-indexed arrays."""
+    def to_z3_list(self, elem_sort: z3.SortRef = None) -> z3.ExprRef:
+        """Create a z3 constant for lists (ListArr Datatype)."""
+        from anchor.utils.compile import list_sort
         if elem_sort is None:
             elem_sort = z3.IntSort()
-        return z3.Array(self.name, z3.IntSort(), elem_sort)
+        return z3.Const(self.name, list_sort(elem_sort))
 
-    def to_z3_dict(self, val_sort: z3.SortRef = None) -> z3.ArrayRef:
-        """Create a z3 Array constant for String-keyed dicts."""
+    # Keep old name as alias
+    to_z3_array = to_z3_list
+
+    def to_z3_dict(self, val_sort: z3.SortRef = None) -> z3.ExprRef:
+        """Create a z3 constant for dicts (DictMap Datatype)."""
+        from anchor.utils.compile import dict_sort
         if val_sort is None:
             val_sort = z3.IntSort()
-        return z3.Array(self.name, z3.StringSort(), val_sort)
+        return z3.Const(self.name, dict_sort(z3.StringSort(), val_sort))
     
     @staticmethod
     def z3_var(name: str, sort: z3.SortRef = None) -> z3.ExprRef:

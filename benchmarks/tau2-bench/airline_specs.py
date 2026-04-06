@@ -8,6 +8,7 @@ z3 constraints on inputs/outputs) for each action.
 import z3
 from anchor.verify import *
 import anchor.verify.correctness as C
+from anchor.utils.compile import list_len as _list_len
 
 
 # =============================================================================
@@ -361,7 +362,7 @@ def passenger_count_unchanged() -> Spec:
             happens_before(c_resv, c_pax),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_pax, "reservation_id")),
             formula(
-                lambda new_pax, resv: z3.Length(new_pax) == z3.Length(
+                lambda new_pax, resv: _list_len(new_pax) == _list_len(
                     _z3_field(resv, "passengers")
                 ),
                 input_of(c_pax, "passengers"),
@@ -591,8 +592,8 @@ def cert_cancelled_flight_amount() -> Spec:
                 # 50 * passengers (delayed)
                 formula(
                     lambda amt, resv: z3.Or(
-                        amt == 100 * z3.Length(_z3_field(resv, "passengers")),
-                        amt == 50 * z3.Length(_z3_field(resv, "passengers")),
+                        amt == 100 * _list_len(_z3_field(resv, "passengers")),
+                        amt == 50 * _list_len(_z3_field(resv, "passengers")),
                     ),
                     input_of(c_cert, "amount"),
                     output_of(c_resv).at(c_cert.before()),

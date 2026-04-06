@@ -96,7 +96,17 @@ plan modify_flight {
         {
             call get_user_details(user_id)
             user = $__result__
-            goto update_flights
+            goto select_payment
+        }
+    }
+
+    select_payment {
+        {
+            llm_eval chosen: str = infer(user) {
+                ensures { has_key(user.payment_methods, chosen) AND chosen != '' }
+                payment_id = chosen
+                goto update_flights
+            }
         }
     }
 

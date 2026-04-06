@@ -50,6 +50,10 @@ class Plan:
     sort_ctx: dict[str, z3.SortRef] = field(default_factory=dict)
     output_vars: dict[str, z3.SortRef] = field(default_factory=dict)
     ensures: list[z3.BoolRef] = field(default_factory=list)
+    axioms: list[z3.BoolRef] = field(default_factory=list)
+    """Specification axioms for axiomatized UFs (seq_fold_left, seq_count,
+    seq_indexof) encountered during plan compilation.  Verification solvers
+    must assert these for sound reasoning about list HOF expressions."""
     source: str | None = None  # original string of plan
     docstring: str = "" # optional human-readable description of the plan's purpose and behavior
     """User-provided constraints on input variables. Maps Var to a z3 BoolRef
@@ -137,15 +141,44 @@ class Plan:
         }
         self.path_conditions[self.initial_label] = z3.BoolVal(True)
 
+        # Detect which states participate in cycles (back-edges in DFS).
+        # For DAG states, structural checks suffice for convergence.
+        # For cycle states, we fall back to check_tauto.
+        _on_cycle: set[str] = set()
+        _visited, _stack = set(), set()
+        def _dfs(s: str) -> None:
+            _visited.add(s); _stack.add(s)
+            for t in self.transitions_from(s):
+                if t.dst in _stack:
+                    _on_cycle.add(t.dst)
+                    _on_cycle.add(s)
+                elif t.dst not in _visited:
+                    _dfs(t.dst)
+            _stack.discard(s)
+        for s0 in self.initial_states:
+            if s0 not in _visited:
+                _dfs(s0)
+
         for _iter in range(max_iterations):
             changed = False
             for label in self.states:
                 for t in self.transitions_to(label):
                     src_pc = self.path_conditions[t.src]
-                    new_pc = z3.simplify(z3.Or(self.path_conditions[label], z3.And(src_pc, t.guard)))
-                    if not check_tauto(new_pc == self.path_conditions[label]):
-                        self.path_conditions[label] = new_pc
-                        changed = True
+                    new_pc = z3.simplify(z3.Or(
+                        self.path_conditions[label],
+                        z3.And(src_pc, t.guard),
+                    ))
+                    old_pc = self.path_conditions[label]
+                    # Fast: structural identity
+                    if new_pc.eq(old_pc):
+                        continue
+                    # For cycle states: use solver to detect semantic fixpoint
+                    if label in _on_cycle:
+                        if check_tauto(new_pc == old_pc):
+                            continue
+                    # PC changed
+                    self.path_conditions[label] = new_pc
+                    changed = True
             if not changed:
                 break
         else:

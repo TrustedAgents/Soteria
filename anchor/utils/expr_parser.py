@@ -102,13 +102,31 @@ _KEYWORDS = {"AND", "OR", "NOT", "true", "false", "True", "False"}
 
 _SEQ_BUILTINS = frozenset({
     "seq_len", "seq_at", "seq_extract", "seq_indexof",
-    "seq_contains", "seq_prefixof", "seq_suffixof", "seq_replace",
+    "seq_contains", "seq_prefixof", "seq_suffixof",
     "seq_map", "seq_mapi", "seq_fold_left", "seq_fold_lefti",
     "seq_all", "seq_any", "seq_count",
+    "seq_head", "seq_last", "seq_set", "seq_reverse",
+    "seq_distinct", "seq_subset",
 })
 
 
 from anchor.utils.exceptions import IncompleteContextError
+
+
+def _is_dict(sort: z3.SortRef) -> bool:
+    """Check if *sort* is a DictMap sort."""
+    return (
+        isinstance(sort, z3.DatatypeSortRef)
+        and sort.name().startswith("DictMap_")
+    )
+
+
+def _is_list(sort: z3.SortRef) -> bool:
+    """Check if *sort* is a ListArr sort."""
+    return (
+        isinstance(sort, z3.DatatypeSortRef)
+        and sort.name().startswith("ListArr_")
+    )
 
 
 class _Token:
@@ -228,6 +246,7 @@ class _Parser:
         self.sort_env = sort_env
         self.pos = 0
         self.source = source
+        self.axioms: list[z3.BoolRef] = []  # accumulated UF axioms
 
     def peek(self) -> _Token:
         return self.tokens[self.pos]
@@ -342,14 +361,26 @@ class _Parser:
             right = self.parse_mul()
             try:
                 if op == "+":
-                    if left.sort().kind() == z3.Z3_SEQ_SORT and left.sort() != z3.StringSort():
-                        if right.sort() == left.sort().basis() and right.sort() != z3.StringSort():
-                            left = z3.Concat(left, z3.Unit(right))
-                            return left
-                    if right.sort().kind() == z3.Z3_SEQ_SORT and right.sort() != z3.StringSort():
-                        if left.sort() == right.sort().basis() and left.sort() != z3.StringSort():
-                            left = z3.Concat(z3.Unit(left), right)
-                            return left
+                    if _is_list(left.sort()) and _is_list(right.sort()):
+                        from anchor.utils.compile import list_concat
+                        left = list_concat(left, right)
+                        continue
+                    if _is_list(left.sort()):
+                        from anchor.utils.compile import list_append, list_elem_sort
+                        if right.sort() == list_elem_sort(left.sort()):
+                            left = list_append(left, right)
+                            continue
+                    if _is_list(right.sort()):
+                        from anchor.utils.compile import list_elems, list_len, list_elem_sort
+                        if left.sort() == list_elem_sort(right.sort()):
+                            # prepend: mk_list(Lambda([i], If(i==0, left, elems[i-1])), len+1)
+                            mk = right.sort().constructor(0)
+                            elems = list_elems(right)
+                            length = list_len(right)
+                            i = z3.FreshInt("pi")
+                            new_arr = z3.Lambda([i], z3.If(i == 0, left, z3.Select(elems, i - 1)))
+                            left = mk(new_arr, length + 1)
+                            continue
                     left = left + right
                 else:
                     left = left - right
@@ -394,9 +425,14 @@ class _Parser:
                 self.advance()
                 idx = self.parse_expr()
                 self.expect("BRACKET", "]")
-                if node.sort().kind() == z3.Z3_ARRAY_SORT:
-                    node = z3.Select(node, idx)
+                if _is_dict(node.sort()):
+                    from anchor.utils.compile import dict_get
+                    node = dict_get(node, idx)
+                elif _is_list(node.sort()):
+                    from anchor.utils.compile import list_get
+                    node = list_get(node, idx)
                 elif node.sort().kind() == z3.Z3_SEQ_SORT:
+                    # Native Z3 sequence (e.g. String) indexing
                     node = node[idx]
             # Field projection: expr.field
             elif tok.kind == "DOT":
@@ -510,6 +546,37 @@ class _Parser:
                 self.expect("PAREN", "(")
                 return self._parse_custom_data_call(tok.value, fn_tok.value, tok)
 
+        # ---- Dict builtins ----
+
+        if tok.kind == "ID" and tok.value == "has_key":
+            self.advance(); self.expect("PAREN", "(")
+            d = self.parse_expr(); self.expect("OP", ",")
+            k = self.parse_expr(); self.expect("PAREN", ")")
+            from anchor.utils.compile import has_key as _has_key
+            return _has_key(d, k)
+
+        if tok.kind == "ID" and tok.value == "dict_get_or":
+            self.advance(); self.expect("PAREN", "(")
+            d = self.parse_expr(); self.expect("OP", ",")
+            k = self.parse_expr(); self.expect("OP", ",")
+            default = self.parse_expr(); self.expect("PAREN", ")")
+            from anchor.utils.compile import dict_get_or as _dict_get_or
+            return _dict_get_or(d, k, default)
+
+        if tok.kind == "ID" and tok.value == "dict_remove":
+            self.advance(); self.expect("PAREN", "(")
+            d = self.parse_expr(); self.expect("OP", ",")
+            k = self.parse_expr(); self.expect("PAREN", ")")
+            from anchor.utils.compile import dict_remove as _dict_remove
+            return _dict_remove(d, k)
+
+        if tok.kind == "ID" and tok.value == "dict_keys_subset":
+            self.advance(); self.expect("PAREN", "(")
+            d1 = self.parse_expr(); self.expect("OP", ",")
+            d2 = self.parse_expr(); self.expect("PAREN", ")")
+            from anchor.utils.compile import dict_keys_subset as _dks
+            return _dks(d1, d2)
+
         # seq_* builtin functions
         if tok.kind == "ID" and tok.value in _SEQ_BUILTINS:
             self.advance()
@@ -536,8 +603,6 @@ class _Parser:
                     f"Available variables: {available}",
                     name
                 )
-            if sort.kind() == z3.Z3_ARRAY_SORT:
-                return z3.Array(name, sort.domain(), sort.range())
             return z3.Const(name, sort)
 
         raise self._error(
@@ -562,8 +627,8 @@ class _Parser:
             elems.append(self.parse_expr())
         self.expect("PAREN", ")")
 
+        from anchor.utils.compile import list_sort
         elem_sort = elems[0].sort()
-        result = z3.Unit(elems[0])
         for e in elems[1:]:
             if e.sort() != elem_sort:
                 raise self._error(
@@ -571,8 +636,13 @@ class _Parser:
                     f"expected {elem_sort}, got {e.sort()}.\n"
                     f"Fix: ensure all elements are the same type (all ints, all strings, etc.)."
                 )
-            result = z3.Concat(result, z3.Unit(e))
-        return result
+        # Build a ListArr from the elements
+        ls = list_sort(elem_sort)
+        mk = ls.constructor(0)
+        arr = z3.FreshConst(z3.ArraySort(z3.IntSort(), elem_sort), prefix="mseq")
+        for i, e in enumerate(elems):
+            arr = z3.Store(arr, z3.IntVal(i), e)
+        return mk(arr, z3.IntVal(len(elems)))
 
     def _parse_custom_data_call(self, type_name: str, fn_name: str, type_tok: _Token) -> z3.ExprRef:
         """Parse ``Type.fn(args)`` after ``(`` is consumed.
@@ -706,49 +776,137 @@ class _Parser:
         def close() -> None:
             self.expect("PAREN", ")")
 
-        # ---- non-higher-order ops ----
+        from anchor.utils.compile import (
+            list_len, list_get, list_elems, list_elem_sort,
+            list_sort, list_indexof_uf, is_list_sort,
+        )
+
+        # --- Helper: detect whether the first seq argument is a native Z3
+        #     sequence (e.g. String) vs. our ListArr Datatype. Native Z3 Seq
+        #     operations are used for strings; ListArr operations for lists.
+        def _is_z3_seq(expr: z3.ExprRef) -> bool:
+            return expr.sort().kind() == z3.Z3_SEQ_SORT or expr.sort() == z3.StringSort()
+
+        # ---- Tier 1: direct Array operations ----
 
         if fn == "seq_len":
             s = self.parse_expr(); close()
-            return z3.Length(s)
+            if _is_z3_seq(s):
+                return z3.Length(s)
+            return list_len(s)
 
         if fn == "seq_at":
             s = self.parse_expr(); comma()
             i = self.parse_expr(); close()
-            return s.at(i)
+            if _is_z3_seq(s):
+                return s[i]
+            return list_get(s, i)
 
         if fn == "seq_extract":
             s = self.parse_expr(); comma()
-            offset = self.parse_expr(); comma()
-            length = self.parse_expr(); close()
-            return z3.SubSeq(s, offset, length)
+            off = self.parse_expr(); comma()
+            ln = self.parse_expr(); close()
+            if _is_z3_seq(s):
+                return z3.SubSeq(s, off, ln)
+            mk = s.sort().constructor(0)
+            elems = list_elems(s)
+            idx = z3.FreshInt("ei")
+            new_arr = z3.Lambda([idx], z3.Select(elems, idx + off))
+            return mk(new_arr, ln)
+
+        # ---- Tier 2: quantifier-based (list) / native (string) ----
+
+        if fn == "seq_contains":
+            s = self.parse_expr(); comma()
+            sub = self.parse_expr(); close()
+            if _is_z3_seq(s):
+                return z3.Contains(s, sub)
+            elems = list_elems(s)
+            length = list_len(s)
+            i = z3.FreshInt("ci")
+            return z3.Exists(
+                [i], z3.And(i >= 0, i < length, z3.Select(elems, i) == sub),
+            )
+
+        if fn == "seq_prefixof":
+            pre = self.parse_expr(); comma()
+            s = self.parse_expr(); close()
+            if _is_z3_seq(s):
+                return z3.PrefixOf(pre, s)
+            pre_e, pre_n = list_elems(pre), list_len(pre)
+            s_e, s_n = list_elems(s), list_len(s)
+            i = z3.FreshInt("pi")
+            return z3.And(
+                pre_n <= s_n,
+                z3.ForAll([i], z3.Implies(
+                    z3.And(i >= 0, i < pre_n),
+                    z3.Select(pre_e, i) == z3.Select(s_e, i),
+                )),
+            )
+
+        if fn == "seq_suffixof":
+            suf = self.parse_expr(); comma()
+            s = self.parse_expr(); close()
+            if _is_z3_seq(s):
+                return z3.SuffixOf(suf, s)
+            suf_e, suf_n = list_elems(suf), list_len(suf)
+            s_e, s_n = list_elems(s), list_len(s)
+            i = z3.FreshInt("si")
+            offset_expr = s_n - suf_n
+            return z3.And(
+                suf_n <= s_n,
+                z3.ForAll([i], z3.Implies(
+                    z3.And(i >= 0, i < suf_n),
+                    z3.Select(suf_e, i) == z3.Select(s_e, i + offset_expr),
+                )),
+            )
+
+        # ---- Tier 3: UF (list) / native (string) ----
 
         if fn == "seq_indexof":
             s = self.parse_expr(); comma()
             sub = self.parse_expr(); comma()
             offset = self.parse_expr(); close()
-            return z3.IndexOf(s, sub, offset)
+            if _is_z3_seq(s):
+                return z3.IndexOf(s, sub, offset)
+            result, axioms = list_indexof_uf(s, sub, offset)
+            self.axioms.extend(axioms)
+            return result
 
-        if fn == "seq_contains":
-            s = self.parse_expr(); comma()
-            sub = self.parse_expr(); close()
-            return z3.Contains(s, sub)
+        # ---- Convenience list operations ----
 
-        if fn == "seq_prefixof":
-            pre = self.parse_expr(); comma()
+        if fn == "seq_head":
             s = self.parse_expr(); close()
-            return z3.PrefixOf(pre, s)
+            from anchor.utils.compile import list_head
+            return list_head(s)
 
-        if fn == "seq_suffixof":
-            suf = self.parse_expr(); comma()
+        if fn == "seq_last":
             s = self.parse_expr(); close()
-            return z3.SuffixOf(suf, s)
+            from anchor.utils.compile import list_last
+            return list_last(s)
 
-        if fn == "seq_replace":
+        if fn == "seq_set":
             s = self.parse_expr(); comma()
-            src = self.parse_expr(); comma()
-            dst = self.parse_expr(); close()
-            return z3.Replace(s, src, dst)
+            i = self.parse_expr(); comma()
+            v = self.parse_expr(); close()
+            from anchor.utils.compile import list_set
+            return list_set(s, i, v)
+
+        if fn == "seq_reverse":
+            s = self.parse_expr(); close()
+            from anchor.utils.compile import list_reverse
+            return list_reverse(s)
+
+        if fn == "seq_distinct":
+            s = self.parse_expr(); close()
+            from anchor.utils.compile import list_distinct
+            return list_distinct(s)
+
+        if fn == "seq_subset":
+            s1 = self.parse_expr(); comma()
+            s2 = self.parse_expr(); close()
+            from anchor.utils.compile import list_subset
+            return list_subset(s1, s2)
 
         # ---- higher-order ops ----
         # Parse binder names first (as raw identifiers), then delegate to
@@ -787,15 +945,26 @@ class _Parser:
         raise self._error(f"Unknown seq builtin: {fn!r}")
 
     def _parse_seq_hof_body(self, fn: str, binder_names: list[str]) -> z3.ExprRef:
-        """Parse body + remaining args for a higher-order seq operation.
+        """Parse body + remaining args for a higher-order list operation.
 
         Called with self.pos pointing at the start of the body expression,
         after all binder names and ``->`` have been consumed.
 
-        Strategy: scan past the body to parse the sequence (and init, for
+        Strategy: scan past the body to parse the list (and init, for
         folds) first — this gives us the binder sorts.  Then re-parse the
         body with an augmented env that maps each binder name to its sort.
+
+        Tier 2 operations (seq_all, seq_any) emit quantified formulas over
+        the backing Array.  Tier 3 operations (seq_map, seq_fold_left,
+        seq_count, seq_mapi, seq_fold_lefti) emit uninterpreted-function
+        applications; concrete evaluation is handled by ``eval_z3``.
         """
+        from anchor.utils.compile import (
+            list_elems, list_len, list_elem_sort,
+            list_map_expr, list_mapi_expr,
+            list_fold_uf, list_foldi_uf, list_count_uf,
+        )
+
         body_start = self.pos
 
         # Locate end of body (first top-level comma).
@@ -806,7 +975,6 @@ class _Parser:
         # Skip past body and parse the remaining positional args.
         self.pos = comma_pos + 1
         is_fold = fn in ("seq_fold_left", "seq_fold_lefti")
-        is_quantifier = fn in ("seq_all", "seq_any", "seq_count")
         if is_fold:
             init = self.parse_expr()
             self.expect("OP", ",")
@@ -818,12 +986,12 @@ class _Parser:
         end_pos = self.pos
 
         # Resolve binder sorts.
-        if s.sort().kind() != z3.Z3_SEQ_SORT:
+        if not _is_list(s.sort()):
             raise self._error(
-                f"{fn}: last argument must be a sequence (list), got type {s.sort()}.\n"
+                f"{fn}: last argument must be a list, got type {s.sort()}.\n"
                 f"Fix: pass a list variable or make_seq(...) expression as the last argument."
             )
-        elem_sort = s.sort().basis()
+        elem_sort = list_elem_sort(s.sort())
 
         if fn in ("seq_map", "seq_all", "seq_any", "seq_count"):
             (x_name,) = binder_names
@@ -866,37 +1034,80 @@ class _Parser:
         self.env = saved_env
         self.pos = end_pos
 
-        # seq_all / seq_any / seq_count: desugar to a fold
-        if is_quantifier:
-            if fn == "seq_all":
-                acc_var = z3.FreshConst(z3.BoolSort(), prefix="qacc")
-                fold_body = z3.And(acc_var, body)
-                fold_init = z3.BoolVal(True)
-            elif fn == "seq_any":
-                acc_var = z3.FreshConst(z3.BoolSort(), prefix="qacc")
-                fold_body = z3.Or(acc_var, body)
-                fold_init = z3.BoolVal(False)
-            else:  # seq_count
-                acc_var = z3.FreshConst(z3.IntSort(), prefix="cacc")
-                fold_body = z3.If(body, acc_var + 1, acc_var)
-                fold_init = z3.IntVal(0)
-            fold_lam = z3.Lambda([acc_var] + binder_vars, fold_body)
-            return z3.SeqFoldLeft(fold_lam, fold_init, s)
+        elems = list_elems(s)
+        length = list_len(s)
 
+        # ---- Tier 2: seq_all / seq_any → quantified formulas ----
+        if fn == "seq_all":
+            (x_var,) = binder_vars
+            i = z3.FreshInt("ai")
+            subst_body = z3.substitute(body, (x_var, z3.Select(elems, i)))
+            return z3.ForAll([i], z3.Implies(z3.And(i >= 0, i < length), subst_body))
+
+        if fn == "seq_any":
+            (x_var,) = binder_vars
+            i = z3.FreshInt("ai")
+            subst_body = z3.substitute(body, (x_var, z3.Select(elems, i)))
+            return z3.Exists([i], z3.And(i >= 0, i < length, subst_body))
+
+        # ---- Fully-defined: seq_map / seq_mapi ----
         lam = z3.Lambda(binder_vars, body)
+
         if fn == "seq_map":
-            return z3.SeqMap(lam, s)
+            return list_map_expr(lam, s, body.sort())
+
         if fn == "seq_mapi":
-            return z3.SeqMapI(lam, s)
+            return list_mapi_expr(lam, s, body.sort())
+
+        # ---- Axiomatized UFs: seq_count / seq_fold_left ----
+
+        if fn == "seq_count":
+            result, axioms = list_count_uf(lam, s)
+            self.axioms.extend(axioms)
+            return result
+
         if fn == "seq_fold_left":
-            return z3.SeqFoldLeft(lam, init, s)
+            result, axioms = list_fold_uf(lam, init, s)
+            self.axioms.extend(axioms)
+            return result
+
         # seq_fold_lefti
-        return z3.SeqFoldLeftI(lam, init, s)
+        result, axioms = list_foldi_uf(lam, init, s)
+        self.axioms.extend(axioms)
+        return result
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+def parse_expr_with_axioms(
+    text: str,
+    env: TypeEnv | None = None,
+    sort_env: dict[str, z3.SortRef] | None = None,
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Parse a DSL expression and return ``(expr, axioms)``.
+
+    Axioms are specification constraints for any axiomatized UF
+    applications (seq_fold_left, seq_count, seq_indexof) encountered
+    during parsing.  The caller should assert them in any solver
+    context where *expr* participates in verification.
+    """
+    if env is None:
+        env = {}
+    if sort_env is None:
+        sort_env = {}
+    tokens = _tokenize(text)
+    parser = _Parser(tokens, env, sort_env, source=text)
+    result = parser.parse_expr()
+    if parser.peek().kind != "EOF":
+        raise parser._error(
+            f"Unexpected trailing tokens: {parser.peek()}.\n"
+            f"Fix: check for missing operators (AND, OR, ==, etc.) between expressions, "
+            f"or extra closing parentheses/brackets."
+        )
+    return result, parser.axioms
+
 
 def parse_expr(text: str, env: TypeEnv | None = None, sort_env: dict[str, z3.SortRef] | None = None) -> z3.ExprRef:
     """Parse a DSL expression string into a z3 expression.
@@ -913,17 +1124,5 @@ def parse_expr(text: str, env: TypeEnv | None = None, sort_env: dict[str, z3.Sor
         Required for ``Type.ctor(...)``, ``Type.is_ctor(...)``, and
         ``Type.accessor(...)`` expressions.
     """
-    if env is None:
-        env = {}
-    if sort_env is None:
-        sort_env = {}
-    tokens = _tokenize(text)
-    parser = _Parser(tokens, env, sort_env, source=text)
-    result = parser.parse_expr()
-    if parser.peek().kind != "EOF":
-        raise parser._error(
-            f"Unexpected trailing tokens: {parser.peek()}.\n"
-            f"Fix: check for missing operators (AND, OR, ==, etc.) between expressions, "
-            f"or extra closing parentheses/brackets."
-        )
-    return result
+    expr, _axioms = parse_expr_with_axioms(text, env, sort_env)
+    return expr

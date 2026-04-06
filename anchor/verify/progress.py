@@ -84,6 +84,8 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
     solver = z3.Solver()
     solver.set("timeout", 2000)
     solver.set("max_memory", _Z3_MAX_MEMORY)
+    for ax in plan.axioms:
+        solver.add(ax)
 
     # (a) Path condition must be satisfiable at each reachable state
     # (b) One of the guards must be satisfiable at each non-accepting state under the assumption of path condition
@@ -141,6 +143,8 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
     solver = z3.Solver()
     solver.set("timeout", 5000)
     solver.set("max_memory", _Z3_MAX_MEMORY)
+    for ax in plan.axioms:
+        solver.add(ax)
     for s in plan.states:
         outgoing = plan.transitions_from(s)
         if not outgoing:
@@ -236,6 +240,8 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
     solver = z3.Solver()
     solver.set("timeout", 5000)
     solver.set("max_memory", _Z3_MAX_MEMORY)
+    for ax in plan.axioms:
+        solver.add(ax)
     for acc_label in plan.accepting:
         state = plan.states[acc_label]
         for ens_idx, ens_expr in enumerate(plan.ensures):

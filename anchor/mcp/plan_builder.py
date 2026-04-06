@@ -17,7 +17,7 @@ import z3
 from anchor.plan.plan import Plan
 from anchor.plan.transition import AbsState, ActionContract, Transition, Var
 
-from anchor.utils.expr_parser import TypeEnv, parse_expr
+from anchor.utils.expr_parser import TypeEnv, parse_expr, parse_expr_with_axioms
 from .schemas import ContractDef, PlanDef, ToolDef
 from anchor.utils.data_model_transformer import _type_to_sort
 from anchor.utils.compile import type_str_to_sort
@@ -88,6 +88,7 @@ def compile_contract(
     action: str,
     contract_def: ContractDef,
     custom_sorts: dict[str | type, z3.SortRef] | None = None,
+    axioms: list[z3.BoolRef] | None = None,
 ) -> ActionContract:
     """Compile a ContractDef (DSL strings) into an ActionContract (z3 expressions).
 
@@ -101,6 +102,9 @@ def compile_contract(
         Custom datatype sorts for resolving non-primitive type strings in
         parameter and result type annotations, and for dot-access in DSL
         expressions.
+    axioms : list[z3.BoolRef] | None
+        If provided, UF specification axioms from pre/post parsing are
+        appended here.
 
     Returns
     -------
@@ -115,29 +119,27 @@ def compile_contract(
     for i, p in enumerate(contract_def.params):
         sort = _resolve_type(p.type, custom_sorts)
         name = p.name
-        if sort.kind() == z3.Z3_ARRAY_SORT:
-            const = z3.Array(name, sort.domain(), sort.range())
-        else:
-            const = z3.Const(name, sort)
+        const = z3.Const(name, sort)
         params.append(const)
         param_env[name] = sort
 
     # Build z3 result constant
     result_sort = _resolve_type(contract_def.result_type, custom_sorts)
-    if result_sort.kind() == z3.Z3_ARRAY_SORT:
-        result = z3.Array("$__result__", result_sort.domain(), result_sort.range())
-    else:
-        result = z3.Const("$__result__", result_sort)
+    result = z3.Const("$__result__", result_sort)
     param_env["$__result__"] = result_sort
 
-    # Parse pre/post conditions
+    # Parse pre/post conditions (collecting UF axioms if provided)
     pre: z3.BoolRef = z3.BoolVal(True)
     if contract_def.pre:
-        pre = parse_expr(contract_def.pre, param_env, custom_sorts)
+        pre, pre_ax = parse_expr_with_axioms(contract_def.pre, param_env, custom_sorts)
+        if axioms is not None:
+            axioms.extend(pre_ax)
 
     post: z3.BoolRef = z3.BoolVal(True)
     if contract_def.post:
-        post = parse_expr(contract_def.post, param_env, custom_sorts)
+        post, post_ax = parse_expr_with_axioms(contract_def.post, param_env, custom_sorts)
+        if axioms is not None:
+            axioms.extend(post_ax)
 
     return ActionContract(
         params=tuple(params),
@@ -210,10 +212,7 @@ def build_plan(
             state: AbsState = {}
             for vname, var in vars_by_name.items():
                 sort = var_sorts[vname]
-                if sort.kind() == z3.Z3_ARRAY_SORT:
-                    state[vname] = z3.Array(vname, sort.domain(), sort.range())
-                else:
-                    state[vname] = z3.Const(vname, sort)
+                state[vname] = z3.Const(vname, sort)
             states[label] = state
         else:
             states[label] = {}

@@ -12,7 +12,7 @@ import traceback
 
 from anchor.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from anchor.mcp.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, ContractDef, TransitionDef
-from anchor.utils.expr_parser import parse_expr
+from anchor.utils.expr_parser import parse_expr, parse_expr_with_axioms
 from anchor.utils.exceptions import IncompleteContextError
 from anchor.plan.transition import AbsState, ActionContract, Transition, Val, Var
 from anchor.plan import Plan
@@ -97,31 +97,627 @@ def type_to_str(ty: type) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Array / dictionary sort factories and operations
+# List / dictionary sort factories and operations
+#
+# Both lists and dicts are modelled as Z3 Datatypes wrapping native Arrays
+# so that the solver can use the efficient Array decision procedure.
+#
+#   ListArr_T   = { mk_list(list_elems: Array(Int, T), list_len: Int) }
+#   DictMap_K_V = { mk_dict(dict_vals: Array(K, V), dict_keys: Array(K, Bool)) }
 # ---------------------------------------------------------------------------
 
-def array_sort(elem: z3.SortRef = None) -> z3.SortRef:
-    """z3 SeqSort for Int-indexed arrays with given element sort."""
+import re
+
+_list_arr_sorts: dict[str, z3.DatatypeSortRef] = {}
+_dict_map_sorts: dict[tuple, z3.DatatypeSortRef] = {}
+
+
+def _sanitize_sort_name(sort: z3.SortRef) -> str:
+    """Return a Z3-identifier-safe name for *sort*."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(sort))
+
+
+# ---- List (Array + length) ------------------------------------------------
+
+def _list_arr_sort(elem_sort: z3.SortRef) -> z3.DatatypeSortRef:
+    """Get or create the ListArr Datatype for a given element sort."""
+    key = str(elem_sort)
+    if key in _list_arr_sorts:
+        return _list_arr_sorts[key]
+    es = _sanitize_sort_name(elem_sort)
+    dt = z3.Datatype(f"ListArr_{es}")
+    dt.declare(
+        "mk_list",
+        ("list_elems", z3.ArraySort(z3.IntSort(), elem_sort)),
+        ("list_len", z3.IntSort()),
+    )
+    sort = dt.create()
+    _list_arr_sorts[key] = sort
+    return sort
+
+
+def list_sort(elem: z3.SortRef = None) -> z3.SortRef:
+    """Z3 DatatypeSort for lists: ListArr(Array(Int, T), Int)."""
     if elem is None:
         elem = z3.IntSort()
-    return z3.SeqSort(elem)
+    return _list_arr_sort(elem)
 
 
-def dict_sort(val: z3.SortRef = None) -> z3.SortRef:
-    """z3 ArraySort for String-keyed dicts with given value sort."""
+# Keep old name as alias for callers that still reference array_sort
+array_sort = list_sort
+
+
+def is_list_sort(sort: z3.SortRef) -> bool:
+    """Return True if *sort* is a ListArr sort."""
+    return (
+        isinstance(sort, z3.DatatypeSortRef)
+        and sort.name().startswith("ListArr_")
+    )
+
+
+def list_elem_sort(sort: z3.SortRef) -> z3.SortRef:
+    """Extract the element sort from a ListArr sort."""
+    # list_elems accessor has range Array(Int, T) → .range() is T
+    return sort.accessor(0, 0).range().range()
+
+
+def list_elems(l: z3.ExprRef) -> z3.ArrayRef:
+    """Project the backing Array(Int, T) from a ListArr expression."""
+    return l.sort().accessor(0, 0)(l)
+
+
+def list_len(l: z3.ExprRef) -> z3.ArithRef:
+    """Project the length Int from a ListArr expression."""
+    return l.sort().accessor(0, 1)(l)
+
+
+def list_get(l: z3.ExprRef, i: z3.ExprRef) -> z3.ExprRef:
+    """Read element at index *i*.  O(1) via native Array Select."""
+    return z3.Select(list_elems(l), i)
+
+
+def list_append(l: z3.ExprRef, v: z3.ExprRef) -> z3.ExprRef:
+    """Return a new ListArr with *v* appended."""
+    mk = l.sort().constructor(0)
+    elems = list_elems(l)
+    length = list_len(l)
+    return mk(z3.Store(elems, length, v), length + 1)
+
+
+def list_concat(l1: z3.ExprRef, l2: z3.ExprRef) -> z3.ExprRef:
+    """Concatenate two ListArr values."""
+    mk = l1.sort().constructor(0)
+    e1, n1 = list_elems(l1), list_len(l1)
+    e2, n2 = list_elems(l2), list_len(l2)
+    i = z3.FreshInt("ci")
+    merged = z3.Lambda([i], z3.If(i < n1, z3.Select(e1, i), z3.Select(e2, i - n1)))
+    return mk(merged, n1 + n2)
+
+
+# ---- Dict (two parallel Arrays) -------------------------------------------
+
+def _dict_map_sort(key_sort: z3.SortRef, val_sort: z3.SortRef) -> z3.DatatypeSortRef:
+    """Get or create the DictMap Datatype for (key_sort → val_sort)."""
+    cache_key = (str(key_sort), str(val_sort))
+    if cache_key in _dict_map_sorts:
+        return _dict_map_sorts[cache_key]
+    ks = _sanitize_sort_name(key_sort)
+    vs = _sanitize_sort_name(val_sort)
+    dt = z3.Datatype(f"DictMap_{ks}_{vs}")
+    dt.declare(
+        "mk_dict",
+        ("dict_vals", z3.ArraySort(key_sort, val_sort)),
+        ("dict_keys", z3.ArraySort(key_sort, z3.BoolSort())),
+    )
+    sort = dt.create()
+    _dict_map_sorts[cache_key] = sort
+    return sort
+
+
+def dict_sort(key: z3.SortRef = None, val: z3.SortRef = None) -> z3.SortRef:
+    """Z3 DatatypeSort for finite maps: DictMap(Array(K,V), Array(K,Bool))."""
+    if key is None:
+        key = z3.StringSort()
     if val is None:
         val = z3.IntSort()
-    return z3.ArraySort(z3.StringSort(), val)
+    return _dict_map_sort(key, val)
 
 
-def select(arr: z3.ArrayRef, idx) -> z3.ExprRef:
-    """Shorthand for z3.Select — read arr[idx]."""
-    return z3.Select(arr, idx)
+def is_dict_sort(sort: z3.SortRef) -> bool:
+    """Return True if *sort* is a DictMap sort."""
+    return (
+        isinstance(sort, z3.DatatypeSortRef)
+        and sort.name().startswith("DictMap_")
+    )
 
 
-def store(arr: z3.ArrayRef, idx, val) -> z3.ArrayRef:
-    """Shorthand for z3.Store — return new array with arr[idx] = val."""
-    return z3.Store(arr, idx, val)
+def dict_key_sort(sort: z3.SortRef) -> z3.SortRef:
+    """Extract the key sort K from DictMap(Array(K,V), Array(K,Bool))."""
+    return sort.accessor(0, 0).range().domain()
+
+
+def dict_val_sort(sort: z3.SortRef) -> z3.SortRef:
+    """Extract the value sort V from DictMap(Array(K,V), Array(K,Bool))."""
+    return sort.accessor(0, 0).range().range()
+
+
+def _dict_vals(d: z3.ExprRef) -> z3.ArrayRef:
+    """Project the value array from a DictMap expression."""
+    return d.sort().accessor(0, 0)(d)
+
+
+def _dict_keys(d: z3.ExprRef) -> z3.ArrayRef:
+    """Project the key-presence array from a DictMap expression."""
+    return d.sort().accessor(0, 1)(d)
+
+
+def dict_get(d: z3.ExprRef, key: z3.ExprRef) -> z3.ExprRef:
+    """Look up *key* in a DictMap.  O(1) via native Array Select."""
+    return z3.Select(_dict_vals(d), key)
+
+
+def dict_put(d: z3.ExprRef, key: z3.ExprRef, val: z3.ExprRef) -> z3.ExprRef:
+    """Return a new DictMap with *key* → *val* added/updated."""
+    mk = d.sort().constructor(0)
+    return mk(
+        z3.Store(_dict_vals(d), key, val),
+        z3.Store(_dict_keys(d), key, z3.BoolVal(True)),
+    )
+
+
+def has_key(d: z3.ExprRef, key: z3.ExprRef) -> z3.BoolRef:
+    """Return a Bool: whether *key* is present in the DictMap."""
+    return z3.Select(_dict_keys(d), key)
+
+
+def dict_remove(d: z3.ExprRef, key: z3.ExprRef) -> z3.ExprRef:
+    """Return a new DictMap with *key* removed (marked absent)."""
+    mk = d.sort().constructor(0)
+    return mk(_dict_vals(d), z3.Store(_dict_keys(d), key, z3.BoolVal(False)))
+
+
+def dict_get_or(d: z3.ExprRef, key: z3.ExprRef, default: z3.ExprRef) -> z3.ExprRef:
+    """Return ``d[key]`` if present, otherwise *default*."""
+    return z3.If(has_key(d, key), dict_get(d, key), default)
+
+
+def dict_keys_subset(d1: z3.ExprRef, d2: z3.ExprRef) -> z3.BoolRef:
+    """``True`` if every key present in *d1* is also present in *d2*.
+
+    Useful for "modification preserves all original keys".
+    """
+    ks = dict_key_sort(d1.sort())
+    k = z3.FreshConst(ks, "kss")
+    return z3.ForAll([k], z3.Implies(has_key(d1, k), has_key(d2, k)))
+
+
+# ---- Additional list helpers -----------------------------------------------
+
+def list_set(l: z3.ExprRef, i: z3.ExprRef, v: z3.ExprRef) -> z3.ExprRef:
+    """Return a new ListArr with element at index *i* replaced by *v*.
+
+    Length is preserved.  Useful for "modify one element in-place".
+    """
+    mk = l.sort().constructor(0)
+    return mk(z3.Store(list_elems(l), i, v), list_len(l))
+
+
+def list_last(l: z3.ExprRef) -> z3.ExprRef:
+    """Last element.  ``list_get(l, list_len(l) - 1)``."""
+    return list_get(l, list_len(l) - 1)
+
+
+def list_head(l: z3.ExprRef) -> z3.ExprRef:
+    """First element.  ``list_get(l, 0)``."""
+    return list_get(l, z3.IntVal(0))
+
+
+def list_reverse(l: z3.ExprRef) -> z3.ExprRef:
+    """Return a reversed ListArr.  Fully defined via Lambda — the solver
+    natively knows ``list_get(reverse(l), i) == list_get(l, len-1-i)``.
+    """
+    mk = l.sort().constructor(0)
+    elems = list_elems(l)
+    length = list_len(l)
+    i = z3.FreshInt("ri")
+    return mk(z3.Lambda([i], z3.Select(elems, length - 1 - i)), length)
+
+
+def list_distinct(l: z3.ExprRef) -> z3.BoolRef:
+    """``True`` if all elements are pairwise distinct.
+
+    Useful for "no duplicate passengers", "all reservation IDs are unique".
+    Encoded as ``ForAll(i, j, 0<=i<j<len => elems[i] != elems[j])``.
+    """
+    elems = list_elems(l)
+    length = list_len(l)
+    i = z3.FreshInt("di")
+    j = z3.FreshInt("dj")
+    return z3.ForAll(
+        [i, j],
+        z3.Implies(
+            z3.And(0 <= i, i < j, j < length),
+            z3.Select(elems, i) != z3.Select(elems, j),
+        ),
+    )
+
+
+def list_subset(l1: z3.ExprRef, l2: z3.ExprRef) -> z3.BoolRef:
+    """``True`` if every element of *l1* appears in *l2* (as a set).
+
+    Useful for "cannot remove items — old items must still be present".
+    """
+    e1, n1 = list_elems(l1), list_len(l1)
+    e2, n2 = list_elems(l2), list_len(l2)
+    i = z3.FreshInt("si")
+    j = z3.FreshInt("sj")
+    return z3.ForAll(
+        [i],
+        z3.Implies(
+            z3.And(i >= 0, i < n1),
+            z3.Exists([j], z3.And(j >= 0, j < n2, z3.Select(e2, j) == z3.Select(e1, i))),
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# List higher-order operations
+#
+# Fully-defined (solver sees element-wise semantics via Array Lambda):
+#   seq_map   — mk_list(Lambda([i], lam(elems[i])), len)
+#   seq_mapi  — mk_list(Lambda([i], lam(i, elems[i])), len)
+#
+# Axiomatized UFs (solver can reason via specification constraints):
+#   seq_fold_left / seq_fold_lefti — recursive specification
+#   seq_count   — recursive specification
+#   seq_indexof — first-occurrence specification
+#
+# Each axiomatized UF constructor returns (expr, axioms: list[BoolRef]).
+# The caller must assert axioms in any solver context where the expression
+# participates in verification.
+#
+# Concrete evaluation of all operations is handled by ``eval_z3``.
+# ---------------------------------------------------------------------------
+
+_list_uf_cache: dict[str, z3.FuncDeclRef] = {}
+
+
+def _get_list_uf(
+    name: str, *sorts: z3.SortRef
+) -> z3.FuncDeclRef:
+    """Declare (or retrieve) an uninterpreted function ``name`` with given signature."""
+    key = name + ":" + ",".join(str(s) for s in sorts)
+    if key not in _list_uf_cache:
+        _list_uf_cache[key] = z3.Function(name, *sorts)
+    return _list_uf_cache[key]
+
+
+# ---- Fully-defined: seq_map / seq_mapi ------------------------------------
+
+def list_map_expr(
+    lam: z3.ExprRef, s: z3.ExprRef, result_elem_sort: z3.SortRef,
+) -> z3.ExprRef:
+    """Build ``seq_map(lam, s)`` as a fully-defined ListArr.
+
+    Result: ``mk_list(Lambda([i], lam(elems[i])), len(s))``.
+    The solver natively knows: ``list_get(result, i) == lam(list_get(s, i))``.
+    """
+    result_ls = list_sort(result_elem_sort)
+    mk = result_ls.constructor(0)
+    elems = list_elems(s)
+    i = z3.FreshInt("mi")
+    mapped_arr = z3.Lambda([i], _apply_z3_lambda(lam, z3.Select(elems, i)))
+    return mk(mapped_arr, list_len(s))
+
+
+def list_mapi_expr(
+    lam: z3.ExprRef, s: z3.ExprRef, result_elem_sort: z3.SortRef,
+) -> z3.ExprRef:
+    """Build ``seq_mapi(lam, s)`` as a fully-defined ListArr.
+
+    Result: ``mk_list(Lambda([i], lam(i, elems[i])), len(s))``.
+    """
+    result_ls = list_sort(result_elem_sort)
+    mk = result_ls.constructor(0)
+    elems = list_elems(s)
+    i = z3.FreshInt("mi")
+    mapped_arr = z3.Lambda([i], _apply_z3_lambda(lam, i, z3.Select(elems, i)))
+    return mk(mapped_arr, list_len(s))
+
+
+# ---- Axiomatized UF: seq_fold_left / seq_fold_lefti -----------------------
+
+_fold_rec_cache: dict[str, z3.FuncDeclRef] = {}
+
+
+def list_fold_uf(
+    lam: z3.ExprRef, init: z3.ExprRef, s: z3.ExprRef,
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Build ``seq_fold_left(lam, init, s)`` with recursive axiom.
+
+    Axiom (recursive specification over index)::
+
+        fold_helper(lam, init, elems, 0)  == init
+        fold_helper(lam, init, elems, n)  == lam(fold_helper(lam, init, elems, n-1), elems[n-1])
+        result == fold_helper(lam, init, elems, len)
+    """
+    acc_sort = init.sort()
+    elems = list_elems(s)
+    length = list_len(s)
+    elems_sort = elems.sort()
+
+    cache_key = f"fold:{lam.sort()}:{acc_sort}:{elems_sort}"
+    if cache_key not in _fold_rec_cache:
+        fn = z3.RecFunction(
+            f"fold_{_sanitize_sort_name(acc_sort)}_{_sanitize_sort_name(elems_sort)}",
+            lam.sort(), acc_sort, elems_sort, z3.IntSort(), acc_sort,
+        )
+        l = z3.FreshConst(lam.sort(), "fl")
+        a = z3.FreshConst(acc_sort, "fa")
+        e = z3.FreshConst(elems_sort, "fe")
+        n = z3.FreshInt("fn")
+        z3.RecAddDefinition(fn, [l, a, e, n], z3.If(
+            n <= 0,
+            a,
+            _apply_z3_lambda(l, fn(l, a, e, n - 1), z3.Select(e, n - 1)),
+        ))
+        _fold_rec_cache[cache_key] = fn
+
+    fn = _fold_rec_cache[cache_key]
+    result = fn(lam, init, elems, length)
+    return result, []
+
+
+def list_foldi_uf(
+    lam: z3.ExprRef, init: z3.ExprRef, s: z3.ExprRef,
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Build ``seq_fold_lefti(lam, init, s)`` with recursive axiom."""
+    acc_sort = init.sort()
+    elems = list_elems(s)
+    length = list_len(s)
+    elems_sort = elems.sort()
+
+    cache_key = f"foldi:{lam.sort()}:{acc_sort}:{elems_sort}"
+    if cache_key not in _fold_rec_cache:
+        fn = z3.RecFunction(
+            f"foldi_{_sanitize_sort_name(acc_sort)}_{_sanitize_sort_name(elems_sort)}",
+            lam.sort(), acc_sort, elems_sort, z3.IntSort(), acc_sort,
+        )
+        l = z3.FreshConst(lam.sort(), "fl")
+        a = z3.FreshConst(acc_sort, "fa")
+        e = z3.FreshConst(elems_sort, "fe")
+        n = z3.FreshInt("fn")
+        z3.RecAddDefinition(fn, [l, a, e, n], z3.If(
+            n <= 0,
+            a,
+            _apply_z3_lambda(l, n - 1, fn(l, a, e, n - 1), z3.Select(e, n - 1)),
+        ))
+        _fold_rec_cache[cache_key] = fn
+
+    fn = _fold_rec_cache[cache_key]
+    result = fn(lam, init, elems, length)
+    return result, []
+
+
+# ---- Axiomatized UF: seq_count --------------------------------------------
+
+_count_rec_cache: dict[str, z3.FuncDeclRef] = {}
+
+
+def list_count_uf(
+    lam: z3.ExprRef, s: z3.ExprRef,
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Build ``seq_count(lam, s)`` with recursive axiom.
+
+    Axiom::
+
+        count_helper(lam, elems, 0)  == 0
+        count_helper(lam, elems, n)  == count_helper(lam, elems, n-1) + ite(lam(elems[n-1]), 1, 0)
+        result == count_helper(lam, elems, len)
+    """
+    elems = list_elems(s)
+    length = list_len(s)
+    elems_sort = elems.sort()
+
+    cache_key = f"count:{lam.sort()}:{elems_sort}"
+    if cache_key not in _count_rec_cache:
+        fn = z3.RecFunction(
+            f"count_{_sanitize_sort_name(elems_sort)}",
+            lam.sort(), elems_sort, z3.IntSort(), z3.IntSort(),
+        )
+        l = z3.FreshConst(lam.sort(), "cl")
+        e = z3.FreshConst(elems_sort, "ce")
+        n = z3.FreshInt("cn")
+        z3.RecAddDefinition(fn, [l, e, n], z3.If(
+            n <= 0,
+            z3.IntVal(0),
+            fn(l, e, n - 1) + z3.If(_apply_z3_lambda(l, z3.Select(e, n - 1)), 1, 0),
+        ))
+        _count_rec_cache[cache_key] = fn
+
+    fn = _count_rec_cache[cache_key]
+    result = fn(lam, elems, length)
+    return result, []
+
+
+# ---- Axiomatized UF: seq_indexof ------------------------------------------
+
+def list_indexof_uf(
+    s: z3.ExprRef, sub: z3.ExprRef, offset: z3.ExprRef,
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Build ``seq_indexof(s, sub, offset)`` with first-occurrence axiom.
+
+    Axiom (first-occurrence semantics)::
+
+        (result == -1  AND  forall j in [offset, len): elems[j] != sub)
+        OR
+        (result >= offset  AND  result < len  AND  elems[result] == sub
+         AND  forall j in [offset, result): elems[j] != sub)
+    """
+    fn = _get_list_uf("seq_indexof", s.sort(), sub.sort(), z3.IntSort(), z3.IntSort())
+    result = fn(s, sub, offset)
+    elems = list_elems(s)
+    length = list_len(s)
+    j = z3.FreshInt("ij")
+
+    not_found = z3.And(
+        result == -1,
+        z3.ForAll([j], z3.Implies(
+            z3.And(j >= offset, j < length),
+            z3.Select(elems, j) != sub,
+        )),
+    )
+    found = z3.And(
+        result >= offset,
+        result < length,
+        z3.Select(elems, result) == sub,
+        z3.ForAll([j], z3.Implies(
+            z3.And(j >= offset, j < result),
+            z3.Select(elems, j) != sub,
+        )),
+    )
+    axioms = [z3.Or(not_found, found)]
+    return result, axioms
+
+
+# ---------------------------------------------------------------------------
+# AST evaluator — concrete evaluation of list UF applications
+# ---------------------------------------------------------------------------
+
+def _eval_list_arr(expr: z3.ExprRef, ctx: dict[str, type]) -> list:
+    """Evaluate a ListArr expression to a Python list."""
+    val = eval_z3(expr, ctx)
+    if isinstance(val, list):
+        return val
+    raise TypeError(f"Expected list, got {type(val)} from {expr}")
+
+
+def _apply_z3_lambda(lam: z3.ExprRef, *args: z3.ExprRef) -> z3.ExprRef:
+    """Apply a Z3 Lambda (which is an Array) to arguments via Select.
+
+    A multi-binder Lambda([x, y], body) creates a multi-index Array,
+    so we pass all indices to a single Select call.
+    """
+    return z3.Select(lam, *args)
+
+
+def eval_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Any:
+    """Evaluate a Z3 expression to a Python value.
+
+    Extends ``from_z3`` with concrete evaluation of list UF applications
+    (seq_fold_left, seq_count, seq_indexof) by walking the Z3 AST and
+    computing in Python.  Fully-defined operations (seq_map, seq_mapi)
+    are handled natively by ``from_z3`` since they are expressed as
+    Array Lambdas.
+
+    This function should be used instead of ``from_z3`` at runtime
+    evaluation sites (e.g., ``_apply_update``, ``eval_expr``) where
+    update expressions may contain list HOFs.
+    """
+    expr = z3.simplify(expr)
+
+    # Delegate to from_z3 for standard values; catch UF applications here
+    if not z3.is_app(expr):
+        return from_z3(expr, nominal_pyty_ctx)
+
+    decl = expr.decl()
+    name = decl.name()
+
+    # --- RecFunction applications (fold, count) ---
+    # RecFunction names are generated by our cache; match by prefix.
+
+    if name.startswith("fold_") or name == "seq_fold_left":
+        # fold_<sort>(lam, init, elems_arr, n)
+        # Evaluate: iterate lam over elems[0..n-1] starting from init
+        lam_expr = expr.arg(0)
+        init_expr = expr.arg(1)
+        elems_expr = expr.arg(2)
+        n_expr = expr.arg(3)
+        n = from_z3(z3.simplify(n_expr), nominal_pyty_ctx)
+        acc = eval_z3(init_expr, nominal_pyty_ctx)
+        acc_sort = init_expr.sort()
+        elem_sort = elems_expr.sort().range()
+        for i in range(n):
+            z3_acc = to_z3(acc, acc_sort)
+            z3_elem = z3.simplify(z3.Select(elems_expr, z3.IntVal(i)))
+            z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3_acc, z3_elem))
+            acc = eval_z3(z3_result, nominal_pyty_ctx)
+        return acc
+
+    if name.startswith("foldi_") or name == "seq_fold_lefti":
+        lam_expr = expr.arg(0)
+        init_expr = expr.arg(1)
+        elems_expr = expr.arg(2)
+        n_expr = expr.arg(3)
+        n = from_z3(z3.simplify(n_expr), nominal_pyty_ctx)
+        acc = eval_z3(init_expr, nominal_pyty_ctx)
+        acc_sort = init_expr.sort()
+        for i in range(n):
+            z3_acc = to_z3(acc, acc_sort)
+            z3_elem = z3.simplify(z3.Select(elems_expr, z3.IntVal(i)))
+            z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3.IntVal(i), z3_acc, z3_elem))
+            acc = eval_z3(z3_result, nominal_pyty_ctx)
+        return acc
+
+    if name.startswith("count_") or name == "seq_count":
+        # count_<sort>(lam, elems_arr, n)
+        lam_expr = expr.arg(0)
+        elems_expr = expr.arg(1)
+        n_expr = expr.arg(2)
+        n = from_z3(z3.simplify(n_expr), nominal_pyty_ctx)
+        count = 0
+        for i in range(n):
+            z3_elem = z3.simplify(z3.Select(elems_expr, z3.IntVal(i)))
+            z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3_elem))
+            if z3.is_true(z3_result):
+                count += 1
+        return count
+
+    if name == "seq_indexof":
+        s_expr, sub_expr, off_expr = expr.arg(0), expr.arg(1), expr.arg(2)
+        py_list = _eval_list_arr(s_expr, nominal_pyty_ctx)
+        sub = eval_z3(sub_expr, nominal_pyty_ctx)
+        offset = eval_z3(off_expr, nominal_pyty_ctx)
+        for i in range(offset, len(py_list)):
+            if py_list[i] == sub:
+                return i
+        return -1
+
+    # --- Not a recognized UF at the top level. ---
+    # Check if the AST contains any nested UFs that need eval_z3.
+    # If so, recursively evaluate each child, rebuild the expression
+    # with ground Z3 values, and then delegate to from_z3.
+    if z3.is_app(expr) and expr.num_args() > 0 and _contains_eval_uf(expr):
+        new_children = []
+        for child in expr.children():
+            py_val = eval_z3(child, nominal_pyty_ctx)
+            new_children.append(to_z3(py_val, child.sort()))
+        rebuilt = decl(*new_children)
+        return from_z3(z3.simplify(rebuilt), nominal_pyty_ctx)
+
+    return from_z3(expr, nominal_pyty_ctx)
+
+
+_EVAL_UF_PREFIXES = ("fold_", "foldi_", "count_")
+
+
+def _contains_eval_uf(expr: z3.ExprRef) -> bool:
+    """Return True if *expr* contains any UF application that eval_z3 handles."""
+    worklist = [expr]
+    seen: set[int] = set()
+    while worklist:
+        e = worklist.pop()
+        eid = e.get_id()
+        if eid in seen:
+            continue
+        seen.add(eid)
+        if z3.is_app(e):
+            n = e.decl().name()
+            if n == "seq_indexof" or any(n.startswith(p) for p in _EVAL_UF_PREFIXES):
+                return True
+            worklist.extend(e.children())
+    return False
+
 
 # ---------------------------------------------------------------------------
 # Tool registry  (eval_action)
@@ -757,16 +1353,27 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
         return z3.RealVal(float(value))
     elif sort == z3.StringSort():
         return z3.StringVal(str(value))
-    elif sort.kind() == z3.Z3_ARRAY_SORT:
-        arr = z3.FreshConst(sort, prefix="arr")
+    elif is_dict_sort(sort):
+        ks = dict_key_sort(sort)
+        vs = dict_val_sort(sort)
+        vals_arr_sort = z3.ArraySort(ks, vs)
+        keys_arr_sort = z3.ArraySort(ks, z3.BoolSort())
+        vals_arr = z3.FreshConst(vals_arr_sort, prefix="dv")
+        keys_arr = z3.K(ks, z3.BoolVal(False))  # all-false initially
         for k, v in value.items():
-            arr = z3.Store(arr, to_z3(k, sort.domain()), to_z3(v, sort.range()))
-        return z3.simplify(arr)
-    elif sort.kind() == z3.Z3_SEQ_SORT:
-        seq = z3.Empty(sort)
-        for elem in value:
-            seq = seq + z3.Unit(to_z3(elem, sort.basis()))
-        return z3.simplify(seq)
+            zk = to_z3(k, ks)
+            vals_arr = z3.Store(vals_arr, zk, to_z3(v, vs))
+            keys_arr = z3.Store(keys_arr, zk, z3.BoolVal(True))
+        mk = sort.constructor(0)
+        return z3.simplify(mk(vals_arr, keys_arr))
+    elif is_list_sort(sort):
+        es = list_elem_sort(sort)
+        elems_arr_sort = z3.ArraySort(z3.IntSort(), es)
+        elems_arr = z3.FreshConst(elems_arr_sort, prefix="le")
+        for i, elem in enumerate(value):
+            elems_arr = z3.Store(elems_arr, z3.IntVal(i), to_z3(elem, es))
+        mk = sort.constructor(0)
+        return z3.simplify(mk(elems_arr, z3.IntVal(len(value))))
     elif sort.kind() == z3.Z3_DATATYPE_SORT:
         sort: z3.DatatypeSortRef
 
@@ -961,6 +1568,40 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
                     )
             raise TypeError(f"Cannot determine active constructor for PResult expr {expr}")
 
+        # --- DictMap (two-array finite map) ---
+        if is_dict_sort(sort):
+            vals_arr = z3.simplify(_dict_vals(expr))
+            keys_arr = z3.simplify(_dict_keys(expr))
+            # Walk the Store chain on the keys array to find present keys
+            result_dict: dict[Any, Any] = {}
+            cur = keys_arr
+            while z3.is_app(cur) and cur.decl().kind() == z3.Z3_OP_STORE:
+                key_expr = cur.arg(1)
+                # Only include if the store wrote True
+                flag = z3.simplify(cur.arg(2))
+                if z3.is_true(flag):
+                    py_key = from_z3(key_expr, nominal_pyty_ctx)
+                    py_val = from_z3(
+                        z3.simplify(z3.Select(vals_arr, key_expr)),
+                        nominal_pyty_ctx,
+                    )
+                    result_dict.setdefault(py_key, py_val)
+                cur = cur.arg(0)
+            return result_dict
+
+        # --- ListArr (Array + length) ---
+        if is_list_sort(sort):
+            elems_arr = z3.simplify(list_elems(expr))
+            length_expr = z3.simplify(list_len(expr))
+            length = solve_for_value(length_expr).as_long()
+            return [
+                from_z3(
+                    z3.simplify(z3.Select(elems_arr, z3.IntVal(i))),
+                    nominal_pyty_ctx,
+                )
+                for i in range(length)
+            ]
+
         # Custom data model
         if sort.name() not in nominal_pyty_ctx:
             raise TypeError(
@@ -973,27 +1614,6 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         )
         field_values = _datatype_field_values(expr, sort, 0, nominal_pyty_ctx)
         return make_value_for(field_values, py_type)
-
-    # --- Arrays (dicts) ---
-    if z3.is_array(expr):
-        stores: list[tuple[z3.ExprRef, z3.ExprRef]] = []
-        cur = expr
-        while z3.is_app(cur) and cur.decl().kind() == z3.Z3_OP_STORE:
-            stores.append((cur.arg(1), cur.arg(2)))
-            cur = cur.arg(0)
-        arr_dict: dict[Any, Any] = {}
-        for key_expr, val_expr in stores:
-            arr_dict[from_z3(key_expr, nominal_pyty_ctx)] = from_z3(val_expr, nominal_pyty_ctx)
-        return arr_dict
-
-    # --- Sequences ---
-    if z3.is_seq(expr):
-        direct = _extract_seq_elements(expr)
-        if direct is not None:
-            return [from_z3(e, nominal_pyty_ctx) for e in direct]
-        # Fallback: solver-based indexing
-        length = solve_for_value(z3.Length(expr)).as_long()
-        return [from_z3(expr[i], nominal_pyty_ctx) for i in range(length)]
 
     # --- Opaque expression: need the solver ---
     solved = solve_for_value(expr)
@@ -1058,7 +1678,7 @@ def eval_expr(expr_str: str, concrete_ctx: dict[str, Val], typing_ctx: dict[str,
     for name, ty in typing_ctx.items():
         if name in concrete_ctx:
             subs.append((Var.z3_var(name, ty), to_z3(concrete_ctx[name], ty)))
-    return from_z3(solve_for_value(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
+    return eval_z3(z3.simplify(z3.substitute(z3_expr, *subs)), nominal_py_ctx)
 
 
 def compile_plan(
@@ -1090,6 +1710,15 @@ def compile_plan(
     custom_sorts = tool_registry.nominal_ctx
     py_custom_sorts = tool_registry.nominal_pyty_ctx
 
+    # Collect UF axioms generated during expression parsing.
+    _plan_axioms: list[z3.BoolRef] = []
+
+    def _parse(text: str, env, sorts) -> z3.ExprRef:
+        """Parse a DSL expression and accumulate any UF axioms."""
+        expr, axioms = parse_expr_with_axioms(text, env, sorts)
+        _plan_axioms.extend(axioms)
+        return expr
+
     # ------------------------------------------------------------------
     # 1. Resolve variable sorts from plan_def.variables
     # ------------------------------------------------------------------
@@ -1120,7 +1749,7 @@ def compile_plan(
     contracts: dict[str, ActionContract] = {}
     for tdef in tool_defs:
         if tdef.contract_def is not None:
-            contracts[tdef.name] = compile_contract(tdef.name, tdef.contract_def, custom_sorts)
+            contracts[tdef.name] = compile_contract(tdef.name, tdef.contract_def, custom_sorts, axioms=_plan_axioms)
 
     # ------------------------------------------------------------------
     # 3. Register sub-plan contracts (if any)
@@ -1354,10 +1983,7 @@ def compile_plan(
         if vname not in var_sorts:
             continue
         sort = var_sorts[vname]
-        if sort.kind() == z3.Z3_ARRAY_SORT:
-            init_state[vname] = z3.Array(vname, sort.domain(), sort.range())
-        else:
-            init_state[vname] = z3.Const(vname, sort)
+        init_state[vname] = z3.Const(vname, sort)
     states[plan_def.initial_state] = init_state
 
     # ------------------------------------------------------------------
@@ -1367,7 +1993,7 @@ def compile_plan(
     initial_ctx: dict[str, Val] = {}
     # Concrete initial values (main plan inputs)
     for vname, raw_value in plan_def.initial_ctx.items():
-        z3_value = parse_expr(str(raw_value), {}, custom_sorts)
+        z3_value = _parse(str(raw_value), {}, custom_sorts)
         py_value = from_z3(z3_value, tool_registry.nominal_pyty_ctx)
         initial_ctx[vname] = py_value
         z3_var = init_state[vname]
@@ -1378,7 +2004,7 @@ def compile_plan(
         from anchor.verify.language.core import _free_vars
         input_sort_ctx = {vname: var_sorts[vname] for vname in plan_def.input_names if vname in var_sorts}
         for req_str in plan_def.requires:
-            req_expr = parse_expr(req_str, input_sort_ctx, custom_sorts)
+            req_expr = _parse(req_str, input_sort_ctx, custom_sorts)
             for vname in plan_def.input_names:
                 if vname in _free_vars(req_expr):
                     if vname in input_constraints:
@@ -1485,7 +2111,7 @@ def compile_plan(
                     if raw_guards[idx] is not None and raw_guards[idx] != "otherwise" and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
                             now_parsing = t.guard
-                            t.guard = parse_expr(str(raw_guards[idx]), ctx, custom_sorts)
+                            t.guard = _parse(str(raw_guards[idx]), ctx, custom_sorts)
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
                         except IncompleteContextError as exc:
@@ -1503,7 +2129,7 @@ def compile_plan(
                         else:
                             try:
                                 now_parsing = str(expr_str)
-                                t.update[var_name] = parse_expr(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
+                                t.update[var_name] = _parse(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
                             except IncompleteContextError as exc:
                                 # print(f"Cannot parse update for variable '{var_name}' on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
@@ -1521,7 +2147,7 @@ def compile_plan(
                                 # Try parsing the arg as an expression in the current context.
                                 # This allows args to refer to variables in the state or to contract results.
                                 now_parsing = str(arg)
-                                processed_args.append(parse_expr(str(arg), ctx, custom_sorts))
+                                processed_args.append(_parse(str(arg), ctx, custom_sorts))
                             except IncompleteContextError:
                                 args_processed = False
                         if args_processed:
@@ -1537,6 +2163,7 @@ def compile_plan(
                         eval_def = expanded_tdefs[idx].llm_eval_def
 
                         # Check that all infer args have known sorts now.
+                        # infer() args must be variable names (not expressions).
                         all_arg_sorts = {}
                         for aname in eval_def.args:
                             if aname in ctx:
@@ -1561,7 +2188,7 @@ def compile_plan(
                             if len(eval_def.outputs) == 1:
                                 ensures_env["$__result__"] = result_sort
 
-                            ensures_expr = parse_expr(eval_def.ensures, ensures_env, custom_sorts)
+                            ensures_expr = _parse(eval_def.ensures, ensures_env, custom_sorts)
 
                             # Substitute output var names → $__result__ in postcondition
                             if len(eval_def.outputs) == 1:
@@ -1705,9 +2332,10 @@ def compile_plan(
         for oname, osort in output_vars_sorts.items():
             ensures_sort_ctx[oname] = osort
         for ens_str in plan_def.ensures:
-            ens_expr = parse_expr(ens_str, ensures_sort_ctx, custom_sorts)
+            ens_expr = _parse(ens_str, ensures_sort_ctx, custom_sorts)
             plan.ensures.append(ens_expr)
 
+    plan.axioms = _plan_axioms
     plan.analyze()
     logger.info("Compilation succeeded...")
 
@@ -2052,6 +2680,7 @@ def _parse_llm_eval_block(src: str, guard: str | None, body: str) -> TransitionD
     model: str | None = None
     dst: str | None = None
 
+    extra_updates: dict[str, str] = {}
     for raw_line in rest.splitlines():
         line = raw_line.strip()
         if not line:
@@ -2073,6 +2702,13 @@ def _parse_llm_eval_block(src: str, guard: str | None, body: str) -> TransitionD
             model = model_val
         elif line.startswith("goto "):
             dst = line[5:].strip()
+        elif "=" in line and not line.startswith("="):
+            # Variable update: var = expr
+            eq_idx = line.index("=")
+            lhs = line[:eq_idx].strip()
+            rhs = line[eq_idx + 1:].strip()
+            if lhs and rhs and lhs.isidentifier():
+                extra_updates[lhs] = rhs
 
     # Check for hint BEFORE ensures (between header and ensures)
     pre_ensures = text[eq_match.end():ensures_match.start()].strip()
@@ -2102,14 +2738,34 @@ def _parse_llm_eval_block(src: str, guard: str | None, body: str) -> TransitionD
         model=model,
     )
 
-    # Build update: each output variable gets stored from $__result__
+    # Build update: each output variable gets stored from $__result__,
+    # then merge any extra updates from the body (e.g., payment_id = chosen).
     update: dict[str, str] = {}
+    output_names = {o.name for o in outputs}
     if len(outputs) == 1:
         update[outputs[0].name] = "$__result__"
     else:
-        # Use prefixed field names (_f_<name>) to match the synthetic datatype.
         for out in outputs:
             update[out.name] = f"$__result__._f_{out.name}"
+    # Build substitution map: output name → $__result__ expression
+    _out_subst: dict[str, str] = {}
+    if len(outputs) == 1:
+        _out_subst[outputs[0].name] = "$__result__"
+    else:
+        for out in outputs:
+            _out_subst[out.name] = f"$__result__._f_{out.name}"
+    # Rewrite extra update RHS: replace references to llm_eval output names
+    # with the corresponding $__result__ expression, since the output var
+    # is only materialized as $__result__ at compilation time.
+    for lhs, rhs in extra_updates.items():
+        rewritten = rhs
+        for oname, replacement in _out_subst.items():
+            # Replace whole-word occurrences of the output name
+            import re as _re_mod
+            rewritten = _re_mod.sub(
+                rf'\b{_re_mod.escape(oname)}\b', replacement, rewritten
+            )
+        update[lhs] = rewritten
 
     return TransitionDef(
         src=src,
@@ -2435,7 +3091,7 @@ def _topo_sort_plans(plan_defs: dict[str, PlanDef], plan_registry: PlanRegistry)
         for dep in pdef.uses:
             if dep not in plan_defs and not plan_registry.has(dep):
                 raise ValueError(
-                    f"Plan '{name}' uses '{dep}', which is not defined; available plans: {list(plan_defs.keys()) + list(plan_registry.list_plans())}"
+                    f"Plan '{name}' uses '{dep}', which is not defined; available plans: {list(plan_defs.keys()) + list(plan_registry._plans.keys())}"
                 )
 
     # Kahn's algorithm

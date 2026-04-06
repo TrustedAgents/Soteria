@@ -173,6 +173,7 @@ halting   aborted
 | `bool` | `true`, `false` |
 | `string` / `str` | `'hello'` (single-quoted) |
 | `list[T]` | `make_seq(1, 2, 3)` |
+| `dict[K, V]` | returned by tools; accessed with `d['key']` |
 | Pydantic model | via constructor call `Type.ctor(<expressions>)` |
 
 ---
@@ -187,23 +188,34 @@ Expressions appear in guards, update RHS, and `call` arguments. Keywords are **c
 expr    ::= atom (op atom)*  |  NOT expr  |  (expr)
 op      ::= AND | OR | > | < | >= | <= | == | != | + | - | * | / | %
 postfix ::= atom ( "[" expr "]" | "." IDENTIFIER )*
-atom    ::= literal | variable | "(" expr ")" | seq_atom | custom_data
-          | "ite" "(" expr "," expr "," expr ")"
+atom    ::= literal | variable | "(" expr ")" | seq_atom | list_atom | dict_atom
+          | custom_data | "ite" "(" expr "," expr "," expr ")"
 literal  ::= INTEGER | FLOAT | 'STRING' | true | false
 variable ::= IDENTIFIER | $__result__
 custom_data ::= IDENTIFIER "." IDENTIFIER "(" (expr ("," expr)*)? ")"
-seq_atom ::= "make_seq"      "(" expr ("," expr)* ")"
-           | "seq_len"       "(" expr ")"
-           | "seq_at"        "(" expr "," expr ")"
-           | "seq_extract"   "(" expr "," expr "," expr ")"
-           | "seq_indexof"   "(" expr "," expr "," expr ")"
-           | "seq_contains"  "(" expr "," expr ")"
-           | "seq_replace"   "(" expr "," expr "," expr ")"
-           | "seq_map"       "(" IDENTIFIER "->" expr "," expr ")"
-           | "seq_fold_left" "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
-           | "seq_all"       "(" IDENTIFIER "->" expr "," expr ")"
-           | "seq_any"       "(" IDENTIFIER "->" expr "," expr ")"
-           | "seq_count"     "(" IDENTIFIER "->" expr "," expr ")"
+seq_atom ::= "make_seq"       "(" expr ("," expr)* ")"
+           | "seq_len"        "(" expr ")"
+           | "seq_at"         "(" expr "," expr ")"
+           | "seq_extract"    "(" expr "," expr "," expr ")"
+           | "seq_indexof"    "(" expr "," expr "," expr ")"
+           | "seq_contains"   "(" expr "," expr ")"
+           | "seq_map"        "(" IDENTIFIER "->" expr "," expr ")"
+           | "seq_mapi"       "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr ")"
+           | "seq_fold_left"  "(" IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
+           | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
+           | "seq_all"        "(" IDENTIFIER "->" expr "," expr ")"
+           | "seq_any"        "(" IDENTIFIER "->" expr "," expr ")"
+           | "seq_count"      "(" IDENTIFIER "->" expr "," expr ")"
+           | "seq_head"       "(" expr ")"
+           | "seq_last"       "(" expr ")"
+           | "seq_set"        "(" expr "," expr "," expr ")"
+           | "seq_reverse"    "(" expr ")"
+           | "seq_distinct"   "(" expr ")"
+           | "seq_subset"     "(" expr "," expr ")"
+dict_atom ::= "has_key"          "(" expr "," expr ")"
+            | "dict_get_or"      "(" expr "," expr "," expr ")"
+            | "dict_remove"      "(" expr "," expr ")"
+            | "dict_keys_subset" "(" expr "," expr ")"
 ```
 
 Precedence (high → low): postfix (`[]`, `.`) → unary/parens → `* / %` → `+ -` → comparisons → `NOT` → `AND` → `OR`
@@ -234,29 +246,60 @@ No chained comparisons — write `x > 0 AND x < 10`, not `0 < x < 10`.
 | Form | Meaning |
 |------|---------|
 | `v.field` | Named field of a custom datatype (`field` is a bare identifier, not quoted) |
-| `v[i]` | Element at integer index `i` in an array/sequence |
+| `v[i]` | Element at integer index `i` in a list |
 | `v['key']` | Value at string key in a dict |
 
-### Sequences (`list[T]`)
+### Lists (`list[T]`)
+
+Lists are finite, indexed collections. Internally they are backed by Z3 Arrays with a tracked length, so indexing and length are efficient (native Array theory).
 
 | Form | Meaning |
 |------|---------|
-| `make_seq(e1, e2, ...)` | Construct a sequence (at least one element; all same type) |
-| `s1 + s2` | Concatenation |
+| `make_seq(e1, e2, ...)` | Construct a list (at least one element; all same type) |
+| `s1 + s2` | Concatenation of two lists |
+| `s + e` | Append element `e` to list `s` |
 | `s[i]` | Element at index `i` — returns `T` |
-| `seq_len(s)` | Length |
-| `seq_at(s, i)` | Single-element sub-sequence at index `i` — returns `Seq[T]`, **not** `T` |
-| `seq_extract(s, offset, length)` | Sub-sequence |
-| `seq_contains(s, sub)` | Sequence containment test |
-| `seq_indexof(s, sub, offset)` | First occurrence of `sub` from `offset`; −1 if absent |
-| `seq_replace(s, src, dst)` | Replace first occurrence of `src` with `dst` |
-| `seq_map(x -> body, s)` | Map `body` over each element `x` |
+| `seq_len(s)` | Length (integer) |
+| `seq_at(s, i)` | Same as `s[i]` — element at index `i`, returns `T` |
+| `seq_extract(s, offset, length)` | Sub-list starting at `offset` with given `length` |
+| `seq_contains(s, elem)` | `true` if `elem` appears in `s` |
+| `seq_indexof(s, elem, offset)` | Index of first occurrence of `elem` from `offset`; −1 if absent |
+| `seq_map(x -> body, s)` | New list with `body` applied to each element `x` |
+| `seq_mapi(i, x -> body, s)` | Like `seq_map` but the lambda also receives the index `i` |
 | `seq_fold_left(acc, x -> body, init, s)` | Left fold: accumulator `acc`, element `x`, initial value `init` |
-| `seq_all(x -> body, s)` | `true` if `body` holds for every element |
-| `seq_any(x -> body, s)` | `true` if `body` holds for at least one element |
-| `seq_count(x -> body, s)` | Count of elements for which `body` holds |
+| `seq_fold_lefti(i, acc, x -> body, init, s)` | Like `seq_fold_left` but the lambda also receives the index `i` |
+| `seq_all(x -> pred, s)` | `true` if `pred` holds for every element |
+| `seq_any(x -> pred, s)` | `true` if `pred` holds for at least one element |
+| `seq_count(x -> pred, s)` | Count of elements for which `pred` holds |
+| `seq_head(s)` | First element — same as `s[0]` |
+| `seq_last(s)` | Last element — same as `s[seq_len(s) - 1]` |
+| `seq_set(s, i, v)` | New list with element at index `i` replaced by `v` (length preserved) |
+| `seq_reverse(s)` | Reversed list |
+| `seq_distinct(s)` | `true` if all elements are pairwise distinct |
+| `seq_subset(s1, s2)` | `true` if every element of `s1` appears somewhere in `s2` (set-subset) |
+
+**Solver reasoning:**
+- `seq_map` / `seq_mapi` are fully defined — the solver natively knows each element of the result (e.g., `seq_len(seq_map(f, s)) == seq_len(s)` is provable).
+- `seq_all` / `seq_any` / `seq_contains` use quantifiers — the solver can reason about them directly.
+- `seq_fold_left` / `seq_count` / `seq_indexof` use recursive or axiomatic definitions — the solver can unfold them for concrete lists. For symbolic lists the solver may require more time.
+
+**String overloading:** `seq_len`, `seq_at`, `seq_extract`, `seq_contains`, `seq_indexof`, `seq_prefixof`, `seq_suffixof` also work on `string` values (using Z3's native string theory). The dispatch is automatic based on argument type.
 
 All `seq_*` names are **reserved** — do not use them as variable names.
+
+### Dicts (`dict[K, V]`)
+
+Dicts are finite key-value mappings. They cannot be constructed in the DSL — they come from tool return values or data model fields. Access is via bracket notation with a quoted key.
+
+| Form | Meaning |
+|------|---------|
+| `d['key']` | Value at string key `'key'` in dict `d` |
+| `has_key(d, k)` | `true` if key `k` is present in dict `d` |
+| `dict_get_or(d, k, default)` | Value at key `k` if present, otherwise `default` |
+| `dict_remove(d, k)` | New dict with key `k` removed |
+| `dict_keys_subset(d1, d2)` | `true` if every key in `d1` is also in `d2` |
+
+The solver tracks which keys are present. When a dict is returned by a tool, only the keys actually present in the return value are marked as present. Use `has_key` in guards and ensures clauses to constrain values to valid keys.
 
 ### Custom datatypes
 
@@ -401,6 +444,7 @@ This is equivalent to `accepted($__result__) => { ... }` with no `halted` branch
 ## LLM-Eval (Inline LLM-Computed Values)
 
 `llm_eval` is a plan construct that delegates value computation to the LLM at runtime. Unlike `call` (which invokes external tools), `llm_eval` asks the LLM to produce values satisfying an inline postcondition (`ensures`). This is useful when the computation is inherently LLM-native (extraction, classification, summarization, computations for optimal values, etc.) and hard to express with DSL expressions.
+You should use this construct if the verifier st
 
 At **verification time**, the `ensures` clause is assumed as an axiom — downstream states can rely on it. At **runtime**, the ensures clause is checked concretely against the LLM's output; failures trigger retries.
 
@@ -409,25 +453,43 @@ At **verification time**, the `ensures` clause is assumed as an axiom — downst
 ```
 state_label {
     [guard =>] {
-        llm_eval var_name: Type = infer(arg1, arg2, ...)
+        llm_eval var_name: Type = infer(arg1, arg2, ...) {
             ensures { φ(var_name, arg1, arg2, ...) }
-        goto next_state
+            [<var> = <expr>]
+            goto next_state
+        }
     }
 }
 ```
 
 - `var_name: Type` — the output variable and its type (same type syntax as `inputs`).
-- `infer(arg1, arg2, ...)` — context arguments (existing plan variables) passed to the LLM.
-- `ensures { φ }` — boolean DSL expression that the output must satisfy. References `var_name` and args directly.
+- `infer(arg1, arg2, ...)` — context arguments (existing plan variables, not expressions) passed to the LLM.
+- `ensures { φ }` — boolean DSL expression that the output must satisfy. References `var_name` and args directly. The ensures clause can reference any variable in scope, including fields via dot access.
+- **Updates after ensures** — optional variable assignments (e.g., `payment_id = chosen`) that reference the llm_eval output. These are compiled as part of the transition's update.
 
 **Example — extracting a flight number:**
 
 ```
 parse_request {
     {
-        llm_eval flight_number: str = infer(user_message)
+        llm_eval flight_number: str = infer(user_message) {
             ensures { seq_len(flight_number) > 0 AND seq_len(flight_number) <= 10 }
-        goto lookup_flight
+            goto lookup_flight
+        }
+    }
+}
+```
+
+**Example — selecting a payment method from a dict:**
+
+```
+select_payment {
+    {
+        llm_eval chosen: str = infer(user) {
+            ensures { has_key(user.payment_methods, chosen) AND chosen != '' }
+            payment_id = chosen
+            goto update_flights
+        }
     }
 }
 ```

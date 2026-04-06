@@ -1374,7 +1374,7 @@ def _apply_update(
     and params with concrete values, simplify, and convert back to Python.
     Variables not in update are carried forward from σ.
     """
-    from anchor.utils.compile import from_z3, to_z3
+    from anchor.utils.compile import eval_z3, to_z3
     new_sigma = dict(sigma)
     if not update:
         return new_sigma
@@ -1388,7 +1388,7 @@ def _apply_update(
 
     for var, expr in update.items():
         evaluated = z3.substitute(expr, *subs) if subs else expr
-        new_sigma[var] = from_z3(z3.simplify(evaluated), pyty_ctx)
+        new_sigma[var] = eval_z3(z3.simplify(evaluated), pyty_ctx)
 
     return new_sigma
 

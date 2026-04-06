@@ -380,28 +380,31 @@ def _type_to_sort(py_type: Any, type_map: dict[type, z3.SortRef]) -> z3.SortRef:
     if py_type is bool:
         return z3.BoolSort()
 
-    # 5. list[X] — element type is mandatory
+    # 5. list[X] — element type is mandatory (ListArr Datatype)
     if origin is list or origin is List:
         if not args:
             raise TypeError(
                 "Bare 'list' is not allowed; use 'list[X]' with a concrete element type."
             )
-        type_map[py_type] = z3.SeqSort(_type_to_sort(args[0], type_map))
+        from anchor.utils.compile import list_sort
+        type_map[py_type] = list_sort(_type_to_sort(args[0], type_map))
         return type_map[py_type]
 
-    # 6. dict[K, V] — both key and value types are mandatory
+    # 6. dict[K, V] — finite mapping as Seq[KVPair(K, V)]
     if origin is dict or origin is Dict:
+        from anchor.utils.compile import dict_sort
         if len(args) < 2:
-            # fall back to string to string
-            return z3.ArraySort(z3.StringSort(), z3.StringSort())
-        type_map[py_type] = z3.ArraySort(
+            return dict_sort()  # default: string → string
+        sort = dict_sort(
             _type_to_sort(args[0], type_map),
             _type_to_sort(args[1], type_map),
         )
-        return type_map[py_type]
+        type_map[py_type] = sort
+        return sort
 
     if py_type is dict:
-        return z3.ArraySort(z3.StringSort(), z3.StringSort())
+        from anchor.utils.compile import dict_sort
+        return dict_sort()
     
     if origin is tuple or origin is Tuple:
         if not args:

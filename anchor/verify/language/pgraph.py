@@ -14,6 +14,7 @@ def flow_axioms(fp: z3.Fixedpoint):
     fp.rule(Flow(x, c, y), [Use(x, c), Define(y, c)], name="Flow-Use-Define")
     fp.rule(FlowPath(x, y), [Flow(x, t1, y)], name="Flow-is-FlowPath")
     fp.rule(FlowPath(x, z), [FlowPath(x, y), Flow(y, t2, z)], name="FlowPath-Transitive")
+    fp.rule(FlowPath(x, z), [FlowPath(x, y), FlowPath(y, z)], name="FlowPath-Chain")
 
 def action_axioms(fp: z3.Fixedpoint, action_map: dict):
     fp.register_relation(IsAction)
@@ -254,6 +255,8 @@ class ProvGraph:
         self._solver = z3.Solver()
         self._solver.set("timeout", 10000)
         self._solver.set("max_memory", 32768)
+        for ax in plan.axioms:
+            self._solver.add(ax)
         self.scope = []
         self.ctx.build()
         # for reachability queries
