@@ -1,0 +1,26 @@
+Modify an existing reservation’s flights, cabin, baggage counts, and passengers after validating ownership and change constraints.
+
+Inputs (in order):
+  1. user_id: str — identifier of the user requesting the modification
+  2. reservation_id: str — identifier of the reservation to modify
+  3. new_flights: list[FlightInfo] — requested replacement flight itinerary
+  4. new_cabin: Literal['business', 'economy', 'basic_economy'] — requested cabin class
+  5. new_total_baggages: int — requested total baggage count
+  6. new_nonfree_baggages: int — requested number of non-free baggages
+  7. new_passengers: list[Passenger] — requested updated passenger list
+  8. payment_id: str — payment method identifier to use
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - payment_id != ''
+  - seq_len(new_flights) >= 1
+  - seq_len(new_passengers) >= 1
+
+Output:
+  - updated_reservation: Reservation — the final modified reservation
+
+Postconditions (guaranteed at accepting states):
+  - updated_reservation.reservation_id == reservation_id
+
+This plan retrieves the reservation, verifies that it belongs to the given user, rejects invalid changes for basic economy or baggage counts, and blocks cabin changes unless no flights have already flown. It then loads the user, infers the chosen payment method from the provided payment_id, updates the reservation’s flights and baggage, refreshes the reservation details, and updates passengers only when the passenger count matches the current reservation. The plan accepts at done and halts at not_allowed.

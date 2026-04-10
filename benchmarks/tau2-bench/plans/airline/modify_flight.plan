@@ -1,0 +1,151 @@
+plan modify_flight {
+    inputs {
+        user_id: str
+        reservation_id: str
+        new_flights: list[FlightInfo]
+        new_cabin: Literal['business', 'economy', 'basic_economy']
+        new_total_baggages: int
+        new_nonfree_baggages: int
+        new_passengers: list[Passenger]
+        payment_id: str
+    }
+
+    requires {
+        user_id != ''
+        reservation_id != ''
+        payment_id != ''
+        seq_len(new_flights) >= 1
+        seq_len(new_passengers) >= 1
+    }
+
+    outputs {
+        updated_reservation: Reservation
+    }
+
+    ensures {
+        updated_reservation.reservation_id == reservation_id
+    }
+
+    lookup {
+        {
+            call get_reservation_details(reservation_id)
+            reservation = $__result__
+            goto check_owner
+        }
+    }
+
+    check_owner {
+        reservation.user_id == user_id => {
+            goto check_basic
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    check_basic {
+        reservation.cabin == 'basic_economy' AND seq_len(new_flights) != seq_len(reservation.flights) => {
+            goto not_allowed
+        }
+        otherwise => {
+            goto check_baggages
+        }
+    }
+
+    check_baggages {
+        new_total_baggages >= reservation.total_baggages AND new_nonfree_baggages >= reservation.nonfree_baggages AND new_nonfree_baggages <= new_total_baggages => {
+            goto maybe_cabin
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    maybe_cabin {
+        new_cabin != reservation.cabin => {
+            call check_no_flown(reservation.flights)
+            no_flown = $__result__
+            goto cabin_check
+        }
+        otherwise => {
+            goto load_user
+        }
+    }
+
+    cabin_check {
+        no_flown == true => {
+            goto load_user
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    load_user {
+        {
+            call get_user_details(user_id)
+            user = $__result__
+            goto choose_payment
+        }
+    }
+
+    choose_payment {
+        {
+            llm_eval chosen_payment_id: str = infer(user, payment_id)
+                hint 'Verify the provided payment_id exists in the user profile and is not a certificate. Return the payment_id if valid.'
+                ensures { chosen_payment_id == payment_id AND has_key(user.payment_methods, chosen_payment_id) AND NOT seq_contains(chosen_payment_id, 'certificate') }
+            goto update_flights
+        }
+    }
+
+    update_flights {
+        reservation_id != '' AND chosen_payment_id != '' AND seq_len(new_flights) >= 1 AND (new_cabin == 'basic_economy' OR new_cabin == 'economy' OR new_cabin == 'business') => {
+            call update_reservation_flights(reservation_id, new_cabin, new_flights, chosen_payment_id)
+            reservation = $__result__
+            goto update_baggages
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    update_baggages {
+        reservation_id != '' AND chosen_payment_id != '' AND new_total_baggages >= 0 AND new_nonfree_baggages >= 0 AND new_nonfree_baggages <= new_total_baggages => {
+            call update_reservation_baggages(reservation_id, new_total_baggages, new_nonfree_baggages, chosen_payment_id)
+            reservation = $__result__
+            goto refresh_passenger_count
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    refresh_passenger_count {
+        {
+            call get_reservation_details(reservation_id)
+            current_reservation = $__result__
+            goto update_passengers
+        }
+    }
+
+    update_passengers {
+        seq_len(new_passengers) == seq_len(current_reservation.passengers) => {
+            call update_reservation_passengers(reservation_id, new_passengers)
+            reservation = $__result__
+            goto finalize
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    finalize {
+        {
+            updated_reservation = reservation
+            goto done
+        }
+    }
+
+    accepting done
+    halting not_allowed
+}
