@@ -234,9 +234,25 @@ When fixing a verifier error:
         Call this once before the retry loop so the task is part of the
         system instructions rather than repeated in every user message.
         """
+        self._task_instructions = self._base_instructions + f"\n\n## Task\n{task}"
         self._predict.signature = self._predict.signature.with_instructions(
-            self._base_instructions + f"\n\n## Task\n{task}"
+            self._task_instructions
         )
+
+    def _retry_instructions(self, verifier_msg: str) -> str:
+        """Build focused instructions for a retry attempt.
+
+        Puts the verifier error at the very top so the model reads it
+        before the DSL reference, then appends the full instructions.
+        """
+        base = getattr(self, "_task_instructions", self._base_instructions)
+        return (
+            "## YOUR ONLY JOB RIGHT NOW: FIX THE ERROR BELOW\n\n"
+            f"{verifier_msg}\n\n"
+            "Read the error carefully. Change ONLY what the error describes.\n"
+            "Do not restructure the plan. Do not change correct parts.\n"
+            "---\n\n"
+        ) + base
 
     def forward(
         self,
@@ -256,7 +272,18 @@ When fixing a verifier error:
         """
         logger.info(f"[Planner] Generating plan")
         self.plan_registry.reset()
-        pred = self._predict(
+
+        # On retries, inject the error at the top of the instructions so it
+        # gets model attention before the 800-line DSL reference.
+        if verifier_msg:
+            predict = self._predict.deepcopy()
+            predict.signature = predict.signature.with_instructions(
+                self._retry_instructions(verifier_msg)
+            )
+        else:
+            predict = self._predict
+
+        pred = predict(
             verifier_msg=verifier_msg,
             history=self.prev_turns,
         )

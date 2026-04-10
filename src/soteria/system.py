@@ -1224,8 +1224,8 @@ def _dspy_llm_eval(
         history = _dspy.History(messages=[])
 
     # Build a concrete task description with an example of the expected output.
-    # For data models, show field names with their types so the LLM knows
-    # the exact structure to produce.
+    # Use actual empty/zero values (not angle-bracket placeholders) so the LLM
+    # understands these are real JSON values it must fill in, not template markers.
     def _example_for(otype: str) -> Any:
         if otype in ("int",):
             return 0
@@ -1234,18 +1234,14 @@ def _dspy_llm_eval(
         if otype in ("bool",):
             return True
         if otype in ("str", "string"):
-            return "<string>"
+            return ""
         if otype.startswith("list[") and otype.endswith("]"):
             return [_example_for(otype[5:-1])]
         py_type = pyty_ctx.get(otype)
         if py_type is not None and hasattr(py_type, 'model_fields'):
-            result = {}
-            for fn, fi in py_type.model_fields.items():
-                ann = fi.annotation
-                ann_name = getattr(ann, '__name__', str(ann))
-                result[fn] = f"<{ann_name}>"
-            return result
-        return f"<{otype}>"
+            return {fn: _example_for(getattr(fi.annotation, '__name__', str(fi.annotation)).lower())
+                    for fn, fi in py_type.model_fields.items()}
+        return None
 
     example_obj = {}
     for oname, otype in zip(spec.output_names, spec.output_type_strs):
@@ -1254,29 +1250,42 @@ def _dspy_llm_eval(
     task_lines: list[str] = []
     if spec.hint:
         task_lines.append(f"Task: {spec.hint}")
-    task_lines.append(f"Output schema (you MUST return ALL these fields): {_json.dumps(example_obj)}")
-    task_lines.append(f"Constraint on the output: {spec.ensures_str}")
+    task_lines.append(f"Output schema (return ALL fields as a JSON object): {_json.dumps(example_obj)}")
+    if spec.ensures_str and spec.ensures_str.strip().lower() not in ("true", ""):
+        task_lines.append(f"Your output must satisfy this constraint: {spec.ensures_str}")
 
     # Build context string — use JSON serialization so the LLM sees
     # full structured data (Pydantic models, nested lists) without truncation.
     ctx_parts = [f"{a} = {_serialize_val(v)}" for a, v in arg_values.items()]
     context_str = "\n".join(ctx_parts) if ctx_parts else "(none)"
 
-    # Build actionable error feedback with the expected schema so the LLM
-    # knows exactly what structure to produce on retry.
+    # Build targeted error feedback based on what went wrong:
+    # - parse errors → fix the JSON format
+    # - constraint failures → change the value to satisfy the condition
     error_str = ""
     if last_error:
-        error_lines = [
-            f"Previous attempt failed: {last_error}",
-            f"You MUST return a JSON object with these exact keys: {list(spec.output_names)}",
-            f"Expected output format: {_json.dumps(example_obj)}",
-        ]
-        # For complex types, show the field names the LLM must populate.
+        is_parse_error = last_error.startswith("Parse error:")
+        if is_parse_error:
+            error_lines = [
+                f"Your previous response could not be parsed: {last_error}",
+                "Fix the JSON format. Return ONLY a valid JSON object — no markdown, no extra text.",
+                f"Required keys: {list(spec.output_names)}",
+                f"Expected structure: {_json.dumps(example_obj)}",
+            ]
+        else:
+            error_lines = [
+                f"Your previous output was rejected because it violated the constraint.",
+                f"Constraint: {spec.ensures_str}",
+                f"Failure details: {last_error}",
+                "Produce a new value that satisfies the constraint.",
+            ]
+        # For complex types, always show the field structure so the LLM knows
+        # exactly what to fill in.
         for oname, otype in zip(spec.output_names, spec.output_type_strs):
             py_type = pyty_ctx.get(otype) or pyty_ctx.get(otype.replace("list[", "").rstrip("]"))
             if py_type is not None and hasattr(py_type, 'model_fields'):
                 fields = {fn: str(fi.annotation) for fn, fi in py_type.model_fields.items()}
-                error_lines.append(f"The type {otype} has fields: {fields}")
+                error_lines.append(f"Type '{otype}' has these fields: {fields}")
         error_str = "\n".join(error_lines)
 
     # Call DSPy.  result_json is a str field (not dict) so ChatAdapter
