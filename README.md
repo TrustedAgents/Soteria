@@ -166,10 +166,10 @@ print(ensures_hold(plan))
 
 | Provider | Model string | Environment variable |
 |----------|-------------|----------------------|
-| OpenAI | `openai/gpt-4o` | `OPENAI_API_KEY` |
+| OpenAI | `openai/gpt-4o` | `OPENAI_KEY` |
 | Anthropic | `anthropic/claude-3-5-sonnet-20241022` | `ANTHROPIC_API_KEY` |
 | Azure OpenAI | `azure/my-deployment` | `AZURE_API_KEY` |
-| Local (Ollama) | `openai/llama3` + `--base_url http://localhost:11434/v1` | — |
+| Local (Ollama) | `openai/llama3` + `api_base="http://localhost:11434/v1"` | — |
 
 ```python
 from soteria.api import AgentLoop, configure_lm

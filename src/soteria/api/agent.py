@@ -151,7 +151,6 @@ def create_lm(
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("openai/gpt-3.5-turbo", api_key="sk-...")
     """
-    _UNSET = object()  # sentinel — distinguishes "not passed" from explicit None
     if model is None or api_key is None:
         logger.info("loading default config from .anchor-settings.json")
         config = load_config()

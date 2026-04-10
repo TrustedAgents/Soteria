@@ -422,7 +422,7 @@ class PlanRegistry:
             raise ValueError(f"Plan '{name}' is not registered")
         self._docstrings[name] = docstring
     
-    def update(self, name: str, plan: 'Plan', docstring: str = "") -> ActionContract:
+    def update(self, name: str, plan: 'Plan', docstring: str | None = None) -> ActionContract:
         """Replace an existing registration with a recompiled plan.
 
         Unlike :meth:`register`, this does not raise if *name* is already
@@ -437,12 +437,13 @@ class PlanRegistry:
                 f"Use register() to add a new plan."
             )
         # Remove the old entry so register() can proceed without collision.
+        existing_docstring = self._docstrings.get(name, "")
         del self._plans[name]
         del self._contracts[name]
         del self._result_sorts[name]
         del self._docstrings[name]
         pre_defined = name in self._pre_defined
-        return self.register(name, plan, docstring=docstring, pre_defined=pre_defined)
+        return self.register(name, plan, docstring=docstring if docstring is not None else existing_docstring, pre_defined=pre_defined)
 
     def reset(self) -> None:
         dels = set(self._plans.keys()) - self._pre_defined

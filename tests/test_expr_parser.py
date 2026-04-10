@@ -12,7 +12,8 @@ Covers gaps not addressed by test_list_dict_encoding.py:
 import z3
 import pytest
 
-from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
+from soteria.utils.expr_parser import parse_expr
+from soteria.utils.exceptions import IncompleteContextError
 from soteria.utils.compile import (
     list_sort, dict_sort, is_list_sort,
     to_z3, from_z3, eval_z3,
@@ -333,19 +334,19 @@ class TestErrorHandling:
 
     def test_unknown_variable_raises(self):
         """Referencing an undeclared variable raises an error."""
-        with pytest.raises(Exception):
+        with pytest.raises(IncompleteContextError):
             parse_expr("undefined_var > 0", {}, {})
 
     def test_unknown_function_raises(self):
         """Calling an unknown function raises an error."""
-        with pytest.raises(Exception):
+        with pytest.raises(IncompleteContextError):
             parse_expr("nonexistent_func(1, 2)", {}, {})
 
     def test_unmatched_paren_raises(self):
-        with pytest.raises(Exception):
+        with pytest.raises(SyntaxError):
             parse_expr("(1 + 2", {}, {})
 
     def test_empty_string_raises(self):
         """An empty expression string should raise an error."""
-        with pytest.raises(Exception):
+        with pytest.raises(SyntaxError):
             parse_expr("", {}, {})
