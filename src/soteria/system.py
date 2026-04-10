@@ -329,7 +329,7 @@ class PGAS:
         if not result:
             return (
                 f"No enabled transitions for action {f!r} with "
-                f"{len(v_bar)} arg(s) at state {label!r}"
+                f"{len(v_bar)} arg(s) at state {label!r}\n"
                 f"Reasons:\n  " + "\n  ".join(f"{k}: {v}" for k, v in reasons.items())
             )
 

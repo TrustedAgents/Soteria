@@ -5,7 +5,6 @@ from __future__ import annotations
 import soteria
 import json
 import os
-import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List
@@ -297,19 +296,16 @@ When fixing a verifier error:
                 invoke_actions = {t.action for t in plans[p].transitions if t.is_sub_plan}
                 plans[p].actions = available_actions | invoke_actions
         except SyntaxError as exc:
-            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=plans, plan_str=raw_plan_str,
                 error=_format_compile_error(exc, raw_plan_str, category="Expression syntax error"),
             )
         except (TypeError, ValueError) as exc:
-            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=plans, plan_str=raw_plan_str,
                 error=_format_compile_error(exc, raw_plan_str, category="Plan compilation error"),
             )
         except Exception as exc:
-            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=plans, plan_str=raw_plan_str,
                 error=_format_compile_error(exc, raw_plan_str, category="Unexpected build error"),
