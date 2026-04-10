@@ -33,7 +33,7 @@ def _summarize_state(state: dict[str, z3.ExprRef], show_auxiliary: bool) -> str:
     """Create a concise summary of a state for visualization."""
     parts = []
     for var, val in state.items():
-        if not show_auxiliary and (var.startswith("$__result__") or "$__result___" in str(val)):
+        if not show_auxiliary and (var.startswith("$__result__") or "$__result__" in str(val)):
             continue
         parts.append(f"{var}={val}")
     return ", ".join(parts)
@@ -155,11 +155,20 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
         for val in plan.states[s].values():
             solver.add(val)
 
-        # Check that *at least one* outgoing transition is feasible
-        # i.e., ⋁t ∈ outgoing, (state ∧ t.guard ∧ path_condition ==> Pre_{t.f}) is valid
-        # ≡ ⋁t ∈ outgoing, (¬state ∨ ¬t.guard ∨ ¬path_condition ∨ Pre_{t.f}) is valid
-        # ≡ ¬state ∨ ¬path_condition ∨ (⋁t ∈ outgoing, ¬t.guard ∨ Pre_{t.f}) is valid
-        # ≡ state ∧ path_condition ∧ (⋀t ∈ outgoing, t.guard ∧ ¬Pre_{t.f}) is UNSAT
+        # Check: is there a state where EVERY tool-calling transition has its
+        # guard satisfied but its precondition violated?  If yes, the plan has
+        # a reachable "stuck" configuration where no safe action is available.
+        #
+        # Encoding: assert (state ∧ pc ∧ ⋀_t (guard_t ∧ ¬Pre_t)) and check SAT.
+        # If SAT → violation; if UNSAT → for every state satisfying all guards,
+        # at least one Pre_t must hold (i.e., a safe action exists).
+        #
+        # Transitions with no contract (e.g., noop goto-only branches) are
+        # excluded — they are always "safe" and their presence does not affect
+        # the check.  Mutually-exclusive guards naturally produce UNSAT when
+        # conjoined, so the check is sound but not always complete: a single
+        # branch whose guard does not imply its precondition may be missed if
+        # its guard is mutually exclusive with every other branch's guard.
         transition_negations = []
         for t in outgoing:
             # Foreach transitions: guard-gated universal precondition

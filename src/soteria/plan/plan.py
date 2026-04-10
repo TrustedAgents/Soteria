@@ -113,8 +113,12 @@ class Plan:
         """Return dom(q) — the set of variables defined at state *label*."""
         return set(self.states.get(label, {}).keys())
     
-    def get_type(self, label: str, var: Var) -> z3.SortRef | None:
-        """Return the z3 sort of a variable at a state, or None if unknown."""
+    def get_type(self, label: str, var: Var) -> z3.SortRef:
+        """Return the z3 sort of a variable at a state.
+
+        Raises :class:`KeyError` if the variable is not in the typing context
+        at the given state.
+        """
         if label in self.typing_ctx and var.name in self.typing_ctx[label]:
             return self.typing_ctx[label][var.name]
         raise KeyError(f"Type of variable {var} at state {label} is not defined in typing context.")

@@ -1722,9 +1722,11 @@ def _apply_update(
     # Build substitution from contract params/result
     subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
     for (v, val) in sigma.items():
-        sort = z3ty_ctx[v]
-        subs.append((z3.Const(v, sort), to_z3(val, sort)))
-    subs.append((Var.z3_var("$__result__", contract.result.sort()), to_z3(result, contract.result.sort())))
+        sort = z3ty_ctx.get(v)
+        if sort is not None:
+            subs.append((z3.Const(v, sort), to_z3(val, sort)))
+    if contract is not None:
+        subs.append((Var.z3_var("$__result__", contract.result.sort()), to_z3(result, contract.result.sort())))
 
     for var, expr in update.items():
         evaluated = z3.substitute(expr, *subs) if subs else expr

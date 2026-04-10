@@ -1003,7 +1003,7 @@ def parse_plan(name: str, text: str) -> PlanDef:
                 pos = eol
                 break
         else:
-            # --- block: ``name { ... }`` ---
+            # --- block: ``block_name { ... }`` ---
             m = _re.match(r"([A-Za-z_]\w*)", text[pos:])
             if not m:
                 # Non-identifier character at current position
@@ -1013,7 +1013,7 @@ def parse_plan(name: str, text: str) -> PlanDef:
                     f"Fix: expected a block name (state, inputs, vars, outputs) or "
                     f"a terminal declaration (accepting, halting). Remove stray characters."
                 )
-            name = m.group(1)
+            block_name = m.group(1)
             after_name = pos + m.end()
             # Skip whitespace to find '{'
             brace_pos = after_name
@@ -1022,16 +1022,16 @@ def parse_plan(name: str, text: str) -> PlanDef:
             if brace_pos >= len(text) or text[brace_pos] != "{":
                 snippet = text[pos:brace_pos+10].split("\n")[0]
                 raise ValueError(
-                    f"Expected '{{' after identifier '{name}' at position {pos}, got: {snippet!r}.\n"
-                    f"Fix: if '{name}' is a state, it must be followed by '{{ ... }}'. "
-                    f"If it is a terminal state, use 'accepting {name}' or 'halting {name}' "
+                    f"Expected '{{' after identifier '{block_name}' at position {pos}, got: {snippet!r}.\n"
+                    f"Fix: if '{block_name}' is a state, it must be followed by '{{ ... }}'. "
+                    f"If it is a terminal state, use 'accepting {block_name}' or 'halting {block_name}' "
                     f"on its own line (no braces)."
                 )
             close = _find_matching_brace(text, brace_pos)
             body = text[brace_pos + 1 : close]
             pos = close + 1
 
-            if name == "inputs":
+            if block_name == "inputs":
                 for line in body.splitlines():
                     line = line.strip()
                     if not line:
@@ -1055,19 +1055,19 @@ def parse_plan(name: str, text: str) -> PlanDef:
                         variables[var_name] = type_str
                         initial_ctx[var_name] = expr_str
                     input_names.append(var_name)
-            elif name == "requires":
+            elif block_name == "requires":
                 for line in body.splitlines():
                     line = line.strip()
                     if not line:
                         continue
                     requires.append(line)
-            elif name == "ensures":
+            elif block_name == "ensures":
                 for line in body.splitlines():
                     line = line.strip()
                     if not line:
                         continue
                     ensures.append(line)
-            elif name == "vars":
+            elif block_name == "vars":
                 for line in body.splitlines():
                     line = line.strip()
                     if not line:
@@ -1081,7 +1081,7 @@ def parse_plan(name: str, text: str) -> PlanDef:
                     var_name = line[:colon].strip()
                     type_str = line[colon + 1 :].strip()
                     variables[var_name] = type_str
-            elif name == "outputs":
+            elif block_name == "outputs":
                 for line in body.splitlines():
                     line = line.strip()
                     if not line:
@@ -1099,14 +1099,14 @@ def parse_plan(name: str, text: str) -> PlanDef:
                     variables[var_name] = type_str
             else:
                 # State block
-                _register_state(name)
+                _register_state(block_name)
                 try:
-                    for tdef in _parse_state_block(name, body):
+                    for tdef in _parse_state_block(block_name, body):
                         _register_state(tdef.dst)
                         transitions.append(tdef)
                 except ValueError as exc:
                     raise ValueError(
-                        f"In state '{name}': {exc}"
+                        f"In state '{block_name}': {exc}"
                     ) from exc
 
     initial_state = state_order[0] if state_order else ""

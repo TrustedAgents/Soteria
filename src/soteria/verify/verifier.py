@@ -9,7 +9,7 @@ class Verifier:
         self.specs: list[Spec] = []
         self.plan = plan
         self.pgraph = provenance_graph_of(plan)
-        self.proof_cache = defaultdict(defaultdict)
+        self.proof_cache = defaultdict(dict)
 
     def add(self, spec: Spec) -> 'Verifier':
         """Add a specification predicate to be verified."""

@@ -369,7 +369,10 @@ class PlanRegistry:
         cycles or missing outputs.
         """
         if name in self._plans:
-            raise ValueError(f"Sub-plan '{name}' is already registered")
+            raise ValueError(
+                f"Sub-plan '{name}' is already registered. "
+                f"Use update() to replace an existing registration."
+            )
         if not plan.output_vars:
             raise ValueError(
                 f"Sub-plan '{name}' has no declared outputs. "
@@ -419,6 +422,28 @@ class PlanRegistry:
             raise ValueError(f"Plan '{name}' is not registered")
         self._docstrings[name] = docstring
     
+    def update(self, name: str, plan: 'Plan', docstring: str = "") -> ActionContract:
+        """Replace an existing registration with a recompiled plan.
+
+        Unlike :meth:`register`, this does not raise if *name* is already
+        present.  Useful during iterative development when a plan is
+        recompiled and needs to be refreshed in the registry.
+
+        Raises :class:`ValueError` if *name* has never been registered.
+        """
+        if name not in self._plans:
+            raise ValueError(
+                f"Sub-plan '{name}' is not registered. "
+                f"Use register() to add a new plan."
+            )
+        # Remove the old entry so register() can proceed without collision.
+        del self._plans[name]
+        del self._contracts[name]
+        del self._result_sorts[name]
+        del self._docstrings[name]
+        pre_defined = name in self._pre_defined
+        return self.register(name, plan, docstring=docstring, pre_defined=pre_defined)
+
     def reset(self) -> None:
         dels = set(self._plans.keys()) - self._pre_defined
         for k in dels:
