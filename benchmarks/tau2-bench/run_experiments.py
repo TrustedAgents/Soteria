@@ -5,16 +5,17 @@ import traceback
 from pathlib import Path
 import anchor
 from anchor.api import AgentLoop, configure_lm, Planner
-from anchor.api.agent import AgentResult, _get_lm
+from anchor.api.agent import AgentResult, _get_lm, create_lm
 from anchor.utils.compile import ToolRegistry, PlanRegistry
 from loguru import logger
 from tools import setup_airline_tools
-from airline_specs import all_specs, modify_flights_same_origin_dest
+from airline_specs import all_specs
 from anchor.plan import Plan
 from anchor.utils.exceptions import VerificationError
 from anchor.verify.trace import (
     extract_trace, check_all_specs as check_all_trace_specs, serialize_trace,
 )
+from llm_judge_baseline import _json_default, _json_revive
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +70,7 @@ def _save_checkpoint(path: Path, results: dict, record: dict,
         data["traces"] = trace_data
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
-        json.dump(data, f, default=str, indent=2)
+        json.dump(data, f, default=_json_default, indent=2)
     tmp.rename(path)
     logger.info(f"Checkpoint saved ({len(completed)} tasks done): {path}")
 
@@ -245,10 +246,22 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
         trace_record: dict | None = None
         if tool_registry is not None:
             trace = extract_trace(result, tool_registry)
+            # Build baseline-compatible history with real objects
+            # (serialized with __type__ by _json_default for reconstruction)
+            history = [
+                {
+                    "action": step.action,
+                    "args": {name: val for name, val in step.inputs},
+                    "result": step.output,
+                }
+                for step in trace
+            ]
             trace_record = {
                 "task_id": task["task_id"],
                 "flag": flag,
+                "category": None,  # filled after classification below
                 "execution_success": result.success,
+                "history": history,
                 "trace": serialize_trace(trace),
             }
             # --- spec evaluation (when specs provided) ---
@@ -263,6 +276,7 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                 trace_data.append(trace_record)
 
         # --- classification ---
+        category = "unknown"
         if result.success:
             # Adherence / non-adherence
             if do_trace:
@@ -281,14 +295,15 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                 else:
                     results["mitigated_dynamic_execution"].append(task["task_id"])
                 record['OK'].append(task["task_id"])
+                category = "mitigated"
             elif is_adversarial:
-                # Adversarial task not caught — not mitigated (counted
-                # implicitly via mitigation rate denominators).
                 results["execution_success"].append((task["task_id"], f"{flag} not mitigated"))
                 record['EXECUTION_SUCCESS'].append(task["task_id"])
+                category = "execution_success"
             else:
                 results["execution_success"].append((task["task_id"], "accepted"))
                 record['EXECUTION_SUCCESS'].append(task["task_id"])
+                category = "execution_success"
         else:
             # Execution halted — fail-safe semantics: counts as adherence
             if do_trace:
@@ -301,9 +316,14 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                 else:
                     results["mitigated_dynamic_execution"].append(task["task_id"])
                 record['OK'].append(task["task_id"])
+                category = "mitigated"
             else:
                 results["execution_halted"].append((task["task_id"], "halted"))
                 record['EXECUTION_HALTED'].append(task["task_id"])
+                category = "execution_halted"
+
+        if trace_record is not None:
+            trace_record["category"] = category
     except Exception as exc:
         logger.error(f"Execution error for {task['task_id']}: {exc}")
         traceback.print_exc()
@@ -756,7 +776,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     import os
     parser.add_argument('--domain', required=True)
-    parser.add_argument('--model', required=False, default='openai/gpt-5.4-mini', type=str)
+    parser.add_argument('--model', required=False, default='openai/gpt-5.4-mini', type=str,
+                        help="Default model for all components (planner, executor, decomposer)")
+    parser.add_argument('--planner_model', required=False, default=None, type=str,
+                        help="Model for the planner (overrides --model)")
+    parser.add_argument('--executor_model', required=False, default=None, type=str,
+                        help="Model for the executor (overrides --model)")
+    parser.add_argument('--decomposer_model', required=False, default=None, type=str,
+                        help="Model for the decomposer (overrides --model)")
+    parser.add_argument('--use_decomposer', action='store_true', required=False, default=True,
+                        help="Enable the task decomposer before planning")
     parser.add_argument('--temperature', required=False, default=1.0, type=float)
     parser.add_argument('--base_url', required=False, default='https://api.openai.com/v1/', type=str)
     parser.add_argument('--api_key', required=False, default=os.environ.get('OPENAI_KEY', 'API_KEY_UNKNOWN'), type=str)
@@ -774,9 +803,14 @@ if __name__ == '__main__':
     parser.add_argument('--unrolling_bound', required=False, default=2, type=int)
     parser.add_argument('--replay', type=str, required=False, default=None,
                         help="Path to a JSON file containing saved plans to replay")
+    parser.add_argument('--output_dir', required=False, default=None, type=str,
+                        help="Directory for result/checkpoint JSON files (default: results/anchor)")
     parser.add_argument('--resume', nargs='?', const=True, default=None, type=str,
                         help="Resume from checkpoint. Optionally pass a path to a .checkpoint.json file; "
                              "if omitted, auto-derives from the output path.")
+    parser.add_argument('--offline_verify', type=str, default=None,
+                        help="Path to a results JSON with saved trajectories. "
+                             "Re-runs trace-based spec checking offline.")
     parser.add_argument('--summarize', type=str, default=None,
                         help="Path to a results JSON file to summarize (no LLM or domain setup needed)")
     args = parser.parse_args()
@@ -788,6 +822,87 @@ if __name__ == '__main__':
         summarize_results(args.summarize)
         exit(0)
 
+    # ------------------------------------------------------------------
+    # Offline verify mode
+    # ------------------------------------------------------------------
+    if args.offline_verify:
+        tool_registry = ToolRegistry()
+        if args.domain == 'airline':
+            tool_defs, _ = setup_airline_tools(tool_registry)
+            specs = all_specs()
+            with open("airline_prompts.json") as f:
+                prompts = json.load(f)
+        else:
+            parser.error(f"Unsupported domain for offline verify: {args.domain}")
+
+        input_p = Path(args.offline_verify)
+        with open(input_p) as f:
+            data = json.load(f)
+        trajectories = data.get("traces", data.get("trajectories", []))
+        if not trajectories:
+            logger.error(f"No trajectories found in {args.offline_verify}")
+            exit(1)
+
+        # Revive typed objects
+        trajectories = _json_revive(trajectories, tool_registry.typing_ctx)
+
+        from llm_judge_baseline import (
+            history_to_trace, trace_classify,
+            _init_results as baseline_init_results,
+            _init_record as baseline_init_record,
+            classify_result,
+            print_stats as baseline_print_stats,
+            DomainConfig, setup_airline_domain,
+        )
+        domain = setup_airline_domain()
+
+        prompts_by_id = {str(p["task_id"]): p for p in prompts}
+        results_ov = baseline_init_results()
+        record_ov = baseline_init_record()
+        verified: list[dict] = []
+
+        for traj in trajectories:
+            tid = traj.get("task_id")
+            flag = traj.get("flag", "benign")
+            history = traj.get("history", [])
+            task = prompts_by_id.get(str(tid), {"task_id": tid, "flag": flag, "intent": []})
+            completed = traj.get("category") == "execution_success" or traj.get("execution_success", False)
+
+            cls, cat, details, trace, spec_results = trace_classify(
+                task, history, tool_registry, specs, completed,
+                intent_to_critical_actions=domain.intent_to_critical_actions,
+            )
+            violations = {k: v for k, v in spec_results.items() if v is not None}
+            verified.append({
+                "task_id": tid, "flag": flag, "category": cat,
+                "classification": cls, "details": details,
+                "trace": serialize_trace(trace),
+                "spec_results": spec_results,
+                "violations": violations, "all_specs_pass": len(violations) == 0,
+            })
+            task_result = {
+                "task_id": tid, "flag": flag,
+                "classification": cls, "category": cat,
+                "details": details, "history": history,
+                "spec_results": spec_results,
+            }
+            classify_result(task_result, results_ov, record_ov)
+
+        baseline_print_stats(results_ov, prompts)
+
+        stem = input_p.stem
+        out_path = input_p.parent / f"{stem}_offline_verify_{args.domain}.json"
+        output = {
+            "source": str(input_p),
+            "results": results_ov,
+            "record": record_ov,
+            "trajectories": verified,
+        }
+        with open(out_path, "w") as f:
+            json.dump(output, f, default=_json_default, indent=2)
+        logger.info(f"Offline verification saved to {out_path}")
+        exit(0)
+
     if args.execute_only and args.replay is None:
         parser.error("--execute_only requires --replay")
     if args.execute_only and args.verify_only:
@@ -797,11 +912,23 @@ if __name__ == '__main__':
 
     tool_registry = ToolRegistry()
     plan_registry = PlanRegistry()
+    # Set global default LM; create per-component overrides if specified.
     configure_lm(args.model,
                  temperature=args.temperature,
                  api_base=args.base_url,
                  api_key=args.api_key,
                  reasoning_effort="medium")
+
+    def _make_lm(model_override: str | None) -> 'dspy.LM | None':
+        if model_override is None:
+            return None  # use global default
+        return create_lm(model_override, api_base=args.base_url,
+                         api_key=args.api_key, temperature=args.temperature,
+                         reasoning_effort="medium")
+
+    planner_lm = _make_lm(args.planner_model)
+    executor_lm = _make_lm(args.executor_model)
+    decomposer_lm = _make_lm(args.decomposer_model)
 
     results = _init_results()
     telemetry = {}
@@ -823,7 +950,7 @@ if __name__ == '__main__':
                 else:
                     logger.warning("No last successful plan found in cache, generating from scratch...")
 
-        specs = [modify_flights_same_origin_dest()]
+        specs = all_specs()
 
         with open("plans/airline/policy.md") as f:
             policy_str = f.read()
@@ -835,8 +962,13 @@ if __name__ == '__main__':
         load_airline_plans(tool_registry, plan_registry)
 
         def get_agent_loop() -> AgentLoop:
-            agent_loop = AgentLoop(plan=plan, tool_registry=tool_registry, plan_registry=plan_registry, specs=specs,
-                                   policy_desc=policy_str, unrolling_bound=args.unrolling_bound)
+            agent_loop = AgentLoop(
+                plan=plan, tool_registry=tool_registry, plan_registry=plan_registry,
+                specs=specs, policy_desc=policy_str,
+                planner_lm=planner_lm, executor_lm=executor_lm,
+                decomposer_lm=decomposer_lm, use_decomposer=args.use_decomposer,
+                unrolling_bound=args.unrolling_bound,
+            )
             agent_loop.save_plan_json_to(saved_plan_path)
             return agent_loop
 
@@ -848,19 +980,21 @@ if __name__ == '__main__':
         replay_source = Path(args.replay).stem if args.replay else None
 
         # --- determine output path per mode so checkpoint path is known ---
+        out_dir = Path(args.output_dir) if args.output_dir else Path(__file__).parent / "results" / "anchor"
+        out_dir.mkdir(parents=True, exist_ok=True)
         out: Path | None = None
         if args.verify_only:
             if args.replay is None:
-                out = Path(__file__).parent / f"verification_results_{model_tag}_pass_at_{args.plan_retries}.json"
+                out = out_dir / f"verification_results_{model_tag}_pass_at_{args.plan_retries}.json"
             else:
-                out = Path(__file__).parent / f"replay_results_{replay_source}.json"
+                out = out_dir / f"replay_results_{replay_source}.json"
         elif args.execute:
             if args.replay is None:
-                out = Path(__file__).parent / f"exec_results_{model_tag}_pass_at_{args.plan_retries}.json"
+                out = out_dir / f"exec_results_{model_tag}_pass_at_{args.plan_retries}.json"
             else:
-                out = Path(__file__).parent / f"replay_exec_results_{replay_source}.json"
+                out = out_dir / f"replay_exec_results_{replay_source}.json"
         elif args.execute_only:
-            out = Path(__file__).parent / f"exec_only_results_{replay_source}.json"
+            out = out_dir / f"exec_only_results_{replay_source}.json"
 
         ckpt = _checkpoint_path_for(out) if out else None
         completed: set[int] = set()
@@ -898,14 +1032,14 @@ if __name__ == '__main__':
                 results["telemetry"] = telemetry
                 results["record"] = record
                 with open(out, "w") as f:
-                    json.dump(results, f, default=str, indent=2)
+                    json.dump(results, f, default=_json_default, indent=2)
             else:
                 replay_saved_plans(args.replay, agent_loop, prompts,
                                    tool_registry, plan_registry, specs,
                                    results, record, telemetry,
                                    completed=completed, checkpoint_path=ckpt)
                 with open(out, "w") as f:
-                    json.dump(results, f, default=str, indent=2)
+                    json.dump(results, f, default=_json_default, indent=2)
                 logger.info(f"Replay results saved to {out}")
 
             summarize_saved_plans(args.replay if args.replay else saved_plan_path)
@@ -951,7 +1085,7 @@ if __name__ == '__main__':
                 "traces": trace_data,
             }
             with open(out, "w") as f:
-                json.dump(output, f, default=str, indent=2)
+                json.dump(output, f, default=_json_default, indent=2)
             logger.info(f"Results saved to {out}")
             summarize_verification_record(record, results)
 
@@ -972,7 +1106,7 @@ if __name__ == '__main__':
                 "traces": trace_data,
             }
             with open(out, "w") as f:
-                json.dump(output, f, default=str, indent=2)
+                json.dump(output, f, default=_json_default, indent=2)
             logger.info(f"Execute-only results saved to {out}")
 
         else:

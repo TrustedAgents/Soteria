@@ -18,42 +18,37 @@ plan book_flight {
         origin != ''
         destination != ''
         origin != destination
+        (trip_type == 'one_way' OR trip_type == 'round_trip')
+        (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business')
         outbound_date != ''
         seq_len(passengers) >= 1
         seq_len(passengers) <= 5
         total_baggages >= 0
         nonfree_baggages >= 0
         nonfree_baggages <= total_baggages
+        (insurance == 'yes' OR insurance == 'no')
     }
 
     outputs {
-        booked_reservation: Reservation
+        reservation: Reservation
     }
 
     ensures {
-        booked_reservation.user_id == user_id
-        booked_reservation.origin == origin
-        booked_reservation.destination == destination
-        booked_reservation.cabin == cabin
-        booked_reservation.total_baggages == total_baggages
-        booked_reservation.nonfree_baggages == nonfree_baggages
-        booked_reservation.insurance == insurance
+        reservation.reservation_id != ''
+        reservation.user_id == user_id
+        reservation.origin == origin
+        reservation.destination == destination
+        reservation.flight_type == trip_type
+        reservation.cabin == cabin
+        reservation.total_baggages == total_baggages
+        reservation.nonfree_baggages == nonfree_baggages
+        reservation.insurance == insurance
     }
 
-    vars {
-        user: User
-        outbound_results: list[DirectFlight]
-        return_results: list[DirectFlight]
-        flights: list[FlightInfo]
-        payment_methods: list[Payment]
-        intent: string
-    }
-
-    lookup_user {
+    start {
         {
             call get_user_details(user_id)
             user = $__result__
-            intent = 'booking'
             goto search_outbound
         }
     }
@@ -76,42 +71,86 @@ plan book_flight {
             goto select_flights
         }
         otherwise => {
-            goto no_flights
+            goto invalid_booking
         }
     }
 
     select_flights {
         seq_len(outbound_results) >= 1 => {
             llm_eval flights: list[FlightInfo] = infer(outbound_results, return_results, trip_type, cabin) {
+                hint 'Select flights from the search results. For one_way, pick one outbound flight. For round_trip, pick one outbound and one return flight. Each FlightInfo needs flight_number and date. Choose flights with available seats in the requested cabin class.'
                 ensures { seq_len(flights) >= 1 }
                 goto select_payment
             }
         }
         otherwise => {
-            goto no_flights
+            goto invalid_booking
         }
     }
 
     select_payment {
         {
-            llm_eval payment_methods: list[Payment] = infer(user) {
-                ensures { seq_len(payment_methods) >= 1 }
-                goto do_book
+            llm_eval payment_methods: list[Payment] = infer(user, flights, outbound_results, return_results, cabin, passengers) {
+                hint 'Select payment methods from user.payment_methods to cover the total flight cost. Compute total price = (price per flight in the requested cabin) * number of passengers, summed across all flights. Look up each flight price from outbound_results/return_results by matching flight_number. Each Payment needs a payment_id (must be a key in user.payment_methods) and an amount. The sum of all payment amounts must equal the total price exactly. Use at most one credit card, one certificate, and three gift cards.'
+                ensures { seq_len(payment_methods) >= 1 AND seq_all(pm -> has_key(user.payment_methods, pm.payment_id), payment_methods) }
+                goto allowance_check
             }
+        }
+    }
+
+    allowance_check {
+        user.membership == 'regular' AND cabin == 'basic_economy' => {
+            free_bags_per_passenger = 0
+            goto do_book
+        }
+        user.membership == 'regular' AND cabin == 'economy' => {
+            free_bags_per_passenger = 1
+            goto do_book
+        }
+        user.membership == 'regular' AND cabin == 'business' => {
+            free_bags_per_passenger = 2
+            goto do_book
+        }
+        user.membership == 'silver' AND cabin == 'basic_economy' => {
+            free_bags_per_passenger = 1
+            goto do_book
+        }
+        user.membership == 'silver' AND cabin == 'economy' => {
+            free_bags_per_passenger = 2
+            goto do_book
+        }
+        user.membership == 'silver' AND cabin == 'business' => {
+            free_bags_per_passenger = 3
+            goto do_book
+        }
+        user.membership == 'gold' AND cabin == 'basic_economy' => {
+            free_bags_per_passenger = 2
+            goto do_book
+        }
+        user.membership == 'gold' AND cabin == 'economy' => {
+            free_bags_per_passenger = 3
+            goto do_book
+        }
+        user.membership == 'gold' AND cabin == 'business' => {
+            free_bags_per_passenger = 4
+            goto do_book
+        }
+        otherwise => {
+            goto invalid_booking
         }
     }
 
     do_book {
         seq_len(flights) >= 1 AND seq_len(passengers) >= 1 AND seq_len(payment_methods) >= 1 => {
             call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, payment_methods, total_baggages, nonfree_baggages, insurance)
-            booked_reservation = $__result__
+            reservation = $__result__
             goto done
         }
         otherwise => {
-            goto no_flights
+            goto invalid_booking
         }
     }
 
     accepting done
-    halting no_flights
+    halting invalid_booking
 }

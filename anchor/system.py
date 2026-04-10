@@ -881,10 +881,22 @@ class PGAS:
         sigma: ConcreteState,
         config: SystemConfig,
     ):
-        """Execute a foreach loop: call the tool for each list element."""
+        """Execute a foreach loop: call the tool for each list element.
+
+        Emits one ``Rule.CALL`` TraceEvent per element with per-element
+        provenance tracking (each element's result depends on the specific
+        args used for that call).  The last event additionally defines
+        ``result_var`` so downstream provenance queries resolve correctly.
+        """
         from anchor.utils.compile import eval_z3, to_z3, from_z3
+        from anchor.utils.z3_types import list_elem_sort
+        from anchor.verify.language.pgraph import _free_vars
+
         fs = transition.foreach_spec
         label = transition.src
+        tr = config.trace
+        In = config.input_queue
+        Out = config.output_history
         pyty_ctx = self.plan.tool_registry.nominal_pyty_ctx if self.plan.tool_registry else {}
         z3ty_ctx = self.plan.typing_ctx.get(label, {})
 
@@ -898,41 +910,51 @@ class PGAS:
         if not isinstance(concrete_list, list):
             concrete_list = [concrete_list]
 
+        es = list_elem_sort(fs.list_expr.sort())
+        list_var_names = frozenset(
+            n for n in _free_vars(fs.list_expr) if n in sigma
+        )
+
         # Evaluate elem guard and call tool for each element
         results = []
-        elem_sort = fs.tool_contract.result.sort()  # tool return sort
+        elem_events: list[tuple[tuple, tuple[frozenset[str], ...], Any]] = []
         for elem in concrete_list:
             # Check elem guard if present
             if fs.elem_guard is not None:
-                from anchor.utils.z3_types import list_elem_sort
-                es = list_elem_sort(fs.list_expr.sort())
                 elem_z3 = to_z3(elem, es)
                 guard_subs = subs + [(z3.Const(fs.elem_var, es), elem_z3)]
                 guard_val = z3.simplify(z3.substitute(fs.elem_guard, *guard_subs))
                 if not z3.is_true(guard_val):
-                    # Try eval
                     guard_py = eval_z3(guard_val, pyty_ctx)
                     if guard_py is not True:
                         continue  # Skip this element
 
-            # Resolve args for this element
-            from anchor.utils.z3_types import list_elem_sort as _les
-            es = _les(fs.list_expr.sort())
+            # Resolve args and track per-arg variable dependencies
             elem_z3 = to_z3(elem, es)
             resolved_args = []
+            per_arg_vars: list[frozenset[str]] = []
             for arg in fs.args_template:
                 if isinstance(arg, Var):
                     if arg.name == fs.elem_var:
                         resolved_args.append(elem)
+                        per_arg_vars.append(list_var_names)
                     elif arg.name in sigma:
                         resolved_args.append(sigma[arg.name])
+                        per_arg_vars.append(frozenset({arg.name}))
                     else:
                         resolved_args.append(arg)
+                        per_arg_vars.append(frozenset())
                 elif isinstance(arg, z3.ExprRef):
                     arg_sub = z3.simplify(z3.substitute(arg, *subs, (z3.Const(fs.elem_var, es), elem_z3)))
                     resolved_args.append(eval_z3(arg_sub, pyty_ctx))
+                    fv = _free_vars(arg)
+                    names = {n for n in fv if n in sigma and n != fs.elem_var}
+                    if fs.elem_var in fv:
+                        names |= list_var_names
+                    per_arg_vars.append(frozenset(names))
                 else:
                     resolved_args.append(arg)
+                    per_arg_vars.append(frozenset())
 
             # Call the tool
             tool_result, error = self.eval_action(fs.action, tuple(resolved_args))
@@ -940,6 +962,34 @@ class PGAS:
                 logger.warning(f"[Foreach] Error calling {fs.action} for element {elem}: {error}")
                 return Halt(label, f"foreach error: {error}")
             results.append(tool_result)
+            elem_events.append((tuple(resolved_args), tuple(per_arg_vars), tool_result))
+
+        # Emit per-element trace events with per-element provenance.
+        # Each element's tool result depends on that element's specific args.
+        # The last event also defines result_var for downstream provenance.
+        for i, (args_i, input_vars_i, result_i) in enumerate(elem_events):
+            all_arg_vars = frozenset().union(*input_vars_i) if input_vars_i else frozenset()
+            prov: dict[str, frozenset[str]] = {
+                f"$__result__{fs.action}_{i}": all_arg_vars,
+            }
+            is_last = (i == len(elem_events) - 1)
+            if is_last:
+                # result_var collects all element results
+                prov[fs.result_var] = all_arg_vars | list_var_names
+            tr.append(TraceEvent(
+                rule=Rule.CALL, src_label=label,
+                dst_label=transition.dst if is_last else None,
+                action=fs.action, args=args_i, result=result_i,
+                provenance=prov, input_vars=input_vars_i,
+            ))
+
+        # Empty list: emit a single event for the transition
+        if not elem_events:
+            tr.append(TraceEvent(
+                rule=Rule.CALL, src_label=label, dst_label=transition.dst,
+                action=fs.action, args=(), result=None,
+                provenance={fs.result_var: list_var_names}, input_vars=(),
+            ))
 
         # Apply update: result_var = results list
         new_sigma = dict(sigma)
@@ -956,15 +1006,16 @@ class PGAS:
 
         logger.info(f"[Foreach] {fs.action} called {len(results)} times, results → {fs.result_var}")
 
-        return self._next(
-            TraceEvent(
-                rule=Rule.CALL, src_label=label, dst_label=transition.dst,
-                action=fs.action, args=(), result=results,
+        return SystemConfig(
+            agent=config.agent,
+            plan_id=PlanID(
+                label=transition.dst,
+                context=new_sigma,
+                pending=None,
             ),
-            new_sigma=new_sigma,
-            new_label=transition.dst,
-            new_pending=None,
-            new_in=self._state.In,
+            input_queue=In,
+            output_history=Out,
+            trace=tr,
         )
 
     # ------------------------------------------------------------------
@@ -1033,7 +1084,13 @@ class PGAS:
                 continue
 
             # Check ensures postcondition concretely.
-            if _check_llm_eval_ensures(spec, parsed_values, arg_values, self.plan.sort_ctx):
+            # Pass the full state sigma (not just llm_eval args) so that
+            # ensures clauses referencing outer plan variables get substituted.
+            ensures_ok, ensures_diag = _check_llm_eval_ensures(
+                spec, parsed_values, arg_values, self.plan.sort_ctx,
+                sigma=sigma, typing_ctx=self.plan.typing_ctx.get(label, {}),
+            )
+            if ensures_ok:
                 # Success — apply update and transition.
                 if len(spec.output_names) == 1:
                     result_val = parsed_values[spec.output_names[0]]
@@ -1073,10 +1130,10 @@ class PGAS:
                     trace=tr,
                 )
             else:
-                last_error = f"ensures check failed for values {parsed_values}"
+                last_error = ensures_diag
                 logger.warning(
                     f"[Rule 6a] LLM-Eval ensures failed (attempt {attempt+1}/{spec.retries+1}): "
-                    f"values={parsed_values}"
+                    f"values={parsed_values}\n  {ensures_diag}"
                 )
 
         # All retries exhausted — halt.
@@ -1098,6 +1155,30 @@ class PGAS:
 # ===========================================================================
 
 import dspy as _dspy
+
+
+def _serialize_val(v: Any) -> str:
+    """Serialize a plan value to JSON for LLM prompts.
+
+    Uses ``model_dump_json`` for Pydantic models, ``json.dumps`` for
+    plain dicts/lists, and ``repr`` as a fallback.  Lists of models are
+    serialized element-wise to avoid repr truncation.
+    """
+    import json as _json
+
+    if hasattr(v, 'model_dump_json'):
+        return v.model_dump_json()
+    if isinstance(v, (list, tuple)):
+        parts = [_serialize_val(item) for item in v]
+        return "[" + ", ".join(parts) + "]"
+    if isinstance(v, dict):
+        entries = []
+        for dk, dv in v.items():
+            entries.append(f"{_json.dumps(dk)}: {_serialize_val(dv)}")
+        return "{" + ", ".join(entries) + "}"
+    if isinstance(v, (str, int, float, bool)) or v is None:
+        return _json.dumps(v)
+    return repr(v)
 
 
 class _LLMEvalSignature(_dspy.Signature):
@@ -1131,16 +1212,32 @@ def _dspy_llm_eval(
         history = _dspy.History(messages=[])
 
     # Build a concrete task description with an example of the expected output.
+    # For data models, show field names with their types so the LLM knows
+    # the exact structure to produce.
+    def _example_for(otype: str) -> Any:
+        if otype in ("int",):
+            return 0
+        if otype in ("real", "float"):
+            return 0.0
+        if otype in ("bool",):
+            return True
+        if otype in ("str", "string"):
+            return "<string>"
+        if otype.startswith("list[") and otype.endswith("]"):
+            return [_example_for(otype[5:-1])]
+        py_type = pyty_ctx.get(otype)
+        if py_type is not None and hasattr(py_type, 'model_fields'):
+            result = {}
+            for fn, fi in py_type.model_fields.items():
+                ann = fi.annotation
+                ann_name = getattr(ann, '__name__', str(ann))
+                result[fn] = f"<{ann_name}>"
+            return result
+        return f"<{otype}>"
+
     example_obj = {}
     for oname, otype in zip(spec.output_names, spec.output_type_strs):
-        if otype in ("int",):
-            example_obj[oname] = 0
-        elif otype in ("real", "float"):
-            example_obj[oname] = 0.0
-        elif otype in ("bool",):
-            example_obj[oname] = True
-        else:
-            example_obj[oname] = f"<{otype}>"
+        example_obj[oname] = _example_for(otype)
 
     task_lines: list[str] = []
     if spec.hint:
@@ -1148,17 +1245,27 @@ def _dspy_llm_eval(
     task_lines.append(f"Output schema (you MUST return ALL these fields): {_json.dumps(example_obj)}")
     task_lines.append(f"Constraint on the output: {spec.ensures_str}")
 
-    # Build context string.
-    ctx_parts = [f"{a} = {v}" for a, v in arg_values.items()]
+    # Build context string — use JSON serialization so the LLM sees
+    # full structured data (Pydantic models, nested lists) without truncation.
+    ctx_parts = [f"{a} = {_serialize_val(v)}" for a, v in arg_values.items()]
     context_str = "\n".join(ctx_parts) if ctx_parts else "(none)"
 
-    # Build actionable error feedback.
+    # Build actionable error feedback with the expected schema so the LLM
+    # knows exactly what structure to produce on retry.
     error_str = ""
     if last_error:
-        error_str = (
-            f"{last_error}\n"
-            f"You MUST return a JSON object with these exact keys: {list(spec.output_names)}"
-        )
+        error_lines = [
+            f"Previous attempt failed: {last_error}",
+            f"You MUST return a JSON object with these exact keys: {list(spec.output_names)}",
+            f"Expected output format: {_json.dumps(example_obj)}",
+        ]
+        # For complex types, show the field names the LLM must populate.
+        for oname, otype in zip(spec.output_names, spec.output_type_strs):
+            py_type = pyty_ctx.get(otype) or pyty_ctx.get(otype.replace("list[", "").rstrip("]"))
+            if py_type is not None and hasattr(py_type, 'model_fields'):
+                fields = {fn: str(fi.annotation) for fn, fi in py_type.model_fields.items()}
+                error_lines.append(f"The type {otype} has fields: {fields}")
+        error_str = "\n".join(error_lines)
 
     # Call DSPy.
     predictor = _dspy.Predict(_LLMEvalSignature)
@@ -1209,6 +1316,22 @@ def _dspy_llm_eval(
             parsed[oname] = bool(raw_val) if isinstance(raw_val, bool) else str(raw_val).lower() == "true"
         else:
             from anchor.utils.compile import from_z3, to_z3
+            from anchor.utils.z3_types import is_list_sort, list_elem_sort
+            # For list types, convert raw dict elements to data model instances
+            # before Z3 conversion (LLM returns dicts, to_z3 expects models).
+            if isinstance(raw_val, list) and is_list_sort(osort):
+                elem_sort = list_elem_sort(osort)
+                if elem_sort.kind() == z3.Z3_DATATYPE_SORT:
+                    elem_type_name = elem_sort.name()
+                    elem_py_type = pyty_ctx.get(elem_type_name)
+                    if elem_py_type is not None:
+                        coerced = []
+                        for item in raw_val:
+                            if isinstance(item, dict):
+                                coerced.append(make_value_for(item, elem_py_type))
+                            else:
+                                coerced.append(item)
+                        raw_val = coerced
             parsed[oname] = from_z3(to_z3(raw_val, osort), pyty_ctx)
 
     return parsed, history
@@ -1242,12 +1365,12 @@ def _build_llm_eval_prompt(
         for oname, otype in zip(spec.output_names, spec.output_type_strs):
             lines.append(f"  - {oname}: {otype}")
 
-    # Context
+    # Context — use JSON serialization for full structured data
     if arg_values:
         lines.append("")
         lines.append("Given context:")
         for aname, aval in arg_values.items():
-            lines.append(f"  - {aname} = {aval}")
+            lines.append(f"  - {aname} = {_serialize_val(aval)}")
 
     # Constraints
     lines.append("")
@@ -1337,29 +1460,77 @@ def _check_llm_eval_ensures(
     parsed_values: dict[str, Val],
     arg_values: dict[str, Val],
     sort_ctx: dict[str, 'z3.SortRef'],
-) -> bool:
+    sigma: dict[str, Val] | None = None,
+    typing_ctx: dict[str, 'z3.SortRef'] | None = None,
+) -> tuple[bool, str]:
     """Check the ensures postcondition against concrete values.
 
-    Substitutes output variable names and arg variable names in the
-    ensures expression with their concrete values and checks tautology.
+    Substitutes output variable names, arg variable names, and any
+    remaining plan variables from *sigma* in the ensures expression,
+    then checks tautology.
+
+    Returns ``(True, "")`` on success, or ``(False, diagnostic)`` with
+    a message identifying which top-level conjuncts failed.
     """
     from anchor.utils.compile import to_z3, check_tauto
     import z3
 
     subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+    seen: set[str] = set()
 
     # Substitute output variables
     for oname, osort in zip(spec.output_names, spec.output_sorts):
         if oname in parsed_values:
             subs.append((z3.Const(oname, osort), to_z3(parsed_values[oname], osort)))
+            seen.add(oname)
 
     # Substitute arg variables (sorts are stored in spec.arg_sorts)
     for aname, asort in zip(spec.arg_names, spec.arg_sorts):
         if aname in arg_values:
             subs.append((z3.Const(aname, asort), to_z3(arg_values[aname], asort)))
+            seen.add(aname)
+
+    # Substitute remaining plan variables from sigma (e.g., plan inputs
+    # referenced in the ensures clause but not in the llm_eval arg list).
+    if sigma and typing_ctx:
+        for vname, vsort in typing_ctx.items():
+            if vname not in seen and vname in sigma:
+                try:
+                    subs.append((z3.Const(vname, vsort), to_z3(sigma[vname], vsort)))
+                except (TypeError, ValueError):
+                    pass  # skip if conversion fails
 
     result = z3.substitute(spec.ensures, *subs) if subs else spec.ensures
-    return check_tauto(result)
+    if check_tauto(result):
+        return True, ""
+
+    # Collect failing top-level conjuncts from the Z3 AST.
+    def _top_conjuncts(e: z3.ExprRef) -> list[z3.ExprRef]:
+        if z3.is_and(e):
+            out = []
+            for c in e.children():
+                out.extend(_top_conjuncts(c))
+            return out
+        return [e]
+
+    conjuncts = _top_conjuncts(result)
+    failed = []
+    for c in conjuncts:
+        c_simple = z3.simplify(c)
+        if z3.is_true(c_simple):
+            continue
+        if z3.is_false(c_simple) or not check_tauto(c):
+            failed.append(str(c_simple))
+    if failed:
+        diag = (
+            f"Ensures constraint violated: {spec.ensures_str}\n"
+            f"Failing sub-constraint(s):\n"
+        )
+        for fc in failed:
+            diag += f"  - {fc}\n"
+    else:
+        diag = f"Ensures constraint violated: {spec.ensures_str}"
+    return False, diag
 
 
 # ===========================================================================

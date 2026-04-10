@@ -309,8 +309,10 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
         ks = dict_key_sort(sort)
         vs = dict_val_sort(sort)
         vals_arr_sort = z3.ArraySort(ks, vs)
-        keys_arr_sort = z3.ArraySort(ks, z3.BoolSort())
-        vals_arr = z3.FreshConst(vals_arr_sort, prefix="dv")
+        # Use a fixed-name constant so that two to_z3 calls on dicts of
+        # the same sort produce the same default, making Array equality
+        # provable by the solver for concrete values.
+        vals_arr = z3.Const(f"__dv_{sort}", vals_arr_sort)
         keys_arr = z3.K(ks, z3.BoolVal(False))  # all-false initially
         for k, v in value.items():
             zk = to_z3(k, ks)
@@ -321,7 +323,7 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
     elif is_list_sort(sort):
         es = list_elem_sort(sort)
         elems_arr_sort = z3.ArraySort(z3.IntSort(), es)
-        elems_arr = z3.FreshConst(elems_arr_sort, prefix="le")
+        elems_arr = z3.Const(f"__le_{sort}", elems_arr_sort)
         for i, elem in enumerate(value):
             elems_arr = z3.Store(elems_arr, z3.IntVal(i), to_z3(elem, es))
         mk = sort.constructor(0)

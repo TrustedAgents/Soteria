@@ -498,6 +498,7 @@ At **verification time**, the `ensures` clause is assumed as an axiom — downst
 state_label {
     [guard =>] {
         llm_eval var_name: Type = infer(arg1, arg2, ...) {
+            hint 'Natural-language instruction describing what to compute'
             ensures { φ(var_name, arg1, arg2, ...) }
             [<var> = <expr>]
             goto next_state
@@ -508,6 +509,7 @@ state_label {
 
 - `var_name: Type` — the output variable and its type (same type syntax as `inputs`).
 - `infer(arg1, arg2, ...)` — context arguments (existing plan variables, not expressions) passed to the LLM.
+- `hint 'text'` — **required**. Natural-language instruction for the LLM describing what to compute. Do not include format or type instructions (those are generated automatically).
 - `ensures { φ }` — boolean DSL expression that the output must satisfy. References `var_name` and args directly. The ensures clause can reference any variable in scope, including fields via dot access.
 - **Updates after ensures** — optional variable assignments (e.g., `payment_id = chosen`) that reference the llm_eval output. These are compiled as part of the transition's update.
 
@@ -517,6 +519,7 @@ state_label {
 parse_request {
     {
         llm_eval flight_number: str = infer(user_message) {
+            hint 'Extract the airline flight number from the user message'
             ensures { seq_len(flight_number) > 0 AND seq_len(flight_number) <= 10 }
             goto lookup_flight
         }
@@ -530,6 +533,7 @@ parse_request {
 select_payment {
     {
         llm_eval chosen: str = infer(user) {
+            hint 'Select a payment method ID from the user profile to use for this transaction'
             ensures { has_key(user.payment_methods, chosen) AND chosen != '' }
             payment_id = chosen
             goto update_flights
@@ -544,6 +548,7 @@ select_payment {
 state_label {
     [guard =>] {
         llm_eval (var1: Type1, var2: Type2) = infer(arg1, ...)
+            hint 'Describe what the LLM should compute'
             ensures { φ(var1, var2, arg1, ...) }
         goto next_state
     }
@@ -558,6 +563,7 @@ Parentheses around the output list distinguish multi-output from single-output. 
 extract_info {
     {
         llm_eval (flight_number: str, passenger_name: str) = infer(user_message)
+            hint 'Extract the flight number and passenger name from the user message'
             ensures { seq_len(flight_number) > 0 AND seq_len(passenger_name) > 0 }
         goto process
     }
@@ -570,7 +576,7 @@ These clauses can appear after `ensures` and before `goto`:
 
 | Clause | Default | Description |
 |--------|---------|-------------|
-| `hint 'text'` | none | Natural-language instruction for the LLM (can also appear before `ensures`) |
+| `hint 'text'` | **required** | Natural-language instruction for the LLM (can also appear before `ensures`) |
 | `retries N` | 3 | Max retries when ensures check fails |
 | `model 'name'` | system agent | Model identifier for this eval (dispatched via `llm_eval_fn`) |
 

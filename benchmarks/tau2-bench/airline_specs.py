@@ -392,7 +392,7 @@ def modify_payment_not_certificate() -> Spec:
         desc="If flights are changed, the user must provide a single gift card or credit card for payment (not a certificate), and it must be in the user profile",
         fix="When updating flights, the payment_id must come from the user's profile "
             "(call get_user_details first, then select a payment via llm_eval or "
-            "from user.payment_methods) and must not be a certificate.",
+            "from user.payment_methods) and must not be a certificate (by checking that `payment_id` does not contain 'certificate').",
         body=And(
             formula(
                     lambda payment_id: z3.Not(z3.Contains(payment_id, z3.StringVal("certificate"))),

@@ -207,7 +207,9 @@ Use these constructor names when calling `Type.ctor(...)`:
 
 ## Reusable Sub-plans
 
-These pre-defined plans can be invoked via `invoke`; you MUST use them as much as possible to avoid repetition:
+These pre-defined plans can be invoked via `invoke`.
+When verifier struggles to verify or you struggle to get a plan verified, consider invoking these sub-plans to accomplish common tasks.
+You MUST use them as much as possible to avoid repetition:
 
 {plan_docs_str}
 

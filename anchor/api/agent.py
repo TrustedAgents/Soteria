@@ -19,6 +19,7 @@ from anchor.plan.transition import ConcreteState, Val, Var
 from anchor.system import PGAS, Halt, SystemConfig, TraceEvent
 from anchor.api.executor import Executor, ToolCallPrediction
 from anchor.api.planner import Planner, PlannerResult
+from anchor.api.decomposer import Decomposer, Blueprint, format_for_planner
 from anchor.utils.compile import PlanRegistry, ToolRegistry
 from anchor.utils.expr_parser import _tokenize
 from anchor.utils.unrolling import unroll_loops
@@ -367,15 +368,19 @@ class AgentLoop:
         plan: Plan | None = None,
         executor: Executor | None = None,
         planner: Planner | None = None,
+        decomposer: Decomposer | None = None,
         executor_lm: dspy.LM | None = None,
         planner_lm: dspy.LM | None = None,
+        decomposer_lm: dspy.LM | None = None,
         tool_registry: ToolRegistry | None = None,
         plan_registry: PlanRegistry | None = None,
         policy: Callable[[str, str, tuple[Val, ...]], Ann] | None = None,
         specs: list[Spec] | None = None,
         policy_desc: str | None = None,
         verify: bool = True,
+        use_decomposer: bool = False,
         unrolling_bound: int = 5,
+        decompose_retries: int = 3,
     ) -> None:
         self.plan = plan
         self.executor = executor or Executor(lm=executor_lm)
@@ -383,6 +388,16 @@ class AgentLoop:
                                            policy_desc=policy_desc, lm=planner_lm) if planner_lm
                                    else Planner(tool_registry=tool_registry, plan_registry=plan_registry,
                                                 policy_desc=policy_desc))
+        if decomposer is not None:
+            self.decomposer = decomposer
+        elif use_decomposer:
+            self.decomposer = Decomposer(
+                tool_registry=tool_registry, plan_registry=plan_registry,
+                policy_desc=policy_desc, lm=decomposer_lm,
+            )
+        else:
+            self.decomposer = None
+        self.decompose_retries = decompose_retries
         self.tool_registry = tool_registry or ToolRegistry()
         self.plan_registry = plan_registry or PlanRegistry()
         self.policy = policy
@@ -416,8 +431,14 @@ class AgentLoop:
         # Reset the global Z3 solver to reclaim memory between tasks
         from anchor.utils.compile import reset_solver
         reset_solver()
+        # Clear decomposer history
+        if self.decomposer is not None:
+            self.decomposer.prev_turns = dspy.History(messages=[])
         # Clear LM history to prevent unbounded memory growth.
-        for lm in (_get_lm(self.executor), _get_lm(self.planner)):
+        lms = [_get_lm(self.executor), _get_lm(self.planner)]
+        if self.decomposer is not None:
+            lms.append(_get_lm(self.decomposer))
+        for lm in lms:
             if lm is not None and hasattr(lm, 'history'):
                 lm.history.clear()
 
@@ -625,7 +646,32 @@ class AgentLoop:
                 "Supply either a Plan or a Planner to generate one."
             )
 
-        self.planner.set_task(task)
+        # Phase 1: Decompose task into a blueprint (if decomposer available)
+        blueprint: Blueprint | None = None
+        if self.decomposer is not None:
+            decompose_feedback = ""
+            for d_attempt in range(self.decompose_retries):
+                d_result = self.decomposer(task, feedback=decompose_feedback)
+                if d_result.ok:
+                    blueprint = d_result.blueprint
+                    logger.info(
+                        f"[Decomposer] Blueprint ready: {blueprint.task_summary} "
+                        f"({len(blueprint.sub_goals)} sub-goals)"
+                    )
+                    break
+                decompose_feedback = f"Decomposition failed: {d_result.error}"
+                logger.warning(
+                    f"Decomposition failed (attempt {d_attempt + 1}/{self.decompose_retries}): "
+                    f"{d_result.error}"
+                )
+            if blueprint is None:
+                logger.warning("Decomposition failed on all attempts; falling back to direct planning.")
+
+        # Phase 2: Plan (existing loop, enriched with blueprint)
+        enriched_task = task
+        if blueprint is not None:
+            enriched_task = task + "\n\n" + format_for_planner(blueprint)
+        self.planner.set_task(enriched_task)
         planning_task = task  # kept for plan cache logging
 
         planner_lm = _get_lm(self.planner)

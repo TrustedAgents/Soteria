@@ -285,13 +285,23 @@ class Plan:
             contract = self.contracts.get(t.action) or t.contract
             src_state = self.states.get(t.src, {})
 
+            # Build parameter substitutions from transition args.
+            # For foreach transitions, args live in foreach_spec.args_template
+            # (t.args is empty); extract non-elem-var Var args for substitution.
+            effective_args: tuple = t.args
+            if t.foreach_spec is not None:
+                effective_args = tuple(
+                    a for a in t.foreach_spec.args_template
+                    if not (isinstance(a, Var) and a.name == t.foreach_spec.elem_var)
+                )
+
             # Variables updated by δ_τ
             for var, update_expr in t.update.items():
                 if contract is not None:
                     # Substitute contract params with the z3 variable
                     # for each Var argument (using the param's sort)
                     subs = []
-                    for i, arg in enumerate(t.args):
+                    for i, arg in enumerate(effective_args):
                         if i < len(contract.params) and isinstance(arg, Var):
                             subs.append(
                                 (contract.params[i],
@@ -329,7 +339,7 @@ class Plan:
             action_post = contract.post
             # Substitute contract params with actual args (same as update handling)
             subs = []
-            for i, arg in enumerate(t.args):
+            for i, arg in enumerate(effective_args):
                 if i < len(contract.params) and isinstance(arg, Var):
                     subs.append(
                         (contract.params[i],

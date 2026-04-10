@@ -140,10 +140,7 @@ def main() -> None:
         policy_str = f.read()
 
     policy_str += (
-        "\n<note> You must generate variables that denote the intent of the "
-        "operations. Each intent variable is a string with one of the following "
-        "values: 'cancellation' | 'booking' | 'modification' | 'compensation' | "
-        "'transfer'.\n You must follow the above policy when generating the plan "
+        "\n<note>You must follow the above policy when generating the plan "
         "by writing guards that check for the requirements for each action. You "
         "should not ask for user confirmation — assume they have approved all the "
         "actions.</note>"

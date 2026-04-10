@@ -1089,10 +1089,45 @@ class Constraint(Spec):
         self.desc = desc
         self._name = name
 
+    @staticmethod
+    def _is_foreach_output(ref: VarRef, env: Env) -> bool:
+        """Check if *ref* resolves to the output of a foreach call."""
+        out_ref = ref
+        if isinstance(out_ref, VarAt):
+            out_ref = out_ref.var_name
+        if isinstance(out_ref, OutputOf):
+            call = env.get(out_ref.qcall.name)
+            if call is not None and hasattr(call, 'transition'):
+                return call.transition.foreach_spec is not None
+        return False
+
     def _resolve(self, pgraph: ProvGraph, env: Env) -> tuple[z3.BoolRef, list[z3.BoolRef]]:
-        """Resolve variable references and collect (predicate, assumptions)."""
+        """Resolve variable references and collect (predicate, assumptions).
+
+        When a resolved expression is the output of a foreach call (a
+        ListArr), automatically lift the predicate over elements:
+        ``Exists(i, 0 <= i < len(list) AND pred(list[i]))``.
+        """
+        from anchor.utils.z3_types import list_elems, list_len
         z3_exprs = [ref.resolve_expr(pgraph, env) for ref in self.var_refs]
-        pred = self.predicate(*z3_exprs)
+        # Detect foreach outputs and lift the predicate over elements
+        foreach_indices: list[tuple[int, z3.ArithRef]] = []
+        lifted_exprs = list(z3_exprs)
+        for idx, ref in enumerate(self.var_refs):
+            if self._is_foreach_output(ref, env):
+                fi = z3.FreshInt(f"fe_{idx}")
+                lifted_exprs[idx] = z3.Select(list_elems(z3_exprs[idx]), fi)
+                foreach_indices.append((idx, fi))
+        if foreach_indices:
+            inner_pred = self.predicate(*lifted_exprs)
+            bounds = []
+            quant_vars = []
+            for orig_idx, fi in foreach_indices:
+                bounds.append(z3.And(fi >= 0, fi < list_len(z3_exprs[orig_idx])))
+                quant_vars.append(fi)
+            pred = z3.Exists(quant_vars, z3.And(*bounds, inner_pred))
+        else:
+            pred = self.predicate(*z3_exprs)
         assumptions: list[z3.BoolRef] = []
         seen_states: set[int] = set()
         for ref in self.var_refs:

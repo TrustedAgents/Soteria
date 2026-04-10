@@ -48,12 +48,13 @@ def execution_axioms(fp: z3.Fixedpoint):
 
 def _free_vars(expr: z3.ExprRef) -> set[str]:
     """Collect names of all uninterpreted constants in a z3 expression,
-    excluding variables bound by Lambda or quantifier expressions."""
+    excluding variables bound by Lambda or quantifier expressions and
+    Z3-internal names (containing ``!``, e.g. ``mseq!5``)."""
     result: set[str] = set()
     def _visit(e: z3.ExprRef, bound: frozenset[str]) -> None:
         if z3.is_const(e) and e.decl().kind() == z3.Z3_OP_UNINTERPRETED:
             name = e.decl().name()
-            if name not in bound:
+            if name not in bound and '!' not in name:
                 result.add(name)
         elif z3.is_quantifier(e):
             new_bound = bound | {e.var_name(i) for i in range(e.num_vars())}
@@ -118,29 +119,62 @@ class CallNode(Node):
         self.z3_node = None
         self.written_vars = [name for name, expr in t.update.items() if t.result_var_name() in _free_vars(expr)]
 
+    @property
+    def action_name(self) -> str:
+        """Effective action name: inner tool name for foreach, else transition action."""
+        if self.transition.foreach_spec is not None:
+            return self.transition.foreach_spec.action
+        return self.transition.action
+
     def to_z3(self, ctx: 'Context') -> z3.DatatypeRef:
         if self._id in ctx._cnodes:
             return ctx._cnodes[self._id]
         # create vnode for output
         ctx.new_var(self.transition.result_var_name(), self.dst)
         z3_variables = z3.Empty(z3.SeqSort(Variable))
-        for arg in self.transition.args:
-            if isinstance(arg, Var):
-                var_node = ctx.new_var(arg.name, self.src)
-                var_node.provenance.add(self)
-                v = var_node.to_z3(ctx)
-                z3_variables = z3.Concat(z3_variables, z3.Unit(v))
-            else:
-                for name in _free_vars(arg):
-                    var_node = ctx.new_var(name, self.src)
+        # For foreach transitions, args are in foreach_spec.args_template
+        # (t.args is empty); extract args excluding the bound elem_var.
+        if self.transition.foreach_spec is not None:
+            fs = self.transition.foreach_spec
+            for arg in fs.args_template:
+                if isinstance(arg, Var):
+                    if arg.name == fs.elem_var:
+                        # elem_var comes from iterating the list — track list
+                        # expression free vars instead.
+                        for name in _free_vars(fs.list_expr):
+                            if name in self.src.typing_ctx:
+                                var_node = ctx.new_var(name, self.src)
+                                var_node.provenance.add(self)
+                                z3_variables = z3.Concat(z3_variables, z3.Unit(var_node.to_z3(ctx)))
+                    else:
+                        if arg.name in self.src.typing_ctx:
+                            var_node = ctx.new_var(arg.name, self.src)
+                            var_node.provenance.add(self)
+                            z3_variables = z3.Concat(z3_variables, z3.Unit(var_node.to_z3(ctx)))
+                else:
+                    for name in _free_vars(arg):
+                        if name != fs.elem_var and name in self.src.typing_ctx:
+                            var_node = ctx.new_var(name, self.src)
+                            var_node.provenance.add(self)
+                            z3_variables = z3.Concat(z3_variables, z3.Unit(var_node.to_z3(ctx)))
+        else:
+            for arg in self.transition.args:
+                if isinstance(arg, Var):
+                    var_node = ctx.new_var(arg.name, self.src)
                     var_node.provenance.add(self)
-                    z3_variables = z3.Concat(z3_variables, z3.Unit(var_node.to_z3(ctx)))
-        self.z3_node = CNode.make(z3.IntVal(self._id), z3.IntVal(self.src._id), z3.StringVal(self.transition.action),
+                    v = var_node.to_z3(ctx)
+                    z3_variables = z3.Concat(z3_variables, z3.Unit(v))
+                else:
+                    for name in _free_vars(arg):
+                        var_node = ctx.new_var(name, self.src)
+                        var_node.provenance.add(self)
+                        z3_variables = z3.Concat(z3_variables, z3.Unit(var_node.to_z3(ctx)))
+        self.z3_node = CNode.make(z3.IntVal(self._id), z3.IntVal(self.src._id), z3.StringVal(self.action_name),
                           z3_variables, self.transition.guard, z3.IntVal(self.dst._id))
         return self.z3_node
 
     def __hash__(self) -> int:
-        return hash(f"{self.src.label}--{self.transition.action}--> {self.dst.label} ({self._id})")
+        return hash(f"{self.src.label}--{self.action_name}--> {self.dst.label} ({self._id})")
 
 class VarNode(Node):
     def __init__(self, _id: int, name: str, at_state: StateNode):
@@ -213,7 +247,10 @@ class Context:
         self._call_map[name] = call
         self._cnodes[call._id] = call.to_z3(self)
         self._call_by_id[call._id] = call
-        self._call_by_action[t.action] = self._call_by_action.get(t.action, []) + [call]
+        # Use the effective action name so foreach transitions are indexed
+        # by the inner tool name (e.g., "get_flight_status" not "$foreach_*").
+        action_key = call.action_name
+        self._call_by_action[action_key] = self._call_by_action.get(action_key, []) + [call]
         return call
     
     def new_var(self, name: str, at_state: StateNode) -> VarNode:
@@ -226,6 +263,7 @@ class Context:
         self._vnodes[var._id] = var.to_z3(self)
         self._var_by_id[var._id] = var
         return var
+
     
     def add_system_constraint(self, constraint: z3.BoolRef) -> None:
         self.system_config.append(constraint)

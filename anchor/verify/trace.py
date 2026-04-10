@@ -294,6 +294,39 @@ def _to_z3_value(
         except (TypeError, ValueError, z3.Z3Exception):
             return None
 
+    # Lists: infer ListArr sort from element type
+    if isinstance(value, (list, tuple)) and len(value) > 0:
+        from anchor.utils.z3_types import list_sort
+        elem = value[0]
+        elem_sort = typing_ctx.get(type(elem))
+        # If element is a dict, try to find a matching data model type
+        # and coerce elements before conversion.
+        if elem_sort is None and isinstance(elem, dict):
+            dict_keys = set(elem.keys()) - {"__type__"}
+            for py_type, sort in typing_ctx.items():
+                if not isinstance(py_type, type) or not isinstance(sort, z3.DatatypeSortRef):
+                    continue
+                try:
+                    if hasattr(py_type, "model_validate"):
+                        coerced = [py_type.model_validate(
+                            {k: v for k, v in e.items() if k != "__type__"}
+                            if isinstance(e, dict) else e
+                        ) for e in value]
+                    elif hasattr(py_type, "__dataclass_fields__"):
+                        coerced = [py_type(**{k: v for k, v in e.items() if k != "__type__"})
+                                   if isinstance(e, dict) else e
+                                   for e in value]
+                    else:
+                        continue
+                    return to_z3(coerced, list_sort(sort))
+                except Exception:
+                    continue
+        if elem_sort is not None:
+            try:
+                return to_z3(value, list_sort(elem_sort))
+            except (TypeError, ValueError, z3.Z3Exception):
+                return None
+
     # Primitive types
     if isinstance(value, bool):
         return z3.BoolVal(value)
@@ -625,10 +658,11 @@ class _TraceEvaluator:
 
         try:
             pred = spec.predicate(*z3_values)
-        except Exception as exc:
+        except (AttributeError, z3.Z3Exception, TypeError, ValueError) as exc:
             logger.debug(
-                f"Trace evaluator: predicate raised {exc} for "
-                f"constraint '{spec.describe()}'"
+                f"Trace evaluator: predicate raised {type(exc).__name__}: {exc} for "
+                f"constraint '{spec.describe()}'; "
+                f"z3 sorts: {[v.sort().name() for v in z3_values]}"
             )
             return None
 

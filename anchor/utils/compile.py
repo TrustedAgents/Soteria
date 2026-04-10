@@ -673,15 +673,55 @@ def compile_plan(
                                     plan_def.variables[fdef.result_var] = str(result_sort)
                                     vars_by_name[fdef.result_var] = _Var(fdef.result_var)
                                 result_const = z3.Const("$__foreach_results__", result_sort)
+                                # Build universally quantified postcondition:
+                                # ForAll(i, 0 <= i < len(result) =>
+                                #   Post_tool(result[i], args[elem := list[i]]))
+                                from anchor.utils.z3_types import list_get, list_len, list_elems
+                                tool_post = tool_contract.post
+                                if z3.is_true(tool_post):
+                                    foreach_post = z3.BoolVal(True)
+                                else:
+                                    fi = z3.FreshInt("fi")
+                                    elem_const = z3.Const(fdef.elem_var, elem_sort)
+                                    # Substitute tool result with result_list[i]
+                                    post_at_i = z3.substitute(
+                                        tool_post,
+                                        (tool_contract.result, list_get(result_const, fi)),
+                                    )
+                                    # Substitute elem_var with list_expr[i] in params
+                                    for j, arg_dict in enumerate(fdef.args):
+                                        if j < len(tool_contract.params):
+                                            if isinstance(arg_dict, dict) and "var" in arg_dict and arg_dict["var"] == fdef.elem_var:
+                                                post_at_i = z3.substitute(
+                                                    post_at_i,
+                                                    (tool_contract.params[j], list_get(list_z3, fi)),
+                                                )
+                                    # Apply elem guard if present
+                                    guard_at_i = z3.BoolVal(True)
+                                    if elem_guard_z3 is not None:
+                                        guard_at_i = z3.substitute(
+                                            elem_guard_z3,
+                                            (elem_const, list_get(list_z3, fi)),
+                                        )
+                                    foreach_post = z3.ForAll(
+                                        [fi],
+                                        z3.Implies(
+                                            z3.And(fi >= 0, fi < list_len(result_const), guard_at_i),
+                                            post_at_i,
+                                        ),
+                                    )
                                 foreach_contract = ActionContract(
                                     params=tool_contract.params,
                                     result=result_const,
                                     pre=tool_contract.pre,
-                                    post=z3.BoolVal(True),
+                                    post=foreach_post,
                                 )
                                 contracts[t.action] = foreach_contract
                                 t.contract = foreach_contract
                                 t.return_type = result_sort
+                                # Update typing_ctx: replace the placeholder
+                                # Int sort with the actual ListArr sort.
+                                plan.typing_ctx[t.dst][t.result_var_name()] = result_sort
                                 # Parse args with elem in scope
                                 elem_ctx = dict(ctx)
                                 elem_ctx[fdef.elem_var] = elem_sort
@@ -770,7 +810,7 @@ def compile_plan(
                 f"llm_eval on {t.src}->{t.dst} could not be compiled: "
                 f"not all infer arguments have known types at state '{t.src}'.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"
-                f"Fix: ensure all infer(...) arguments are declared or assigned before state '{t.src}'."
+                f"Fix: ensure all infer(...) arguments are declared or assigned before state '{t.src}'. Moreover, infer(...) only takes variables, not expressions."
             )
 
         # then, check whether args match the sorts of parameters taken by the action

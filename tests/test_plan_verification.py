@@ -335,6 +335,7 @@ class TestDictOperations:
             pick_payment {
                 {
                     llm_eval chosen: str = infer(user) {
+                        hint 'Select a payment method from the user profile'
                         ensures { has_key(user.payment_methods, chosen) AND chosen != '' }
                         payment_id = chosen
                         goto update
@@ -372,6 +373,7 @@ class TestLLMEval:
             select {
                 {
                     llm_eval chosen: str = infer(user) {
+                        hint 'Select a payment method from the user profile'
                         ensures { has_key(user.payment_methods, chosen) }
                         payment_id = chosen
                         goto done
@@ -460,6 +462,7 @@ class TestPaymentNotCertificateSpec:
             pick_payment {
                 {
                     llm_eval chosen: str = infer(user) {
+                        hint 'Select a payment method from the user profile'
                         ensures { has_key(user.payment_methods, chosen) AND chosen != '' AND NOT seq_contains(chosen, 'certificate') }
                         payment_id = chosen
                         goto update

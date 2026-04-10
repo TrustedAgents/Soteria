@@ -398,6 +398,13 @@ def _parse_llm_eval_block(src: str, guard: str | None, body: str) -> TransitionD
             f"Fix: every llm_eval block must end with 'goto <state_label>'."
         )
 
+    if hint is None:
+        raise ValueError(
+            f"llm_eval in state '{src}' is missing a 'hint' clause.\n"
+            f"Fix: add a hint describing what the LLM should compute, e.g.:\n"
+            f"  hint 'Select the best flight from the search results based on price and availability'"
+        )
+
     llm_eval_def = LLMEvalDef(
         outputs=outputs,
         args=arg_names,
