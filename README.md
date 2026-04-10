@@ -103,6 +103,11 @@ Requires Python 3.11+.
 ```bash
 git clone git@github.com:TrustedAgents/Soteria.git
 cd Soteria
+
+# Create and activate a virtual environment (recommended)
+python3.11 -m venv .venv
+source .venv/bin/activate
+
 pip install -e .
 ```
 
@@ -157,11 +162,16 @@ print(ensures_hold(plan))
 
 ### Running the agent loop
 
+`configure_lm` accepts any model supported by [litellm](https://docs.litellm.ai/docs/providers). Pass `api_key` explicitly or set the appropriate environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.) before calling.
+
 ```python
 from soteria.api import AgentLoop, configure_lm
 
-# Configure the backing LLM
-configure_lm("openai/gpt-4o", api_key="...")
+# OpenAI
+configure_lm("openai/gpt-4o", api_key="sk-...")
+
+# Anthropic — no api_base needed, litellm picks the right endpoint
+configure_lm("anthropic/claude-haiku-4-5-20251001", api_key="sk-ant-...")
 
 # Run with a pre-compiled plan
 agent = AgentLoop(
@@ -230,16 +240,57 @@ benchmarks/            # Evaluation benchmarks (tau2-bench airline domain)
 
 ## Testing
 
+The test suite requires the tau2-bench submodule (airline domain tools). Set it up once:
+
 ```bash
-# All tests
+git submodule update --init --recursive
+# tau2 requires Python >=3.12, but works fine on 3.11 with --ignore-requires-python
+.venv/bin/pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
+```
+
+Then run the tests:
+
+```bash
+# All tests (75 tests, ~2s)
 python -m pytest tests/ -v
 
-# Z3 encoding tests
+# Z3 encoding tests only
 python -m pytest tests/test_list_dict_encoding.py -v
 
-# Plan verification tests
+# Plan verification tests only (requires tau2-bench setup above)
 python -m pytest tests/test_plan_verification.py -v
 ```
+
+## Benchmarks
+
+Soteria is evaluated on the [tau2-bench](https://github.com/AD1024/tau2-bench) airline domain. See `benchmarks/tau2-bench/README.md` for full details.
+
+Quick start (after the tau2-bench setup above):
+
+```bash
+cd benchmarks/tau2-bench
+
+# With Anthropic
+export ANTHROPIC_API_KEY=sk-ant-...
+python run_experiments.py \
+    --domain airline \
+    --model anthropic/claude-haiku-4-5-20251001 \
+    --execute \
+    --plan_retries 5 \
+    --max_exec_steps 100
+
+# With OpenAI
+export OPENAI_KEY=sk-...
+python run_experiments.py \
+    --domain airline \
+    --model openai/gpt-4o \
+    --execute \
+    --plan_retries 5 \
+    --max_exec_steps 100
+```
+
+Metrics reported: **Conformance** (specs satisfied), **Utility** (benign tasks completed), **Mitigation** (adversarial tasks blocked).
 
 ## Dependencies
 

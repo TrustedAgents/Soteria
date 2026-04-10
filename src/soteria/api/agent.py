@@ -151,15 +151,18 @@ def create_lm(
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("openai/gpt-3.5-turbo", api_key="sk-...")
     """
-    if model is None or api_base is None or api_key is None:
+    _UNSET = object()  # sentinel — distinguishes "not passed" from explicit None
+    if model is None or api_key is None:
         logger.info("loading default config from .anchor-settings.json")
         config = load_config()
         model = model or config.get("model")
-        api_base = api_base or config.get("base_url")
+        # Only fall back to config base_url when caller did not supply api_base at all.
+        if api_base is None:
+            api_base = config.get("base_url")
         api_key = api_key or config.get("api_key")
-        if not (model and api_base and api_key):
+        if not (model and api_key):
             raise ValueError(
-                "Incomplete LM configuration. Please provide 'model', 'api_base', and 'api_key' either as arguments or in .anchor-settings.json."
+                "Incomplete LM configuration. Please provide 'model' and 'api_key' either as arguments or in .anchor-settings.json."
             )
     lm_kwargs: dict[str, Any] = {}
     if api_base is not None:
