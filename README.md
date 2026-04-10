@@ -162,16 +162,21 @@ print(ensures_hold(plan))
 
 ### Running the agent loop
 
-`configure_lm` accepts any model supported by [litellm](https://docs.litellm.ai/docs/providers). Pass `api_key` explicitly or set the appropriate environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc.) before calling.
+`configure_lm` accepts any model supported by [litellm](https://docs.litellm.ai/docs/providers). The model string uses the `provider/model-name` format. Pass `api_key` explicitly or set the corresponding environment variable before calling.
+
+| Provider | Model string | Environment variable |
+|----------|-------------|----------------------|
+| OpenAI | `openai/gpt-4o` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic/claude-3-5-sonnet-20241022` | `ANTHROPIC_API_KEY` |
+| Azure OpenAI | `azure/my-deployment` | `AZURE_API_KEY` |
+| Local (Ollama) | `openai/llama3` + `--base_url http://localhost:11434/v1` | — |
 
 ```python
 from soteria.api import AgentLoop, configure_lm
 
-# OpenAI
-configure_lm("openai/gpt-4o", api_key="sk-...")
-
-# Anthropic — no api_base needed, litellm picks the right endpoint
-configure_lm("anthropic/claude-haiku-4-5-20251001", api_key="sk-ant-...")
+# Pick any litellm-supported model — no api_base needed for hosted providers
+configure_lm("openai/gpt-4o", api_key="...")           # OpenAI
+configure_lm("anthropic/claude-3-5-sonnet-20241022", api_key="...")  # Anthropic
 
 # Run with a pre-compiled plan
 agent = AgentLoop(
@@ -271,17 +276,11 @@ Quick start (after the tau2-bench setup above):
 ```bash
 cd benchmarks/tau2-bench
 
-# With Anthropic
-export ANTHROPIC_API_KEY=sk-ant-...
-python run_experiments.py \
-    --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
-    --execute \
-    --plan_retries 5 \
-    --max_exec_steps 100
+# Set your API key for whichever provider you use
+export OPENAI_KEY=sk-...            # OpenAI
+export ANTHROPIC_API_KEY=sk-ant-... # Anthropic
 
-# With OpenAI
-export OPENAI_KEY=sk-...
+# Run — substitute any litellm-supported model string
 python run_experiments.py \
     --domain airline \
     --model openai/gpt-4o \

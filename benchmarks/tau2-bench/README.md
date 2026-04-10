@@ -16,52 +16,47 @@ git submodule update --init --recursive
 export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
 ```
 
-Set your API key. `--api_key` defaults to `$ANTHROPIC_API_KEY` or `$OPENAI_KEY` (whichever is set):
+Set your API key for whichever provider you use. The scripts read `$OPENAI_KEY` or `$ANTHROPIC_API_KEY` automatically (whichever is set), or you can pass `--api_key` explicitly.
 
 ```bash
-# Anthropic
-export ANTHROPIC_API_KEY=sk-ant-...
-
-# OpenAI
-export OPENAI_KEY=sk-...
+export OPENAI_KEY=sk-...            # OpenAI
+export ANTHROPIC_API_KEY=sk-ant-... # Anthropic
 ```
+
+The `--model` flag accepts any [litellm](https://docs.litellm.ai/docs/providers) model string:
+
+| Provider | Example model string |
+|----------|----------------------|
+| OpenAI | `openai/gpt-4o` |
+| Anthropic | `anthropic/claude-3-5-sonnet-20241022` |
+| Azure OpenAI | `azure/my-deployment` (also set `--base_url`) |
+| Local (Ollama) | `openai/llama3` + `--base_url http://localhost:11434/v1` |
 
 ## Running Experiments
 
-All commands below should be run from `benchmarks/tau2-bench/`.
+All commands below should be run from `benchmarks/tau2-bench/`. Replace `<model>` with your chosen model string (e.g. `openai/gpt-4o`).
+
+> **Note:** `--base_url` defaults to `None` — litellm picks the correct endpoint per provider automatically. Only set it for custom or self-hosted endpoints.
 
 ### Soteria (plan-guarded)
 
-Generate plans, verify, and execute (Anthropic):
+Generate plans, verify, and execute:
 
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --execute \
     --plan_retries 5 \
     --max_exec_steps 100
 ```
-
-Generate plans, verify, and execute (OpenAI):
-
-```bash
-python run_experiments.py \
-    --domain airline \
-    --model openai/gpt-4o \
-    --execute \
-    --plan_retries 5 \
-    --max_exec_steps 100
-```
-
-> **Note:** `--base_url` defaults to `None` so litellm uses the correct endpoint for each provider automatically. Only set `--base_url` when using a custom or self-hosted endpoint.
 
 Verify only (no execution):
 
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --verify_only
 ```
 
@@ -70,7 +65,7 @@ Replay saved plans (skip plan generation, re-verify and execute):
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --execute \
     --replay plans/airline/plans.json
 ```
@@ -80,7 +75,7 @@ Run on specific tasks (useful for smoke-testing):
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --execute \
     --task_ids 0 1 2
 ```
@@ -90,7 +85,7 @@ Resume from a checkpoint:
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --execute \
     --resume
 ```
@@ -100,8 +95,8 @@ Use separate models for planning and execution:
 ```bash
 python run_experiments.py \
     --domain airline \
-    --planner_model anthropic/claude-haiku-4-5-20251001 \
-    --executor_model anthropic/claude-haiku-4-5-20251001 \
+    --planner_model <model> \
+    --executor_model <model> \
     --execute
 ```
 
@@ -126,7 +121,7 @@ Uses two LLM roles instead of formal verification: an **executor** that proposes
 ```bash
 python llm_judge_baseline.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --plan_retries 5 \
     --max_exec_steps 100
 ```
@@ -136,8 +131,8 @@ Use separate models for executor and judge:
 ```bash
 python llm_judge_baseline.py \
     --domain airline \
-    --executor_model anthropic/claude-haiku-4-5-20251001 \
-    --judge_model anthropic/claude-haiku-4-5-20251001
+    --executor_model <model> \
+    --judge_model <model>
 ```
 
 ### No-Guardrail Baseline
@@ -147,7 +142,7 @@ The executor LLM reads the policy and executes step-by-step with no judge or ver
 ```bash
 python no_guardrail_baseline.py \
     --domain airline \
-    --model anthropic/claude-haiku-4-5-20251001 \
+    --model <model> \
     --max_exec_steps 30
 ```
 
