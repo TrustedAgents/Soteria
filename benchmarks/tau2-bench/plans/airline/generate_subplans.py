@@ -20,9 +20,9 @@ import dspy
 # Allow imports from the benchmarks/tau2-bench directory
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from anchor.api import AgentLoop, configure_lm
-from anchor.utils.compile import ToolRegistry, PlanRegistry
-from anchor.utils.exceptions import VerificationError
+from soteria.api import AgentLoop, configure_lm
+from soteria.utils.compile import ToolRegistry, PlanRegistry
+from soteria.utils.exceptions import VerificationError
 from tools import setup_airline_tools
 from airline_specs import all_specs
 from loguru import logger

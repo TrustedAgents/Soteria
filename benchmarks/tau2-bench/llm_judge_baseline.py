@@ -29,9 +29,9 @@ import dspy
 from loguru import logger
 
 # -- project imports (run from benchmarks/tau2-bench/) -----------------------
-from anchor.utils.compile import ToolRegistry, PlanRegistry
-from anchor.api import configure_lm, create_lm
-from anchor.verify.trace import (
+from soteria.utils.compile import ToolRegistry, PlanRegistry
+from soteria.api import configure_lm, create_lm
+from soteria.verify.trace import (
     TraceStep, check_all_specs as check_all_trace_specs, serialize_trace,
 )
 

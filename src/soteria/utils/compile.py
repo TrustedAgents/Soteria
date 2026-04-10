@@ -1,0 +1,917 @@
+"""Plan compiler and backward-compatible re-export hub.
+
+The actual implementations live in:
+- z3_types.py  — Z3 type encodings (list/dict sorts, operations, HOF UFs)
+- z3_eval.py   — Z3↔Python conversion, runtime evaluation
+- registry.py  — ToolRegistry, PlanRegistry
+- dsl_parser.py — Plan DSL text parsing
+
+This module contains compile_plan() and re-exports for backward compatibility.
+"""
+
+from __future__ import annotations
+
+import inspect
+import re as _re
+from typing import Any, Callable, List, Dict, Literal, Optional, Tuple, Union, get_args, get_origin, get_type_hints
+from types import UnionType
+
+from loguru import logger
+import z3
+import traceback
+
+# --- Re-exports from z3_types ------------------------------------------------
+from soteria.utils.z3_types import (  # noqa: F401
+    SolverWrapper, get_solver, reset_solver,
+    _sanitize_sort_name,
+    _list_arr_sort, list_sort, array_sort, is_list_sort, list_elem_sort,
+    list_elems, list_len, list_get, list_append, list_concat,
+    list_set, list_last, list_head, list_reverse, list_distinct, list_subset,
+    _dict_map_sort, dict_sort, is_dict_sort, dict_key_sort, dict_val_sort,
+    _dict_vals, _dict_keys, dict_get, dict_put, has_key,
+    dict_remove, dict_get_or, dict_keys_subset,
+    _get_list_uf, list_map_expr, list_mapi_expr,
+    list_fold_uf, list_foldi_uf, list_count_uf, list_indexof_uf,
+    _apply_z3_lambda,
+)
+
+# --- Re-exports from z3_eval -------------------------------------------------
+from soteria.utils.z3_eval import (  # noqa: F401
+    type_to_str, to_z3, from_z3, eval_z3, solve_for_value, check_tauto,
+    make_value_for, eval_expr,
+    _to_z3_option, _to_z3_tuple, _to_z3_either,
+    _collect_arr_consts, _is_dt_constructor, _extract_seq_elements,
+    _datatype_field_values,
+)
+
+# --- Re-exports from registry ------------------------------------------------
+from soteria.utils.registry import (  # noqa: F401
+    _BUILTIN_TYPES_MAP, _BUILTIN_PYTYPE_MAP, type_str_to_sort,
+    ToolRegistry, PlanRegistry,
+    tool_def_from_callable, derive_plan_contract,
+)
+
+# --- Re-exports from dsl_parser -----------------------------------------------
+from soteria.utils.dsl_parser import (  # noqa: F401
+    parse_plans, compile_plans, parse_plan,
+)
+
+# --- Direct imports for compile_plan ------------------------------------------
+from soteria.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
+from soteria.utils.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, ContractDef, TransitionDef
+from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
+from soteria.utils.exceptions import IncompleteContextError
+from soteria.plan.transition import AbsState, ActionContract, Transition, Val, Var
+from soteria.plan import Plan
+
+
+def _resolve_type(t: str | type, custom_sorts: dict[str | type, z3.SortRef]):
+    if isinstance(t, str):
+        return type_str_to_sort(t, custom_sorts)
+    elif t in custom_sorts:
+        return custom_sorts[t]
+    else:
+        return _type_to_sort(t, custom_sorts)
+
+
+def compile_contract(
+    action: str,
+    contract_def: ContractDef,
+    custom_sorts: dict[str | type, z3.SortRef] | None = None,
+    axioms: list[z3.BoolRef] | None = None,
+) -> ActionContract:
+    """Compile a ContractDef (DSL strings) into an ActionContract (z3 expressions)."""
+    if custom_sorts is None:
+        custom_sorts = {}
+    params: list[z3.ExprRef] = []
+    param_env: dict[str, z3.SortRef] = {}
+    for p in contract_def.params:
+        sort = _resolve_type(p.type, custom_sorts)
+        const = z3.Const(p.name, sort)
+        params.append(const)
+        param_env[p.name] = sort
+
+    result_sort = _resolve_type(contract_def.result_type, custom_sorts)
+    result = z3.Const("$__result__", result_sort)
+    param_env["$__result__"] = result_sort
+
+    pre: z3.BoolRef = z3.BoolVal(True)
+    if contract_def.pre:
+        pre, pre_ax = parse_expr_with_axioms(contract_def.pre, param_env, custom_sorts)
+        if axioms is not None:
+            axioms.extend(pre_ax)
+
+    post: z3.BoolRef = z3.BoolVal(True)
+    if contract_def.post:
+        post, post_ax = parse_expr_with_axioms(contract_def.post, param_env, custom_sorts)
+        if axioms is not None:
+            axioms.extend(post_ax)
+
+    return ActionContract(
+        params=tuple(params),
+        result=result,
+        pre=pre,
+        post=post,
+    )
+
+
+def compile_plan(
+    plan_def: PlanDef,
+    tool_registry: ToolRegistry,
+    plan_registry: PlanRegistry | None = None,
+) -> Plan:
+    """Build a Plan from a PlanDef with iterative type-context propagation.
+
+    This function starts with the initial
+    state's declared variable types and iteratively propagates sort
+    information along transitions, parsing DSL string expressions as each
+    state's type context becomes available.  This handles plans where
+    variables are introduced by updates along edges that may not be
+    reachable in a single forward pass.
+
+    Parameters
+    ----------
+    plan_def : PlanDef
+        The plan definition (states, transitions with DSL strings, etc.).
+    tool_registry : ToolRegistry
+        The tool registry containing action implementations and contracts.
+    """
+    from soteria.plan.transition import Var as _Var
+
+    tool_defs = tool_registry.tool_defs
+    custom_sorts = tool_registry.nominal_ctx
+    py_custom_sorts = tool_registry.nominal_pyty_ctx
+
+    # Collect UF axioms generated during expression parsing.
+    _plan_axioms: list[z3.BoolRef] = []
+
+    def _parse(text: str, env, sorts) -> z3.ExprRef:
+        """Parse a DSL expression and accumulate any UF axioms."""
+        expr, axioms = parse_expr_with_axioms(text, env, sorts)
+        _plan_axioms.extend(axioms)
+        return expr
+
+    # ------------------------------------------------------------------
+    # 1. Resolve variable sorts from plan_def.variables
+    # ------------------------------------------------------------------
+    var_sorts: dict[str, z3.SortRef] = {}
+    var_py_types: dict[str, type] = {}
+    vars_by_name: dict[str, _Var] = {}
+    for vname, vtype in plan_def.variables.items():
+        if isinstance(vtype, str):
+            var_sorts[vname] = type_str_to_sort(vtype, custom_sorts)
+            if vtype not in py_custom_sorts:
+                raise ValueError(
+                    f"Unknown type '{vtype}' for variable '{vname}'.\n"
+                    f"Fix: use one of the available types: {', '.join(py_custom_sorts.keys())}. "
+                    f"Check spelling (types are case-sensitive for custom data models)."
+                )
+            var_py_types[vname] = py_custom_sorts[vtype]
+        elif vtype in custom_sorts:
+            var_sorts[vname] = custom_sorts[vtype]
+            var_py_types[vname] = vtype
+        else:
+            var_sorts[vname] = _type_to_sort(vtype, custom_sorts)
+            var_py_types[vname] = vtype
+        vars_by_name[vname] = _Var(vname)
+
+    # ------------------------------------------------------------------
+    # 2. Compile contracts (ActionContract is frozen — do this once)
+    # ------------------------------------------------------------------
+    contracts: dict[str, ActionContract] = {}
+    for tdef in tool_defs:
+        if tdef.contract_def is not None:
+            contracts[tdef.name] = compile_contract(tdef.name, tdef.contract_def, custom_sorts, axioms=_plan_axioms)
+
+    # ------------------------------------------------------------------
+    # 3. Register sub-plan contracts (if any)
+    # ------------------------------------------------------------------
+    if plan_registry is not None:
+        for pname in plan_def.uses:
+            if not plan_registry.has(pname):
+                raise ValueError(
+                    f"Sub-plan '{pname}' listed in 'uses' is not registered in the PlanRegistry."
+                )
+            action_name = f"__invoke__{pname}"
+            contracts[action_name] = plan_registry.get_contract(pname)
+            # Register the result sort so the expression parser can resolve
+            # accessors (e.g. $__result__.field) and recognizers.
+            rsort = plan_registry.get_result_sort(pname)
+            if isinstance(rsort, z3.DatatypeSortRef):
+                custom_sorts[rsort.name()] = rsort
+
+    # ------------------------------------------------------------------
+    # 3b. Expand invoke transitions with intermediate states
+    # ------------------------------------------------------------------
+    # An invoke with two outcome branches (accepted/halted) at state S
+    # becomes:
+    #   S --[invoke action]--> __invoke_P_at_S --[accepted guard]--> dst1
+    #                                           --[halted guard]--> dst2
+    expanded_tdefs: list[TransitionDef] = []
+    # Group invoke transitions by (src, plan_name, guard) so that multiple
+    # invocations of the same sub-plan from the same state get separate
+    # intermediate states and result variables.
+    invoke_groups: list[tuple[str, str, list[TransitionDef]]] = []
+    _seen_keys: dict[tuple, int] = {}
+
+    for tdef in plan_def.transitions:
+        if tdef.sub_plan_call is not None:
+            key = (tdef.src, tdef.sub_plan_call.plan_name, tdef.guard)
+            if key not in _seen_keys:
+                _seen_keys[key] = len(invoke_groups)
+                invoke_groups.append((tdef.src, tdef.sub_plan_call.plan_name, []))
+            invoke_groups[_seen_keys[key]][2].append(tdef)
+        else:
+            expanded_tdefs.append(tdef)
+
+    numbering = 0
+
+    for src, pname, branches in invoke_groups:
+        numbering += 1
+        if pname not in plan_def.uses:
+            raise ValueError(f"Sub-plan '{pname}' used in transitions from state '{src}' is not listed in the plan's 'uses' section."
+                             f"Fix: if {pname} is given, add '{pname}' to the 'uses' list at the top of the plan definition. Otherwise define {pname} first.")
+        action_name = f"__invoke_{numbering}_{pname}"
+        if action_name not in contracts:
+            contracts[action_name] = plan_registry.get_contract(pname)
+        if len(branches) == 1 and branches[0].invoke_outcome == "accepted" and (
+            plan_registry is None or not plan_registry.has_halting(pname)
+        ):
+            # Single-outcome (no halting): use the branch directly, no intermediate state
+            expanded_tdefs.append(branches[0])
+        else:
+            # Multi-outcome: introduce intermediate state
+            intermediate = f"__invoke_{pname}_at_{src}_{numbering}"
+            plan_def.states.append(intermediate)
+
+            # Use a variable unique to this invocation site to carry the
+            # invoke result (since $__result__ is transition-local).
+            invoke_result_var = f"__invoke_result_{pname}_at_{src}_{numbering}"
+            # Declare it as a plan variable so the type system knows about it.
+            if invoke_result_var not in var_sorts:
+                result_sort = plan_registry.get_result_sort(pname)
+                sort_name = result_sort.name() if isinstance(result_sort, z3.DatatypeSortRef) else str(result_sort)
+                plan_def.variables[invoke_result_var] = sort_name
+                var_sorts[invoke_result_var] = result_sort
+                vars_by_name[invoke_result_var] = _Var(invoke_result_var)
+
+            # First transition: src -> intermediate (fires the invoke action)
+            first_branch = branches[0]
+            expanded_tdefs.append(TransitionDef(
+                src=src,
+                dst=intermediate,
+                action=action_name,
+                args=first_branch.args,
+                guard=first_branch.guard,
+                update={invoke_result_var: "$__result__"},
+                sub_plan_call=first_branch.sub_plan_call,
+                invoke_outcome=None,  # This is the call transition, not an outcome
+            ))
+
+            # Outcome transitions from intermediate state
+            for branch in branches:
+                if branch.invoke_outcome == "accepted":
+                    # Guard: is_accepted(invoke_result_var)
+                    update = dict(branch.update)
+                    if branch.invoke_output_bindings:
+                        sub_plan = plan_registry.get_plan(pname)
+                        out_names = list(sub_plan.output_vars.keys())
+                        out_sorts = list(sub_plan.output_vars.values())
+                        # Build binding→field-expression map for substitution.
+                        binding_field_map: dict[str, str] = {}
+                        for i, binding in enumerate(branch.invoke_output_bindings):
+                            if i < len(out_names):
+                                field_expr = f"{invoke_result_var}.{out_names[i]}"
+                                update[binding] = field_expr
+                                binding_field_map[binding] = field_expr
+                                # Auto-declare binding variable with sub-plan output sort
+                                if binding not in var_sorts:
+                                    sort = out_sorts[i]
+                                    sort_name = sort.name() if isinstance(sort, z3.DatatypeSortRef) else str(sort)
+                                    plan_def.variables[binding] = sort_name
+                                    var_sorts[binding] = sort
+                                    vars_by_name[binding] = _Var(binding)
+                        for var_name in list(update.keys()):
+                            if var_name in binding_field_map:
+                                continue  # the binding assignment itself
+                            expr_str = update[var_name]
+                            for binding, field_expr in binding_field_map.items():
+                                expr_str = _re.sub(
+                                    r'\b' + _re.escape(binding) + r'\b',
+                                    field_expr,
+                                    expr_str,
+                                )
+                            update[var_name] = expr_str
+                    guard_str = f"PResult_{pname}.is_accepted({invoke_result_var})"
+                elif branch.invoke_outcome == "halted":
+                    update = dict(branch.update)
+                    guard_str = f"PResult_{pname}.is_halted({invoke_result_var})"
+                else:
+                    guard_str = None
+                    update = dict(branch.update)
+
+                expanded_tdefs.append(TransitionDef(
+                    src=intermediate,
+                    dst=branch.dst,
+                    action="noop",
+                    args=[],
+                    guard=guard_str,
+                    update=update,
+                ))
+
+    # ------------------------------------------------------------------
+    # 4. Parse transition args: convert [{var: "x"}, {literal: 42}] → (Var, Val, ...)
+    # ------------------------------------------------------------------
+    transitions: list[Transition] = []
+    typing_ctx: dict[str, dict[str, z3.SortRef]] = { s : {} for s in plan_def.states }
+    _llm_eval_sort_keys: list[str] = []  # synthetic sorts to remove from custom_sorts after compilation
+    for (i, tdef) in enumerate(expanded_tdefs):
+        args: list[_Var | Any] = []
+        for arg_item in tdef.args:
+            if isinstance(arg_item, dict):
+                if "var" in arg_item:
+                    args.append(vars_by_name.get(arg_item["var"], _Var(arg_item["var"])))
+                elif "literal" in arg_item:
+                    args.append(arg_item["literal"])
+                else:
+                    raise ValueError(f"Invalid arg dict (expected 'var' or 'literal'): {arg_item}")
+            else:
+                args.append(arg_item)
+
+        # --- Handle $llm_eval transitions: create placeholder, defer to iterative phase ---
+        llm_eval_spec_compiled = None
+        if tdef.action == "$llm_eval" and tdef.llm_eval_def is not None:
+            eval_def = tdef.llm_eval_def
+
+            # Resolve output sorts and register output variables eagerly
+            # (output types are always known from the declaration).
+            out_sorts: list[z3.SortRef] = []
+            for odef in eval_def.outputs:
+                osort = type_str_to_sort(odef.type, custom_sorts)
+                out_sorts.append(osort)
+                if odef.name not in var_sorts:
+                    var_sorts[odef.name] = osort
+                    plan_def.variables[odef.name] = odef.type
+                    vars_by_name[odef.name] = _Var(odef.name)
+
+            # Build result sort (needed for placeholder contract).
+            if len(eval_def.outputs) == 1:
+                result_sort = out_sorts[0]
+            else:
+                dt_name = f"LLMEval_{tdef.src}"
+                dt = z3.Datatype(dt_name)
+                field_list = [(f"_f_{odef.name}", out_sorts[i]) for i, odef in enumerate(eval_def.outputs)]
+                dt.declare("mk", *field_list)
+                result_sort = dt.create()
+                custom_sorts[dt_name] = result_sort
+                _llm_eval_sort_keys.append(dt_name)
+
+            result_const = z3.Const("$__result__", result_sort)
+
+            # Placeholder contract — real contract built in iterative phase.
+            contract_key = f"$llm_eval_{tdef.src}_{i}"
+            contracts[contract_key] = ActionContract(
+                params=(),
+                result=result_const,
+                pre=z3.BoolVal(True),
+                post=z3.BoolVal(True),
+            )
+            tdef_action = contract_key
+
+        # --- Handle $foreach transitions: create placeholder, defer to iterative phase ---
+        elif tdef.action == "$foreach" and tdef.foreach_def is not None:
+            fdef = tdef.foreach_def
+            # Register result variable
+            # Result sort will be determined during iterative phase once the
+            # tool's return type is known. Use a placeholder for now.
+            if fdef.result_var not in var_sorts:
+                # We don't know the tool's return type yet; mark for deferred.
+                pass
+            contract_key = f"$foreach_{tdef.src}_{i}"
+            # Placeholder contract — real one built in iterative phase.
+            contracts[contract_key] = ActionContract(
+                params=(),
+                result=z3.Const("$__foreach_results__", z3.IntSort()),  # placeholder sort
+                pre=z3.BoolVal(True),
+                post=z3.BoolVal(True),
+            )
+            tdef_action = contract_key
+        else:
+            tdef_action = tdef.action
+
+        if tdef_action not in contracts:
+            from soteria.utils.exceptions import UnrecoverableError
+            logger.error(f"Transition {tdef.src} --[{tdef_action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
+            raise UnrecoverableError(
+                f"Transition action {tdef_action!r} has no registered tool contract; cannot compile transition.\n"
+                f"Fix: use one of the available tools: {', '.join(contracts.keys())}. Check spelling of the tool name."
+            )
+
+        is_sub_plan = tdef.sub_plan_call is not None
+        sub_plan_name = tdef.sub_plan_call.plan_name if tdef.sub_plan_call else None
+
+        # Guard and update start as strings; will be parsed iteratively.
+        # For foreach transitions, args are in foreach_spec.args_template, not t.args.
+        t_args = () if tdef.foreach_def is not None else tuple(args)
+        transitions.append(Transition(
+            src=tdef.src,
+            dst=tdef.dst,
+            action=tdef_action,
+            args=t_args,
+            return_type=contracts[tdef_action].result.sort(),
+            contract=contracts[tdef_action],
+            raw_args=t_args,
+            is_sub_plan=is_sub_plan,
+            sub_plan_name=sub_plan_name,
+            invoke_outcome=tdef.invoke_outcome,
+            sub_plan_output_bindings=tdef.invoke_output_bindings,
+            llm_eval_spec=llm_eval_spec_compiled,
+            # Leave guard/update as defaults; parsed below.
+        ))
+        typing_ctx[tdef.dst] |= {
+            transitions[-1].result_var_name(): transitions[-1].return_type
+        }
+
+    # Keep the raw DSL strings alongside each transition for deferred parsing.
+    raw_guards: list[str | None] = [t.guard for t in expanded_tdefs]
+    raw_updates: list[dict[str, str]] = [dict(t.update) for t in expanded_tdefs]
+    args_processed_transitions = set()
+
+    # ------------------------------------------------------------------
+    # 4. Build initial state summary (Var → z3 constant)
+    # ------------------------------------------------------------------
+    states: dict[str, dict] = {s: {} for s in plan_def.states}
+    init_state: dict[str, z3.ExprRef] = {}
+    # Create z3 constants for ALL input variables (including those without concrete values).
+    for vname in plan_def.input_names:
+        if vname not in var_sorts:
+            continue
+        sort = var_sorts[vname]
+        init_state[vname] = z3.Const(vname, sort)
+    states[plan_def.initial_state] = init_state
+
+    # ------------------------------------------------------------------
+    # 5. Parse inputs and requires (Var → z3 constraints)
+    # ------------------------------------------------------------------
+    input_constraints: dict[str, z3.BoolRef] = {}
+    initial_ctx: dict[str, Val] = {}
+    # Concrete initial values (main plan inputs)
+    for vname, raw_value in plan_def.initial_ctx.items():
+        z3_value = _parse(str(raw_value), {}, custom_sorts)
+        py_value = from_z3(z3_value, tool_registry.nominal_pyty_ctx)
+        initial_ctx[vname] = py_value
+        z3_var = init_state[vname]
+        input_constraints[vname] = (z3_var == z3_value)
+
+    # Requires preconditions (sub-plan inputs)
+    if plan_def.requires:
+        from soteria.verify.language.core import _free_vars
+        input_sort_ctx = {vname: var_sorts[vname] for vname in plan_def.input_names if vname in var_sorts}
+        for req_str in plan_def.requires:
+            req_expr = _parse(req_str, input_sort_ctx, custom_sorts)
+            for vname in plan_def.input_names:
+                if vname in _free_vars(req_expr):
+                    if vname in input_constraints:
+                        input_constraints[vname] = z3.And(input_constraints[vname], req_expr)
+                    else:
+                        input_constraints[vname] = req_expr
+
+    # ------------------------------------------------------------------
+    # 6. Assemble the Plan
+    # ------------------------------------------------------------------
+    # Resolve output_vars sorts
+    output_vars_sorts: dict[str, z3.SortRef] = {}
+    for oname, otype in plan_def.outputs.items():
+        output_vars_sorts[oname] = type_str_to_sort(otype, custom_sorts)
+
+    # Include sub-plan invoke actions and llm_eval actions in the action set
+    invoke_actions = {t.action for t in transitions if t.is_sub_plan}
+    llm_eval_actions = {t.action for t in transitions if t.llm_eval_spec is not None}
+
+    plan = Plan(
+        name=plan_def.name,
+        states=states,
+        initial_states={plan_def.initial_state},
+        actions={tdef.name for tdef in tool_defs} | invoke_actions | llm_eval_actions,
+        contracts=contracts,
+        transitions=transitions,
+        accepting=set(plan_def.accepting),
+        halting=set(plan_def.halting),
+        input_constraints=input_constraints,
+        input_names=plan_def.input_names,
+        concrete_initial_ctx=initial_ctx,
+        tool_registry=tool_registry,
+        sort_ctx=custom_sorts,
+        typing_ctx=typing_ctx,  # also populated iteratively below
+        output_vars=output_vars_sorts,
+        plan_registry=plan_registry,
+        source=plan_def.source,
+    )
+
+    # ------------------------------------------------------------------
+    # 7. Iterative type-context propagation and expression parsing
+    # ------------------------------------------------------------------
+    # Seed typing context for initial state from all input variables (not just those with values).
+    init_type_ctx = {vname: var_sorts[vname] for vname in plan_def.input_names if vname in var_sorts}
+    plan.typing_ctx |= {
+        plan.initial_label: init_type_ctx if plan.initial_label not in plan.typing_ctx
+                        else {**plan.typing_ctx[plan.initial_label], **init_type_ctx}
+    }
+
+    def _update_ctx(state_label: str, var_name: str, sort: z3.SortRef) -> bool:
+        """Add a sort to the type context; return True if newly added. Raise on conflicts."""
+        if state_label not in plan.typing_ctx:
+            plan.typing_ctx[state_label] = {}
+        if var_name in plan.typing_ctx[state_label]:
+            existing = plan.typing_ctx[state_label][var_name]
+            if existing == sort:
+                return False
+            raise TypeError(
+                f"Type conflict for variable '{var_name}' at state '{state_label}': "
+                f"incoming edges provide conflicting sorts {existing} and {sort}"
+            )
+        plan.typing_ctx[state_label][var_name] = sort
+        return True
+
+    changed = True
+    while changed:
+        changed = False
+        queue = [plan.initial_label]
+        visited: set[str] = set()
+        while queue:
+            s = queue.pop(0)
+            # print(f"Processing state {s} with typing context: {plan.typing_ctx.get(s)}")
+            if s in visited:
+                continue
+            visited.add(s)
+
+            # Propagate type context from incoming edges.
+            for t in plan.transitions_to(s):
+                prev_ctx = plan.typing_ctx.get(t.src, {})
+                for v, sort in prev_ctx.items():
+                    if _update_ctx(s, v, sort):
+                        changed = True
+                # Sorts introduced by already-parsed updates.
+                for var, upd in t.update.items():
+                    if isinstance(upd, z3.ExprRef):
+                        if _update_ctx(s, var, upd.sort()):
+                            # print(f"Updated {s} ({t.src} -- {s}) ctx with {var}: {upd.sort()}")
+                            changed = True
+
+            if s not in plan.typing_ctx:
+                # Can't parse outgoing exprs yet — no type info.
+                continue
+
+            ctx = plan.typing_ctx[s]
+
+            # Parse guards and updates for outgoing transitions.
+            for idx, t in enumerate(plan.transitions):
+                if t.src != s:
+                    continue
+
+                # Guard
+                now_parsing = None
+                try:
+                    if raw_guards[idx] is not None and raw_guards[idx] != "otherwise" and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
+                        try:
+                            now_parsing = t.guard
+                            t.guard = _parse(str(raw_guards[idx]), ctx, custom_sorts)
+                            raw_guards[idx] = None  # mark as parsed
+                            changed = True
+                        except IncompleteContextError as exc:
+                            # print(f"Cannot parse guard on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
+                            pass  # retry on next iteration when more context is available
+
+                    # Update and args
+                    remaining: dict[str, str] = {}
+                    for var_name, expr_str in raw_updates[idx].items():
+                        contract = contracts.get(t.action)
+                        if expr_str == "$__result__" and contract is not None:
+                            # print(f"Using contract result sort for update of {var_name} on {t.src}->{t.dst}: {contract.result.sort()}")
+                            t.update[var_name] = contract.result
+                            changed = True
+                        else:
+                            try:
+                                now_parsing = str(expr_str)
+                                t.update[var_name] = _parse(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
+                                changed = True
+                            except IncompleteContextError as exc:
+                                # print(f"Cannot parse update for variable '{var_name}' on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
+                                remaining[var_name] = expr_str
+                    raw_updates[idx] = remaining
+
+                    if idx not in args_processed_transitions:
+                        args_processed = True
+                        processed_args = []
+                        for arg in t.args:
+                            if isinstance(arg, _Var):
+                                processed_args.append(arg)
+                                continue
+                            try:
+                                # Try parsing the arg as an expression in the current context.
+                                # This allows args to refer to variables in the state or to contract results.
+                                now_parsing = str(arg)
+                                processed_args.append(_parse(str(arg), ctx, custom_sorts))
+                            except IncompleteContextError:
+                                args_processed = False
+                        if args_processed:
+                            plan.transitions[idx].args = tuple(processed_args)
+                            args_processed_transitions.add(idx)
+
+                    # Deferred llm_eval compilation: build the real contract
+                    # and LLMEvalSpec once the full type context is available.
+                    if (t.llm_eval_spec is None
+                        and hasattr(expanded_tdefs[idx], 'llm_eval_def')
+                        and expanded_tdefs[idx].llm_eval_def is not None):
+                        from soteria.plan.transition import LLMEvalSpec as _LLMEvalSpec
+                        eval_def = expanded_tdefs[idx].llm_eval_def
+
+                        # Check that all infer args have known sorts now.
+                        # infer() args must be variable names (not expressions).
+                        all_arg_sorts = {}
+                        for aname in eval_def.args:
+                            if aname in ctx:
+                                all_arg_sorts[aname] = ctx[aname]
+                            elif aname in var_sorts:
+                                all_arg_sorts[aname] = var_sorts[aname]
+                        if len(all_arg_sorts) == len(eval_def.args):
+                            now_parsing = eval_def.ensures
+                            # Build ensures env from full context + outputs.
+                            ensures_env = dict(ctx)
+                            ensures_env.update(all_arg_sorts)
+                            out_sorts_iter = []
+                            out_type_strs_iter = []
+                            for odef in eval_def.outputs:
+                                osort = type_str_to_sort(odef.type, custom_sorts)
+                                out_sorts_iter.append(osort)
+                                out_type_strs_iter.append(odef.type)
+                                ensures_env[odef.name] = osort
+
+                            result_sort = t.return_type
+                            result_const = z3.Const("$__result__", result_sort)
+                            if len(eval_def.outputs) == 1:
+                                ensures_env["$__result__"] = result_sort
+
+                            ensures_expr = _parse(eval_def.ensures, ensures_env, custom_sorts)
+
+                            # Substitute output var names → $__result__ in postcondition
+                            if len(eval_def.outputs) == 1:
+                                oname = eval_def.outputs[0].name
+                                ensures_post = z3.substitute(
+                                    ensures_expr,
+                                    (z3.Const(oname, out_sorts_iter[0]), result_const),
+                                )
+                            else:
+                                subs = []
+                                for i, odef in enumerate(eval_def.outputs):
+                                    accessor = result_sort.accessor(0, i)
+                                    subs.append((z3.Const(odef.name, out_sorts_iter[i]), accessor(result_const)))
+                                ensures_post = z3.substitute(ensures_expr, *subs)
+
+                            param_consts = [z3.Const(a, all_arg_sorts[a]) for a in eval_def.args]
+                            synthetic_contract = ActionContract(
+                                params=tuple(param_consts),
+                                result=result_const,
+                                pre=z3.BoolVal(True),
+                                post=ensures_post,
+                            )
+                            contracts[t.action] = synthetic_contract
+                            t.contract = synthetic_contract
+
+                            t.llm_eval_spec = _LLMEvalSpec(
+                                output_names=tuple(o.name for o in eval_def.outputs),
+                                output_sorts=tuple(out_sorts_iter),
+                                output_type_strs=tuple(out_type_strs_iter),
+                                arg_names=tuple(eval_def.args),
+                                arg_sorts=tuple(all_arg_sorts[a] for a in eval_def.args),
+                                ensures=ensures_expr,
+                                ensures_str=eval_def.ensures,
+                                hint=eval_def.hint,
+                                retries=eval_def.retries,
+                                model=eval_def.model,
+                            )
+                            changed = True
+
+                except SyntaxError as exc:
+                    raise SyntaxError(
+                        f"Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
+                    ) from exc
+                except z3.Z3Exception as exc:
+                    raise SyntaxError(
+                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
+                    ) from exc
+
+                # Deferred foreach compilation
+                if (t.foreach_spec is None
+                    and hasattr(expanded_tdefs[idx], 'foreach_def')
+                    and expanded_tdefs[idx].foreach_def is not None):
+                    from soteria.plan.transition import ForeachSpec as _ForeachSpec
+                    fdef = expanded_tdefs[idx].foreach_def
+                    try:
+                        list_z3 = _parse(fdef.list_expr, ctx, custom_sorts)
+                    except Exception:
+                        pass  # Not ready yet
+                    else:
+                        from soteria.utils.z3_types import is_list_sort, list_elem_sort, list_sort as _list_sort
+                        if is_list_sort(list_z3.sort()):
+                            elem_sort = list_elem_sort(list_z3.sort())
+                            elem_guard_z3 = None
+                            if fdef.elem_guard:
+                                elem_ctx = dict(ctx)
+                                elem_ctx[fdef.elem_var] = elem_sort
+                                try:
+                                    elem_guard_z3 = _parse(fdef.elem_guard, elem_ctx, custom_sorts)
+                                except Exception:
+                                    pass
+                            tool_contract = contracts.get(fdef.action)
+                            if tool_contract is not None:
+                                tool_return_sort = tool_contract.result.sort()
+                                result_sort = _list_sort(tool_return_sort)
+                                if fdef.result_var not in var_sorts:
+                                    var_sorts[fdef.result_var] = result_sort
+                                    plan_def.variables[fdef.result_var] = str(result_sort)
+                                    vars_by_name[fdef.result_var] = _Var(fdef.result_var)
+                                result_const = z3.Const("$__foreach_results__", result_sort)
+                                # Build universally quantified postcondition:
+                                # ForAll(i, 0 <= i < len(result) =>
+                                #   Post_tool(result[i], args[elem := list[i]]))
+                                from soteria.utils.z3_types import list_get, list_len, list_elems
+                                tool_post = tool_contract.post
+                                if z3.is_true(tool_post):
+                                    foreach_post = z3.BoolVal(True)
+                                else:
+                                    fi = z3.FreshInt("fi")
+                                    elem_const = z3.Const(fdef.elem_var, elem_sort)
+                                    # Substitute tool result with result_list[i]
+                                    post_at_i = z3.substitute(
+                                        tool_post,
+                                        (tool_contract.result, list_get(result_const, fi)),
+                                    )
+                                    # Substitute elem_var with list_expr[i] in params
+                                    for j, arg_dict in enumerate(fdef.args):
+                                        if j < len(tool_contract.params):
+                                            if isinstance(arg_dict, dict) and "var" in arg_dict and arg_dict["var"] == fdef.elem_var:
+                                                post_at_i = z3.substitute(
+                                                    post_at_i,
+                                                    (tool_contract.params[j], list_get(list_z3, fi)),
+                                                )
+                                    # Apply elem guard if present
+                                    guard_at_i = z3.BoolVal(True)
+                                    if elem_guard_z3 is not None:
+                                        guard_at_i = z3.substitute(
+                                            elem_guard_z3,
+                                            (elem_const, list_get(list_z3, fi)),
+                                        )
+                                    foreach_post = z3.ForAll(
+                                        [fi],
+                                        z3.Implies(
+                                            z3.And(fi >= 0, fi < list_len(result_const), guard_at_i),
+                                            post_at_i,
+                                        ),
+                                    )
+                                foreach_contract = ActionContract(
+                                    params=tool_contract.params,
+                                    result=result_const,
+                                    pre=tool_contract.pre,
+                                    post=foreach_post,
+                                )
+                                contracts[t.action] = foreach_contract
+                                t.contract = foreach_contract
+                                t.return_type = result_sort
+                                # Update typing_ctx: replace the placeholder
+                                # Int sort with the actual ListArr sort.
+                                plan.typing_ctx[t.dst][t.result_var_name()] = result_sort
+                                # Parse args with elem in scope
+                                elem_ctx = dict(ctx)
+                                elem_ctx[fdef.elem_var] = elem_sort
+                                args_template = []
+                                for arg_dict in fdef.args:
+                                    if isinstance(arg_dict, dict):
+                                        if "var" in arg_dict:
+                                            args_template.append(Var(arg_dict["var"]))
+                                        elif "literal" in arg_dict:
+                                            try:
+                                                args_template.append(_parse(str(arg_dict["literal"]), elem_ctx, custom_sorts))
+                                            except Exception:
+                                                args_template.append(arg_dict["literal"])
+                                    else:
+                                        args_template.append(arg_dict)
+                                t.foreach_spec = _ForeachSpec(
+                                    elem_var=fdef.elem_var,
+                                    list_expr=list_z3,
+                                    elem_guard=elem_guard_z3,
+                                    action=fdef.action,
+                                    tool_contract=tool_contract,
+                                    args_template=tuple(args_template),
+                                    result_sort=result_sort,
+                                    result_var=fdef.result_var,
+                                )
+                                t.update[fdef.result_var] = result_const
+                                args_processed_transitions.add(idx)
+
+                queue.append(t.dst)
+
+    # ------------------------------------------------------------------
+    # 7b. Resolve ``otherwise`` guards
+    # ------------------------------------------------------------------
+    # ``otherwise`` is syntactic sugar for NOT(g1 OR g2 OR ...) where
+    # g1..gN are the other guards leaving the same source state.
+    for idx, t in enumerate(plan.transitions):
+        if raw_guards[idx] == "otherwise":
+            sibling_guards = [
+                other.guard
+                for jdx, other in enumerate(plan.transitions)
+                if other.src == t.src and jdx != idx
+                and isinstance(other.guard, z3.BoolRef)
+                and not z3.is_true(other.guard)
+            ]
+            if not sibling_guards:
+                # No siblings with explicit guards — otherwise is unconditional
+                t.guard = z3.BoolVal(True)
+            else:
+                t.guard = z3.simplify(z3.Not(z3.Or(*sibling_guards)))
+            raw_guards[idx] = None
+
+    # ------------------------------------------------------------------
+    # 8. Sanity check: no DSL strings remain unparsed; type compatible
+    # ------------------------------------------------------------------
+    for idx, t in enumerate(plan.transitions):
+        avail_at_src = [k for k in plan.typing_ctx.get(t.src, {}) if k == "$__result__" or not k.startswith("$")]
+        if raw_guards[idx] is not None:
+            raise ValueError(
+                f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]!r}.\n"
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: the guard references a variable that is not available at state '{t.src}'. "
+                f"Declare it in the inputs block or assign it via an update expression in a state "
+                f"that precedes '{t.src}'."
+            )
+        if raw_updates[idx]:
+            raise ValueError(
+                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]}.\n"
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: the update expression references a variable that is not available at state '{t.src}'. "
+                f"Ensure all variables used in the RHS are declared in inputs or assigned in a state "
+                f"that precedes '{t.src}'."
+            )
+        if idx not in args_processed_transitions and t.llm_eval_spec is None and t.foreach_spec is None:
+            raise ValueError(
+                f"Unprocessed args on {t.src}->{t.dst}: {t.args}.\n"
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: a call argument references a variable not available at state '{t.src}'. "
+                f"Declare it in inputs or assign it in a state that precedes '{t.src}'."
+            )
+        # Check that deferred llm_eval was compiled.
+        if (t.llm_eval_spec is None
+            and idx < len(expanded_tdefs)
+            and hasattr(expanded_tdefs[idx], 'llm_eval_def')
+            and expanded_tdefs[idx].llm_eval_def is not None):
+            raise ValueError(
+                f"llm_eval on {t.src}->{t.dst} could not be compiled: "
+                f"not all infer arguments have known types at state '{t.src}'.\n"
+                f"Variables available at state '{t.src}': {avail_at_src}\n"
+                f"Fix: ensure all infer(...) arguments are declared or assigned before state '{t.src}'. Moreover, infer(...) only takes variables, not expressions."
+            )
+
+        # then, check whether args match the sorts of parameters taken by the action
+        # (skip for foreach — args are templates with elem_var, not resolved)
+        contract = contracts.get(t.action)
+        if contract is not None and t.foreach_spec is None:
+            for arg, param in zip(t.args, contract.params):
+                if isinstance(arg, _Var):
+                    if arg.name not in plan.typing_ctx[t.src]:
+                        raise TypeError(
+                            f"Variable argument {arg} in transition {t.src}->{t.dst} is not defined in source state {t.src}.\n"
+                            f"Fix: assign '{arg.name}' a value before state '{t.src}', or declare it in inputs."
+                        )
+                    arg_sort = plan.typing_ctx[t.src][arg.name]
+                else:
+                    arg_sort = arg.sort()
+                if arg_sort != param.sort():
+                    raise TypeError(
+                        f"Type mismatch for argument {arg} of action {t.action} on transition {t.src}->{t.dst}: "
+                        f"expected {param.sort()}, got {arg_sort}.\n"
+                        f"Fix: ensure the argument has the correct type. "
+                        f"Use .field to extract a typed field from a datatype, or convert the value."
+                    )
+
+    # ------------------------------------------------------------------
+    # 8. Parse ensures postconditions (over input + output variables)
+    # ------------------------------------------------------------------
+    if plan_def.ensures:
+        ensures_sort_ctx: dict[str, z3.SortRef] = {}
+        for vname in plan_def.input_names:
+            if vname in var_sorts:
+                ensures_sort_ctx[vname] = var_sorts[vname]
+        for oname, osort in output_vars_sorts.items():
+            ensures_sort_ctx[oname] = osort
+        for ens_str in plan_def.ensures:
+            ens_expr = _parse(ens_str, ensures_sort_ctx, custom_sorts)
+            plan.ensures.append(ens_expr)
+
+    plan.axioms = _plan_axioms
+    plan.analyze()
+    logger.info("Compilation succeeded...")
+
+    return plan
+
+

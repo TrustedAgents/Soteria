@@ -1,10 +1,19 @@
-# Anchor — Plan-Guarded Agentic Systems
+# Soteria — Plan-Guarded Agentic Systems
 
-Anchor is a framework for building **formally verified agentic systems**. An LLM agent is guided by a **plan** (a finite-state machine with guards and contracts), and its actions are verified against **specifications** using Z3 SMT solving.
+Soteria is a framework for building **formally verified agentic systems**. An LLM agent is guided by a **plan** (a finite-state machine with guards and contracts), and its actions are verified against **specifications** using Z3 SMT solving.
 
 ## Architecture Overview
 
 ```
+Task  -->  Decomposer (api/decomposer.py)  -->  Blueprint
+               |                                     |
+               v                                     v
+          Planner (api/planner.py)  <-- enriched task + blueprint
+               |
+               v
+          Plan DSL  -->  compile (utils/)  -->  verify (verify/)
+               |                                     |
+               v                                     v
 User/LLM  -->  AgentLoop (system.py)  -->  Plan FSM (plan/)
                     |                          |
                     v                          v
@@ -18,25 +27,31 @@ User/LLM  -->  AgentLoop (system.py)  -->  Plan FSM (plan/)
 
 ## Core Modules
 
-### `anchor/system.py` — Runtime Engine
-The Plan-Guarded Agentic System (PGAS). Implements transition rules 1-5:
+### `src/soteria/system.py` — Runtime Engine
+The Plan-Guarded Agentic System (PGAS). Implements transition rules 1-6:
 - **Rule 1 (Step)**: LLM generates text, no tool call
 - **Rule 2 (Invoke)**: LLM requests tool call, finds enabled transition via guard check
 - **Rule 3 (Call)**: Tool executed, postcondition checked, state updated via `_apply_update`
 - **Rule 4 (Drop)**: Tool call suppressed at accepting state
 - **Rule 5 (Continue)**: Empty queue at non-accepting state
+- **Rule 6 (Auto-fire)**: `llm_eval` and `foreach` transitions fire automatically when their guard is satisfied (Phase 0 in `step()`)
 
-Key runtime function: `_apply_update()` uses `eval_z3()` (not `from_z3()`) to evaluate update expressions that may contain list higher-order operations.
+Key runtime functions:
+- `_apply_update()`: uses `eval_z3()` (not `from_z3()`) to evaluate update expressions that may contain list higher-order operations.
+- `_execute_foreach()`: iterates list elements, calls tool per element, collects results with per-element provenance tracking.
+- `_execute_llm_eval()`: prompts LLM via DSPy, checks ensures postcondition with diagnostic feedback on failure.
+- `_check_llm_eval_ensures()`: substitutes all plan variables (including outer scope via `sigma`), returns `(bool, diagnostic_str)`.
+- `_serialize_val()`: JSON serialization for LLM prompts (uses `model_dump_json()` for Pydantic models).
 
-### `anchor/plan/` — Plan Data Structures
+### `src/soteria/plan/` — Plan Data Structures
 - **`plan.py`**: `Plan` dataclass — states, transitions, contracts, path conditions, value summaries, axioms. Key methods: `analyze()`, `compute_path_conditions()`, `populate_value_summaries()`.
-- **`transition.py`**: `Transition`, `Var`, `ActionContract`, `AbsState`, `ConcreteState`, `LLMEvalSpec`.
+- **`transition.py`**: `Transition`, `Var`, `ActionContract`, `AbsState`, `ConcreteState`, `LLMEvalSpec`, `ForeachSpec`. `resolve_args()` evaluates Z3 expressions directly (not via string round-trip) to avoid Z3 `str()` representation issues.
 
-### `anchor/utils/` — Compiler, Z3 Encoding, Parsing
+### `src/soteria/utils/` — Compiler, Z3 Encoding, Parsing
 
 The utils package is split into focused modules:
 
-**`z3_types.py`** — Z3 type encodings (no anchor dependencies):
+**`z3_types.py`** — Z3 type encodings (no soteria dependencies):
 - Solver wrapper: `SolverWrapper`, `get_solver`, `reset_solver`
 - List encoding: `ListArr_T { mk_list(list_elems: Array(Int, T), list_len: Int) }`
   - Helpers: `list_sort()`, `is_list_sort()`, `list_elem_sort()`, `list_elems()`, `list_len()`, `list_get()`, `list_append()`, `list_concat()`, `list_set()`, `list_head()`, `list_last()`, `list_reverse()`, `list_distinct()`, `list_subset()`
@@ -66,11 +81,12 @@ The utils package is split into focused modules:
 **`dsl_parser.py`** — Plan DSL text parsing:
 - `parse_plan` / `parse_plans`: Parse plan source text into `PlanDef` structures
 - `compile_plans`: Topologically sort and compile multiple plan definitions
-- Internal parsers: `_parse_state_block`, `_parse_transition_body`, `_parse_invoke_block`, `_parse_llm_eval_block`, `_parse_call_line`
+- Internal parsers: `_parse_state_block`, `_parse_transition_body`, `_parse_invoke_block`, `_parse_llm_eval_block`, `_parse_foreach_block`, `_parse_call_line`
+- `_find_matching_brace`: Tracks `'`/`"` quoted strings and **skips `hint` lines entirely** (they may contain unescaped apostrophes like `user's` that would break quote tracking)
 
 **`compile.py`** — Plan compiler and re-export hub:
 - `compile_plan()`: Iterative type-context propagation compiler. Parses DSL strings for guards, updates, ensures, pre/post conditions via `_parse()` which wraps `parse_expr_with_axioms()` to collect UF axioms.
-- Re-exports all public symbols from the modules above for backward compatibility. Existing `from anchor.utils.compile import X` statements continue to work.
+- Re-exports all public symbols from the modules above for backward compatibility. Existing `from soteria.utils.compile import X` statements continue to work.
 
 **`expr_parser.py`** — DSL Expression Parser:
 - Parses plan DSL expressions into Z3 ASTs. Grammar: `expr → or → and → not → cmp → add → mul → postfix → atom`.
@@ -79,26 +95,26 @@ The utils package is split into focused modules:
 - `parse_expr()` backward-compatible wrapper that discards axioms.
 - Dict builtins: `has_key`, `dict_get_or`, `dict_remove`, `dict_keys_subset`.
 - List builtins: `seq_head`, `seq_last`, `seq_set`, `seq_reverse`, `seq_distinct`, `seq_subset`.
+- Counting builtins: `count_at_most(pred, list, n)`, `count_at_least(pred, list, n)`, `count_equals(pred, list, n)` — expand to `NOT Exists(n+1 distinct ...)`, `Exists(n distinct ...)`, or both. Bound `n` must be a concrete integer.
 
 **`data_model_transformer.py`** — Python→Z3 Type Mapping:
 - Converts Python types (including Pydantic/dataclass models) to Z3 sorts.
 
-### `anchor/verify/` — Verification Pipeline
+### `src/soteria/verify/` — Verification Pipeline
 - **`progress.py`**: Well-formedness checks — `guard_feasible()`, `precondition_feasible()`, `ensures_hold()`. Each creates a Z3 Solver, asserts `plan.axioms`, and checks conditions.
 - **`verifier.py`**: Spec checker entry point. Creates `ProvGraph`, checks specs.
-- **`language/pgraph.py`**: Provenance graph for dataflow analysis. Solver and Fixedpoint for reachability/flow queries. Asserts `plan.axioms` at construction. Flow axioms include `FlowPath-Chain` for composing `FlowPath` segments.
-- **`language/core.py`**: Spec DSL nodes — `ForAll`, `Exists`, `And`, `Or`, `Implies`, `HappensBefore`, `ValueFlows`, `Constraint`.
+- **`language/pgraph.py`**: Provenance graph for dataflow analysis. Solver and Fixedpoint for reachability/flow queries. Asserts `plan.axioms` at construction. Flow axioms include `FlowPath-Chain` for composing `FlowPath` segments. `CallNode.action_name` uses the inner tool name for foreach transitions. `_free_vars` filters Z3-internal names (containing `!`).
+- **`language/core.py`**: Spec DSL nodes — `ForAll`, `Exists`, `And`, `Or`, `Implies`, `HappensBefore`, `ValueFlows`, `Constraint`. `Constraint._resolve` auto-lifts foreach outputs: when `output_of(c)` resolves to a ListArr from a foreach call, wraps the predicate with an existential quantifier over list elements.
 - **`language/sorts.py`**: Z3 sorts for provenance graph nodes (SNode, CNode, Variable).
 - **`correctness.py`**: Spec helper functions.
-- **`trace.py`**: Runtime trace validation against specs.
+- **`trace.py`**: Runtime trace validation against specs. `extract_trace` includes `Rule.LLM_EVAL` events (not just CALL/POST_FAIL) so provenance chains through llm_eval boundaries are visible. `serialize_trace` preserves `provenance` and `input_vars` fields. `_value_derived_from` checks dict keys and one level of nesting.
+- **`__init__.py`**: Re-exports Z3 helpers for specs. Includes `proj(expr, field_name)` for field access in spec predicates.
 
-### `anchor/api/` — Agent API
-- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. `_verify_plan()` runs the full verification pipeline: structural reachability, guard feasibility, precondition feasibility, ensures, and spec compliance.
+### `src/soteria/api/` — Agent API
+- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. `_verify_plan()` runs the full verification pipeline: structural reachability, guard feasibility, precondition feasibility, ensures, and spec compliance. Supports optional `Decomposer` (enabled via `use_decomposer=True`) that produces a `Blueprint` before planning.
 - **`planner.py`**: LLM-based plan generation.
 - **`executor.py`**: Plan execution engine.
-
-### `anchor/mcp/` — MCP Server (outdated, to be removed)
-Model Context Protocol server. `plan_builder.py` contains `compile_contract()` (still used) and `build_plan()` (legacy).
+- **`decomposer.py`**: Task Decomposer — breaks a task into sub-goals (`SubGoal`) with `strategy="reuse"` (invoke sub-plan) or `"fresh"` (planner writes new logic). Produces a `Blueprint` that the Planner receives as structured guidance. Sub-goals can reference multiple sub-plans via `sub_plan_names: list[str]`.
 
 ## Key Design Decisions
 
@@ -122,17 +138,41 @@ Model Context Protocol server. `plan_builder.py` contains `compile_contract()` (
 
 10. **`seq_map` causes solver timeouts when stored in intermediate variables** — the Lambda expression on complex Datatypes creates formulas too large for the guard feasibility solver. Pass `seq_map` results directly as tool call arguments in the same transition instead. See "Verification-Friendly Patterns" in `plan_dsl_syntax.md`.
 
+11. **`to_z3` for dicts/lists uses deterministic default constants** (e.g., `z3.Const("__dv_DictMap_String_Int", ...)`) instead of `FreshConst`. This ensures two `to_z3` calls on the same Python value produce structurally equal Z3 expressions, which is critical for concrete equality checks like `seq_contains` in `_check_llm_eval_ensures`.
+
+12. **`eval_z3` handles boolean formulas** — `And`, `Or`, `Not`, `Implies`, comparisons (`==`, `<`, `>=`, etc.), and `ite`. This enables Python-level evaluation of fully-concrete boolean expressions, avoiding Z3 solver issues with Array equality.
+
+13. **`_free_vars` filters Z3-internal names** — names containing `!` (e.g., `mseq!5` from `make_seq`) are excluded. All downstream consumers (pgraph Use/Def facts, provenance tracking) are protected.
+
+14. **Invoke transitions get globally unique intermediate states** — each `invoke` call gets a numbered intermediate state (`__invoke_{plan}_{n}`) and result variable (`__invoke_result_{plan}_{n}`). This prevents collisions when the same sub-plan is invoked multiple times from the same state with different guards.
+
+15. **`hint` is mandatory for `llm_eval`** — the DSL parser rejects llm_eval blocks without a `hint` clause. Hints guide the LLM on what to compute.
+
+16. **`count_at_most(pred, list, n)`**, **`count_at_least`**, **`count_equals`** — DSL builtins that expand to existential quantification over distinct indices. Used for payment count constraints. `count_at_most(pred, list, n)` → `NOT Exists(n+1 distinct indices satisfying pred)`.
+
+17. **`llm_eval` uses `str` output field in DSPy** (not `dict`). The `_LLMEvalSignature.result_json` is typed as `str` and parsed manually. This avoids DSPy's `ChatAdapter` field-marker extraction issues with reasoning models (`reasoning_effort=medium/high`).
+
+18. **`_check_llm_eval_ensures` returns `(bool, str)` diagnostics** — on failure, identifies which top-level conjuncts of the ensures clause failed, showing the original DSL source clause (not Z3 AST) for actionable LLM retry feedback.
+
+19. **`_check_pre` catches type mismatches gracefully** — if `to_z3` fails due to a type mismatch between runtime values and expected parameter sorts (e.g., LLM-generated plan passes wrong variable), returns `False` instead of crashing.
+
+20. **Sub-plan `Halt⊥` maps to PResult `halted()`** — when a sub-plan hits a postcondition violation (including llm_eval failure after all retries), and the sub-plan has declared halting states, it returns the `halted()` variant so the parent plan's `halted => { ... }` branch fires.
+
 ## Maintenance
 
-**Keep `anchor/api/prompts/plan_dsl_syntax.md` in sync** whenever the DSL parser or compiler changes. This file is the LLM-facing reference for plan syntax and is used to generate plans. Changes to:
+**Keep `src/soteria/api/prompts/plan_dsl_syntax.md` in sync** whenever the DSL parser or compiler changes. This file is the LLM-facing reference for plan syntax and is used to generate plans. Changes to:
 - Expression parser (`expr_parser.py`): update the grammar and expression sections
 - Type system (`z3_types.py`, `data_model_transformer.py`): update the Types table
 - List/dict operations (`z3_types.py`): update the Lists/Dicts sections
 - `llm_eval` parsing (`dsl_parser.py`): update the LLM-Eval section
 
-**Keep `airline_specs.py` in sync** when changing Z3 encodings. Specs that directly use Z3 operations (e.g., `z3.Length`) must be updated to use the corresponding helpers (e.g., `list_len` from `z3_types`).
+**Keep `airline_specs.py` in sync** when changing Z3 encodings. Specs that directly use Z3 operations (e.g., `z3.Length`) must be updated to use the corresponding helpers (e.g., `list_len` from `z3_types`). Use `proj(expr, field_name)` from `soteria.verify` for field access in specs (replaces the old `_z3_field` helper).
 
-**Backward compatibility**: `compile.py` re-exports all public symbols from `z3_types`, `z3_eval`, `registry`, and `dsl_parser`. Existing `from anchor.utils.compile import X` works. New code should import from the specific module directly.
+**Keep `common_mistakes.md` in sync** when adding new parser features or changing DSL semantics. This file is included in the planner prompt and guides LLMs to avoid known pitfalls.
+
+**Solver limits**: `progress.py` sets Z3 solver timeout to 10s and memory to 64GB. Complex plans (e.g., `book_flight` with payment balance specs) may need these limits.
+
+**Backward compatibility**: `compile.py` re-exports all public symbols from `z3_types`, `z3_eval`, `registry`, and `dsl_parser`. `from soteria.utils.compile import X` works. New code should import from the specific module directly.
 
 ## Testing
 
@@ -147,13 +187,15 @@ python verify_plan.py plans/airline/modify_flight.plan -v  # with specs
 
 ## Plan DSL Quick Reference
 
-See `anchor/api/prompts/plan_dsl_syntax.md` for the full grammar. Key constructs:
+See `src/soteria/api/prompts/plan_dsl_syntax.md` for the full grammar. Key constructs:
 - `plan main { inputs { ... } <states> accepting <s> halting <s> }`
 - Guards: `guard_expr => { ... goto state }`
 - Tool calls: `call tool(args)` / `invoke sub_plan(args) { accepted => ... halted => ... }`
 - Updates: `var = $__result__` / `var = expr`
 - List ops: `seq_len(s)`, `s[i]`, `make_seq(1,2,3)`, `seq_map(x -> f(x), s)`, `seq_fold_left(acc, x -> f(acc,x), init, s)`, `seq_contains(s, e)`, `seq_all(x -> pred(x), s)`, `seq_any(x -> pred(x), s)`, `seq_head(s)`, `seq_last(s)`, `seq_distinct(s)`, `seq_subset(s1, s2)`, `seq_set(s, i, v)`, `seq_reverse(s)`
 - Dict: `d['key']`, `has_key(d, k)`, `dict_get_or(d, k, default)`, `dict_remove(d, k)`, `dict_keys_subset(d1, d2)`
-- LLM eval: `llm_eval var: Type = infer(args) { ensures { ... } [var = expr] goto state }`
+- LLM eval: `llm_eval var: Type = infer(args) { hint 'instruction' ensures { ... } [var = expr] goto state }` — `hint` is **mandatory**
 - Foreach: `foreach elem in list [when guard] { call tool(args) } var = $__foreach_results__ goto state`
+- Counting: `count_at_most(pred, list, n)`, `count_at_least(pred, list, n)`, `count_equals(pred, list, n)` — expand to existential quantification over distinct indices
+- Union recognizers: `Type.is_ctor(v)` — check which variant a Union value is (e.g., `Union3_CreditCard_GiftCard_Certificate.is_mid(v)` for gift card)
 - Conditionals: `ite(cond, then, else)`

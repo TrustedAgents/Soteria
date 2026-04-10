@@ -27,9 +27,9 @@ def env():
     logger.remove()
     logger.add(sys.stderr, level="ERROR")
 
-    from anchor.utils.compile import ToolRegistry, PlanRegistry, reset_solver
-    from anchor.plan import Plan
-    from anchor.api.agent import AgentLoop
+    from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+    from soteria.plan import Plan
+    from soteria.api.agent import AgentLoop
 
     tr = ToolRegistry()
     pr = PlanRegistry()
@@ -60,7 +60,7 @@ def env():
 
         @staticmethod
         def verify(plan: Plan, specs=None):
-            from anchor.utils.exceptions import VerificationError
+            from soteria.utils.exceptions import VerificationError
             try:
                 agent._verify_plan(plan, specs or [])
                 return True, None

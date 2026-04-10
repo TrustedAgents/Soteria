@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from anchor.utils.compile import ToolRegistry, PlanRegistry
-from anchor.plan import Plan
+from soteria.utils.compile import ToolRegistry, PlanRegistry
+from soteria.plan import Plan
 
 
 def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: set[str] | None = None) -> dict:

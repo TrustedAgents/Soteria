@@ -11,14 +11,14 @@ Covers:
 import z3
 import pytest
 
-from anchor.utils.compile import (
+from soteria.utils.compile import (
     list_sort, is_list_sort, list_elem_sort, list_len, list_get,
     list_append, list_concat, list_elems,
     dict_sort, is_dict_sort, dict_key_sort, dict_val_sort,
     dict_get, dict_put, has_key,
     to_z3, from_z3, eval_z3,
 )
-from anchor.utils.expr_parser import parse_expr
+from soteria.utils.expr_parser import parse_expr
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +251,7 @@ class TestSeqMapFullyDefined:
 
     def test_seq_map_len_preservation(self):
         """Solver can prove: seq_len(seq_map(f, s)) == seq_len(s)."""
-        from anchor.utils.compile import list_len
+        from soteria.utils.compile import list_len
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)
         # ForAll s: len(map(f, s)) == len(s)
@@ -262,7 +262,7 @@ class TestSeqMapFullyDefined:
 
     def test_seq_map_element_access(self):
         """Solver can prove: map(f, s)[i] == f(s[i])."""
-        from anchor.utils.compile import list_get
+        from soteria.utils.compile import list_get
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)
         i = z3.Int("i")
@@ -306,14 +306,14 @@ class TestAxiomatizedUFs:
 
     def test_seq_indexof_axioms_returned(self):
         """parse_expr_with_axioms returns specification axioms for seq_indexof."""
-        from anchor.utils.expr_parser import parse_expr_with_axioms
+        from soteria.utils.expr_parser import parse_expr_with_axioms
         expr, axioms = parse_expr_with_axioms("seq_indexof(s, 20, 0)", {"s": LS_INT}, {})
         assert len(axioms) >= 1, "seq_indexof should produce axioms"
         assert axioms[0].sort() == z3.BoolSort()
 
     def test_seq_indexof_axiom_satisfiable(self):
         """Axioms are satisfiable with concrete data."""
-        from anchor.utils.expr_parser import parse_expr_with_axioms
+        from soteria.utils.expr_parser import parse_expr_with_axioms
         concrete = to_z3([10, 20, 30], LS_INT)
         expr, axioms = parse_expr_with_axioms("seq_indexof(s, 20, 0)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)

@@ -90,9 +90,17 @@ plan book_flight {
 
     select_payment {
         {
-            llm_eval payment_methods: list[Payment] = infer(user, flights, outbound_results, return_results, cabin, passengers) {
-                hint 'Select payment methods from user.payment_methods to cover the total flight cost. Compute total price = (price per flight in the requested cabin) * number of passengers, summed across all flights. Look up each flight price from outbound_results/return_results by matching flight_number. Each Payment needs a payment_id (must be a key in user.payment_methods) and an amount. The sum of all payment amounts must equal the total price exactly. Use at most one credit card, one certificate, and three gift cards.'
-                ensures { seq_len(payment_methods) >= 1 AND seq_all(pm -> has_key(user.payment_methods, pm.payment_id), payment_methods) }
+            llm_eval payment_methods: list[Payment] = infer(user, flights, outbound_results, return_results, cabin, passengers, insurance, nonfree_baggages) {
+                hint 'Select payment methods from user.payment_methods to cover the total cost. Compute total price = sum of (price_in_cabin * num_passengers) for each flight + (30 * num_passengers if insurance is yes) + (50 * nonfree_baggages). Look up each flight price from outbound_results/return_results by matching flight_number and reading prices[cabin]. Each Payment needs a payment_id (key in user.payment_methods) and an amount. CRITICAL: for gift cards and certificates, the amount must NOT exceed the available balance shown in the user profile. The sum of all payment amounts must equal the total price exactly. Use at most one credit card, one certificate, and three gift cards.'
+                ensures {
+                    seq_len(payment_methods) >= 1
+                    AND seq_all(pm -> has_key(user.payment_methods, pm.payment_id), payment_methods)
+                    AND seq_all(pm -> pm.amount > 0, payment_methods)
+                    AND seq_all(pm -> NOT Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]) OR pm.amount <= user.payment_methods[pm.payment_id].mid_value.amount, payment_methods)
+                    AND seq_all(pm -> NOT Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]) OR pm.amount <= user.payment_methods[pm.payment_id].right_value.amount, payment_methods)
+                    AND count_at_most(pm -> Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]), payment_methods, 3)
+                    AND count_at_most(pm -> Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]), payment_methods, 1)
+                }
                 goto allowance_check
             }
         }

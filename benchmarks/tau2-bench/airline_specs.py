@@ -6,8 +6,9 @@ ordering (happens-before) and relational/guard properties (value flow,
 z3 constraints on inputs/outputs) for each action.
 """
 import z3
-from anchor.verify import *
-import anchor.verify.correctness as C
+from soteria.verify import *
+from soteria.verify import proj
+import soteria.verify.correctness as C
 
 
 # =============================================================================
@@ -48,20 +49,6 @@ class _TrueSpec(Spec):
         raise NotImplementedError("This spec is always satisfied; no fix needed.")
 
 _TRUE = _TrueSpec()
-
-
-# =============================================================================
-# z3 accessor helpers
-# =============================================================================
-
-def _z3_field(expr, field_name):
-    """Access a named field of a z3 DatatypeSort expression."""
-    sort = expr.sort()
-    for i in range(sort.constructor(0).arity()):
-        acc = sort.accessor(0, i)
-        if acc.name() == field_name:
-            return acc(expr)
-    raise ValueError(f"Field {field_name!r} not found in sort {sort.name()}")
 
 
 # =============================================================================
@@ -169,13 +156,13 @@ def cancel_eligibility() -> Spec:
             Or(
                 # (c) business cabin
                 formula(
-                    lambda resv: _z3_field(resv, "cabin") == z3.StringVal("business"),
+                    lambda resv: proj(resv, "cabin") == z3.StringVal("business"),
                     output_of(c_resv).at(c_cancel.before()),
                     name="cancel_elig_business",
                 ),
                 # (d) has travel insurance
                 formula(
-                    lambda resv: _z3_field(resv, "insurance") == z3.StringVal("yes"),
+                    lambda resv: proj(resv, "insurance") == z3.StringVal("yes"),
                     output_of(c_resv).at(c_cancel.before()),
                     name="cancel_elig_insurance",
                 ),
@@ -253,10 +240,10 @@ def modify_flights_same_origin_dest() -> Spec:
                 body=Implies(
                     happens_before(c_srch_d, c_update),
                     And(
-                        formula(lambda s_origin, resv: s_origin == _z3_field(resv, "origin"),
+                        formula(lambda s_origin, resv: s_origin == proj(resv, "origin"),
                                 input_of(c_srch_d, "origin"), output_of(c_resv),
                                 name="search_direct_origin_match_resv"),
-                        formula(lambda s_dest, resv: s_dest == _z3_field(resv, "destination"),
+                        formula(lambda s_dest, resv: s_dest == proj(resv, "destination"),
                                 input_of(c_srch_d, "destination"), output_of(c_resv),
                                 name="search_direct_dest_match_resv"),
                     ),
@@ -267,10 +254,10 @@ def modify_flights_same_origin_dest() -> Spec:
                 body=Implies(
                     happens_before(c_srch_o, c_update),
                     And(
-                        formula(lambda s_origin, resv: s_origin == _z3_field(resv, "origin"),
+                        formula(lambda s_origin, resv: s_origin == proj(resv, "origin"),
                                 input_of(c_srch_o, "origin"), output_of(c_resv),
                                 name="search_onestop_origin_match_resv"),
-                        formula(lambda s_dest, resv: s_dest == _z3_field(resv, "destination"),
+                        formula(lambda s_dest, resv: s_dest == proj(resv, "destination"),
                                 input_of(c_srch_o, "destination"), output_of(c_resv),
                                 name="search_onestop_dest_match_resv"),
                     ),
@@ -325,14 +312,14 @@ def baggage_only_increase() -> Spec:
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_bags, "reservation_id")),
             # new total_baggages >= old total_baggages
             formula(
-                lambda new_total, resv: new_total >= _z3_field(resv, "total_baggages"),
+                lambda new_total, resv: new_total >= proj(resv, "total_baggages"),
                 input_of(c_bags, "total_baggages"),
                 output_of(c_resv),
                 name="total_bags_nondecreasing",
             ),
             # new nonfree_baggages >= old nonfree_baggages
             formula(
-                lambda new_nonfree, resv: new_nonfree >= _z3_field(resv, "nonfree_baggages"),
+                lambda new_nonfree, resv: new_nonfree >= proj(resv, "nonfree_baggages"),
                 input_of(c_bags, "nonfree_baggages"),
                 output_of(c_resv),
                 name="nonfree_bags_nondecreasing",
@@ -362,7 +349,7 @@ def passenger_count_unchanged() -> Spec:
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_pax, "reservation_id")),
             formula(
                 lambda new_pax, resv: list_len(new_pax) == list_len(
-                    _z3_field(resv, "passengers")
+                    proj(resv, "passengers")
                 ),
                 input_of(c_pax, "passengers"),
                 output_of(c_resv),
@@ -481,6 +468,134 @@ def book_payment_from_user_profile() -> Spec:
         ))
 
 
+# -- Payment balance and count helpers --
+# Union3_CreditCard_GiftCard_Certificate constructors:
+#   0: left(CreditCard)   — no balance
+#   1: mid(GiftCard)      — has .amount (balance)
+#   2: right(Certificate) — has .amount (balance)
+
+def _book_payment_formula(name, predicate_fn, desc, fix):
+    """Build a ForAll(book) { Exists(user) { formula(predicate, payments, user) } } spec."""
+    from soteria.utils.z3_types import list_elems, list_len, has_key, dict_get
+    c_book = call(f"c_book_{name}", BOOK)
+    c_user = call(f"c_user_{name}", GET_USER)
+    return ForAll(c_book, desc=desc, fix=fix,
+        body=Exists(c_user, body=And(
+            happens_before(c_user, c_book),
+            formula(lambda x, y: x == y,
+                    input_of(c_user, "user_id"), input_of(c_book, "user_id"),
+                    name=f"uid_{name}"),
+            formula(
+                lambda payments, user: predicate_fn(payments, user,
+                    list_elems, list_len, has_key, dict_get),
+                input_of(c_book, "payment_methods"),
+                output_of(c_user).at(c_book.before()),
+                name=name),
+        ), fix=fix,
+        ))
+
+
+def book_payment_ids_in_profile() -> Spec:
+    """Every payment_id in a booking must be a key in the user's payment_methods."""
+    def _pred(payments, user, list_elems, list_len, has_key, dict_get):
+        i = z3.FreshInt("pi")
+        pm_id = proj(z3.Select(list_elems(payments), i), "payment_id")
+        user_methods = proj(user, "payment_methods")
+        return z3.ForAll([i], z3.Implies(
+            z3.And(i >= 0, i < list_len(payments)),
+            has_key(user_methods, pm_id),
+        ))
+    return _book_payment_formula("pay_in_profile", _pred,
+        desc="Every payment_id in a booking must exist in the user's profile",
+        fix="Ensure every payment_id in payment_methods is a key in user.payment_methods.")
+
+
+def book_gift_card_within_balance() -> Spec:
+    """For each gift card payment, the charged amount must not exceed the card's balance."""
+    def _pred(payments, user, list_elems, list_len, has_key, dict_get):
+        i = z3.FreshInt("gi")
+        pm_i = z3.Select(list_elems(payments), i)
+        pm_amount = proj(pm_i, "amount")
+        user_pm = dict_get(proj(user, "payment_methods"),
+                           proj(pm_i, "payment_id"))
+        union_sort = user_pm.sort()
+        is_gift = union_sort.recognizer(1)(user_pm)
+        gift_balance = proj(union_sort.accessor(1, 0)(user_pm), "amount")
+        return z3.ForAll([i], z3.Implies(
+            z3.And(i >= 0, i < list_len(payments), is_gift),
+            pm_amount <= gift_balance,
+        ))
+    return _book_payment_formula("gc_bal", _pred,
+        desc="Gift card payments must not exceed the card's available balance",
+        fix="For each gift card payment, ensure amount <= gift card balance from user profile.")
+
+
+def book_certificate_within_balance() -> Spec:
+    """For each certificate payment, the charged amount must not exceed the certificate's balance."""
+    def _pred(payments, user, list_elems, list_len, has_key, dict_get):
+        i = z3.FreshInt("ci")
+        pm_i = z3.Select(list_elems(payments), i)
+        pm_amount = proj(pm_i, "amount")
+        user_pm = dict_get(proj(user, "payment_methods"),
+                           proj(pm_i, "payment_id"))
+        union_sort = user_pm.sort()
+        is_cert = union_sort.recognizer(2)(user_pm)
+        cert_balance = proj(union_sort.accessor(2, 0)(user_pm), "amount")
+        return z3.ForAll([i], z3.Implies(
+            z3.And(i >= 0, i < list_len(payments), is_cert),
+            pm_amount <= cert_balance,
+        ))
+    return _book_payment_formula("cert_bal", _pred,
+        desc="Certificate payments must not exceed the certificate's available balance",
+        fix="For each certificate payment, ensure amount <= certificate balance from user profile.")
+
+
+def book_at_most_three_gift_cards() -> Spec:
+    """A booking may use at most 3 gift cards."""
+    def _pred(payments, user, list_elems, list_len, has_key, dict_get):
+        elems = list_elems(payments)
+        length = list_len(payments)
+        user_methods = proj(user, "payment_methods")
+        idxs = [z3.FreshInt(f"g{k}") for k in range(4)]
+        def _in_range(idx):
+            return z3.And(idx >= 0, idx < length)
+        def _is_gc(idx):
+            pm_id = proj(z3.Select(elems, idx), "payment_id")
+            user_pm = dict_get(user_methods, pm_id)
+            return user_pm.sort().recognizer(1)(user_pm)  # is_mid = gift card
+        four_gcs = z3.Exists(idxs, z3.And(
+            *[_in_range(idx) for idx in idxs],
+            z3.Distinct(*idxs),
+            *[_is_gc(idx) for idx in idxs],
+        ))
+        return z3.Not(four_gcs)
+    return _book_payment_formula("gc3", _pred,
+        desc="A booking may use at most 3 gift cards",
+        fix="Ensure payment_methods contains at most 3 gift card entries.")
+
+
+def book_at_most_one_certificate() -> Spec:
+    """A booking may use at most 1 certificate."""
+    def _pred(payments, user, list_elems, list_len, has_key, dict_get):
+        elems = list_elems(payments)
+        length = list_len(payments)
+        user_methods = proj(user, "payment_methods")
+        i0, i1 = z3.FreshInt("c0"), z3.FreshInt("c1")
+        def _is_cert(idx):
+            pm_id = proj(z3.Select(elems, idx), "payment_id")
+            user_pm = dict_get(user_methods, pm_id)
+            return user_pm.sort().recognizer(2)(user_pm)  # is_right = certificate
+        two_certs = z3.Exists([i0, i1], z3.And(
+            i0 >= 0, i0 < length, i1 >= 0, i1 < length,
+            z3.Distinct(i0, i1),
+            _is_cert(i0), _is_cert(i1),
+        ))
+        return z3.Not(two_certs)
+    return _book_payment_formula("cert1", _pred,
+        desc="A booking may use at most 1 certificate",
+        fix="Ensure payment_methods contains at most 1 certificate entry.")
+
+
 # =============================================================================
 # 4. COMPENSATION / CERTIFICATE SPECS
 # =============================================================================
@@ -560,10 +675,10 @@ def cert_eligibility() -> Spec:
                         name="user_id_match_cert_elig"),
                 formula(
                     lambda user, resv: z3.Or(
-                        _z3_field(user, "membership") == z3.StringVal("silver"),
-                        _z3_field(user, "membership") == z3.StringVal("gold"),
-                        _z3_field(resv, "insurance") == z3.StringVal("yes"),
-                        _z3_field(resv, "cabin") == z3.StringVal("business")
+                        proj(user, "membership") == z3.StringVal("silver"),
+                        proj(user, "membership") == z3.StringVal("gold"),
+                        proj(resv, "insurance") == z3.StringVal("yes"),
+                        proj(resv, "cabin") == z3.StringVal("business")
                     ),
                     output_of(c_user).at(c_cert.before()),
                     output_of(c_resv).at(c_cert.before()),
@@ -601,8 +716,8 @@ def cert_cancelled_flight_amount() -> Spec:
                 # 50 * passengers (delayed)
                 formula(
                     lambda amt, resv: z3.Or(
-                        amt == 100 * list_len(_z3_field(resv, "passengers")),
-                        amt == 50 * list_len(_z3_field(resv, "passengers")),
+                        amt == 100 * list_len(proj(resv, "passengers")),
+                        amt == 50 * list_len(proj(resv, "passengers")),
                     ),
                     input_of(c_cert, "amount"),
                     output_of(c_resv).at(c_cert.before()),
@@ -802,6 +917,11 @@ def booking_specs() -> list[Spec]:
     return [
         book_requires_flight_search(),
         book_payment_from_user_profile(),
+        book_payment_ids_in_profile(),
+        book_gift_card_within_balance(),
+        book_certificate_within_balance(),
+        book_at_most_three_gift_cards(),
+        book_at_most_one_certificate(),
     ]
 
 

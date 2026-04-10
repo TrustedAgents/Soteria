@@ -22,7 +22,7 @@ from pathlib import Path
 import dspy
 from loguru import logger
 
-from anchor.api import configure_lm, create_lm
+from soteria.api import configure_lm, create_lm
 
 from llm_judge_baseline import (
     DomainConfig,
