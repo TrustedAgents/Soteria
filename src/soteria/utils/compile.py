@@ -56,6 +56,8 @@ from soteria.utils.dsl_parser import (  # noqa: F401
     parse_plans, compile_plans, parse_plan,
 )
 
+# validate_plan_expressions is defined below in this module and exported as part of it.
+
 # --- Direct imports for compile_plan ------------------------------------------
 from soteria.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
 from soteria.utils.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, ContractDef, TransitionDef
@@ -63,6 +65,120 @@ from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
 from soteria.utils.exceptions import IncompleteContextError
 from soteria.plan.transition import AbsState, ActionContract, Transition, Val, Var
 from soteria.plan import Plan
+
+
+def validate_plan_expressions(
+    plan_def: PlanDef,
+    tool_registry: "ToolRegistry",
+    plan_registry: "PlanRegistry | None" = None,
+) -> list[str]:
+    """Pre-validate all DSL expression strings in a PlanDef before compilation.
+
+    Returns a list of localized error messages. An empty list means no
+    detectable expression errors were found with the available type context.
+
+    This is a best-effort pass using all declared variable types as the
+    approximated context. ``IncompleteContextError`` (variable not yet
+    in scope) is silently skipped — those are caught by the iterative
+    compiler. Only genuine syntax and type errors are reported.
+    """
+    errors: list[str] = []
+    custom_sorts = tool_registry.nominal_ctx
+
+    # Build var_sorts from plan_def.variables
+    var_sorts: dict[str, z3.SortRef] = {}
+    for vname, vtype in plan_def.variables.items():
+        try:
+            if isinstance(vtype, str):
+                var_sorts[vname] = type_str_to_sort(vtype, custom_sorts)
+            elif vtype in custom_sorts:
+                var_sorts[vname] = custom_sorts[vtype]
+            else:
+                var_sorts[vname] = _type_to_sort(vtype, custom_sorts)
+        except (ValueError, KeyError) as exc:
+            errors.append(
+                f"In plan '{plan_def.name}', variable '{vname}': "
+                f"unknown type '{vtype}': {exc}"
+            )
+
+    input_sort_ctx = {v: var_sorts[v] for v in plan_def.input_names if v in var_sorts}
+    ensures_sort_ctx = {
+        **input_sort_ctx,
+        **{oname: type_str_to_sort(otype, custom_sorts)
+           for oname, otype in plan_def.outputs.items()
+           if isinstance(otype, str) and otype},
+    }
+
+    # Build per-tool result sort lookup
+    tool_result_sorts: dict[str, z3.SortRef] = {}
+    for td in tool_registry.tool_defs:
+        if td.contract_def is not None:
+            try:
+                tool_result_sorts[td.name] = type_str_to_sort(
+                    str(td.contract_def.result_type), custom_sorts
+                )
+            except Exception:
+                pass
+
+    def _try_parse(expr_str: str, ctx: dict, location: str) -> None:
+        if not expr_str or expr_str in ("$__result__", "otherwise", "$__foreach_results__"):
+            return
+        try:
+            parse_expr_with_axioms(expr_str, ctx, custom_sorts)
+        except IncompleteContextError:
+            pass  # variable not yet in scope — handled by the iterative compiler
+        except SyntaxError as exc:
+            errors.append(f"{location}: '{expr_str}': {exc}")
+        except z3.Z3Exception as exc:
+            errors.append(f"{location}: '{expr_str}': Type error — {exc}")
+
+    # --- requires ---
+    for i, req_str in enumerate(plan_def.requires):
+        _try_parse(req_str, input_sort_ctx, f"In plan '{plan_def.name}' requires[{i}]")
+
+    # --- ensures ---
+    for i, ens_str in enumerate(plan_def.ensures):
+        _try_parse(ens_str, ensures_sort_ctx, f"In plan '{plan_def.name}' ensures[{i}]")
+
+    # --- transitions ---
+    for tdef in plan_def.transitions:
+        loc = f"In plan '{plan_def.name}' transition {tdef.src} -> {tdef.dst}"
+
+        # Guard
+        if tdef.guard and tdef.guard != "otherwise":
+            _try_parse(tdef.guard, var_sorts, f"{loc} (guard)")
+
+        # Build $__result__ context for updates
+        result_ctx = dict(var_sorts)
+        action = tdef.action or ""
+        if action and action not in ("noop", "$llm_eval", "$foreach") and not action.startswith("__invoke__"):
+            if action in tool_result_sorts:
+                result_ctx["$__result__"] = tool_result_sorts[action]
+
+        # Updates
+        for var_name, expr_str in tdef.update.items():
+            if expr_str and expr_str not in ("$__result__",) and not expr_str.startswith("$__result__._f_"):
+                _try_parse(expr_str, result_ctx, f"{loc} (update '{var_name} = ...')")
+
+        # LLM eval ensures
+        if tdef.llm_eval_def is not None:
+            ld = tdef.llm_eval_def
+            llm_ctx = dict(var_sorts)
+            for odef in ld.outputs:
+                try:
+                    llm_ctx[odef.name] = type_str_to_sort(odef.type, custom_sorts)
+                except Exception:
+                    pass
+            if ld.ensures:
+                _try_parse(ld.ensures, llm_ctx, f"{loc} (llm_eval ensures)")
+
+        # Foreach list expr
+        if tdef.foreach_def is not None:
+            fd = tdef.foreach_def
+            if fd.list_expr:
+                _try_parse(fd.list_expr, var_sorts, f"{loc} (foreach list_expr)")
+
+    return errors
 
 
 def _resolve_type(t: str | type, custom_sorts: dict[str | type, z3.SortRef]):
@@ -467,8 +583,13 @@ def compile_plan(
     if plan_def.requires:
         from soteria.verify.language.core import _free_vars
         input_sort_ctx = {vname: var_sorts[vname] for vname in plan_def.input_names if vname in var_sorts}
-        for req_str in plan_def.requires:
-            req_expr = _parse(req_str, input_sort_ctx, custom_sorts)
+        for i, req_str in enumerate(plan_def.requires):
+            try:
+                req_expr = _parse(req_str, input_sort_ctx, custom_sorts)
+            except (SyntaxError, z3.Z3Exception) as exc:
+                raise SyntaxError(
+                    f"Error in plan '{plan_def.name}' requires[{i}] '{req_str}': {exc}"
+                ) from exc
             for vname in plan_def.input_names:
                 if vname in _free_vars(req_expr):
                     if vname in input_constraints:
@@ -904,8 +1025,13 @@ def compile_plan(
                 ensures_sort_ctx[vname] = var_sorts[vname]
         for oname, osort in output_vars_sorts.items():
             ensures_sort_ctx[oname] = osort
-        for ens_str in plan_def.ensures:
-            ens_expr = _parse(ens_str, ensures_sort_ctx, custom_sorts)
+        for i, ens_str in enumerate(plan_def.ensures):
+            try:
+                ens_expr = _parse(ens_str, ensures_sort_ctx, custom_sorts)
+            except (SyntaxError, z3.Z3Exception) as exc:
+                raise SyntaxError(
+                    f"Error in plan '{plan_def.name}' ensures[{i}] '{ens_str}': {exc}"
+                ) from exc
             plan.ensures.append(ens_expr)
 
     plan.axioms = _plan_axioms

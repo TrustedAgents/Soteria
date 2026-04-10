@@ -1,6 +1,43 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # Soteria — Plan-Guarded Agentic Systems
 
 Soteria is a framework for building **formally verified agentic systems**. An LLM agent is guided by a **plan** (a finite-state machine with guards and contracts), and its actions are verified against **specifications** using Z3 SMT solving.
+
+## Commands
+
+```bash
+# Install (Python 3.11+ required)
+pip install -e .
+pip install -e ".[dev]"     # includes pytest
+
+# Run all tests
+python -m pytest tests/ -v
+
+# Run a single test file
+python -m pytest tests/test_list_dict_encoding.py -v
+
+# Run a single test by name
+python -m pytest tests/test_plan_verification.py::test_guard_feasible -v
+
+# Verify a plan file (from benchmarks/tau2-bench/)
+cd benchmarks/tau2-bench
+python verify_plan.py plans/airline/modify_flight.plan --setup airline_setup
+python verify_plan.py plans/airline/modify_flight.plan --no-setup   # well-formedness only
+python verify_plan.py plans/airline/modify_flight.plan --setup airline_setup -v  # verbose
+
+# Benchmark setup (first time only)
+git submodule update --init --recursive
+pip install -e benchmarks/dependencies/tau2-bench
+export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
+
+# Run benchmark experiments (from benchmarks/tau2-bench/)
+python run_experiments.py --domain airline --model openai/gpt-4o --execute
+python run_experiments.py --domain airline --model openai/gpt-4o --verify_only
+python run_experiments.py --domain airline --model openai/gpt-4o --execute --replay plans/airline/plans.json
+```
 
 ## Architecture Overview
 
