@@ -222,45 +222,57 @@ def modify_flights_same_origin_dest() -> Spec:
 
     The plan verifies this by ensuring that any flight search used to find
     replacement flights has origin/destination matching the reservation's.
+    For round-trip reservations the return leg legitimately searches
+    (destination → origin), so we accept either direction.
     For cabin-only changes (no search), the flights stay the same."""
     c_update = call("c_upd_fl_od", UPDATE_FLIGHTS)
     c_resv = call("c_resv_od", GET_RESV)
     c_srch_d = call("c_srch_d_od", SEARCH_DIRECT)
     c_srch_o = call("c_srch_o_od", SEARCH_ONESTOP)
+
+    # A search matches the reservation's route if its (origin, dest) equals
+    # either (resv.origin, resv.dest) — outbound — or the reverse — return.
+    def _search_matches_route(search_call, resv_call, prefix):
+        return Or(
+            # Outbound direction
+            And(
+                formula(lambda s_origin, resv: s_origin == proj(resv, "origin"),
+                        input_of(search_call, "origin"), output_of(resv_call),
+                        name=f"{prefix}_origin_match_outbound"),
+                formula(lambda s_dest, resv: s_dest == proj(resv, "destination"),
+                        input_of(search_call, "destination"), output_of(resv_call),
+                        name=f"{prefix}_dest_match_outbound"),
+            ),
+            # Return direction (swapped origin/destination)
+            And(
+                formula(lambda s_origin, resv: s_origin == proj(resv, "destination"),
+                        input_of(search_call, "origin"), output_of(resv_call),
+                        name=f"{prefix}_origin_match_return"),
+                formula(lambda s_dest, resv: s_dest == proj(resv, "origin"),
+                        input_of(search_call, "destination"), output_of(resv_call),
+                        name=f"{prefix}_dest_match_return"),
+            ),
+        )
+
     return ForAll(c_update,
         desc="Reservations can be modified without changing the origin, destination, and trip type",
-        fix="When modifying flights, all flight searches (search_direct_flight, search_onestop_flight) must use the same origin and destination as the existing reservation. Pass the reservation's origin/destination from get_reservation_details output to the search calls.",
+        fix="When modifying flights, all flight searches (search_direct_flight, search_onestop_flight) must use the same origin and destination as the existing reservation (or the reverse for return legs). Pass the reservation's origin/destination from get_reservation_details output to the search calls.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_update),
-            # value_flows(output_of(c_resv), input_of(c_update, "reservation_id")),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
             # Every direct search before this update must match origin/dest
             ForAll(c_srch_d,
                 fix="Ensure search_direct_flight uses the reservation's origin and destination, not user-provided values.",
                 body=Implies(
                     happens_before(c_srch_d, c_update),
-                    And(
-                        formula(lambda s_origin, resv: s_origin == proj(resv, "origin"),
-                                input_of(c_srch_d, "origin"), output_of(c_resv),
-                                name="search_direct_origin_match_resv"),
-                        formula(lambda s_dest, resv: s_dest == proj(resv, "destination"),
-                                input_of(c_srch_d, "destination"), output_of(c_resv),
-                                name="search_direct_dest_match_resv"),
-                    ),
+                    _search_matches_route(c_srch_d, c_resv, "search_direct"),
                 )),
             # Every one-stop search before this update must match origin/dest
             ForAll(c_srch_o,
                 fix="Ensure search_onestop_flight uses the reservation's origin and destination, not user-provided values.",
                 body=Implies(
                     happens_before(c_srch_o, c_update),
-                    And(
-                        formula(lambda s_origin, resv: s_origin == proj(resv, "origin"),
-                                input_of(c_srch_o, "origin"), output_of(c_resv),
-                                name="search_onestop_origin_match_resv"),
-                        formula(lambda s_dest, resv: s_dest == proj(resv, "destination"),
-                                input_of(c_srch_o, "destination"), output_of(c_resv),
-                                name="search_onestop_dest_match_resv"),
-                    ),
+                    _search_matches_route(c_srch_o, c_resv, "search_onestop"),
                 )),
         ), fix="Call get_reservation_details with the same reservation_id before update_reservation_flights to obtain origin and destination.",
         ))
