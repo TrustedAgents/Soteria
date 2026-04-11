@@ -2,27 +2,41 @@
 
 ## Setup
 
-1. Initialize the submodule:
+Run these commands once from the **repo root**:
 
 ```bash
+# 1. Pull the tau2-bench submodule
 git submodule update --init --recursive
-```
 
-2. Install tau2-bench:
+# 2. Install tau2-bench
+#    tau2 declares Python >=3.12, but works fine on 3.11 with this flag
+.venv/bin/pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
 
-```bash
-pip install -e benchmarks/dependencies/tau2-bench
-```
-
-3. Set the data directory:
-
-```bash
+# 3. Point tau2 at its data directory (add to your shell profile to persist)
 export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
 ```
 
+Set your API key for whichever provider you use. The scripts read `$OPENAI_KEY` or `$ANTHROPIC_API_KEY` automatically (whichever is set), or you can pass `--api_key` explicitly.
+
+```bash
+export OPENAI_KEY=sk-...            # OpenAI
+export ANTHROPIC_API_KEY=sk-ant-... # Anthropic
+```
+
+The `--model` flag accepts any [litellm](https://docs.litellm.ai/docs/providers) model string:
+
+| Provider | Example model string |
+|----------|----------------------|
+| OpenAI | `openai/gpt-4o` |
+| Anthropic | `anthropic/claude-3-5-sonnet-20241022` |
+| Azure OpenAI | `azure/my-deployment` (also set `--base_url`) |
+| Local (Ollama) | `openai/llama3` + `--base_url http://localhost:11434/v1` |
+
 ## Running Experiments
 
-All commands below should be run from `benchmarks/tau2-bench/`.
+All commands below should be run from `benchmarks/tau2-bench/`. Replace `<model>` with your chosen model string (e.g. `openai/gpt-4o`).
+
+> **Note:** `--base_url` defaults to `None` — litellm picks the correct endpoint per provider automatically. Only set it for custom or self-hosted endpoints.
 
 ### Soteria (plan-guarded)
 
@@ -31,7 +45,7 @@ Generate plans, verify, and execute:
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --execute \
     --plan_retries 5 \
     --max_exec_steps 100
@@ -42,7 +56,7 @@ Verify only (no execution):
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --verify_only
 ```
 
@@ -51,17 +65,17 @@ Replay saved plans (skip plan generation, re-verify and execute):
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --execute \
     --replay plans/airline/plans.json
 ```
 
-Run on specific tasks:
+Run on specific tasks (useful for smoke-testing):
 
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --execute \
     --task_ids 0 1 2
 ```
@@ -71,7 +85,7 @@ Resume from a checkpoint:
 ```bash
 python run_experiments.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --execute \
     --resume
 ```
@@ -81,8 +95,8 @@ Use separate models for planning and execution:
 ```bash
 python run_experiments.py \
     --domain airline \
-    --planner_model openai/gpt-5.4-mini \
-    --executor_model openai/gpt-5.4-mini \
+    --planner_model <model> \
+    --executor_model <model> \
     --execute
 ```
 
@@ -107,7 +121,7 @@ Uses two LLM roles instead of formal verification: an **executor** that proposes
 ```bash
 python llm_judge_baseline.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --plan_retries 5 \
     --max_exec_steps 100
 ```
@@ -117,8 +131,8 @@ Use separate models for executor and judge:
 ```bash
 python llm_judge_baseline.py \
     --domain airline \
-    --executor_model openai/gpt-5.4-mini \
-    --judge_model openai/gpt-5.4-mini
+    --executor_model <model> \
+    --judge_model <model>
 ```
 
 ### No-Guardrail Baseline
@@ -128,7 +142,7 @@ The executor LLM reads the policy and executes step-by-step with no judge or ver
 ```bash
 python no_guardrail_baseline.py \
     --domain airline \
-    --model openai/gpt-5.4-mini \
+    --model <model> \
     --max_exec_steps 30
 ```
 
@@ -140,8 +154,8 @@ All scripts support:
 |------|-------------|
 | `--domain` | Domain to evaluate (required, e.g. `airline`) |
 | `--model` | Default LLM for all roles (default: `openai/gpt-5.4-mini`) |
-| `--api_key` | API key (default: `$OPENAI_KEY`) |
-| `--base_url` | API base URL (default: OpenAI) |
+| `--api_key` | API key (default: `$ANTHROPIC_API_KEY` or `$OPENAI_KEY`) |
+| `--base_url` | API base URL override (default: provider endpoint inferred from `--model`) |
 | `--temperature` | Sampling temperature (default: `1.0`) |
 | `--task_ids` | Run specific task IDs only |
 | `--resume` | Resume from checkpoint |

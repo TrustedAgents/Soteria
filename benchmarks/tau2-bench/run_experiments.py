@@ -797,8 +797,11 @@ if __name__ == '__main__':
     parser.add_argument('--reasoning_effort', required=False, default='low', type=str,
                         choices=['low', 'medium', 'high', 'none'],
                         help="Reasoning effort for LLM calls (default: low, 'none' to omit)")
-    parser.add_argument('--base_url', required=False, default='https://api.openai.com/v1/', type=str)
-    parser.add_argument('--api_key', required=False, default=os.environ.get('OPENAI_KEY', 'API_KEY_UNKNOWN'), type=str)
+    parser.add_argument('--base_url', required=False, default=None, type=str,
+                        help="API base URL. Defaults to the provider's standard endpoint inferred from --model.")
+    parser.add_argument('--api_key', required=False,
+                        default=os.environ.get('OPENAI_KEY') or os.environ.get('ANTHROPIC_API_KEY', 'API_KEY_UNKNOWN'),
+                        type=str)
     parser.add_argument('--plan_save_path', required=False, default=Path(__file__).parent / "plans" / "airline" / "plans.json", type=str)
     parser.add_argument('--run_last', action='store_true', required=False, default=False)
     parser.add_argument('--verify_only', action='store_true', required=False, default=False)
@@ -923,7 +926,9 @@ if __name__ == '__main__':
     tool_registry = ToolRegistry()
     plan_registry = PlanRegistry()
     # Set global default LM; create per-component overrides if specified.
-    lm_kwargs = dict(temperature=args.temperature, api_base=args.base_url, api_key=args.api_key)
+    lm_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
+    if args.base_url:
+        lm_kwargs["api_base"] = args.base_url
     if args.reasoning_effort != 'none':
         lm_kwargs['reasoning_effort'] = args.reasoning_effort
     configure_lm(args.model, **lm_kwargs)
