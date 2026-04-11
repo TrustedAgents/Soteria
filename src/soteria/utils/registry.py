@@ -136,6 +136,11 @@ class ToolRegistry:
     @property
     def tool_defs(self) -> List[ToolDef]:
         return list(self.defs.values())
+
+    @property
+    def write_actions(self) -> set[str]:
+        """Return the set of tool names that mutate external state (WRITE tools)."""
+        return {name for name, td in self.defs.items() if td.mutates_state}
     
     def update_contract(self, tool: str | Callable, contract: ContractDef):
         """Update the contract for a registered tool."""
@@ -257,6 +262,7 @@ def tool_def_from_callable(
     pre: str | None = None,
     post: str | None = None,
     intervention: str = "auto",
+    mutates_state: bool = False,
 ) -> ToolDef:
     """Build a :class:`ToolDef` from a Python callable.
 
@@ -332,6 +338,7 @@ def tool_def_from_callable(
         contract_def=contract_def,
         intervention=intervention,
         contract_source=contract_source,
+        mutates_state=mutates_state,
     )
 
     tool_registry.register(tool_def)
