@@ -802,3 +802,111 @@ class TestForeach:
         foreach_t = [t for t in plan.transitions if t.foreach_spec is not None]
         assert len(foreach_t) == 1
         assert foreach_t[0].foreach_spec.elem_guard is None
+
+
+class TestValidateInvokeBranches:
+    """Tests for invoke outcome branch validation in validate_plan_expressions."""
+
+    def test_missing_halted_branch_reported(self, env):
+        """Invoke of a sub-plan with halting states but no halted branch → error."""
+        from soteria.utils.compile import validate_plan_expressions
+        from soteria.utils.schemas import PlanDef, TransitionDef, SubPlanCallDef
+
+        pdef = PlanDef(
+            name="test",
+            states=["s0", "done"],
+            initial_state="s0",
+            accepting=["done"],
+            halting=[],
+            variables={"user_id": "str", "reservation_id": "str"},
+            transitions=[
+                TransitionDef(
+                    src="s0", dst="done",
+                    action="__invoke__cancel_flight",
+                    args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    sub_plan_call=SubPlanCallDef(
+                        plan_name="cancel_flight",
+                        args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    ),
+                    invoke_outcome="accepted",
+                    invoke_output_bindings=["result"],
+                ),
+            ],
+            input_names=["user_id", "reservation_id"],
+        )
+        errors = validate_plan_expressions(pdef, env.tool_registry, env.plan_registry)
+        halted_errors = [e for e in errors if "'halted'" in e]
+        assert len(halted_errors) == 1
+        assert "cancel_flight" in halted_errors[0]
+
+    def test_missing_accepted_branch_reported(self, env):
+        """Invoke with only a halted branch but no accepted branch → error."""
+        from soteria.utils.compile import validate_plan_expressions
+        from soteria.utils.schemas import PlanDef, TransitionDef, SubPlanCallDef
+
+        pdef = PlanDef(
+            name="test",
+            states=["s0", "fail"],
+            initial_state="s0",
+            accepting=[],
+            halting=["fail"],
+            variables={"user_id": "str", "reservation_id": "str"},
+            transitions=[
+                TransitionDef(
+                    src="s0", dst="fail",
+                    action="__invoke__cancel_flight",
+                    args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    sub_plan_call=SubPlanCallDef(
+                        plan_name="cancel_flight",
+                        args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    ),
+                    invoke_outcome="halted",
+                ),
+            ],
+            input_names=["user_id", "reservation_id"],
+        )
+        errors = validate_plan_expressions(pdef, env.tool_registry, env.plan_registry)
+        accepted_errors = [e for e in errors if "'accepted'" in e]
+        assert len(accepted_errors) == 1
+        assert "cancel_flight" in accepted_errors[0]
+
+    def test_both_branches_present_no_error(self, env):
+        """Invoke with both accepted and halted branches → no error."""
+        from soteria.utils.compile import validate_plan_expressions
+        from soteria.utils.schemas import PlanDef, TransitionDef, SubPlanCallDef
+
+        pdef = PlanDef(
+            name="test",
+            states=["s0", "done", "fail"],
+            initial_state="s0",
+            accepting=["done"],
+            halting=["fail"],
+            variables={"user_id": "str", "reservation_id": "str"},
+            transitions=[
+                TransitionDef(
+                    src="s0", dst="done",
+                    action="__invoke__cancel_flight",
+                    args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    sub_plan_call=SubPlanCallDef(
+                        plan_name="cancel_flight",
+                        args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    ),
+                    invoke_outcome="accepted",
+                    invoke_output_bindings=["result"],
+                ),
+                TransitionDef(
+                    src="s0", dst="fail",
+                    action="__invoke__cancel_flight",
+                    args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    sub_plan_call=SubPlanCallDef(
+                        plan_name="cancel_flight",
+                        args=[{"var": "user_id"}, {"var": "reservation_id"}],
+                    ),
+                    invoke_outcome="halted",
+                ),
+            ],
+            input_names=["user_id", "reservation_id"],
+        )
+        errors = validate_plan_expressions(pdef, env.tool_registry, env.plan_registry)
+        invoke_errors = [e for e in errors if "invoke" in e.lower() and "branch" in e.lower()]
+        assert len(invoke_errors) == 0
