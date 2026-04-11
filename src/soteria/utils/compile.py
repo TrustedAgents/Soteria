@@ -102,6 +102,30 @@ def validate_plan_expressions(
                 f"single-quoted DSL expressions, e.g. \"'PEP4E0'\"."
             )
 
+    # Check that invoke transitions have a halted branch when the
+    # invoked sub-plan declares halting states.  Without it, the parent
+    # plan gets stuck when the sub-plan halts.
+    if plan_registry is not None:
+        # Group invoke transitions by (src, plan_name, guard)
+        invoke_groups: dict[tuple, set[str]] = {}
+        for tdef in plan_def.transitions:
+            if tdef.sub_plan_call is not None and tdef.invoke_outcome is not None:
+                key = (tdef.src, tdef.sub_plan_call.plan_name, tdef.guard)
+                invoke_groups.setdefault(key, set()).add(tdef.invoke_outcome)
+        for (src, plan_name, guard), outcomes in invoke_groups.items():
+            if plan_name in plan_registry.plans():
+                sub_plan = plan_registry.get_plan(plan_name)
+                if sub_plan.halting and "halted" not in outcomes:
+                    guard_desc = f" (guard: {guard})" if guard else ""
+                    errors.append(
+                        f"In plan '{plan_def.name}', state '{src}': "
+                        f"invoke {plan_name}{guard_desc} has no 'halted' "
+                        f"branch, but '{plan_name}' declares halting states "
+                        f"{sorted(sub_plan.halting)}. Add a "
+                        f"'halted => {{ goto <state> }}' branch to handle "
+                        f"sub-plan failure."
+                    )
+
     # Build var_sorts from plan_def.variables
     var_sorts: dict[str, z3.SortRef] = {}
     for vname, vtype in plan_def.variables.items():
