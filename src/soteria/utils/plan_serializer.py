@@ -290,14 +290,21 @@ def _serialize_plan(plan_def: PlanDef) -> str:
         lines.append(f"{I1}}}")
 
     # --- state blocks ---
+    # Validate that all transition src/dst states are declared
+    declared = set(plan_def.states)
+    for tdef in plan_def.transitions:
+        for role, sname in [("src", tdef.src), ("dst", tdef.dst)]:
+            if sname and sname not in declared:
+                raise ValueError(
+                    f"Plan '{plan_def.name}': transition {tdef.src} -> {tdef.dst} "
+                    f"references {role} state '{sname}' which is not in the "
+                    f"declared states list {plan_def.states}"
+                )
+
     # Group transitions by src state
     state_tdefs: dict[str, list[TransitionDef]] = {s: [] for s in plan_def.states}
     for tdef in plan_def.transitions:
-        if tdef.src in state_tdefs:
-            state_tdefs[tdef.src].append(tdef)
-        else:
-            # src not in plan_def.states — add it
-            state_tdefs.setdefault(tdef.src, []).append(tdef)
+        state_tdefs[tdef.src].append(tdef)
 
     for state_name in plan_def.states:
         tdefs = state_tdefs.get(state_name, [])
