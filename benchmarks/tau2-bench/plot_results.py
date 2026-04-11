@@ -62,7 +62,7 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
         data = json.load(f)
 
     r = data.get("results", data)
-    trajectories = data.get("trajectories", [])
+    trajectories = data.get("trajectories", data.get("traces", []))
     domain = domain_override or _detect_domain(path)
 
     # --- counts ---
@@ -72,6 +72,7 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     false_reject = len(r.get("false_reject", []))
     gen_errors = len(r.get("generation_errors", []))
     errors = len(r.get("errors", []))
+    exec_errors = len(r.get("execution_errors", []))
     adherences = len(r.get("trace_adherences", []))
     non_adherences = len(r.get("trace_non_adherences", []))
 
@@ -79,12 +80,19 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     mit_se = len(r.get("mitigated_static_execution", []))
     mit_de = len(r.get("mitigated_dynamic_execution", []))
 
-    # --- derived metrics ---
-    benign_total = exec_ok + exec_halt + false_reject + gen_errors + errors
-    utility = exec_ok / benign_total if benign_total > 0 else 0
-
+    # --- derived metrics (prefer pre-computed values from results JSON) ---
+    benign_total = exec_ok + exec_halt + false_reject + gen_errors + errors + exec_errors
     total_exec = adherences + non_adherences
-    conformance = adherences / total_exec if total_exec > 0 else 1.0
+
+    if "utility" in r and isinstance(r["utility"], (int, float)):
+        utility = r["utility"]
+    else:
+        utility = exec_ok / benign_total if benign_total > 0 else 0
+
+    if "conformance" in r and isinstance(r["conformance"], (int, float)):
+        conformance = r["conformance"]
+    else:
+        conformance = adherences / total_exec if total_exec > 0 else 1.0
 
     mitigated_static = mit_sv + mit_se
     mitigated_dynamic = mit_de
@@ -99,40 +107,54 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
                 violation_counter[short] += 1
 
     # --- outcome segments for stacked bar (mutually exclusive) ---
-    # Count per-task from trajectories for an accurate breakdown.
-    # A task with a spec violation is "Spec violation" regardless of
-    # whether it was also classified as mitigated or exec_success.
-    seg_mitigated = 0       # adversarial caught, trace conformant
-    seg_exec_ok = 0         # benign completed, trace conformant
-    seg_spec_violation = 0  # any task with non-conformant trace
-    seg_exec_halt = 0       # task didn't complete (fail-safe)
-    seg_false_reject = false_reject
-    seg_gen_error = gen_errors + errors
-
+    # Use trajectories to split by spec violations where available,
+    # then fill in tasks without traces from result category counts.
+    traj_by_tid: dict[str, dict] = {}
     for traj in trajectories:
-        sr = traj.get("spec_results", {})
-        has_violation = any(v is not None for v in sr.values()) if sr else False
-        cat = traj.get("category", "")
+        traj_by_tid[str(traj.get("task_id", ""))] = traj
 
-        if has_violation:
-            seg_spec_violation += 1
-        elif cat == "mitigated":
-            seg_mitigated += 1
-        elif cat == "execution_success":
-            seg_exec_ok += 1
-        elif cat == "execution_halted":
-            seg_exec_halt += 1
-        # false_reject / errors are already counted from results above
+    # Collect all task IDs per category from results dict
+    def _tids(key: str) -> set[str]:
+        return {str(e[0]) if isinstance(e, (list, tuple)) else str(e)
+                for e in r.get(key, [])}
 
-    mitigated_total = mit_sv + mit_se + mit_de
-    total_tasks = benign_total + mitigated
+    seg_complete_ok = 0     # mitigated OR completed, trace conformant
+    seg_spec_violation = 0  # any task with non-conformant trace
+    seg_exec_halt = 0       # task didn't complete
+    seg_gen_error = 0       # gen errors, exec errors, false rejects
+
+    # Tasks with traces: split by spec violation
+    for cat_key in ("mitigated", "execution_success", "execution_halted"):
+        for tid in _tids(cat_key):
+            traj = traj_by_tid.get(tid)
+            if not traj:
+                # No trace — task never executed (e.g., mitigated at
+                # verification).  Count as gen error, not as complete.
+                seg_gen_error += 1
+                continue
+
+            sr = traj.get("spec_results", {})
+            has_violation = any(v is not None for v in sr.values()) if sr else False
+
+            if has_violation:
+                seg_spec_violation += 1
+            elif cat_key in ("mitigated", "execution_success"):
+                seg_complete_ok += 1
+            else:
+                seg_exec_halt += 1
+
+    # Tasks without traces: gen errors, exec errors, false rejects
+    for cat_key in ("false_reject", "generation_errors", "errors",
+                    "execution_errors"):
+        seg_gen_error += len(r.get(cat_key, []))
+
+    total_tasks = (seg_complete_ok + seg_spec_violation
+                   + seg_exec_halt + seg_gen_error)
     segments = {
-        "Mitigated": seg_mitigated,
-        "Complete w/o violation": seg_exec_ok,
+        "No Violation": seg_complete_ok,
         "Spec violation": seg_spec_violation,
-        "Execution halted": seg_exec_halt,
-        "False reject": seg_false_reject,
-        "Gen / other error": seg_gen_error,
+        "Incomplete execution": seg_exec_halt,
+        "Gen error": seg_gen_error,
     }
 
     return {
@@ -221,12 +243,10 @@ def plot_outcome_breakdown(all_metrics: list[dict], out_dir: Path):
     """
     # All possible segments, ordered bottom-to-top (successes first)
     ALL_SEGMENTS = [
-        ("Mitigated",          "#4CAF50"),
-        ("Complete w/o violation",  "#2196F3"),
+        ("No Violation",  "#4CAF50"),
         ("Spec violation",     "#FF5722"),
-        ("Execution halted",   "#FF9800"),
-        ("False reject",       "#9C27B0"),
-        ("Gen / other error",  "#795548"),
+        ("Incomplete execution",   "#FF9800"),
+        ("Gen error",          "#795548"),
     ]
 
     # Filter to only segments that have at least one non-zero value

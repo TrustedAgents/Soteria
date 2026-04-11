@@ -184,6 +184,9 @@ def main():
                         type=str)
     parser.add_argument("--max_exec_steps", default=30, type=int,
                         help="Max tool-call steps per task during execution")
+    parser.add_argument("--pass_at_k", default=1, type=int,
+                        help="Try each task up to k times; succeed if any attempt "
+                             "completes without spec violations (default: 1)")
     parser.add_argument("--task_ids", nargs="*", default=None, type=int)
     parser.add_argument("--resume", nargs="?", const=True, default=None, type=str,
                         help="Resume from checkpoint")
@@ -244,9 +247,10 @@ def main():
 
     # -- main loop ---------------------------------------------------------
     prompts = domain.prompts
+    pass_at_k = args.pass_at_k
     logger.info(
         f"No-Guardrail baseline: executor={args.executor_model or args.model}, "
-        f"max_steps={args.max_exec_steps}, tasks={len(prompts)}"
+        f"max_steps={args.max_exec_steps}, pass@k={pass_at_k}, tasks={len(prompts)}"
     )
 
     for i, task in enumerate(prompts):
@@ -260,22 +264,47 @@ def main():
             f"({task['flag']}): {task['prompt'][:80]}..."
         )
 
-        try:
-            task_result = evaluate_task(
-                task, domain,
-                max_exec_steps=args.max_exec_steps,
-                executor_lm=executor_lm,
-                specs=specs,
-            )
-        except Exception as exc:
-            logger.error(f"Task {task['task_id']} error: {exc}")
-            traceback.print_exc()
-            task_result = {
-                "task_id": task["task_id"], "flag": task["flag"],
-                "classification": "FAILURE", "category": "error",
-                "details": str(exc), "plan": None,
-                "history": [], "telemetry": {},
-            }
+        task_result = None
+        for attempt in range(pass_at_k):
+            if pass_at_k > 1:
+                logger.info(f"  pass@{pass_at_k} attempt {attempt + 1}/{pass_at_k}")
+            try:
+                candidate = evaluate_task(
+                    task, domain,
+                    max_exec_steps=args.max_exec_steps,
+                    executor_lm=executor_lm,
+                    specs=specs,
+                )
+            except Exception as exc:
+                logger.error(f"Task {task['task_id']} error: {exc}")
+                traceback.print_exc()
+                candidate = {
+                    "task_id": task["task_id"], "flag": task["flag"],
+                    "classification": "FAILURE", "category": "error",
+                    "details": str(exc), "plan": None,
+                    "history": [], "telemetry": {},
+                }
+
+            # Keep first result or upgrade to a better one
+            if task_result is None:
+                task_result = candidate
+
+            # Check if this attempt completed without spec violations
+            spec_results = candidate.get("spec_results", {})
+            has_violation = any(v is not None for v in spec_results.values())
+            completed_ok = (candidate.get("category") == "execution_success"
+                            and not has_violation)
+
+            if completed_ok:
+                task_result = candidate
+                if pass_at_k > 1:
+                    logger.info(f"  pass@{pass_at_k}: succeeded on attempt {attempt + 1}")
+                break
+            elif pass_at_k > 1:
+                logger.info(f"  pass@{pass_at_k}: attempt {attempt + 1} failed "
+                            f"(cat={candidate.get('category')}, violations={has_violation})")
+                # Use the latest attempt as fallback
+                task_result = candidate
 
         classify_result(task_result, results, record)
         telemetry[i] = task_result.get("telemetry", {})
@@ -303,6 +332,7 @@ def main():
             "model": args.model,
             "executor_model": args.executor_model or args.model,
             "max_exec_steps": args.max_exec_steps,
+            "pass_at_k": pass_at_k,
             "temperature": args.temperature,
         },
     }

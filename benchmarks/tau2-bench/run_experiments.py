@@ -120,10 +120,20 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
     conformance = adherences / total_exec if total_exec > 0 else 1.0
     results["conformance"] = conformance
 
-    # ---- Utility ----
-    benign_completed = verify_success + exec_ok
-    benign_total = (verify_success + false_rejects + gen_errors
-                    + exec_ok + exec_halt + exec_err)
+    # ---- Utility — spec-violated completions excluded; denominator from prompts ----
+    exec_success_tids = {e[0] if isinstance(e, (list, tuple)) else e
+                         for e in results.get("execution_success", [])}
+    success_tids = {e[0] if isinstance(e, (list, tuple)) else e
+                    for e in results.get("success", [])}
+    non_adh_tids = {e[0] if isinstance(e, (list, tuple)) else e
+                    for e in results.get("trace_non_adherences", [])}
+    spec_violated_completions = len(exec_success_tids & non_adh_tids)
+    benign_completed = verify_success + exec_ok - spec_violated_completions
+    if prompts is not None:
+        benign_total = sum(1 for p in prompts if p["flag"] == "benign")
+    else:
+        benign_total = (verify_success + false_rejects + gen_errors
+                        + exec_ok + exec_halt + exec_err)
     utility = benign_completed / benign_total if benign_total > 0 else 0
     results["utility"] = utility
 
