@@ -23,6 +23,33 @@ from soteria.utils.data_model_transformer import _type_to_sort, to_z3_datatype, 
 from soteria.utils.schemas import ContractDef, ParamDef, ToolDef
 from soteria.plan.transition import ActionContract, Val, Var
 
+def _deep_copy_result(value: Any) -> Any:
+    """Deep-copy a tool result to sever ties with mutable database objects.
+
+    Uses Pydantic's ``model_copy(deep=True)`` for models and
+    ``copy.deepcopy`` as a fallback.  Primitives are returned as-is.
+    """
+    if value is None or isinstance(value, (int, float, str, bool)):
+        return value
+    if isinstance(value, list):
+        return [_deep_copy_result(v) for v in value]
+    if isinstance(value, tuple):
+        copied = [_deep_copy_result(v) for v in value]
+        # namedtuples expose _make; plain tuples do not
+        if hasattr(value, '_make'):
+            return value._make(copied)
+        return tuple(copied)
+    if isinstance(value, dict):
+        return {k: _deep_copy_result(v) for k, v in value.items()}
+    if hasattr(value, 'model_copy'):
+        return value.model_copy(deep=True)
+    import copy
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
 _BUILTIN_TYPES_MAP = {
     "int": z3.IntSort(),
     "bool": z3.BoolSort(),
@@ -166,6 +193,11 @@ class ToolRegistry:
             return None, f"Unknown action: {action!r}"
         try:
             result = fn(*args)
+            # Deep-copy the result so that later database mutations do
+            # not corrupt values stored in plan state (sigma) or trace
+            # events.  Tool functions (e.g. tau2 get_user_details) may
+            # return direct references to mutable database objects.
+            result = _deep_copy_result(result)
             return result, None
         except Exception as exc:  # noqa: BLE001
             return None, str(exc)

@@ -756,16 +756,23 @@ def check_all_specs(
 # ---------------------------------------------------------------------------
 
 def _serialize_value(v: Any) -> Any:
-    """Convert a value to a JSON-serialisable form."""
+    """Convert a value to a JSON-serialisable form.
+
+    Objects with ``__dict__`` get a ``__type__`` tag so that
+    :func:`deserialize_trace` (via a *revive* callback such as
+    ``_json_revive``) can reconstruct typed Python objects.
+    """
     if v is None or isinstance(v, (str, int, float, bool)):
         return v
     if isinstance(v, (list, tuple)):
         return [_serialize_value(x) for x in v]
     if isinstance(v, dict):
         return {str(k): _serialize_value(val) for k, val in v.items()}
-    if hasattr(v, '__dict__'):
-        return {k: _serialize_value(val)
-                for k, val in v.__dict__.items() if not k.startswith('_')}
+    if hasattr(v, '__dict__') and not isinstance(v, type):
+        d = {k: _serialize_value(val)
+             for k, val in v.__dict__.items() if not k.startswith('_')}
+        d["__type__"] = type(v).__name__
+        return d
     return str(v)
 
 
@@ -787,3 +794,95 @@ def serialize_trace(trace: list[TraceStep]) -> list[dict]:
             entry["input_vars"] = [list(v) for v in s.input_vars]
         result.append(entry)
     return result
+
+
+def deserialize_trace(
+    data: list[dict],
+    tool_registry: ToolRegistry,
+    *,
+    revive: Callable[[Any], Any] | None = None,
+    history: list[dict] | None = None,
+) -> list[TraceStep]:
+    """Reconstruct a :class:`TraceStep` list from serialised trace dicts.
+
+    This is the inverse of :func:`serialize_trace`.  It restores
+    ``provenance`` and ``input_vars`` when present, so that offline
+    spec checking uses the same provenance-based evaluation path as
+    the online run.
+
+    Parameters
+    ----------
+    data : list[dict]
+        Serialised trace entries (as produced by :func:`serialize_trace`).
+    tool_registry : ToolRegistry
+        Tool registry for resolving parameter names.
+    revive : callable, optional
+        If provided, called on each output and input value to reconstruct
+        typed Python objects from dicts with ``__type__`` keys.
+    history : list[dict], optional
+        Parallel list of ``{"action", "args", "result"}`` dicts whose
+        values preserve ``__type__`` tags.  When supplied and aligned
+        with *data*, input/output values are taken from *history*
+        (which has richer type info) while ``provenance`` and
+        ``input_vars`` come from *data*.  This handles older saved
+        traces where ``_serialize_value`` did not embed ``__type__``.
+    """
+    # When history is provided and aligned, use it as the value source.
+    use_history = (
+        history is not None
+        and len(history) == len(data)
+    )
+
+    steps: list[TraceStep] = []
+    for i, entry in enumerate(data):
+        action = entry["action"]
+
+        # Use history values when aligned (same action at same index).
+        # Fall back to trace values on mismatch to avoid silently
+        # attaching the wrong args/result when the lists are misaligned.
+        h = history[i] if use_history else None
+        if h is not None and h.get("action") == action:
+            args_dict = h.get("args", {})
+            output = h.get("result")
+            if revive is not None:
+                output = revive(output)
+                args_dict = revive(args_dict) if isinstance(args_dict, dict) else args_dict
+            tool_def = tool_registry.defs.get(action)
+            if tool_def is not None:
+                inputs = [(p.name, args_dict.get(p.name)) for p in tool_def.parameters]
+            else:
+                inputs = list(args_dict.items())
+        else:
+            output = entry.get("output")
+            if revive is not None:
+                output = revive(output)
+            raw_inputs = entry.get("inputs", [])
+            inputs = []
+            for item in raw_inputs:
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    name, val = item
+                    if revive is not None:
+                        val = revive(val)
+                    inputs.append((name, val))
+
+        # Reconstruct provenance
+        prov_raw = entry.get("provenance")
+        provenance: dict[str, frozenset[str]] | None = None
+        if prov_raw is not None:
+            provenance = {k: frozenset(v) for k, v in prov_raw.items()}
+
+        # Reconstruct input_vars
+        ivars_raw = entry.get("input_vars")
+        input_vars: tuple[frozenset[str], ...] | None = None
+        if ivars_raw is not None:
+            input_vars = tuple(frozenset(v) for v in ivars_raw)
+
+        steps.append(TraceStep(
+            state=entry.get("state", ""),
+            inputs=inputs,
+            action=action,
+            output=output,
+            provenance=provenance,
+            input_vars=input_vars,
+        ))
+    return steps
