@@ -60,7 +60,7 @@ The general approach is domain-agnostic. The airline benchmark is a proof-of-con
 
 ### What Is Not Implemented
 
-- **CI/CD**: No GitHub Actions, no automated test runs on push
+- **CI/CD**: GitHub Actions CI added (unit + integration jobs); TimeTravel tests included
 - **Multi-domain benchmarks**: Only airline; no generalization evidence across other domains
 - **Spec inference**: All specs are hand-written; no automation to derive safety specs from policy documents or examples
 - **Interactive tooling**: No REPL, no plan debugger, no step-through visualization of guard evaluation
@@ -69,6 +69,27 @@ The general approach is domain-agnostic. The airline benchmark is a proof-of-con
 ---
 
 ## In Progress
+
+### TimeTravel — Runtime Rewind + Incremental Replan
+([feat/rewind-replan](https://github.com/TrustedAgents/Soteria/tree/feat/rewind-replan))
+
+**Problem**: Task 8 failed with "Not enough seats on flight HAT139" — the executor was stuck at the same plan state, unable to go back and pick a different flight. The plan's `llm_eval` ensures clause could not check seat availability because Z3 can't handle the nested formula over `DirectFlight.available_seats`.
+
+**Solution**: Two-tier runtime recovery for under-specified plans.
+
+- **Tier 1 — Rewind**: On repeated runtime errors (>5x), present all safe rewind targets to the executor LLM and let it choose where to go back. READs and LLM-Evals are re-executed; completed WRITEs are replayed from cache. Rewind safety enforced via static value-flow analysis on the plan graph (`_tt_precompute_rewind_safety`).
+- **Tier 2 — Incremental Replan**: When rewinds are exhausted, feed the runtime error back to the planner to generate a new plan for only the remaining sub-goals. Completed actions are treated as given facts.
+
+**Key design decisions**:
+- `ToolDef.mutates_state`: classifies tools as READ/WRITE. `ToolRegistry.write_actions` returns the WRITE set. Airline benchmark reads tau2's `MUTATES_STATE_ATTR` automatically.
+- `Rule.REWIND` + `Snapshot` + `TraceEvent.cached_from`: execution model extensions.
+- `effective_trace()`: resolves `cached_from` refs and strips REWIND events → clean trace indistinguishable from non-rewound execution. Spec checking consumes this.
+- LLM-guided target selection: all safe targets presented via `available_actions`; LLM picks one or `__give_up__` (escalate to Tier 2). Invalid choices fall back to most recent safe target.
+- Disabled by default: `--time_travel`, `--max_rewinds N`, `--max_replans N`.
+
+**Files**: `schemas.py`, `registry.py`, `system.py`, `agent.py`, `tools.py`, `run_experiments.py`, `ci.yml`. Tests: `tests/test_time_travel.py` (20 unit + 1 API integration skipped by default).
+
+---
 
 ### PR #1 — Structured Plan Generation + Expression-Level Error Localization
 ([feat/json-plan-generation](https://github.com/TrustedAgents/Soteria/pull/1))
@@ -198,7 +219,7 @@ This also surfaces where the theoretical story needs strengthening (e.g., the ga
 
 | Priority | Item | Status | Effort | Impact |
 |---|---|---|---|---|
-| 1 | CI/CD + fast unit tests | Not started | Low | High (catches regressions immediately) |
+| 1 | CI/CD + fast unit tests | **Done** | Low | High (catches regressions immediately) |
 | 2 | Structured plan generation (JSON intermediary) | **In progress (PR #1)** | Medium | High (reduces planner retries) |
 | 3 | Expression-level error localization | **In progress (PR #1)** | Low | High (better retry signal) |
 | 4 | Modular verification (sub-plan contracts) | Not started | Medium | High (scalability, enables large plans) |

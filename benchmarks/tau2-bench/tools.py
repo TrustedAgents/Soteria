@@ -1,5 +1,5 @@
 from tau2.domains.airline.tools import *
-from tau2.environment.toolkit import TOOL_ATTR, TOOL_TYPE_ATTR
+from tau2.environment.toolkit import TOOL_ATTR, TOOL_TYPE_ATTR, MUTATES_STATE_ATTR
 import soteria
 from soteria.utils.compile import ToolRegistry, tool_def_from_callable
 from typing import Literal
@@ -204,11 +204,13 @@ def setup_airline_tools(tool_registry: ToolRegistry):
     for tool in all_tools:
         tool_fn = getattr(airline, tool)
         contract = AIRLINE_CONTRACTS.get(tool, {})
+        ms = getattr(tool_fn, MUTATES_STATE_ATTR, False)
         tool_def = tool_def_from_callable(
             tool_fn,
             tool_registry,
             pre=contract.get("pre"),
             post=contract.get("post"),
+            mutates_state=ms,
         )
         defs[tool] = tool_def
 
