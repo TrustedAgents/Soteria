@@ -296,6 +296,39 @@ class TestDeserializeWithHistory:
         # Falls back to trace values since lengths don't match
         assert restored[0].output == "trace_out"
 
+    def test_misaligned_action_falls_back_per_step(self, mock_registry):
+        """When history[i] action differs from trace[i], that step falls
+        back to trace values while aligned steps still use history."""
+        trace_data = [
+            {
+                "state": "s0",
+                "inputs": [["x", "trace_val_0"]],
+                "action": "tool_a",
+                "output": "trace_out_0",
+            },
+            {
+                "state": "s1",
+                "inputs": [["y", "trace_val_1"]],
+                "action": "tool_b",
+                "output": "trace_out_1",
+            },
+        ]
+        history = [
+            # Aligned: same action
+            {"action": "tool_a", "args": {"x": "hist_val_0"}, "result": "hist_out_0"},
+            # Misaligned: different action
+            {"action": "tool_c", "args": {"y": "hist_val_1"}, "result": "hist_out_1"},
+        ]
+        restored = deserialize_trace(
+            trace_data, mock_registry, history=history,
+        )
+        # Step 0: aligned → uses history values
+        assert restored[0].output == "hist_out_0"
+        assert restored[0].inputs[0] == ("x", "hist_val_0")
+        # Step 1: misaligned → falls back to trace values
+        assert restored[1].output == "trace_out_1"
+        assert restored[1].inputs[0] == ("y", "trace_val_1")
+
 
 # ===================================================================
 # Deep-copy in eval_action

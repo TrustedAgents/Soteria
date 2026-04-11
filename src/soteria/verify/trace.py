@@ -837,8 +837,11 @@ def deserialize_trace(
     for i, entry in enumerate(data):
         action = entry["action"]
 
-        if use_history:
-            h = history[i]
+        # Use history values when aligned (same action at same index).
+        # Fall back to trace values on mismatch to avoid silently
+        # attaching the wrong args/result when the lists are misaligned.
+        h = history[i] if use_history else None
+        if h is not None and h.get("action") == action:
             args_dict = h.get("args", {})
             output = h.get("result")
             if revive is not None:
