@@ -68,6 +68,30 @@ The general approach is domain-agnostic. The airline benchmark is a proof-of-con
 
 ---
 
+## In Progress
+
+### PR #1 — Structured Plan Generation + Expression-Level Error Localization
+([feat/json-plan-generation](https://github.com/TrustedAgents/Soteria/pull/1))
+
+**Change 1 — JSON intermediary for plan generation** (`utils/plan_serializer.py`, `api/prompts/plan_json_format.md`):
+
+The `Planner` currently asks the LLM to produce free-form DSL text. This leads to ~20 categories of structural mistakes (wrong brace nesting, missing keywords, invalid state names) that cost retries before the actual logic is even evaluated.
+
+The fix replaces the DSL text output field with a structured JSON output matching the `PlanDef` schema. A new `plan_serializer.py` module converts JSON → `PlanDef` → DSL text deterministically. This removes the entire class of structural syntax errors from the retry loop.
+
+**Change 2 — Expression-level error localization** (`utils/compile.py`):
+
+Compilation errors currently surface as generic exceptions with no indication of *which* expression caused the problem. A new `validate_plan_expressions()` function pre-validates all guard, update, ensures, and requires strings before full compilation, returning messages of the form:
+
+```
+In plan 'modify_flight' transition check_eligibility -> confirmed (guard):
+  'balance >= 0 and reservation.status = "confirmed"': unexpected '='
+```
+
+This gives the LLM precise feedback for targeted fixes rather than forcing a full plan rewrite.
+
+---
+
 ## Ways to Improve
 
 ### 1. Close the Reliability Gap: Runtime Monitoring for LLM Steps
@@ -99,12 +123,13 @@ The general approach is domain-agnostic. The airline benchmark is a proof-of-con
 
 ### 4. Plan Generation Reliability
 
-**Problem**: The `Planner` generates DSL text that may have syntax errors or semantic mismatches (wrong variable types, missing `hint` clauses, invalid guards). Multiple retries are needed per plan, each consuming tokens and time. The `common_mistakes.md` prompt is the current mitigation.
+**Problem**: The `Planner` generates DSL text that may have syntax errors or semantic mismatches (wrong variable types, missing `hint` clauses, invalid guards). Multiple retries are needed per plan, each consuming tokens and time.
 
-**Fixes**:
-- **Structured generation**: Use DSPy's typed outputs or constrained decoding (grammar-guided sampling) to guarantee syntactically valid DSL from the first LLM call.
+**Current mitigation (in PR #1)**: JSON intermediary eliminates structural DSL syntax errors; expression-level localization improves retry signal quality.
+
+**Remaining fixes**:
 - **Incremental plan construction**: Rather than generating the full plan in one shot, generate state by state with in-loop validation. Each state block is verified before moving to the next.
-- **Semantic feedback loop in the prompt**: When verification fails, the current fix_prompt is appended to the retry context. Make this structured (YAML/JSON error objects rather than prose) so the LLM can reason more precisely about what to change.
+- **Semantic feedback loop in the prompt**: Make verification error objects structured (YAML/JSON) rather than prose so the LLM can reason more precisely about what to change.
 
 ---
 
@@ -171,14 +196,15 @@ This also surfaces where the theoretical story needs strengthening (e.g., the ga
 
 ## Priority Order
 
-| Priority | Item | Effort | Impact |
-|---|---|---|---|
-| 1 | CI/CD + fast unit tests | Low | High (catches regressions immediately) |
-| 2 | Structured plan generation (grammar-guided) | Medium | High (reduces planner retries) |
-| 3 | Modular verification (sub-plan contracts) | Medium | High (scalability, enables large plans) |
-| 4 | Second domain benchmark | Medium | High (proves generality) |
-| 5 | Spec templates + coverage metric | Medium | Medium (lowers barrier to new domains) |
-| 6 | Plan debugger CLI | Low | Medium (dev experience) |
-| 7 | Policy-to-spec LLM pipeline | High | Medium (makes specs accessible) |
-| 8 | Runtime monitoring for LLM steps | High | High (closes formal gap) |
-| 9 | Formal guarantees document | Low | Medium (research credibility) |
+| Priority | Item | Status | Effort | Impact |
+|---|---|---|---|---|
+| 1 | CI/CD + fast unit tests | Not started | Low | High (catches regressions immediately) |
+| 2 | Structured plan generation (JSON intermediary) | **In progress (PR #1)** | Medium | High (reduces planner retries) |
+| 3 | Expression-level error localization | **In progress (PR #1)** | Low | High (better retry signal) |
+| 4 | Modular verification (sub-plan contracts) | Not started | Medium | High (scalability, enables large plans) |
+| 5 | Second domain benchmark | Not started | Medium | High (proves generality) |
+| 6 | Spec templates + coverage metric | Not started | Medium | Medium (lowers barrier to new domains) |
+| 7 | Plan debugger CLI | Not started | Low | Medium (dev experience) |
+| 8 | Policy-to-spec LLM pipeline | Not started | High | Medium (makes specs accessible) |
+| 9 | Runtime monitoring for LLM steps | Not started | High | High (closes formal gap) |
+| 10 | Formal guarantees document | Not started | Low | Medium (research credibility) |

@@ -98,11 +98,13 @@ The DSL supports lists (`seq_len`, `seq_map`, `seq_contains`, `seq_all`, `seq_an
 
 ## Installation
 
+Requires Python 3.11+.
+
 ```bash
+git clone git@github.com:TrustedAgents/Soteria.git
+cd Soteria
 pip install -e .
 ```
-
-Requires Python 3.11+.
 
 ## Usage
 

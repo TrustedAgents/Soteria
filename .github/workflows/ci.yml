@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ------------------------------------------------------------------
+  # Fast unit tests — Z3 encoding, expression parser, list/dict ops.
+  # No submodule or LLM needed. Should stay under 60s.
+  # ------------------------------------------------------------------
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install package + test dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run unit tests
+        run: python -m pytest tests/test_list_dict_encoding.py -v
+
+  # ------------------------------------------------------------------
+  # Integration tests — full plan verification against the airline
+  # domain. Requires the tau2-bench submodule.
+  # ------------------------------------------------------------------
+  integration:
+    name: Integration tests (plan verification)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install tau2-bench
+        run: pip install -e benchmarks/dependencies/tau2-bench
+
+      - name: Install package + test dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run integration tests
+        env:
+          TAU2_DATA_DIR: ${{ github.workspace }}/benchmarks/dependencies/tau2-bench/data
+        run: python -m pytest tests/test_plan_verification.py -v
