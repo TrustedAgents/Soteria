@@ -6,14 +6,12 @@ a live LLM endpoint and are skipped by default.
 
 Run:
     python -m pytest tests/test_time_travel.py -v
-    python -m pytest tests/test_time_travel.py -v -m requires_api  # with API
+    python -m pytest tests/test_time_travel.py -v --run-api-tests  # with API
 """
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -24,16 +22,6 @@ if str(_bench) not in sys.path:
 from soteria.system import Rule, Snapshot, TraceEvent, effective_trace
 from soteria.utils.schemas import ToolDef
 from soteria.utils.compile import ToolRegistry
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-requires_api = pytest.mark.skipif(
-    "--run-api-tests" not in sys.argv,
-    reason="Requires LLM API access (pass --run-api-tests to enable)",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +531,7 @@ class TestLLMGuidedRewind:
 # Test: Integration (requires API)
 # ---------------------------------------------------------------------------
 
-@requires_api
+@pytest.mark.requires_api
 class TestTimeTravelIntegration:
     """Integration tests requiring a live LLM.
     Run with: pytest -m requires_api --run-api-tests

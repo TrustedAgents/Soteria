@@ -744,11 +744,20 @@ class AgentLoop:
                     continue
                 visited.add(curr)
                 for t in plan.transitions_from(curr):
-                    arg_vars = {a.name for a in t.raw_args if isinstance(a, Var)}
+                    # Collect variable references from compiled args:
+                    # Var instances contribute their name; z3.ExprRef
+                    # arguments may reference plan variables via
+                    # _free_vars (e.g., expression args like `x + 1`).
+                    arg_vars: set[str] = set()
+                    for a in t.args:
+                        if isinstance(a, Var):
+                            arg_vars.add(a.name)
+                        elif isinstance(a, z3.ExprRef):
+                            arg_vars.update(_free_vars(a))
                     if arg_vars & tainted and t.action in write_actions:
                         connected.add(t.action)
                     for var, expr in t.update.items():
-                        expr_vars = _free_vars(expr) if hasattr(expr, 'sexpr') else set()
+                        expr_vars = _free_vars(expr) if isinstance(expr, z3.ExprRef) else set()
                         if expr_vars & tainted:
                             tainted.add(var)
                     if t.dst not in visited:
