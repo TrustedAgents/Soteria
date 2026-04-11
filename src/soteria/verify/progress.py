@@ -26,7 +26,7 @@ _OOM_FIX = (
     "merge states that perform similar actions, remove redundant branches, "
     "use simpler guard expressions, and avoid unnecessary list or array "
     "operations. A smaller, simpler plan is easier to verify and more "
-    "likely to be correct. Try delegate to LLMs via `llm_eval` or re-use sub-plans "
+    "likely to be correct. Try delegating to LLMs via `llm_eval` or re-use sub-plans "
     "for complex computations (e.g., list map, filter, count, etc.)."
 )
 
