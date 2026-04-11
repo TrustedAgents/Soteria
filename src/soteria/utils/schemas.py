@@ -41,6 +41,7 @@ class ToolDef:
     contract_def: ContractDef | None = None
     intervention: str = "auto"  # "auto" | "human" | "judge"
     contract_source: str | None = None  # "explicit" | "inferred" | "docstring"
+    mutates_state: bool = False  # True for WRITE tools (external side effects)
 
 
 @dataclass

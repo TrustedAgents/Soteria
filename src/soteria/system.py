@@ -93,6 +93,7 @@ class Rule(enum.Enum):
     CONTINUE          = "Continue"           # 5
     LLM_EVAL          = "LLM-Eval"           # 6
     LLM_EVAL_FAIL     = "LLM-Eval-Fail"     # 6a
+    REWIND            = "Rewind"             # 7  (TimeTravel)
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,10 @@ class TraceEvent:
                     names it depends on (use-define + update dependency flows).
       input_vars  — maps each parameter index to the set of variable names
                     used by that argument (for precise InputOf resolution).
+
+    TimeTravel field:
+      cached_from — for WRITE actions replayed from cache after a rewind,
+                    points to the original TraceEvent from the first execution.
     """
     rule: Rule
     src_label: str
@@ -114,6 +119,27 @@ class TraceEvent:
     error: str | None = None
     provenance: dict[str, frozenset[str]] | None = None
     input_vars: tuple[frozenset[str], ...] | None = None
+    cached_from: 'TraceEvent | None' = None
+
+
+# ---------------------------------------------------------------------------
+# Snapshot (TimeTravel checkpoint)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Snapshot:
+    """A saved SystemConfig checkpoint for TimeTravel rewind.
+
+    Captures the plan state (label, context), queues, and trace/history
+    lengths so they can be restored on rewind.
+    """
+    label: str
+    context: ConcreteState
+    input_queue: list[Any]
+    output_history: list[Any]
+    trace_len: int
+    executor_history_len: int
+    step_index: int
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +153,20 @@ class Halt:
     args: tuple[Val, ...]
     result: Val
     trace: list[TraceEvent]
+
+
+def effective_trace(trace: list[TraceEvent]) -> list[TraceEvent]:
+    """Build a clean trace as if no rewind happened.
+
+    For cached WRITE events (``cached_from`` is set), substitutes the
+    original event.  REWIND events are stripped entirely.  The result
+    is a linear trace suitable for spec checking.
+    """
+    return [
+        ev.cached_from if ev.cached_from is not None else ev
+        for ev in trace
+        if ev.rule != Rule.REWIND
+    ]
 
 
 # ---------------------------------------------------------------------------
