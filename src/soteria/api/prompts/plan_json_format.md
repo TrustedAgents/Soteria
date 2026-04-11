@@ -17,7 +17,7 @@ Output a JSON object with a `"plans"` key containing a list of plan objects.
 | `name` | string | yes | Plan name (identifier). The primary (top-level) plan **must** be named `main`. |
 | `input_names` | string[] | yes | Ordered list of input variable names |
 | `variables` | {name: type} | yes | All plan variables (inputs + intermediate + outputs) |
-| `initial_ctx` | {name: value} | no | Concrete initial values for input variables (as expression strings) |
+| `initial_ctx` | {name: value} | yes (for `main`) | Concrete values for input variables extracted from the task (as DSL expression strings). **The `main` plan MUST include an entry for every variable listed in `input_names`** — without concrete values the executor cannot resolve variable references and all transitions will be blocked. String values must be single-quoted: `"'PEP4E0'"`. Sub-plans leave this empty (their inputs are bound by the caller). |
 | `outputs` | {name: type} | no | Output variables declared with `accepting` states |
 | `uses` | string[] | no | Sub-plan names this plan invokes |
 | `requires` | string[] | no | Precondition expressions on inputs |

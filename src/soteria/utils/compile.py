@@ -85,6 +85,23 @@ def validate_plan_expressions(
     errors: list[str] = []
     custom_sorts = tool_registry.nominal_ctx
 
+    # Check that the main plan binds all its inputs in initial_ctx.
+    # Without concrete values, the executor cannot resolve Var references
+    # at runtime and every transition will be blocked.
+    if plan_def.name == "main" and plan_def.input_names:
+        unbound = [
+            v for v in plan_def.input_names
+            if v not in plan_def.initial_ctx
+        ]
+        if unbound:
+            errors.append(
+                f"In plan 'main', input variable(s) {unbound} have no concrete "
+                f"values in 'initial_ctx'. The main plan must provide an "
+                f"initial_ctx entry for every input so the executor can resolve "
+                f"variable references at runtime. String values must be "
+                f"single-quoted DSL expressions, e.g. \"'PEP4E0'\"."
+            )
+
     # Build var_sorts from plan_def.variables
     var_sorts: dict[str, z3.SortRef] = {}
     for vname, vtype in plan_def.variables.items():
