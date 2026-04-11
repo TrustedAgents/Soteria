@@ -308,7 +308,6 @@ When fixing a verifier error:
         try:
             plan_defs = json_to_plan_defs(raw_json_str)
         except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
-            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=None, plan_str=raw_json_str,
                 error=_format_json_error(exc, raw_json_str),
@@ -334,7 +333,6 @@ When fixing a verifier error:
         try:
             dsl_text = plandef_to_dsl(plan_defs)
         except Exception as exc:
-            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=None,
                 error=f"Internal serialization error: {exc}",
@@ -346,7 +344,6 @@ When fixing a verifier error:
         try:
             plans = parse_plans(dsl_text)
         except (KeyError, TypeError, ValueError) as exc:
-            traceback.print_exc()
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=dsl_text,
                 error=_format_parse_error(exc, dsl_text),

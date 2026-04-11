@@ -14,7 +14,7 @@ Output a JSON object with a `"plans"` key containing a list of plan objects.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | yes | Plan name (identifier) |
+| `name` | string | yes | Plan name (identifier). The primary (top-level) plan **must** be named `main`. |
 | `input_names` | string[] | yes | Ordered list of input variable names |
 | `variables` | {name: type} | yes | All plan variables (inputs + intermediate + outputs) |
 | `initial_ctx` | {name: value} | no | Concrete initial values for input variables (as expression strings) |
