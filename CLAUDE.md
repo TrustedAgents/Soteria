@@ -65,7 +65,7 @@ User/LLM  -->  AgentLoop (system.py)  -->  Plan FSM (plan/)
 ## Core Modules
 
 ### `src/soteria/system.py` — Runtime Engine
-The Plan-Guarded Agentic System (PGAS). Implements transition rules 1-6:
+The Plan-Guarded Agentic System (PGAS). Implements transition rules 1-7 (Rule 7 = TimeTravel Rewind):
 - **Rule 1 (Step)**: LLM generates text, no tool call
 - **Rule 2 (Invoke)**: LLM requests tool call, finds enabled transition via guard check
 - **Rule 3 (Call)**: Tool executed, postcondition checked, state updated via `_apply_update`
@@ -148,7 +148,7 @@ The utils package is split into focused modules:
 - **`__init__.py`**: Re-exports Z3 helpers for specs. Includes `proj(expr, field_name)` for field access in spec predicates.
 
 ### `src/soteria/api/` — Agent API
-- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. `_verify_plan()` runs the full verification pipeline: structural reachability, guard feasibility, precondition feasibility, ensures, and spec compliance. Supports optional `Decomposer` (enabled via `use_decomposer=True`) that produces a `Blueprint` before planning.
+- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. `_verify_plan()` runs the full verification pipeline: structural reachability, guard feasibility, precondition feasibility, ensures, and spec compliance. Supports optional `Decomposer` (enabled via `use_decomposer=True`) that produces a `Blueprint` before planning. **TimeTravel** (`enable_time_travel=True`): two-tier runtime recovery for under-specified plans — Tier 1 rewinds to an earlier state (with WRITE caching), Tier 2 escalates to incremental re-planning. See design decision #21.
 - **`planner.py`**: LLM-based plan generation.
 - **`executor.py`**: Plan execution engine.
 - **`decomposer.py`**: Task Decomposer — breaks a task into sub-goals (`SubGoal`) with `strategy="reuse"` (invoke sub-plan) or `"fresh"` (planner writes new logic). Produces a `Blueprint` that the Planner receives as structured guidance. Sub-goals can reference multiple sub-plans via `sub_plan_names: list[str]`.
@@ -194,6 +194,13 @@ The utils package is split into focused modules:
 19. **`_check_pre` catches type mismatches gracefully** — if `to_z3` fails due to a type mismatch between runtime values and expected parameter sorts (e.g., LLM-generated plan passes wrong variable), returns `False` instead of crashing.
 
 20. **Sub-plan `Halt⊥` maps to PResult `halted()`** — when a sub-plan hits a postcondition violation (including llm_eval failure after all retries), and the sub-plan has declared halting states, it returns the `halted()` variant so the parent plan's `halted => { ... }` branch fires.
+
+21. **TimeTravel: two-tier runtime recovery** (`enable_time_travel=True` on `AgentLoop`). When the executor hits repeated runtime errors (e.g., "Not enough seats"), instead of aborting:
+    - **Tier 1 — Rewind**: Restore a previous state snapshot and let the executor retry with different choices. Completed WRITEs are replayed from cache (not re-executed). A failure summary is injected so the LLM avoids repeating the same mistake. **Rewind safety** is enforced via static value-flow analysis: a state S is safe to rewind to iff no output of S's transitions flows to the input of an already-executed WRITE downstream. This is precomputed once per plan in `_tt_precompute_rewind_safety`.
+    - **Tier 2 — Incremental Replan**: When rewinds are exhausted (plan itself is under-specified), the runtime failure is fed back to the planner to generate a new plan for only the remaining sub-goals. Completed actions are treated as given facts; the replanned plan starts from the current variable bindings.
+    - **Effective trace**: `effective_trace()` resolves `cached_from` references on cached WRITE events and strips `REWIND` events, producing a clean linear trace indistinguishable from a non-rewound execution. Spec checking consumes this effective trace.
+    - **`ToolDef.mutates_state`**: Tools are classified as READ or WRITE via the `mutates_state` field. `ToolRegistry.write_actions` returns the set of WRITE tool names. The airline benchmark reads tau2's `MUTATES_STATE_ATTR` to populate this automatically.
+    - CLI: `--time_travel`, `--max_rewinds N` (default 3), `--max_replans N` (default 1).
 
 ## Maintenance
 

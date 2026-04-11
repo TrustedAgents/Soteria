@@ -804,6 +804,12 @@ if __name__ == '__main__':
     parser.add_argument('--plan_retries', required=False, default=5, type=int)
     parser.add_argument('--task_ids', nargs='*', required=False, default=None, type=int)
     parser.add_argument('--unrolling_bound', required=False, default=2, type=int)
+    parser.add_argument('--time_travel', action='store_true', required=False, default=False,
+                        help="Enable TimeTravel (rewind + replan on repeated runtime errors)")
+    parser.add_argument('--max_rewinds', required=False, default=3, type=int,
+                        help="Max rewind attempts per task (TimeTravel Tier 1)")
+    parser.add_argument('--max_replans', required=False, default=1, type=int,
+                        help="Max replan attempts per task (TimeTravel Tier 2)")
     parser.add_argument('--replay', type=str, required=False, default=None,
                         help="Path to a JSON file containing saved plans to replay")
     parser.add_argument('--output_dir', required=False, default=None, type=str,
@@ -1060,6 +1066,9 @@ if __name__ == '__main__':
                 planner_lm=planner_lm, executor_lm=executor_lm,
                 decomposer_lm=decomposer_lm, use_decomposer=args.use_decomposer,
                 unrolling_bound=args.unrolling_bound,
+                enable_time_travel=args.time_travel,
+                max_rewinds=args.max_rewinds,
+                max_replans=args.max_replans,
             )
             agent_loop.save_plan_json_to(saved_plan_path)
             return agent_loop
