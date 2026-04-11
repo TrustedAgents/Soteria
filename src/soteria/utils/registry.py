@@ -31,9 +31,14 @@ def _deep_copy_result(value: Any) -> Any:
     """
     if value is None or isinstance(value, (int, float, str, bool)):
         return value
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
+        return [_deep_copy_result(v) for v in value]
+    if isinstance(value, tuple):
         copied = [_deep_copy_result(v) for v in value]
-        return type(value)(copied) if isinstance(value, tuple) else copied
+        # namedtuples expose _make; plain tuples do not
+        if hasattr(value, '_make'):
+            return value._make(copied)
+        return tuple(copied)
     if isinstance(value, dict):
         return {k: _deep_copy_result(v) for k, v in value.items()}
     if hasattr(value, 'model_copy'):
