@@ -114,8 +114,8 @@ def validate_plan_expressions(
     for td in tool_registry.tool_defs:
         if td.contract_def is not None:
             try:
-                tool_result_sorts[td.name] = type_str_to_sort(
-                    str(td.contract_def.result_type), custom_sorts
+                tool_result_sorts[td.name] = _resolve_type(
+                    td.contract_def.result_type, custom_sorts
                 )
             except Exception:
                 pass

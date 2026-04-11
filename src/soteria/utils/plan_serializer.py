@@ -17,7 +17,6 @@ modification, so the full pipeline is:
 from __future__ import annotations
 
 import json
-import re as _re
 from typing import Any
 
 from soteria.utils.schemas import (
@@ -398,7 +397,6 @@ def _serialize_invoke_arm(
     I3: str,
 ) -> list[str]:
     """Lines for an ``invoke plan(args) { accepted => ... halted => ... }`` block."""
-    I4 = I3 + "    "
     args_str = ", ".join(_serialize_arg(a) for a in sub_plan_call.args)
 
     # Guarded invoke → wrap in a guarded arm body; no guard → emit at state level
