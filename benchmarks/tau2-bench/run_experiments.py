@@ -819,6 +819,8 @@ if __name__ == '__main__':
                         help="Max rewind attempts per task (TimeTravel Tier 1)")
     parser.add_argument('--max_replans', required=False, default=1, type=int,
                         help="Max replan attempts per task (TimeTravel Tier 2)")
+    parser.add_argument('--suggest_contracts', action='store_true', required=False, default=False,
+                        help="Use LLM to suggest pre/post contracts for tools with weak contracts, then exit")
     parser.add_argument('--replay', type=str, required=False, default=None,
                         help="Path to a JSON file containing saved plans to replay")
     parser.add_argument('--output_dir', required=False, default=None, type=str,
@@ -1066,6 +1068,23 @@ if __name__ == '__main__':
         saved_plan_path = Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json"
         tool_defs, reset_db = setup_airline_tools(tool_registry)
         logger.info("Registered tools")
+
+        # --suggest_contracts mode: suggest contracts and exit
+        if args.suggest_contracts:
+            from soteria.utils.contract_suggester import suggest_contracts
+            suggestions = suggest_contracts(tool_registry)
+            if suggestions:
+                print(f"\n{'='*60}")
+                print(f"Contract suggestions for {len(suggestions)} tools:")
+                print(f"{'='*60}\n")
+                for s in suggestions:
+                    print(f"## {s['tool']} (currently: {s['current_source']})")
+                    print(f"  pre:  {s['pre']}")
+                    print(f"  post: {s['post']}")
+                    print(f"  why:  {s['reasoning']}\n")
+            else:
+                print("All tools have explicit contracts — nothing to suggest.")
+            exit(0)
         plan = None
         if args.run_last:
             logger.info("Running plan generated from last run")
