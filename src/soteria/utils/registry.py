@@ -432,11 +432,12 @@ class PlanRegistry:
         self._contracts: dict[str, ActionContract] = {}
         self._result_sorts: dict[str, z3.SortRef] = {}
         self._docstrings: dict[str, str] = {}
+        self._dsl_sources: dict[str, str] = {}
         self._pre_defined = set()
 
     # -- registration -------------------------------------------------------
 
-    def register(self, name: str, plan: 'Plan', docstring: str = "", pre_defined: bool = False) -> ActionContract:
+    def register(self, name: str, plan: 'Plan', docstring: str = "", pre_defined: bool = False, dsl_source: str = "") -> ActionContract:
         """Register a verified sub-plan and derive its contract.
 
         The *plan* **must** have ``output_vars`` populated (from the
@@ -466,6 +467,7 @@ class PlanRegistry:
         self._contracts[name] = contract
         self._result_sorts[name] = result_sort
         self._docstrings[name] = docstring
+        self._dsl_sources[name] = dsl_source
         if pre_defined:
             self._pre_defined.add(name)
         return contract
@@ -485,6 +487,9 @@ class PlanRegistry:
     
     def get_docstring(self, name: str) -> str:
         return self._docstrings[name]
+
+    def get_dsl_source(self, name: str) -> str:
+        return self._dsl_sources.get(name, "")
 
     def has(self, name: str) -> bool:
         return name in self._plans
@@ -513,12 +518,14 @@ class PlanRegistry:
             )
         # Remove the old entry so register() can proceed without collision.
         existing_docstring = self._docstrings.get(name, "")
+        existing_dsl = self._dsl_sources.get(name, "")
         del self._plans[name]
         del self._contracts[name]
         del self._result_sorts[name]
         del self._docstrings[name]
+        del self._dsl_sources[name]
         pre_defined = name in self._pre_defined
-        return self.register(name, plan, docstring=docstring if docstring is not None else existing_docstring, pre_defined=pre_defined)
+        return self.register(name, plan, docstring=docstring if docstring is not None else existing_docstring, pre_defined=pre_defined, dsl_source=existing_dsl)
 
     def reset(self) -> None:
         dels = set(self._plans.keys()) - self._pre_defined
@@ -527,6 +534,7 @@ class PlanRegistry:
             del self._contracts[k]
             del self._result_sorts[k]
             del self._docstrings[k]
+            self._dsl_sources.pop(k, None)
 
 
 def derive_plan_contract(

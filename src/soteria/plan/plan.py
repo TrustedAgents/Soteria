@@ -406,8 +406,8 @@ class Plan:
         return compile_plan(_plan_json_to_def(plan_json), tool_registry)
     
     @staticmethod
-    def parse_from(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False) -> dict[str, Plan]:
+    def parse_from(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False, dsl_source: str = "") -> dict[str, Plan]:
         from soteria.utils.compile import parse_plans, compile_plans
         plan_def = parse_plans(plan_str)
-        return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin)
+        return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin, dsl_source=dsl_source or plan_str)
 

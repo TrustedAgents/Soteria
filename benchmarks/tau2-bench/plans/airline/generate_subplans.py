@@ -101,17 +101,18 @@ Respond with ONLY the docstring text. No markdown fences, no quotes."""
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate airline sub-plans")
-    parser.add_argument("--model", default="openai/gpt-5.4-mini", type=str)
+    parser.add_argument("--model", required=True, type=str,
+                        help="Model in 'provider/name' format, e.g. 'openai/gpt-4o' or 'anthropic/claude-sonnet-4-20250514'")
     parser.add_argument("--temperature", default=1.0, type=float)
     parser.add_argument(
         "--base_url",
-        default="https://api.openai.com/v1/",
+        default=None,
         type=str,
+        help="API base URL override. Defaults to the provider's standard endpoint.",
     )
     parser.add_argument(
-        "--api_key",
-        default=os.environ.get("OPENAI_KEY", "API_KEY_UNKNOWN"),
-        type=str,
+        "--api_key", default=None, type=str,
+        help="API key. Auto-detected from OPENAI_KEY or ANTHROPIC_API_KEY based on --model provider.",
     )
     parser.add_argument("--plan_retries", default=5, type=int)
     parser.add_argument("--unrolling_bound", default=5, type=int)
@@ -122,6 +123,18 @@ def main() -> None:
         help="Subset of operations to generate (default: all)",
     )
     args = parser.parse_args()
+
+    # -- resolve API key: --api_key > .soteria/settings.json > env vars ------
+    from soteria.settings import resolve_api_key
+    args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
+    if not args.api_key:
+        provider = args.model.split('/')[0] if '/' in args.model else args.model
+        parser.error(
+            f"No API key found for provider '{provider}'. "
+            f"Set --api_key, configure .soteria/settings.json, or set the "
+            f"appropriate environment variable "
+            f"(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+        )
 
     # ---- LM & tools ---------------------------------------------------------
     configure_lm(
