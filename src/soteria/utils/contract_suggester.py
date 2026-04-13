@@ -101,11 +101,41 @@ def _format_tool_info(td: ToolDef) -> str:
     return info
 
 
+def apply_suggestions(
+    suggestions: list[dict[str, Any]],
+    tool_registry,
+) -> int:
+    """Apply contract suggestions back to the tool registry.
+
+    Updates ``contract_def.pre`` and ``contract_def.post`` on each tool
+    and sets ``contract_source`` to ``"llm-suggested"``.  Skips
+    suggestions where ``pre`` or ``post`` is None (LLM errors).
+
+    Returns the number of tools updated.
+    """
+    from soteria.utils.schemas import ContractDef
+    applied = 0
+    for s in suggestions:
+        if s["pre"] is None and s["post"] is None:
+            continue
+        td = tool_registry.defs.get(s["tool"])
+        if td is None or td.contract_def is None:
+            continue
+        if s["pre"] and s["pre"] != "true":
+            td.contract_def.pre = s["pre"]
+        if s["post"] and s["post"] != "true":
+            td.contract_def.post = s["post"]
+        td.contract_source = "llm-suggested"
+        applied += 1
+    return applied
+
+
 def suggest_contracts(
     tool_registry,
     *,
     tools: list[str] | None = None,
     include_type_inferred: bool = True,
+    auto_apply: bool = False,
     lm: dspy.LM | None = None,
 ) -> list[dict[str, Any]]:
     """Suggest pre/postcondition contracts for tools with weak contracts.
@@ -121,6 +151,9 @@ def suggest_contracts(
         If True, also suggest for tools with type-inferred contracts
         (they already have basic preconditions but may benefit from
         postconditions). If False, only suggest for placeholders.
+    auto_apply : bool
+        If True, automatically apply the suggestions back to the tool
+        registry via :func:`apply_suggestions`.
     lm : dspy.LM | None
         Language model to use. Falls back to the global default.
 
@@ -177,5 +210,9 @@ def suggest_contracts(
                 "reasoning": f"Error: {exc}",
                 "current_source": td.contract_source,
             })
+
+    if auto_apply:
+        applied = apply_suggestions(suggestions, tool_registry)
+        logger.info(f"[ContractSuggester] Auto-applied {applied} contract suggestions.")
 
     return suggestions
