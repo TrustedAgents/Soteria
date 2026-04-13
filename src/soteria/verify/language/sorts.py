@@ -140,11 +140,6 @@ class Accessors:
         def constraints(v: z3.DatatypeRef, **kwargs) -> z3.ExprRef:
             return SNode.accessor(0, 3)(v)
 
-        @staticmethod
-        @check_sort(SNode)
-        def transitions(v: z3.DatatypeRef, **kwargs) -> z3.ExprRef:
-            return SNode.accessor(0, 4)(v)
-        
 __all__ = ["Variable", "Constraints", "CNode", "Transitions", "SNode",
            "Use", "Define", "Flow", "FlowPath", "IsAction",
            "Edge", "ForwardEdge", "BackEdge", "Path", "Happened",

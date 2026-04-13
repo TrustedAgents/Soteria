@@ -23,6 +23,33 @@ from soteria.utils.data_model_transformer import _type_to_sort, to_z3_datatype, 
 from soteria.utils.schemas import ContractDef, ParamDef, ToolDef
 from soteria.plan.transition import ActionContract, Val, Var
 
+def _deep_copy_result(value: Any) -> Any:
+    """Deep-copy a tool result to sever ties with mutable database objects.
+
+    Uses Pydantic's ``model_copy(deep=True)`` for models and
+    ``copy.deepcopy`` as a fallback.  Primitives are returned as-is.
+    """
+    if value is None or isinstance(value, (int, float, str, bool)):
+        return value
+    if isinstance(value, list):
+        return [_deep_copy_result(v) for v in value]
+    if isinstance(value, tuple):
+        copied = [_deep_copy_result(v) for v in value]
+        # namedtuples expose _make; plain tuples do not
+        if hasattr(value, '_make'):
+            return value._make(copied)
+        return tuple(copied)
+    if isinstance(value, dict):
+        return {k: _deep_copy_result(v) for k, v in value.items()}
+    if hasattr(value, 'model_copy'):
+        return value.model_copy(deep=True)
+    import copy
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
 _BUILTIN_TYPES_MAP = {
     "int": z3.IntSort(),
     "bool": z3.BoolSort(),
@@ -136,6 +163,11 @@ class ToolRegistry:
     @property
     def tool_defs(self) -> List[ToolDef]:
         return list(self.defs.values())
+
+    @property
+    def write_actions(self) -> set[str]:
+        """Return the set of tool names that mutate external state (WRITE tools)."""
+        return {name for name, td in self.defs.items() if td.mutates_state}
     
     def update_contract(self, tool: str | Callable, contract: ContractDef):
         """Update the contract for a registered tool."""
@@ -166,6 +198,11 @@ class ToolRegistry:
             return None, f"Unknown action: {action!r}"
         try:
             result = fn(*args)
+            # Deep-copy the result so that later database mutations do
+            # not corrupt values stored in plan state (sigma) or trace
+            # events.  Tool functions (e.g. tau2 get_user_details) may
+            # return direct references to mutable database objects.
+            result = _deep_copy_result(result)
             return result, None
         except Exception as exc:  # noqa: BLE001
             return None, str(exc)
@@ -257,6 +294,7 @@ def tool_def_from_callable(
     pre: str | None = None,
     post: str | None = None,
     intervention: str = "auto",
+    mutates_state: bool = False,
 ) -> ToolDef:
     """Build a :class:`ToolDef` from a Python callable.
 
@@ -332,6 +370,7 @@ def tool_def_from_callable(
         contract_def=contract_def,
         intervention=intervention,
         contract_source=contract_source,
+        mutates_state=mutates_state,
     )
 
     tool_registry.register(tool_def)
@@ -422,7 +461,7 @@ class PlanRegistry:
             raise ValueError(f"Plan '{name}' is not registered")
         self._docstrings[name] = docstring
     
-    def update(self, name: str, plan: 'Plan', docstring: str = "") -> ActionContract:
+    def update(self, name: str, plan: 'Plan', docstring: str | None = None) -> ActionContract:
         """Replace an existing registration with a recompiled plan.
 
         Unlike :meth:`register`, this does not raise if *name* is already
@@ -437,12 +476,13 @@ class PlanRegistry:
                 f"Use register() to add a new plan."
             )
         # Remove the old entry so register() can proceed without collision.
+        existing_docstring = self._docstrings.get(name, "")
         del self._plans[name]
         del self._contracts[name]
         del self._result_sorts[name]
         del self._docstrings[name]
         pre_defined = name in self._pre_defined
-        return self.register(name, plan, docstring=docstring, pre_defined=pre_defined)
+        return self.register(name, plan, docstring=docstring if docstring is not None else existing_docstring, pre_defined=pre_defined)
 
     def reset(self) -> None:
         dels = set(self._plans.keys()) - self._pre_defined

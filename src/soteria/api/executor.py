@@ -39,10 +39,16 @@ You are an executor agent following a guarded plan. On each step you MUST:
 1. Choose tool_name ONLY from the available_actions list.  Never invent or use
    an action not listed there.  If no action applies, set tool_name to '__none__'.
 
-2. For tool_args_json, pass a JSON array of positional arguments.  When a plan
-   variable holds the value you need, you MUST reference it with its variable name
-   instead of the concrete value (e.g., `balance`). Only use literal
-   values (numbers, strings) for constants that are NOT tracked by the plan.
+2. For tool_args_json, pass a JSON array of positional arguments using these rules:
+   - Plan variable reference: use the variable name as a plain JSON string.
+     Example: "balance", "user_id"
+   - String literal (a constant, not a variable): wrap in extra single quotes.
+     Example: "'USD'", "'active'"
+   - Numeric or boolean literal: use the JSON number/boolean directly.
+     Example: 10, true
+   - Expression: put the whole expression in one string.
+     Example: "amount * 0.9"
+   - $__result__ is reserved for the previous tool's return value.
 
 3. Consult plan_context each step — it shows the current state, available
    transitions (with their argument patterns and guards), and all variable
@@ -70,7 +76,10 @@ class _PlanStepSignature(dspy.Signature):
         desc="Full conversation / tool-result history so far."
     )
     system_msg: str = dspy.InputField(
-        desc="Response received from the PGAS system on the previous action, e.g., runtime errors"
+        desc=(
+            "Feedback from the PGAS system — runtime errors, guard failures, "
+            "or JSON format errors from the previous step.  Empty if all is well."
+        )
     )
     available_actions: str = dspy.InputField(
         desc=(
@@ -86,12 +95,12 @@ class _PlanStepSignature(dspy.Signature):
     )
     tool_args_json: str = dspy.OutputField(
         desc=(
-            "JSON array of positional arguments for the tool.  "
-            "Use string of variable names (e.g. \"balance\", \"query\") to reference variables in the plan "
-            "Remember that \"$__result__\" is a specially reserved for tool outputs."
-            "String literals in arguments must be enclosed in an additional pair of single quotes to distinguish them from variable references."
-            "Expressions must be put into a single string. Please see the following example"
-            "Example: [\"amount\", 10] or [\"query\", \"limit\", \"'this_is_a_string_literal'\", \"'string2' + variable1 + 'string2'\"]"
+            "JSON array of positional arguments for the tool.\n"
+            "- Variable reference → plain JSON string: e.g. \"balance\"\n"
+            "- String literal   → extra single quotes: e.g. \"'USD'\"\n"
+            "- Number / bool    → JSON literal: e.g. 10 or true\n"
+            "- Expression       → one string: e.g. \"amount * 0.9\"\n"
+            "Examples: [\"balance\", 10] or [\"user_id\", \"'USD'\", \"amount * 0.9\"]"
         )
     )
     response: str = dspy.OutputField(
@@ -102,6 +111,9 @@ class _PlanStepSignature(dspy.Signature):
 # ---------------------------------------------------------------------------
 # DSPy module
 # ---------------------------------------------------------------------------
+
+_MAX_JSON_RETRIES = 2
+
 
 class Executor(dspy.Module):
     """
@@ -134,34 +146,63 @@ class Executor(dspy.Module):
         plan_context: str = "",
     ) -> ToolCallPrediction:
         actions = available_actions or self._available_actions or []
-        current_ctx = {
-            "plan_context": plan_context,
-            "available_actions": ", ".join(actions)
-        }
-        pred = self._predict(
-            plan_context=plan_context,
-            history=self.trace,
-            system_msg=system_msg,
-            available_actions=current_ctx["available_actions"]
-        )
+        actions_str = ", ".join(actions)
 
-        current_ctx.update({**pred})
-        self.trace.messages.append(current_ctx)
+        # Retry loop: on JSON parse failure feed the error back as system_msg
+        # so the LLM can correct its output format without losing plan context.
+        active_system_msg = system_msg
+        last_pred = None
+        for attempt in range(_MAX_JSON_RETRIES + 1):
+            pred = self._predict(
+                plan_context=plan_context,
+                history=self.trace,
+                system_msg=active_system_msg,
+                available_actions=actions_str,
+            )
+            last_pred = pred
+            raw_name = pred.tool_name.strip()
 
-        raw_name = pred.tool_name.strip()
+            if raw_name == "__none__":
+                self.trace.messages.append({
+                    "plan_context": plan_context,
+                    "available_actions": actions_str,
+                    **pred,
+                })
+                return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response)
 
-        if raw_name == "__none__":
-            return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response)
+            # Parse positional args from JSON array
+            try:
+                args_list: list[Any] = json.loads(pred.tool_args_json)
+                if not isinstance(args_list, list):
+                    raise ValueError("Expected a JSON array (e.g. [\"arg1\", 10])")
+                tool_args = tuple(args_list)
+                # Success — record in trace and return
+                self.trace.messages.append({
+                    "plan_context": plan_context,
+                    "available_actions": actions_str,
+                    **pred,
+                })
+                return ToolCallPrediction(
+                    tool_name=raw_name, tool_args=tool_args, text=pred.response
+                )
+            except (json.JSONDecodeError, ValueError) as exc:
+                if attempt < _MAX_JSON_RETRIES:
+                    active_system_msg = (
+                        f"Your tool_args_json was not valid JSON: {exc}. "
+                        f"Fix the format — it must be a JSON array like "
+                        f"[\"variable_name\", 10] or [\"'string literal'\"]."
+                    )
+                    continue
+                # All retries exhausted — fall back to text-only step so the
+                # guardrail can report the issue rather than crashing.
+                self.trace.messages.append({
+                    "plan_context": plan_context,
+                    "available_actions": actions_str,
+                    **pred,
+                })
+                return ToolCallPrediction(
+                    tool_name=None, tool_args=None, text=pred.response
+                )
 
-        # Parse positional args from JSON array
-        try:
-            args_list: list[Any] = json.loads(pred.tool_args_json)
-            if not isinstance(args_list, list):
-                raise ValueError("Expected JSON array")
-            tool_args = tuple(args_list)
-        except (json.JSONDecodeError, ValueError):
-            # Malformed JSON — fall back to no-tool-call so the guardrail
-            # reports the error rather than crashing.
-            return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response)
-
-        return ToolCallPrediction(tool_name=raw_name, tool_args=tool_args, text=pred.response)
+        # Unreachable, but satisfies the type checker
+        return ToolCallPrediction(tool_name=None, tool_args=None, text="")

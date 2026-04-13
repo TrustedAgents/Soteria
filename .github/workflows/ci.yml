@@ -26,7 +26,7 @@ jobs:
         run: pip install -e ".[dev]"
 
       - name: Run unit tests
-        run: python -m pytest tests/test_list_dict_encoding.py tests/test_expr_parser.py tests/test_dsl_parser.py tests/test_progress.py -v
+        run: python -m pytest tests/test_list_dict_encoding.py tests/test_expr_parser.py tests/test_dsl_parser.py tests/test_progress.py tests/test_plan_serializer.py tests/test_time_travel.py -v -k "not airline_tools and not TestRewindSafety and not TestTimeTravelIntegration"
 
   # ------------------------------------------------------------------
   # Integration tests — full plan verification against the airline
@@ -46,7 +46,7 @@ jobs:
           cache: pip
 
       - name: Install tau2-bench
-        run: pip install -e benchmarks/dependencies/tau2-bench
+        run: pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
 
       - name: Install package + test dependencies
         run: pip install -e ".[dev]"
@@ -54,4 +54,4 @@ jobs:
       - name: Run integration tests
         env:
           TAU2_DATA_DIR: ${{ github.workspace }}/benchmarks/dependencies/tau2-bench/data
-        run: python -m pytest tests/test_plan_verification.py -v
+        run: python -m pytest tests/test_plan_verification.py tests/test_trace_evaluator.py tests/test_time_travel.py -v -k "not TestTimeTravelIntegration"

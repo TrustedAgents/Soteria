@@ -262,10 +262,6 @@ class Plan:
                 f"{max_iterations} iterations; proceeding with approximate "
                 f"summaries."
             )
-        for k in self.typing_ctx.keys():
-            if self.typing_ctx[k].keys() != self.states[k].keys():
-                logger.error(f"Typing context variables must match state summary variables for state {k} after populating value summaries.")
-                print(set(self.typing_ctx[k].keys()) - set(self.states[k].keys()), set(self.states[k].keys()) - set(self.typing_ctx[k].keys()))
         if any(self.typing_ctx[k].keys() != self.states[k].keys() for k in self.typing_ctx.keys()):
             from soteria.utils.exceptions import UnrecoverableError
             logger.error("Typing context variables must match state summary variables for each state after populating value summaries.")
@@ -339,21 +335,22 @@ class Plan:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)
                     )
-            # action output
-            action_post = contract.post
-            # Substitute contract params with actual args (same as update handling)
-            subs = []
-            for i, arg in enumerate(effective_args):
-                if i < len(contract.params) and isinstance(arg, Var):
-                    subs.append(
-                        (contract.params[i],
-                         arg.to_z3(contract.params[i].sort()))
-                    )
-            if subs:
-                action_post = z3.substitute(action_post, *subs)
-            var_formulas.setdefault(t.result_var_name(), []).append(
-                z3.substitute(action_post, (contract.result, t.result_var()))
-            )
+            # action output — only when we have a contract to derive it from
+            if contract is not None:
+                action_post = contract.post
+                # Substitute contract params with actual args (same as update handling)
+                subs = []
+                for i, arg in enumerate(effective_args):
+                    if i < len(contract.params) and isinstance(arg, Var):
+                        subs.append(
+                            (contract.params[i],
+                             arg.to_z3(contract.params[i].sort()))
+                        )
+                if subs:
+                    action_post = z3.substitute(action_post, *subs)
+                var_formulas.setdefault(t.result_var_name(), []).append(
+                    z3.substitute(action_post, (contract.result, t.result_var()))
+                )
             # Carried-forward variables (in source but not updated)
             for var, summary in src_state.items():
                 if var not in t.update:

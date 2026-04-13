@@ -177,9 +177,11 @@ def main():
     parser.add_argument("--executor_model", default=None, type=str,
                         help="Model for the executor (overrides --model)")
     parser.add_argument("--temperature", default=1.0, type=float)
-    parser.add_argument("--base_url", default="https://api.openai.com/v1/", type=str)
+    parser.add_argument("--base_url", default=None, type=str,
+                        help="API base URL override. Defaults to the provider's standard endpoint inferred from --model.")
     parser.add_argument("--api_key",
-                        default=os.environ.get("OPENAI_KEY", "API_KEY_UNKNOWN"), type=str)
+                        default=os.environ.get("OPENAI_KEY") or os.environ.get("ANTHROPIC_API_KEY", "API_KEY_UNKNOWN"),
+                        type=str)
     parser.add_argument("--max_exec_steps", default=30, type=int,
                         help="Max tool-call steps per task during execution")
     parser.add_argument("--task_ids", nargs="*", default=None, type=int)
@@ -193,16 +195,14 @@ def main():
     args = parser.parse_args()
 
     # -- configure LLMs ----------------------------------------------------
-    configure_lm(
-        args.model, temperature=args.temperature,
-        api_base=args.base_url, api_key=args.api_key,
-    )
+    lm_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
+    if args.base_url:
+        lm_kwargs["api_base"] = args.base_url
+
+    configure_lm(args.model, **lm_kwargs)
     executor_lm = None
     if args.executor_model:
-        executor_lm = create_lm(
-            args.executor_model, temperature=args.temperature,
-            api_base=args.base_url, api_key=args.api_key,
-        )
+        executor_lm = create_lm(args.executor_model, **lm_kwargs)
 
     # -- set up domain + specs ---------------------------------------------
     if args.domain not in DOMAIN_SETUP:
