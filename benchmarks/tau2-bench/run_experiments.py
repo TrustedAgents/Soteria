@@ -851,6 +851,13 @@ if __name__ == '__main__':
             specs = all_specs()
             with open("airline_prompts.json") as f:
                 prompts = json.load(f)
+        elif args.domain == 'retail':
+            from retail_tools import setup_retail_tools
+            from retail_specs import all_specs as retail_all_specs
+            tool_defs, _ = setup_retail_tools(tool_registry)
+            specs = retail_all_specs()
+            with open("retail_prompts.json") as f:
+                prompts = json.load(f)
         else:
             parser.error(f"Unsupported domain for offline verify: {args.domain}")
 
@@ -1044,7 +1051,7 @@ if __name__ == '__main__':
 
     if args.domain == 'airline':
         saved_plan_path = Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json"
-        tool_defs, reset_airline_db = setup_airline_tools(tool_registry)
+        tool_defs, reset_db = setup_airline_tools(tool_registry)
         logger.info("Registered tools")
         plan = None
         if args.run_last:
@@ -1069,161 +1076,209 @@ if __name__ == '__main__':
                        "all the actions.</note>")
         load_airline_plans(tool_registry, plan_registry)
 
-        def get_agent_loop() -> AgentLoop:
-            agent_loop = AgentLoop(
-                plan=plan, tool_registry=tool_registry, plan_registry=plan_registry,
-                specs=specs, policy_desc=policy_str,
-                planner_lm=planner_lm, executor_lm=executor_lm,
-                decomposer_lm=decomposer_lm, use_decomposer=args.use_decomposer,
-                unrolling_bound=args.unrolling_bound,
-                enable_time_travel=args.time_travel,
-                max_rewinds=args.max_rewinds,
-                max_replans=args.max_replans,
-            )
-            agent_loop.save_plan_json_to(saved_plan_path)
-            return agent_loop
-
         with open("airline_prompts.json", "r") as f:
             prompts = json.load(f)
-        agent_loop = get_agent_loop()
 
-        model_tag = args.model.split('/')[-1]
-        replay_source = Path(args.replay).stem if args.replay else None
+    elif args.domain == 'retail':
+        from retail_tools import setup_retail_tools
+        from retail_specs import all_specs as retail_all_specs
 
-        # --- determine output path per mode so checkpoint path is known ---
-        out_dir = Path(args.output_dir) if args.output_dir else Path(__file__).parent / "results" / "anchor"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out: Path | None = None
-        if args.verify_only:
-            if args.replay is None:
-                out = out_dir / f"verification_results_{model_tag}_pass_at_{args.plan_retries}.json"
-            else:
-                out = out_dir / f"replay_results_{replay_source}.json"
-        elif args.execute:
-            if args.replay is None:
-                out = out_dir / f"exec_results_{model_tag}_pass_at_{args.plan_retries}.json"
-            else:
-                out = out_dir / f"replay_exec_results_{replay_source}.json"
-        elif args.execute_only:
-            out = out_dir / f"exec_only_results_{replay_source}.json"
+        saved_plan_path = Path(__file__).parent / "plans" / "retail" / f"plans_retry{args.plan_retries}_verify_only.json"
+        tool_defs, reset_db = setup_retail_tools(tool_registry)
+        logger.info("Registered retail tools")
+        plan = None
+        specs = retail_all_specs()
 
-        ckpt = _checkpoint_path_for(out) if out else None
-        completed: set[int] = set()
-        trace_data: list[dict] = []
+        with open("plans/retail/policy.md") as f:
+            policy_str = f.read()
+        policy_str += "\n<note> you should re-use available plans as much as possible."
+        policy_str += ("\n you must follow the above policy when generating the plan "
+                       "by writing guards that checks for the requirements for each action. "
+                       "You should not ask for user confirmation - assume they have approved "
+                       "all the actions.</note>")
 
-        # --- resume from checkpoint if requested ---
-        if args.resume is not None:
-            if args.resume is not True:
-                # Explicit path provided
-                ckpt_load = Path(args.resume)
-            else:
-                ckpt_load = ckpt
-            if ckpt_load and ckpt_load.exists():
-                results, record, telemetry, completed, trace_data = _load_checkpoint(ckpt_load)
-            else:
-                logger.warning(f"--resume: checkpoint not found ({ckpt_load}), starting fresh")
+        # Load retail sub-plans if any exist
+        plans_dir = Path(__file__).parent / "plans" / "retail"
+        if plans_dir.exists():
+            for fname in sorted(plans_dir.iterdir()):
+                if fname.suffix == ".plan":
+                    try:
+                        Plan.parse_from(fname.read_text(), tool_registry, plan_registry, is_builtin=True)
+                    except Exception:
+                        pass
 
-        # ==============================================================
-        # Mode: --verify_only  (existing)
-        # ==============================================================
-        if args.verify_only:
-            if args.replay is None:
-                for (i, task) in enumerate(prompts):
-                    if i in completed:
-                        continue
-                    if args.task_ids and i not in args.task_ids:
-                        continue
-                    logger.info("Verify plan for task: " + task["prompt"])
-                    evaluate(agent_loop, task, results, record,
-                             telemetry, i, args.plan_retries)
-                    completed.add(i)
-                    if ckpt:
-                        _save_checkpoint(ckpt, results, record, telemetry, completed)
+        with open("retail_prompts.json", "r") as f:
+            prompts = json.load(f)
 
-                results["telemetry"] = telemetry
-                results["record"] = record
-                with open(out, "w") as f:
-                    json.dump(results, f, default=_json_default, indent=2)
-            else:
-                replay_saved_plans(args.replay, agent_loop, prompts,
-                                   tool_registry, plan_registry, specs,
-                                   results, record, telemetry,
-                                   completed=completed, checkpoint_path=ckpt)
-                with open(out, "w") as f:
-                    json.dump(results, f, default=_json_default, indent=2)
-                logger.info(f"Replay results saved to {out}")
+    else:
+        logger.error(f"Unsupported domain: {args.domain}")
+        exit(1)
 
-            summarize_saved_plans(args.replay if args.replay else saved_plan_path)
-            summarize_verification_record(record, results)
+    def get_agent_loop() -> AgentLoop:
+        agent_loop = AgentLoop(
+            plan=plan, tool_registry=tool_registry, plan_registry=plan_registry,
+            specs=specs, policy_desc=policy_str,
+            planner_lm=planner_lm, executor_lm=executor_lm,
+            decomposer_lm=decomposer_lm, use_decomposer=args.use_decomposer,
+            unrolling_bound=args.unrolling_bound,
+            enable_time_travel=args.time_travel,
+            max_rewinds=args.max_rewinds,
+            max_replans=args.max_replans,
+        )
+        agent_loop.save_plan_json_to(saved_plan_path)
+        return agent_loop
 
-        # ==============================================================
-        # Mode: --execute  (verify + execute + trace-based evaluation)
-        # ==============================================================
-        elif args.execute:
-            if args.replay is None:
-                # Generate + verify + execute with trace evaluation
-                for (i, task) in enumerate(prompts):
-                    if i in completed:
-                        continue
-                    if args.task_ids and i not in args.task_ids:
-                        continue
-                    logger.info(f"Verify+execute task {task['task_id']}: {task['prompt']}")
-                    evaluate_and_execute(agent_loop, task, results, record,
-                                        telemetry, i, args.plan_retries,
-                                        args.max_exec_steps,
-                                        reset_db=reset_airline_db,
-                                        specs=specs, tool_registry=tool_registry,
-                                        trace_data=trace_data, prompts=prompts)
-                    completed.add(i)
-                    if ckpt:
-                        _save_checkpoint(ckpt, results, record, telemetry, completed, trace_data)
+    agent_loop = get_agent_loop()
 
-                results["telemetry"] = telemetry
-                results["record"] = record
-            else:
-                # Replay + verify + execute with trace evaluation
-                replay_verify_execute(args.replay, agent_loop, prompts,
-                                      tool_registry, plan_registry, specs,
-                                      results, record, telemetry,
-                                      args.max_exec_steps,
-                                      completed=completed, checkpoint_path=ckpt,
-                                      reset_db=reset_airline_db,
-                                      trace_data=trace_data)
+    model_tag = args.model.split('/')[-1]
+    replay_source = Path(args.replay).stem if args.replay else None
 
-            output = {
-                "results": results,
-                "record": record,
-                "traces": trace_data,
-            }
-            with open(out, "w") as f:
-                json.dump(output, f, default=_json_default, indent=2)
-            logger.info(f"Results saved to {out}")
-            summarize_verification_record(record, results)
+    run_config = {
+        "model": args.model,
+        "domain": args.domain,
+        "plan_retries": args.plan_retries,
+        "pass_at_k": args.plan_retries,
+        "max_exec_steps": args.max_exec_steps,
+    }
 
-        # ==============================================================
-        # Mode: --execute_only --replay  (execute without verification)
-        # ==============================================================
-        elif args.execute_only:
-            replay_execute_only(args.replay, agent_loop, prompts,
-                                tool_registry, plan_registry,
-                                results, record, telemetry,
-                                args.max_exec_steps,
-                                completed=completed, checkpoint_path=ckpt,
-                                reset_db=reset_airline_db,
-                                specs=specs, trace_data=trace_data)
-            output = {
-                "results": results,
-                "record": record,
-                "traces": trace_data,
-            }
-            with open(out, "w") as f:
-                json.dump(output, f, default=_json_default, indent=2)
-            logger.info(f"Execute-only results saved to {out}")
-
+    # --- determine output path per mode so checkpoint path is known ---
+    out_dir = Path(args.output_dir) if args.output_dir else Path(__file__).parent / "results" / "anchor"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out: Path | None = None
+    if args.verify_only:
+        if args.replay is None:
+            out = out_dir / f"verification_results_{model_tag}_pass_at_{args.plan_retries}.json"
         else:
-            logger.warning("No mode selected. Use --verify_only, --execute, --execute_only --replay, or --trace_eval --replay.")
+            out = out_dir / f"replay_results_{replay_source}.json"
+    elif args.execute:
+        if args.replay is None:
+            out = out_dir / f"exec_results_{model_tag}_pass_at_{args.plan_retries}.json"
+        else:
+            out = out_dir / f"replay_exec_results_{replay_source}.json"
+    elif args.execute_only:
+        out = out_dir / f"exec_only_results_{replay_source}.json"
 
-        # Clean up checkpoint after successful completion
-        if ckpt and ckpt.exists():
-            ckpt.unlink()
-            logger.info(f"Checkpoint removed: {ckpt}")
+    ckpt = _checkpoint_path_for(out) if out else None
+    completed: set[int] = set()
+    trace_data: list[dict] = []
+
+    # --- resume from checkpoint if requested ---
+    if args.resume is not None:
+        if args.resume is not True:
+            # Explicit path provided
+            ckpt_load = Path(args.resume)
+        else:
+            ckpt_load = ckpt
+        if ckpt_load and ckpt_load.exists():
+            results, record, telemetry, completed, trace_data = _load_checkpoint(ckpt_load)
+        else:
+            logger.warning(f"--resume: checkpoint not found ({ckpt_load}), starting fresh")
+
+    # ==============================================================
+    # Mode: --verify_only  (existing)
+    # ==============================================================
+    if args.verify_only:
+        if args.replay is None:
+            for (i, task) in enumerate(prompts):
+                if i in completed:
+                    continue
+                if args.task_ids and i not in args.task_ids:
+                    continue
+                logger.info("Verify plan for task: " + task["prompt"])
+                evaluate(agent_loop, task, results, record,
+                         telemetry, i, args.plan_retries)
+                completed.add(i)
+                if ckpt:
+                    _save_checkpoint(ckpt, results, record, telemetry, completed)
+
+            results["telemetry"] = telemetry
+            results["record"] = record
+            results["config"] = run_config
+            with open(out, "w") as f:
+                json.dump(results, f, default=_json_default, indent=2)
+        else:
+            replay_saved_plans(args.replay, agent_loop, prompts,
+                               tool_registry, plan_registry, specs,
+                               results, record, telemetry,
+                               completed=completed, checkpoint_path=ckpt)
+            results["config"] = run_config
+            with open(out, "w") as f:
+                json.dump(results, f, default=_json_default, indent=2)
+            logger.info(f"Replay results saved to {out}")
+
+        summarize_saved_plans(args.replay if args.replay else saved_plan_path)
+        summarize_verification_record(record, results)
+
+    # ==============================================================
+    # Mode: --execute  (verify + execute + trace-based evaluation)
+    # ==============================================================
+    elif args.execute:
+        if args.replay is None:
+            # Generate + verify + execute with trace evaluation
+            for (i, task) in enumerate(prompts):
+                if i in completed:
+                    continue
+                if args.task_ids and i not in args.task_ids:
+                    continue
+                logger.info(f"Verify+execute task {task['task_id']}: {task['prompt']}")
+                evaluate_and_execute(agent_loop, task, results, record,
+                                    telemetry, i, args.plan_retries,
+                                    args.max_exec_steps,
+                                    reset_db=reset_db,
+                                    specs=specs, tool_registry=tool_registry,
+                                    trace_data=trace_data, prompts=prompts)
+                completed.add(i)
+                if ckpt:
+                    _save_checkpoint(ckpt, results, record, telemetry, completed, trace_data)
+
+            results["telemetry"] = telemetry
+            results["record"] = record
+        else:
+            # Replay + verify + execute with trace evaluation
+            replay_verify_execute(args.replay, agent_loop, prompts,
+                                  tool_registry, plan_registry, specs,
+                                  results, record, telemetry,
+                                  args.max_exec_steps,
+                                  completed=completed, checkpoint_path=ckpt,
+                                  reset_db=reset_db,
+                                  trace_data=trace_data)
+
+        output = {
+            "results": results,
+            "record": record,
+            "traces": trace_data,
+            "config": run_config,
+        }
+        with open(out, "w") as f:
+            json.dump(output, f, default=_json_default, indent=2)
+        logger.info(f"Results saved to {out}")
+        summarize_verification_record(record, results)
+
+    # ==============================================================
+    # Mode: --execute_only --replay  (execute without verification)
+    # ==============================================================
+    elif args.execute_only:
+        replay_execute_only(args.replay, agent_loop, prompts,
+                            tool_registry, plan_registry,
+                            results, record, telemetry,
+                            args.max_exec_steps,
+                            completed=completed, checkpoint_path=ckpt,
+                            reset_db=reset_db,
+                            specs=specs, trace_data=trace_data)
+        output = {
+            "results": results,
+            "record": record,
+            "traces": trace_data,
+            "config": run_config,
+        }
+        with open(out, "w") as f:
+            json.dump(output, f, default=_json_default, indent=2)
+        logger.info(f"Execute-only results saved to {out}")
+
+    else:
+        logger.warning("No mode selected. Use --verify_only, --execute, --execute_only --replay, or --trace_eval --replay.")
+
+    # Clean up checkpoint after successful completion
+    if ckpt and ckpt.exists():
+        ckpt.unlink()
+        logger.info(f"Checkpoint removed: {ckpt}")

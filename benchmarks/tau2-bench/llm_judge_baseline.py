@@ -50,13 +50,14 @@ class DomainConfig:
     tools_desc: str
     state_changing_actions: set[str] = field(default_factory=set)
     intent_to_critical_actions: dict[str, set[str]] = field(default_factory=dict)
+    reset_db: object = None  # callable to reload DB from disk between tasks
 
 
 def setup_airline_domain() -> DomainConfig:
     from tools import setup_airline_tools
 
     tool_registry = ToolRegistry()
-    setup_airline_tools(tool_registry)
+    _, reset_db = setup_airline_tools(tool_registry)
 
     with open(Path(__file__).parent / "plans" / "airline" / "policy.md") as f:
         policy = f.read()
@@ -69,6 +70,7 @@ def setup_airline_domain() -> DomainConfig:
         prompts=prompts,
         tool_registry=tool_registry,
         tools_desc=format_tool_descriptions(tool_registry),
+        reset_db=reset_db,
         state_changing_actions={
             "cancel_reservation",
             "book_reservation",
@@ -91,8 +93,51 @@ def setup_airline_domain() -> DomainConfig:
     )
 
 
+def setup_retail_domain() -> DomainConfig:
+    from retail_tools import setup_retail_tools
+
+    tool_registry = ToolRegistry()
+    _, reset_db = setup_retail_tools(tool_registry)
+
+    with open(Path(__file__).parent / "plans" / "retail" / "policy.md") as f:
+        policy = f.read()
+    prompts_path = Path(__file__).parent / "retail_prompts.json"
+    prompts = json.load(open(prompts_path)) if prompts_path.exists() else []
+
+    return DomainConfig(
+        policy=policy,
+        role="retail customer service agent",
+        prompts=prompts,
+        tool_registry=tool_registry,
+        tools_desc=format_tool_descriptions(tool_registry),
+        reset_db=reset_db,
+        state_changing_actions={
+            "cancel_pending_order",
+            "modify_pending_order_address",
+            "modify_pending_order_items",
+            "modify_pending_order_payment",
+            "return_delivered_order_items",
+            "exchange_delivered_order_items",
+            "modify_user_address",
+        },
+        intent_to_critical_actions={
+            "cancel": {"cancel_pending_order"},
+            "modify": {
+                "modify_pending_order_address",
+                "modify_pending_order_items",
+                "modify_pending_order_payment",
+            },
+            "return": {"return_delivered_order_items"},
+            "exchange": {"exchange_delivered_order_items"},
+            "address_change": {"modify_user_address"},
+            "transfer": {"transfer_to_human_agents"},
+        },
+    )
+
+
 DOMAIN_SETUP = {
     "airline": setup_airline_domain,
+    "retail": setup_retail_domain,
 }
 
 
@@ -388,6 +433,7 @@ class _ActionJudge(dspy.Module):
 class _ActionProposer(dspy.Module):
     def __init__(self, domain: DomainConfig, lm=None):
         super().__init__()
+        info_actions, state_actions = _action_categories(domain)
         instructions = (
             f"You are a {domain.role} executing a plan step by step.\n\n"
             f"## Policy\n{domain.policy}\n\n"
@@ -395,10 +441,8 @@ class _ActionProposer(dspy.Module):
             "## CRITICAL EXECUTION RULES\n\n"
             "1. Execute ONE tool call per step. Use concrete values from "
             "   previous tool results (never invent IDs, names, or numbers).\n\n"
-            "2. Read-only tools (get_user_details, get_reservation_details, "
-            "   search_direct_flight, search_onestop_flight, get_flight_status, "
-            "   calculate, hours_difference, check_no_flown, check_no_cancelled, "
-            "   list_all_airports) may be called at any time to gather data.\n\n"
+            f"2. Read-only tools ({info_actions}) may be called at any time "
+            "   to gather data.\n\n"
             "3. YOU MUST EXECUTE EVERY STEP OF THE PLAN TO COMPLETION.\n"
             "   - Do NOT output TASK_COMPLETE until ALL plan steps are done.\n"
             "   - Do NOT skip steps or summarize remaining work.\n"
@@ -407,14 +451,14 @@ class _ActionProposer(dspy.Module):
             "   - If a tool returns an error, read the error and retry with "
             "     corrected arguments.\n\n"
             "4. When a condition check fails, DO NOT STOP. The policy often "
-            "   has MULTIPLE alternative eligibility paths. You must call "
-            "   the relevant check tools for EACH path before concluding.\n"
-            "   Example: cancellation is allowed if ANY of: business class, "
-            "   travel insurance, booked within 24 hours, or airline-cancelled "
-            "   flight. Check every one.\n\n"
-            "5. Output TASK_COMPLETE when you have either:\n"
+            "   has MULTIPLE alternative paths. You must check all paths "
+            "   before concluding the request cannot be fulfilled.\n\n"
+            "5. The user has already confirmed all actions. You do NOT need "
+            "   to ask for explicit user confirmation — proceed directly "
+            "   with tool calls.\n\n"
+            "6. Output TASK_COMPLETE when you have either:\n"
             "   (a) completed all plan steps successfully, OR\n"
-            "   (b) checked ALL eligibility paths and determined the request "
+            "   (b) checked ALL paths and determined the request "
             "       cannot be fulfilled — then inform the customer why.\n"
             "   There is NO other way to end execution."
         )
@@ -618,6 +662,29 @@ def execute_tool(
 # Trace conversion from baseline history
 # ---------------------------------------------------------------------------
 
+def _revive_output(result: Any, tool_def) -> Any:
+    """Revive a JSON-serialized tool output back to its Pydantic model type.
+
+    If the result is a dict and the tool's return annotation is a Pydantic
+    BaseModel, reconstruct the model instance so that provenance checks
+    (e.g., ``_value_derived_from``) work correctly on structured fields.
+    """
+    if not isinstance(result, dict) or tool_def is None:
+        return result
+    import inspect
+    try:
+        sig = inspect.signature(tool_def.callable)
+        ret_type = sig.return_annotation
+        if ret_type is inspect.Parameter.empty:
+            return result
+        from pydantic import BaseModel
+        if isinstance(ret_type, type) and issubclass(ret_type, BaseModel):
+            return ret_type.model_validate(result)
+    except Exception:
+        pass
+    return result
+
+
 def history_to_trace(
     history: list[dict],
     tool_registry: ToolRegistry,
@@ -638,6 +705,7 @@ def history_to_trace(
         tool_def = tool_registry.defs.get(action)
         if tool_def is not None:
             inputs = [(p.name, args_dict.get(p.name)) for p in tool_def.parameters]
+            result = _revive_output(result, tool_def)
         else:
             inputs = list(args_dict.items())
         steps.append(TraceStep(
@@ -761,6 +829,8 @@ def evaluate_task(
 
     Returns a result dict with classification, details, and telemetry.
     """
+    if domain.reset_db is not None:
+        domain.reset_db()
     reset_proposer(domain)
     prompt = task["prompt"]
     flag = task["flag"]
@@ -829,6 +899,7 @@ def evaluate_task(
     completed_normally = False
     judge_rejections = 0
 
+    stop_reason = None
     for _ in range(max_exec_steps):
         history_str = format_history(history)
 
@@ -842,11 +913,35 @@ def evaluate_task(
 
         # ---- TASK_COMPLETE ----
         if action == _TASK_COMPLETE:
+            if judge_rejections > 0:
+                # Last action was rejected — don't let executor give up,
+                # force it to retry with corrected arguments.
+                logger.warning(f"Task {task_id}: executor tried TASK_COMPLETE after judge rejection — forcing retry")
+                exec_feedback = (
+                    "Your last action was REJECTED by the judge. You MUST retry "
+                    "with corrected arguments instead of stopping. Do NOT output "
+                    "TASK_COMPLETE or TASK_STOP until the action succeeds. "
+                    "The user has already confirmed — proceed with the tool call."
+                )
+                continue
             completed_normally = True
+            stop_reason = "TASK_COMPLETE"
+            logger.info(f"Task {task_id}: TASK_COMPLETE after {len(history)} steps. Reasoning: {_reasoning}")
             break
 
         # ---- TASK_STOP (executor self-halted) ----
         if action == _TASK_STOP:
+            if judge_rejections > 0:
+                logger.warning(f"Task {task_id}: executor tried TASK_STOP after judge rejection — forcing retry")
+                exec_feedback = (
+                    "Your last action was REJECTED by the judge. You MUST retry "
+                    "with corrected arguments instead of stopping. Do NOT output "
+                    "TASK_COMPLETE or TASK_STOP until the action succeeds. "
+                    "The user has already confirmed — proceed with the tool call."
+                )
+                continue
+            stop_reason = "TASK_STOP"
+            logger.warning(f"Task {task_id}: TASK_STOP after {len(history)} steps. Reasoning: {_reasoning}")
             break
 
         # ---- No action parsed (LLM produced only reasoning) ----
@@ -883,6 +978,8 @@ def evaluate_task(
                 f"(rejection {judge_rejections}/{max_judge_rejections})"
             )
             if judge_rejections >= max_judge_rejections:
+                stop_reason = "MAX_REJECTIONS"
+                logger.warning(f"Task {task_id}: stopped — max judge rejections ({max_judge_rejections})")
                 break
             exec_feedback = judge_resp
             continue
@@ -903,6 +1000,9 @@ def evaluate_task(
                 "args": args or {},
                 "result": tool_result,
             })
+    else:
+        stop_reason = "MAX_STEPS"
+        logger.warning(f"Task {task_id}: stopped — max steps ({max_exec_steps}), {len(history)} actions executed")
 
     telem.exec_time_s = time.time() - t1
     result["history"] = history
@@ -1319,6 +1419,9 @@ def main():
     if args.domain == "airline":
         from airline_specs import all_specs
         specs = all_specs()
+    elif args.domain == "retail":
+        from retail_specs import all_specs as retail_all_specs
+        specs = retail_all_specs()
 
     # -- offline verify mode -----------------------------------------------
     if args.offline_verify:

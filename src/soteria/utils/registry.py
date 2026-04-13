@@ -352,10 +352,18 @@ def tool_def_from_callable(
     """
     tool_name = name or fn.__name__
 
-    # Description: first line of docstring, or fall back to tool name.
+    # Description: full docstring excluding Raises section, or tool name.
     if description is None:
         doc = inspect.getdoc(fn)
-        description = doc.split("\n", 1)[0].strip() if doc else tool_name
+        if doc:
+            lines = []
+            for line in doc.split("\n"):
+                if line.strip().rstrip(":") in ("Raises",):
+                    break
+                lines.append(line)
+            description = "\n".join(lines).strip() or doc.split("\n", 1)[0].strip()
+        else:
+            description = tool_name
 
     contract_source: str = "placeholder" if not (pre or post) else "explicit"
     contract_def = tool_registry.make_contract(

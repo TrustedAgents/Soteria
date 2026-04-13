@@ -1,0 +1,16 @@
+Modify the payment method of a pending order after authenticating the user and verifying the order status.
+
+Inputs (in order):
+  1. email: str — the user's email for authentication (empty if using name+zip)
+  2. first_name: str — the user's first name (empty if using email)
+  3. last_name: str — the user's last name (empty if using email)
+  4. zip: str — the user's zip code (empty if using email)
+  5. order_id: str — the order identifier
+
+Preconditions:
+  - order_id != ''
+
+Output:
+  - modify_result: Order — the order record after payment modification
+
+This plan authenticates the user, looks up the order, verifies it is pending and belongs to the user, looks up the user profile, selects a new payment method (different from original) via llm_eval, then calls modify_pending_order_payment. Halts if any check fails.

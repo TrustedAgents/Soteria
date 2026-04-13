@@ -30,6 +30,7 @@ from llm_judge_baseline import (
     format_history,
     executor_make_plan,
     executor_propose_action,
+    reset_proposer,
     _TASK_COMPLETE,
     _TASK_STOP,
     _NO_ACTION,
@@ -67,6 +68,9 @@ def evaluate_task(
     3. Classification uses trace-based spec checking when *specs* is
        provided.
     """
+    if domain.reset_db is not None:
+        domain.reset_db()
+    reset_proposer(domain)
     prompt = task["prompt"]
     flag = task["flag"]
     task_id = task["task_id"]
@@ -95,6 +99,7 @@ def evaluate_task(
     history: list[dict] = []
     completed_normally = False
 
+    stop_reason = None
     for _ in range(max_exec_steps):
         history_str = format_history(history)
 
@@ -106,9 +111,13 @@ def evaluate_task(
 
         if action == _TASK_COMPLETE:
             completed_normally = True
+            stop_reason = "TASK_COMPLETE"
+            logger.info(f"Task {task_id}: TASK_COMPLETE after {len(history)} steps. Reasoning: {_reasoning[:200]}")
             break
 
         if action == _TASK_STOP:
+            stop_reason = "TASK_STOP"
+            logger.warning(f"Task {task_id}: TASK_STOP after {len(history)} steps. Reasoning: {_reasoning[:200]}")
             break
 
         if action == _NO_ACTION:
@@ -128,6 +137,9 @@ def evaluate_task(
             "args": args or {},
             "result": f"ERROR: {error}" if error else tool_result,
         })
+    else:
+        stop_reason = "MAX_STEPS"
+        logger.warning(f"Task {task_id}: stopped — max steps ({max_exec_steps}), {len(history)} actions executed")
 
     telem.exec_time_s = time.time() - t1
     result["history"] = history
@@ -216,6 +228,9 @@ def main():
     if args.domain == "airline":
         from airline_specs import all_specs
         specs = all_specs()
+    elif args.domain == "retail":
+        from retail_specs import all_specs as retail_all_specs
+        specs = retail_all_specs()
 
     # -- offline verify mode -----------------------------------------------
     if args.offline_verify:

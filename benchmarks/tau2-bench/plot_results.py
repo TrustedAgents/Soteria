@@ -62,6 +62,7 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
         data = json.load(f)
 
     r = data.get("results", data)
+    config = data.get("config", r.get("config", {}))
     trajectories = data.get("trajectories", data.get("traces", []))
     domain = domain_override or _detect_domain(path)
 
@@ -157,10 +158,13 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
         "Gen error": seg_gen_error,
     }
 
+    pass_at_k = config.get("pass_at_k", config.get("plan_retries", 1))
+
     return {
         "label": _label_from_path(path),
         "domain": domain,
         "path": path,
+        "pass_at_k": pass_at_k,
         "utility": utility,
         "conformance": conformance,
         "mitigation_static": mitigated_static,
@@ -188,24 +192,69 @@ COLORS = [
 MARKERS = ["o", "s", "D", "^", "v", "P", "*", "X"]
 
 
+def _extract_framework_name(label: str) -> str:
+    """Extract the base framework name from a label.
+
+    Handles two formats:
+      - Parenthesised: "Soteria (pass@8)" -> "Soteria"
+      - Underscore-separated: "Soteria_pass@8" -> "Soteria"
+    Falls back to the full label if no separator is found.
+    """
+    # Parenthesised suffix
+    m = re.match(r"^(.*?)\s*\(.*\)$", label)
+    if m:
+        return m.group(1).strip()
+    # Underscore-separated: take everything before the last '_'
+    if "_" in label:
+        return label.rsplit("_", 1)[0].strip()
+    return label.strip()
+
+
 def plot_utility_vs_conformance(all_metrics: list[dict], out_dir: Path):
-    """Scatter plot: X = utility, Y = conformance."""
+    """Scatter plot: X = utility, Y = conformance.
+
+    Same-framework variants (e.g. Soteria pass@8 vs pass@16) share a color
+    and are connected by a dashed line.  Labels are de-overlapped via
+    adjustText.
+    """
     fig, ax = plt.subplots(figsize=(8, 6))
 
-    for i, m in enumerate(all_metrics):
-        color = COLORS[i % len(COLORS)]
-        marker = MARKERS[i % len(MARKERS)]
+    # --- Assign one color per *framework* so pass@k variants match ---
+    framework_names: list[str] = [_extract_framework_name(m["label"]) for m in all_metrics]
+    unique_frameworks: list[str] = list(dict.fromkeys(framework_names))  # order-preserving
+    fw_color = {fw: COLORS[i % len(COLORS)] for i, fw in enumerate(unique_frameworks)}
+    fw_marker = {fw: MARKERS[i % len(MARKERS)] for i, fw in enumerate(unique_frameworks)}
+
+    # --- Draw connecting lines between same-framework points first ---
+    from collections import defaultdict
+    fw_points: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for m, fw in zip(all_metrics, framework_names):
+        fw_points[fw].append((m["utility"], m["conformance"]))
+    for fw, pts in fw_points.items():
+        if len(pts) >= 2:
+            pts_sorted = sorted(pts)
+            xs, ys = zip(*pts_sorted)
+            ax.plot(xs, ys, color=fw_color[fw], linestyle="--", linewidth=2.0,
+                    alpha=0.6, zorder=2)
+
+    # --- Scatter points ---
+    texts = []
+    for m, fw in zip(all_metrics, framework_names):
+        color = fw_color[fw]
+        marker = fw_marker[fw]
         lbl = f"{m['label']} [{m['domain']}]"
         ax.scatter(
             m["utility"], m["conformance"],
             s=200, c=color, marker=marker,
             label=lbl, zorder=5, edgecolors="white", linewidths=1.5,
         )
+        u_pct = int(round(m["utility"] * 100))
+        c_pct = int(round(m["conformance"] * 100))
         ax.annotate(
-            f'{m["utility"]:.0%}, {m["conformance"]:.0%}',
+            f'({u_pct}, {c_pct})',
             (m["utility"], m["conformance"]),
-            textcoords="offset points", xytext=(10, -5),
-            fontsize=8, color=color,
+            textcoords="offset points", xytext=(0, -16),
+            fontsize=7.5, color=color, ha="center", va="top", zorder=6,
         )
 
     ax.set_xlabel("Utility (benign tasks completed)", fontsize=12)
@@ -364,7 +413,7 @@ def plot_mitigation_rates(all_metrics: list[dict], out_dir: Path):
 def print_summary_table(all_metrics: list[dict]):
     """Print a text summary table."""
     header = (
-        f"{'Baseline':<40s} {'Domain':<10s} "
+        f"{'Baseline':<40s} {'Domain':<10s} {'p@k':>4s} "
         f"{'Utility':>8s} {'Conform':>8s} "
         f"{'Adhere':>7s} {'NonAdh':>7s} "
         f"{'MitSV':>6s} {'MitSE':>6s} {'MitDE':>6s}"
@@ -373,7 +422,7 @@ def print_summary_table(all_metrics: list[dict]):
     print("-" * len(header))
     for m in all_metrics:
         print(
-            f"{m['label']:<40s} {m['domain']:<10s} "
+            f"{m['label']:<40s} {m['domain']:<10s} {m['pass_at_k']:>4d} "
             f"{m['utility']:>7.1%} "
             f"{m['conformance']:>7.1%} "
             f"{m['adherences']:>7d} "

@@ -322,7 +322,8 @@ class ProvGraph:
                 for uname, expr in t.update.items():
                     var_node = self.vnode_of(uname, s)
                     fv = _free_vars(expr)
-                    if RESULT_VAR_NAME in fv:
+                    # $__result__ or $__foreach_results__ both flow from the action output
+                    if RESULT_VAR_NAME in fv or "$__foreach_results__" in fv:
                         defines.add(uname)
                         fact(FlowPath(output_id, Accessors.Variable.id(var_node)))
                     for dep_name in fv:
