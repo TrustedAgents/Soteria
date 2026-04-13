@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from soteria.plan.plan import Plan
-from soteria.utils.compile import ToolRegistry, PlanRegistry, tool_def_from_callable, reset_solver
+from soteria.utils.compile import ToolRegistry, PlanRegistry, tool_def_from_callable
 from soteria.verify.progress import (
     structurally_reach,
     guard_feasible,

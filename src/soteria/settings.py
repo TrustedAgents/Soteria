@@ -142,11 +142,20 @@ def resolve_api_key(
     provider = provider_key or ""
     if provider == "anthropic":
         return os.environ.get("ANTHROPIC_API_KEY")
-    elif provider in ("openai", "azure"):
+    elif provider == "openai":
         return os.environ.get("OPENAI_KEY") or os.environ.get("OPENAI_API_KEY")
+    elif provider == "azure":
+        return (
+            os.environ.get("AZURE_API_KEY")
+            or os.environ.get("AZURE_OPENAI_API_KEY")
+            or os.environ.get("OPENAI_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
     else:
         return (
             os.environ.get("OPENAI_KEY")
             or os.environ.get("OPENAI_API_KEY")
             or os.environ.get("ANTHROPIC_API_KEY")
+            or os.environ.get("AZURE_API_KEY")
+            or os.environ.get("AZURE_OPENAI_API_KEY")
         )
