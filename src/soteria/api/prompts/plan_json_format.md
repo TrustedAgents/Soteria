@@ -85,6 +85,9 @@ Output a JSON object with a `"plans"` key containing a list of plan objects.
 ```
 
 ### Invoke sub-plan (two transitions per invoke — one accepted, one halted)
+
+**Both transitions are REQUIRED. Omitting either one causes a verification error.**
+
 ```json
 {
   "src": "book",
