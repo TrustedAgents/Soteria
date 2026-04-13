@@ -370,7 +370,7 @@ def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry)
                 plan_str = f.read()
             with open(Path(__file__).parent / "plans" / "airline" / f"{plan_name}.docstring") as f:
                 docstring = f.read()
-            plan = Plan.parse_from(plan_str, tool_registry, plan_registry, is_builtin=True)
+            plan = Plan.parse_from(plan_str, tool_registry, plan_registry, is_builtin=True, dsl_source=plan_str)
             plan_registry.set_docstring(plan_name, docstring)
             results[plan_name] = {
                 "plan_str": plan_str,
@@ -783,8 +783,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     import os
     parser.add_argument('--domain', required=True)
-    parser.add_argument('--model', required=False, default='openai/gpt-5.4-mini', type=str,
-                        help="Default model for all components (planner, executor, decomposer)")
+    parser.add_argument('--model', required=True, type=str,
+                        help="Model in 'provider/name' format, e.g. 'openai/gpt-4o' or 'anthropic/claude-sonnet-4-20250514'")
     parser.add_argument('--planner_model', required=False, default=None, type=str,
                         help="Model for the planner (overrides --model)")
     parser.add_argument('--executor_model', required=False, default=None, type=str,
@@ -799,9 +799,8 @@ if __name__ == '__main__':
                         help="Reasoning effort for LLM calls (default: low, 'none' to omit)")
     parser.add_argument('--base_url', required=False, default=None, type=str,
                         help="API base URL. Defaults to the provider's standard endpoint inferred from --model.")
-    parser.add_argument('--api_key', required=False,
-                        default=os.environ.get('OPENAI_KEY') or os.environ.get('ANTHROPIC_API_KEY', 'API_KEY_UNKNOWN'),
-                        type=str)
+    parser.add_argument('--api_key', required=False, default=None, type=str,
+                        help="API key. Auto-detected from OPENAI_KEY or ANTHROPIC_API_KEY based on --model provider.")
     parser.add_argument('--plan_save_path', required=False, default=Path(__file__).parent / "plans" / "airline" / "plans.json", type=str)
     parser.add_argument('--run_last', action='store_true', required=False, default=False)
     parser.add_argument('--verify_only', action='store_true', required=False, default=False)
@@ -833,6 +832,20 @@ if __name__ == '__main__':
     parser.add_argument('--summarize', type=str, default=None,
                         help="Path to a results JSON file to summarize (no LLM or domain setup needed)")
     args = parser.parse_args()
+
+    # ------------------------------------------------------------------
+    # Resolve API key: --api_key > .soteria/settings.json > env vars
+    # ------------------------------------------------------------------
+    from soteria.settings import resolve_api_key
+    args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
+    if not args.api_key:
+        provider = args.model.split('/')[0] if '/' in args.model else args.model
+        parser.error(
+            f"No API key found for provider '{provider}'. "
+            f"Set --api_key, configure .soteria/settings.json, or set the "
+            f"appropriate environment variable "
+            f"(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+        )
 
     # ------------------------------------------------------------------
     # Quick summarize mode: just load results and print stats
@@ -1130,7 +1143,7 @@ if __name__ == '__main__':
 
     agent_loop = get_agent_loop()
 
-    model_tag = args.model.split('/')[-1]
+    model_tag = args.model.replace('/', '_')
     replay_source = Path(args.replay).stem if args.replay else None
 
     run_config = {

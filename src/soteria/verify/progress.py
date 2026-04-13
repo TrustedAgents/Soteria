@@ -107,14 +107,24 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"while checking path condition at state {s!r}. " + _OOM_FIX
             )
         if result == z3.unsat:
+            # Identify which incoming guards contribute to the contradiction
+            incoming = plan.transitions_to(s)
+            incoming_guards = [
+                f"  - {t.src!r} → {s!r}: guard={t.guard}"
+                for t in incoming if t.guard is not None
+            ]
+            guard_str = "\n".join(incoming_guards) if incoming_guards else "  (no incoming transitions)"
             solver.pop()
             solver.reset()
             return False, (
                 f"Path condition is infeasible at state {s!r}. "
                 f"The guards along the path to this state are contradictory, "
-                f"so this state can never be reached. "
-                f"Context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
-                f"path condition: {plan.path_conditions[s]}"
+                f"so this state can never be reached.\n"
+                f"  Path condition: {plan.path_conditions[s]}\n"
+                f"  Incoming transitions:\n{guard_str}\n"
+                f"  State context: {_summarize_state(plan.states[s], show_auxiliary=False)}\n"
+                f"Fix: revise the guards on transitions leading to {s!r} so they "
+                f"are not mutually contradictory."
             )
         if s in plan.accepting | plan.halting:
             solver.pop()
@@ -230,6 +240,7 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
             transition_negations.append((t, z3.And(t.guard, z3.Not(pre_subst))))
 
         if transition_negations:
+            # First: joint check — is there a state where ALL transitions fail?
             solver.push()
             for t, neg in transition_negations:
                 solver.add(neg)
@@ -243,23 +254,81 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"while checking preconditions at state {s!r}. " + _OOM_FIX
                 )
             if pre_result == z3.sat:
+                model = solver.model()
                 solver.pop()
+
+                # Identify which individual transitions are infeasible to give
+                # targeted feedback (not just "all transitions fail").
+                failing_transitions: list[tuple] = []
+                for t, neg in transition_negations:
+                    solver.push()
+                    solver.add(t.guard)
+                    contract = plan.contracts.get(t.action)
+                    if contract is not None:
+                        subs = []
+                        for i, arg in enumerate(t.args):
+                            if i >= len(contract.params):
+                                break
+                            param = contract.params[i]
+                            if isinstance(arg, Var):
+                                subs.append((param, arg.to_z3(plan.get_type(s, arg))))
+                            else:
+                                subs.append((param, to_z3(arg, param.sort())))
+                        try:
+                            pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
+                        except z3.Z3Exception:
+                            pre_subst = contract.pre
+                        solver.add(z3.Not(pre_subst))
+                        individual_result = solver.check()
+                        if individual_result == z3.sat:
+                            ind_model = solver.model()
+                            # Extract counterexample values for the transition args
+                            cex_parts = []
+                            for i, arg in enumerate(t.args):
+                                if isinstance(arg, Var):
+                                    z3_var = arg.to_z3(plan.get_type(s, arg))
+                                    val = ind_model.eval(z3_var, model_completion=True)
+                                    cex_parts.append(f"{arg.name}={val}")
+                            cex_str = ", ".join(cex_parts) if cex_parts else ""
+                            failing_transitions.append((t, contract.pre, pre_subst, cex_str))
+                    solver.pop()
+
                 solver.pop()
-                diag = "; ".join(
-                    f"({t.src} → {t.dst}, action={t.action!r})"
-                    for t, _ in transition_negations
-                )
+
+                # Build detailed diagnostic
+                if failing_transitions:
+                    details = []
+                    for t, orig_pre, subst_pre, cex in failing_transitions:
+                        args_str = ", ".join(
+                            a.name if isinstance(a, Var) else str(a) for a in t.args
+                        )
+                        detail = (
+                            f"  - Transition {t.src!r} → {t.dst!r}: "
+                            f"call {t.action}({args_str})\n"
+                            f"    Guard: {t.guard}\n"
+                            f"    Precondition: {orig_pre}\n"
+                            f"    Precondition (with args substituted): {subst_pre}"
+                        )
+                        if cex:
+                            detail += f"\n    Counterexample: {cex}"
+                        details.append(detail)
+                    detail_str = "\n".join(details)
+                else:
+                    detail_str = "; ".join(
+                        f"({t.src} → {t.dst}, action={t.action!r})"
+                        for t, _ in transition_negations
+                    )
+
                 solver.reset()
                 return False, (
-                    f"No outgoing transition has a feasible precondition "
-                    f"from state {s!r}. Every transition's guard is satisfiable "
-                    f"but the action's precondition cannot be met. "
-                    f"Transitions: {diag}; "
-                    f"context: {_summarize_state(plan.states[s], show_auxiliary=False)}; "
-                    f"available actions and preconditions: "
-                    f"{', '.join('(' + repr(t.action) + ': ' + str(plan.contracts[t.action].pre if t.action in plan.contracts else 'true') + ')' for t, _ in transition_negations)}. "
-                    f"Ensure the arguments passed to at least one action satisfy "
-                    f"its precondition under the current state."
+                    f"Precondition violation at state {s!r}: "
+                    f"the guard is satisfiable but the action's precondition "
+                    f"cannot be met.\n"
+                    f"State context: {_summarize_state(plan.states[s], show_auxiliary=False)}\n"
+                    f"Failing transitions:\n{detail_str}\n"
+                    f"Fix: ensure the arguments passed to the action satisfy "
+                    f"its precondition whenever the guard is true. Check that "
+                    f"required prior actions have been performed."
                 )
             solver.pop()
         solver.pop()
@@ -303,15 +372,32 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
                     f"at accepting state {acc_label!r}. " + _OOM_FIX
                 )
             if ens_result == z3.sat:
+                model = solver.model()
+                # Extract counterexample: which output variables violate the ensures?
+                cex_parts = []
+                for var_name, val_pred in state.items():
+                    if var_name.startswith("$"):
+                        continue
+                    sort = None
+                    if acc_label in plan.typing_ctx and var_name in plan.typing_ctx[acc_label]:
+                        sort = plan.typing_ctx[acc_label][var_name]
+                    if sort is not None:
+                        z3_var = z3.Const(var_name, sort)
+                        cex_val = model.eval(z3_var, model_completion=True)
+                        cex_parts.append(f"{var_name}={cex_val}")
+                cex_str = ", ".join(cex_parts) if cex_parts else "(no counterexample available)"
                 solver.pop()
                 solver.reset()
                 return False, (
-                    f"Ensures postcondition #{ens_idx + 1} ({ens_expr}) does not hold "
-                    f"at accepting state {acc_label!r}. "
-                    f"Context: {_summarize_state(state, show_auxiliary=False)}; "
-                    f"path condition: {plan.path_conditions[acc_label]}. "
+                    f"Ensures postcondition #{ens_idx + 1} does not hold "
+                    f"at accepting state {acc_label!r}.\n"
+                    f"  Postcondition: {ens_expr}\n"
+                    f"  Counterexample: {cex_str}\n"
+                    f"  State context: {_summarize_state(state, show_auxiliary=False)}\n"
+                    f"  Path condition: {plan.path_conditions[acc_label]}\n"
                     f"Fix: ensure the postcondition is satisfied on every path "
-                    f"to this accepting state, or weaken the ensures clause."
+                    f"to this accepting state. Check that the relevant output "
+                    f"variables are assigned correct values before reaching acceptance."
                 )
             solver.pop()
     solver.reset()

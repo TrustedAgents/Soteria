@@ -107,16 +107,6 @@ def _sum_usage(lm: dspy.LM | None, start_idx: int) -> tuple[int, int]:
 # LM configuration
 # ---------------------------------------------------------------------------
 
-def load_config() -> dict[str, str]:
-    """Load LM configuration from .anchor-settings.json in the current directory."""
-    config_path = Path(__file__).parent.parent / ".anchor-settings.json"
-    if not config_path.is_file():
-        raise FileNotFoundError(
-            "LM configuration file '.anchor-settings.json' not found in the current directory."
-        )
-    with open(config_path) as f:
-        return json.load(f)
-
 def create_lm(
     model: str | None = None,
     api_base: str | None = None,
@@ -130,13 +120,22 @@ def create_lm(
     Parameters
     ----------
     model : str | None
-        Model identifier.  Use ``"openai/<name>"`` for OpenAI-compatible APIs
-        (e.g. ``"openai/gpt-4o"``, ``"openai/meta-llama/Llama-3-70b"``).
-        Falls back to ``.anchor-settings.json`` when ``None``.
+        Model identifier in ``"provider/model-name"`` format.  Supports any
+        provider available through DSPy/litellm, including:
+
+        - ``"openai/gpt-4o"``
+        - ``"anthropic/claude-sonnet-4-20250514"``
+        - ``"azure/my-deployment"``
+        - ``"openai/llama3"`` (local via Ollama with *api_base*)
+
+        Falls back to ``.soteria/settings.json`` when ``None``.
     api_base : str | None
-        Base URL for the API endpoint.  Falls back to config file when ``None``.
+        Base URL for the API endpoint.  Required for local deployments
+        (e.g. ``"http://localhost:8000/v1"``).  Falls back to settings file
+        when ``None``.  Omit for hosted providers (OpenAI, Anthropic).
     api_key : str | None
-        API key.  Falls back to config file when ``None``.
+        API key.  Falls back to settings file, then provider-specific
+        environment variables (``OPENAI_KEY``, ``ANTHROPIC_API_KEY``).
     **kwargs
         Additional keyword arguments forwarded to ``dspy.LM``
         (e.g. ``temperature``, ``max_tokens``).
@@ -149,20 +148,32 @@ def create_lm(
     Examples
     --------
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
-    >>> executor_lm = create_lm("openai/gpt-3.5-turbo", api_key="sk-...")
+    >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
     """
-    if model is None or api_key is None:
-        logger.info("loading default config from .anchor-settings.json")
-        config = load_config()
-        model = model or config.get("model")
-        # Only fall back to config base_url when caller did not supply api_base at all.
-        if api_base is None:
-            api_base = config.get("base_url")
-        api_key = api_key or config.get("api_key")
-        if not (model and api_key):
-            raise ValueError(
-                "Incomplete LM configuration. Please provide 'model' and 'api_key' either as arguments or in .anchor-settings.json."
-            )
+    from soteria.settings import load_settings, resolve_api_key
+
+    # Infer provider key from model for settings lookup
+    provider_key = model.split("/")[0].lower() if model and "/" in model else None
+    settings = load_settings(provider=provider_key)
+    if model is None:
+        model = settings.get("model")
+    if api_base is None:
+        api_base = settings.get("base_url")
+    api_key = resolve_api_key(model=model, api_key=api_key)
+
+    if not model:
+        raise ValueError(
+            "No model specified. Provide 'model' as an argument, "
+            "in .soteria/settings.json, or via --model on the command line."
+        )
+    if not api_key:
+        raise ValueError(
+            "No API key found. Provide 'api_key' as an argument, "
+            "set 'api_key_env' in .soteria/settings.json, "
+            "or set the appropriate environment variable "
+            "(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+        )
+
     lm_kwargs: dict[str, Any] = {}
     if api_base is not None:
         lm_kwargs["api_base"] = api_base
@@ -173,28 +184,36 @@ def create_lm(
 
 
 def configure_lm(
-    model: str | None = "openai/gpt-4o",
+    model: str | None = None,
     api_base: str | None = None,
     api_key: str | None = None,
     **kwargs: Any,
 ) -> dspy.LM:
     """Create a DSPy language model and set it as the global default.
 
-    Supports OpenAI API and OpenAI-compatible local deployments
-    (vLLM, Ollama, llama.cpp, etc.).  To create an LM *without* setting the
-    global default (e.g. for per-agent models), use :func:`create_lm`.
+    Supports any provider available through DSPy/litellm: OpenAI, Anthropic,
+    Azure, and local deployments (vLLM, Ollama, llama.cpp, etc.).  To create
+    an LM *without* setting the global default (e.g. for per-agent models),
+    use :func:`create_lm`.
 
     Parameters
     ----------
-    model : str
-        Model identifier.  Use ``"openai/<name>"`` for OpenAI-compatible APIs
-        (e.g. ``"openai/gpt-4o"``, ``"openai/meta-llama/Llama-3-70b"``).
+    model : str | None
+        Model identifier in ``"provider/model-name"`` format.  Examples:
+
+        - ``"openai/gpt-4o"``
+        - ``"anthropic/claude-sonnet-4-20250514"``
+        - ``"azure/my-deployment"``
+        - ``"openai/llama3"`` (local via Ollama with *api_base*)
+
+        Falls back to ``.soteria/settings.json`` when ``None``.
     api_base : str | None
         Base URL for the API endpoint.  Required for local deployments
-        (e.g. ``"http://localhost:8000/v1"``).
+        (e.g. ``"http://localhost:8000/v1"``).  Omit for hosted providers.
     api_key : str | None
-        API key.  For local deployments without auth, pass any non-empty
-        string (e.g. ``"local"``).
+        API key.  Falls back to settings file, then provider-specific
+        environment variables.  For local deployments without auth,
+        pass any non-empty string (e.g. ``"local"``).
     **kwargs
         Additional keyword arguments forwarded to ``dspy.LM``
         (e.g. ``temperature``, ``max_tokens``).
@@ -207,6 +226,7 @@ def configure_lm(
     Examples
     --------
     >>> configure_lm("openai/gpt-4o", api_key="sk-...")
+    >>> configure_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
     >>> configure_lm("openai/llama3", api_base="http://localhost:8000/v1", api_key="local")
     """
     lm = create_lm(model=model, api_base=api_base, api_key=api_key, **kwargs)
@@ -1201,10 +1221,43 @@ class AgentLoop:
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
                 fix_instruction = exc.fix or "Review the plan against the specification and correct the violation."
+
+                # Targeted repair: include the current plan JSON so the planner
+                # can make surgical fixes instead of regenerating from scratch.
+                plan_json_context = ""
+                if result and result.plan_str:
+                    plan_json_context = (
+                        f"\n\n## Current plan (fix this, do NOT rewrite from scratch)\n"
+                        f"```\n{result.plan_str}\n```"
+                    )
+
+                # Classify the failure scope to guide repair strategy
+                is_localized = exc.spec in (
+                    "GuardFeasibility", "PreconditionFeasibility",
+                    "EnsuresPostcondition", "Safety",
+                )
+                if is_localized:
+                    repair_guidance = (
+                        f"\n\n## Repair strategy"
+                        f"\nThis is a LOCALIZED failure — only the specific state/transition "
+                        f"mentioned above needs to change. Do NOT restructure the plan."
+                        f"\n- Keep all states, transitions, and tool calls that are NOT mentioned in the error."
+                        f"\n- Only modify the failing guard, update expression, or add the missing transition."
+                        f"\n- Re-emit the full plan JSON with the minimal fix applied."
+                    )
+                else:
+                    repair_guidance = (
+                        f"\n\n## Repair strategy"
+                        f"\nThis is a structural failure. You may need to add/remove states "
+                        f"or transitions. Still prefer minimal changes over a full rewrite."
+                    )
+
                 verifier_msg = (
                     f"\n\nVerification failed on attempt {attempt + 1}."
                     f"\n\n## What went wrong\n{exc.message}"
                     f"\n\n## How to fix\n{fix_instruction}"
+                    f"{plan_json_context}"
+                    f"{repair_guidance}"
                     f"\n\n## Instructions"
                     f"\n- Fix the current plan rather than generating a new one from scratch."
                     f"\n- Generate from scratch *only when* it is impossible to fix the current plan."
@@ -1330,22 +1383,14 @@ class AgentLoop:
                 raise VerificationError(
                     f"{plan_err_prefix}: {msg}",
                     spec="GuardFeasibility",
-                    fix="At a non-terminal state, no outgoing transition guard is satisfiable "
-                        "given the path condition. This means the plan gets stuck. "
-                        "Revise the guards so that at least one outgoing transition is "
-                        "enabled at every non-terminal state, or add a new transition to "
-                        "handle the uncovered case.",
+                    fix=msg,  # progress.py now includes detailed fix guidance
                 )
             ok, msg = precondition_feasible(unrolled_plan)
             if not ok:
                 raise VerificationError(
                     f"{plan_err_prefix}: {msg}",
                     spec="PreconditionFeasibility",
-                    fix="A transition's guard is satisfiable but the action's precondition "
-                        "is not met under that guard. Ensure the arguments passed to the "
-                        "action satisfy its precondition whenever the guard is true. "
-                        "Check that you are passing the correct variables and that "
-                        "any required prior actions have been performed.",
+                    fix=msg,  # progress.py now includes per-transition details + counterexamples
                 )
             
             logger.info("[Verify] Checking postconditions ...")
@@ -1354,10 +1399,7 @@ class AgentLoop:
                 raise VerificationError(
                     f"{plan_err_prefix}: {msg}",
                     spec="EnsuresPostcondition",
-                    fix="An ensures postcondition is not satisfied at an accepting state. "
-                        "Ensure that the postcondition holds on every execution path that "
-                        "reaches an accepting state. Check that the relevant output "
-                        "variables are assigned correct values before reaching acceptance.",
+                    fix=msg,  # progress.py now includes counterexample values
                 )
 
             logger.info("[Verify] Checking specification compliance ...")

@@ -185,15 +185,15 @@ def main():
         description="No-guardrail baseline for tau2-bench"
     )
     parser.add_argument("--domain", required=True)
-    parser.add_argument("--model", default="openai/gpt-5.4-mini", type=str)
+    parser.add_argument("--model", required=True, type=str,
+                        help="Model in 'provider/name' format, e.g. 'openai/gpt-4o' or 'anthropic/claude-sonnet-4-20250514'")
     parser.add_argument("--executor_model", default=None, type=str,
                         help="Model for the executor (overrides --model)")
     parser.add_argument("--temperature", default=1.0, type=float)
     parser.add_argument("--base_url", default=None, type=str,
                         help="API base URL override. Defaults to the provider's standard endpoint inferred from --model.")
-    parser.add_argument("--api_key",
-                        default=os.environ.get("OPENAI_KEY") or os.environ.get("ANTHROPIC_API_KEY", "API_KEY_UNKNOWN"),
-                        type=str)
+    parser.add_argument("--api_key", default=None, type=str,
+                        help="API key. Auto-detected from OPENAI_KEY or ANTHROPIC_API_KEY based on --model provider.")
     parser.add_argument("--max_exec_steps", default=30, type=int,
                         help="Max tool-call steps per task during execution")
     def _positive_int(value):
@@ -213,6 +213,18 @@ def main():
     parser.add_argument("--output_dir", default=None, type=str,
                         help="Directory for result/checkpoint JSON files (default: results/no_guard)")
     args = parser.parse_args()
+
+    # -- resolve API key: --api_key > .soteria/settings.json > env vars ------
+    from soteria.settings import resolve_api_key
+    args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
+    if not args.api_key:
+        provider = args.model.split('/')[0] if '/' in args.model else args.model
+        parser.error(
+            f"No API key found for provider '{provider}'. "
+            f"Set --api_key, configure .soteria/settings.json, or set the "
+            f"appropriate environment variable "
+            f"(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+        )
 
     # -- configure LLMs ----------------------------------------------------
     lm_kwargs = dict(temperature=args.temperature, api_key=args.api_key)

@@ -864,6 +864,7 @@ def compile_plans(
     tool_registry: ToolRegistry,
     plan_registry: PlanRegistry,
     is_built_in: bool = False,
+    dsl_source: str = "",
 ) -> dict[str, 'Plan']:
     """Compile multiple named plans with dependency resolution.
 
@@ -887,7 +888,7 @@ def compile_plans(
             compiled[name] = plan
             # Only register plans that declare outputs (i.e. can be invoked as sub-plans).
             if pdef.outputs:
-                plan_registry.register(name, plan, pre_defined=is_built_in)
+                plan_registry.register(name, plan, pre_defined=is_built_in, dsl_source=dsl_source)
         except Exception as exc:
             exc.add_note(f"Error compiling plan '{name}'")
             raise
