@@ -280,6 +280,40 @@ class ToolRegistry:
 
 
 # ---------------------------------------------------------------------------
+# Type-based contract inference
+# ---------------------------------------------------------------------------
+
+def _infer_precondition(params: list[ParamDef]) -> str | None:
+    """Infer a basic precondition from parameter types.
+
+    Generates non-empty checks for string params and non-negative length
+    checks for list params. Returns a DSL expression string or None if
+    no constraints can be inferred.
+    """
+    clauses: list[str] = []
+    for p in params:
+        ty = p.type
+        # Normalize to string for comparison
+        if isinstance(ty, type):
+            ty_str = ty.__name__.lower()
+        else:
+            ty_str = str(ty).lower().strip()
+
+        # Check for string types
+        if ty_str in ("str", "string") or ty is str:
+            clauses.append(f"{p.name} != ''")
+        # Check for list types (typing.List[X], list[X], or DSL list_* strings)
+        elif ty_str.startswith("list[") or ty_str.startswith("list_") or ty_str.startswith("typing.list["):
+            clauses.append(f"seq_len({p.name}) >= 0")
+        elif get_origin(ty) is list or (isinstance(ty, type) and issubclass(ty, list)):
+            clauses.append(f"seq_len({p.name}) >= 0")
+
+    if not clauses:
+        return None
+    return " AND ".join(clauses)
+
+
+# ---------------------------------------------------------------------------
 # tool_def_from_callable
 # ---------------------------------------------------------------------------
 
@@ -357,7 +391,25 @@ def tool_def_from_callable(
         doc = inspect.getdoc(fn)
         description = doc.split("\n", 1)[0].strip() if doc else tool_name
 
-    contract_source: str = "placeholder" if not (pre or post) else "explicit"
+    if pre or post:
+        contract_source = "explicit"
+    else:
+        contract_source = "placeholder"
+
+    # Type-based inference: generate basic preconditions from annotations
+    # when no explicit contract is provided.
+    inferred_pre = None
+    if pre is None:
+        # Build a temporary contract to get the param list, then infer
+        temp_contract = tool_registry.make_contract(
+            fn, param_types=param_types, result_type=result_type,
+        )
+        inferred_pre = _infer_precondition(temp_contract.params)
+        if inferred_pre is not None:
+            pre = inferred_pre
+            if contract_source == "placeholder":
+                contract_source = "type-inferred"
+
     contract_def = tool_registry.make_contract(
         fn, param_types=param_types, result_type=result_type, pre=pre, post=post
     )

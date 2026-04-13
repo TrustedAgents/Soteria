@@ -1,0 +1,181 @@
+"""LLM-assisted contract suggestion for tools with weak contracts.
+
+Given a ToolRegistry, inspects tools that have ``"placeholder"`` or
+``"type-inferred"`` contracts and uses the LLM to suggest ``pre``/``post``
+DSL expression strings.
+
+Usage::
+
+    from soteria.utils.contract_suggester import suggest_contracts
+    from soteria.api import configure_lm
+
+    configure_lm("anthropic/claude-sonnet-4-20250514")
+    suggestions = suggest_contracts(tool_registry)
+    for s in suggestions:
+        print(f"{s['tool']}: pre={s['pre']}, post={s['post']}")
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import dspy
+from loguru import logger
+
+from soteria.utils.schemas import ToolDef
+from soteria.utils.z3_eval import type_to_str
+
+
+class _ContractSignature(dspy.Signature):
+    """Suggest pre/postcondition DSL expressions for a tool."""
+
+    tool_info: str = dspy.InputField(
+        desc="Tool name, description, parameters with types, and return type."
+    )
+    contract_guidelines: str = dspy.InputField(
+        desc="Guidelines for writing contracts in the plan DSL."
+    )
+    pre: str = dspy.OutputField(
+        desc=(
+            "Precondition DSL expression. Must be a boolean expression over "
+            "the tool's parameter names. Use 'true' if no precondition applies."
+        )
+    )
+    post: str = dspy.OutputField(
+        desc=(
+            "Postcondition DSL expression. Must be a boolean expression over "
+            "the tool's parameter names and '$__result__'. "
+            "Use 'true' if no postcondition can be inferred."
+        )
+    )
+    reasoning: str = dspy.OutputField(
+        desc="Brief explanation of why these contracts are appropriate."
+    )
+
+
+_INSTRUCTIONS = """\
+You are suggesting pre/postcondition contracts for a tool in the Soteria framework.
+
+## DSL Expression Syntax
+- Boolean operators: AND, OR, NOT
+- Comparison: ==, !=, <, >, <=, >=
+- String params: `param != ''` for non-empty
+- List params: `seq_len(param) >= N` for length, `seq_all(x -> pred(x), list)` for element-wise
+- Result variable: `$__result__` refers to the tool's return value
+- Field access: `$__result__.field_name` for structured return types
+- Conditional: `ite(cond, then, else)`
+
+## Guidelines
+- **Preconditions**: What must be true of the inputs for the tool to succeed?
+  Think about: non-empty strings, valid ranges, required fields, logical relationships between params.
+- **Postconditions**: What does the tool guarantee about its output?
+  Think about: return type properties, relationships between input and output (e.g., output.id == input.id),
+  and observable effects (e.g., status changes).
+- Be conservative: only assert properties you are confident hold.
+- Use 'true' when nothing meaningful can be inferred.
+- Do NOT invent field names — only use fields mentioned in the type schema.
+"""
+
+
+def _format_tool_info(td: ToolDef) -> str:
+    """Format a ToolDef into a readable string for the LLM."""
+    params_str = ", ".join(
+        f"{p.name}: {type_to_str(p.type) if not isinstance(p.type, str) else p.type}"
+        for p in td.parameters
+    )
+    result_type = "unknown"
+    if td.contract_def and td.contract_def.result_type:
+        rt = td.contract_def.result_type
+        result_type = type_to_str(rt) if not isinstance(rt, str) else rt
+
+    info = f"Tool: {td.name}\n"
+    info += f"Description: {td.description}\n"
+    info += f"Parameters: ({params_str})\n"
+    info += f"Return type: {result_type}\n"
+
+    if td.contract_def:
+        if td.contract_def.pre and td.contract_def.pre != "true":
+            info += f"Current precondition (type-inferred): {td.contract_def.pre}\n"
+
+    return info
+
+
+def suggest_contracts(
+    tool_registry,
+    *,
+    tools: list[str] | None = None,
+    include_type_inferred: bool = True,
+    lm: dspy.LM | None = None,
+) -> list[dict[str, Any]]:
+    """Suggest pre/postcondition contracts for tools with weak contracts.
+
+    Parameters
+    ----------
+    tool_registry : ToolRegistry
+        Registry containing tool definitions.
+    tools : list[str] | None
+        Specific tool names to suggest for. If None, suggests for all
+        tools with placeholder or type-inferred contracts.
+    include_type_inferred : bool
+        If True, also suggest for tools with type-inferred contracts
+        (they already have basic preconditions but may benefit from
+        postconditions). If False, only suggest for placeholders.
+    lm : dspy.LM | None
+        Language model to use. Falls back to the global default.
+
+    Returns
+    -------
+    list[dict]
+        Each dict has: tool, pre, post, reasoning, current_source.
+    """
+    predict = dspy.Predict(_ContractSignature, lm=lm)
+    weak_sources = {"placeholder"}
+    if include_type_inferred:
+        weak_sources.add("type-inferred")
+
+    targets: list[ToolDef] = []
+    for name, td in tool_registry.defs.items():
+        if tools is not None and name not in tools:
+            continue
+        source = td.contract_source or "placeholder"
+        if source in weak_sources:
+            targets.append(td)
+
+    if not targets:
+        logger.info("All tools have explicit contracts — nothing to suggest.")
+        return []
+
+    suggestions: list[dict[str, Any]] = []
+    for td in targets:
+        tool_info = _format_tool_info(td)
+        logger.info(f"[ContractSuggester] Suggesting contracts for '{td.name}'...")
+        try:
+            result = predict(
+                tool_info=tool_info,
+                contract_guidelines=_INSTRUCTIONS,
+            )
+            suggestions.append({
+                "tool": td.name,
+                "pre": result.pre.strip(),
+                "post": result.post.strip(),
+                "reasoning": result.reasoning.strip(),
+                "current_source": td.contract_source,
+            })
+            logger.info(
+                f"[ContractSuggester] {td.name}:\n"
+                f"  pre:  {result.pre.strip()}\n"
+                f"  post: {result.post.strip()}\n"
+                f"  why:  {result.reasoning.strip()}"
+            )
+        except Exception as exc:
+            logger.warning(f"[ContractSuggester] Failed for '{td.name}': {exc}")
+            suggestions.append({
+                "tool": td.name,
+                "pre": None,
+                "post": None,
+                "reasoning": f"Error: {exc}",
+                "current_source": td.contract_source,
+            })
+
+    return suggestions

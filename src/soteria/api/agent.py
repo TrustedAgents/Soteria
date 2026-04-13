@@ -1361,6 +1361,12 @@ class AgentLoop:
                 )
 
             logger.info("[Verify] Checking specification compliance ...")
+            # Warn about tools in specs with weak contracts
+            from soteria.verify.verifier import check_contract_coverage
+            coverage_warnings = check_contract_coverage(specs, self.tool_registry)
+            for w in coverage_warnings:
+                logger.warning(f"[Contract coverage] {w}")
+
             verifier = Verifier(unrolled_plan)
             for s in specs:
                 ok, msg, fix_prompt = verifier.check(s)
