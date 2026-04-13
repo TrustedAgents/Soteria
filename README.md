@@ -160,23 +160,46 @@ print(precondition_feasible(plan))
 print(ensures_hold(plan))
 ```
 
-### Running the agent loop
+### Configuring the LLM
 
-`configure_lm` accepts any model supported by [litellm](https://docs.litellm.ai/docs/providers). The model string uses the `provider/model-name` format. Pass `api_key` explicitly or set the corresponding environment variable before calling.
+Create a `.soteria/settings.json` in your project root with one or more providers:
+
+```json
+{
+    "default": "anthropic",
+    "providers": {
+        "openai": {
+            "model": "openai/gpt-4o",
+            "api_key_env": "OPENAI_KEY"
+        },
+        "anthropic": {
+            "model": "anthropic/claude-sonnet-4-20250514",
+            "api_key_env": "ANTHROPIC_API_KEY"
+        }
+    }
+}
+```
+
+The `default` field selects which provider to use. Each provider's `api_key_env` names an environment variable — the actual key is never stored in the file. Override the default at runtime with `--model` on the CLI or by passing `model=` to `configure_lm`.
 
 | Provider | Model string | Environment variable |
 |----------|-------------|----------------------|
 | OpenAI | `openai/gpt-4o` | `OPENAI_KEY` |
-| Anthropic | `anthropic/claude-3-5-sonnet-20241022` | `ANTHROPIC_API_KEY` |
+| Anthropic | `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
 | Azure OpenAI | `azure/my-deployment` | `AZURE_API_KEY` |
 | Local (Ollama) | `openai/llama3` + `api_base="http://localhost:11434/v1"` | — |
+
+### Running the agent loop
 
 ```python
 from soteria.api import AgentLoop, configure_lm
 
-# Pick any litellm-supported model — no api_base needed for hosted providers
-configure_lm("openai/gpt-4o", api_key="...")           # OpenAI
-configure_lm("anthropic/claude-3-5-sonnet-20241022", api_key="...")  # Anthropic
+# Option 1: configure_lm picks up .soteria/settings.json automatically
+configure_lm()
+
+# Option 2: explicit model and key
+configure_lm("openai/gpt-4o", api_key="...")
+configure_lm("anthropic/claude-sonnet-4-20250514", api_key="...")
 
 # Run with a pre-compiled plan
 agent = AgentLoop(

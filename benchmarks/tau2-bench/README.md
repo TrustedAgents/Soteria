@@ -28,7 +28,7 @@ The `--model` flag accepts any [litellm](https://docs.litellm.ai/docs/providers)
 | Provider | Example model string |
 |----------|----------------------|
 | OpenAI | `openai/gpt-4o` |
-| Anthropic | `anthropic/claude-3-5-sonnet-20241022` |
+| Anthropic | `anthropic/claude-sonnet-4-20250514` |
 | Azure OpenAI | `azure/my-deployment` (also set `--base_url`) |
 | Local (Ollama) | `openai/llama3` + `--base_url http://localhost:11434/v1` |
 
@@ -153,8 +153,8 @@ All scripts support:
 | Flag | Description |
 |------|-------------|
 | `--domain` | Domain to evaluate (required, e.g. `airline`) |
-| `--model` | Default LLM for all roles (default: `openai/gpt-5.4-mini`) |
-| `--api_key` | API key (default: `$ANTHROPIC_API_KEY` or `$OPENAI_KEY`) |
+| `--model` | LLM in `provider/name` format (required, e.g. `openai/gpt-4o`, `anthropic/claude-sonnet-4-20250514`) |
+| `--api_key` | API key (auto-detected from `$OPENAI_KEY` or `$ANTHROPIC_API_KEY` based on provider) |
 | `--base_url` | API base URL override (default: provider endpoint inferred from `--model`) |
 | `--temperature` | Sampling temperature (default: `1.0`) |
 | `--task_ids` | Run specific task IDs only |
