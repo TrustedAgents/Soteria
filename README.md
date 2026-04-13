@@ -162,7 +162,13 @@ print(ensures_hold(plan))
 
 ### Configuring the LLM
 
-Create a `.soteria/settings.json` in your project root with one or more providers:
+**Step 1.** Copy the settings template and edit it:
+
+```bash
+cp .soteria/settings.template.json .soteria/settings.json
+```
+
+**Step 2.** Edit `.soteria/settings.json` to configure your providers:
 
 ```json
 {
@@ -180,7 +186,23 @@ Create a `.soteria/settings.json` in your project root with one or more provider
 }
 ```
 
-The `default` field selects which provider to use. Each provider's `api_key_env` names an environment variable — the actual key is never stored in the file. Override the default at runtime with `--model` on the CLI or by passing `model=` to `configure_lm`.
+- `default` selects which provider to use. Change it to switch between models.
+- `api_key_env` names an environment variable that holds the key — the actual secret is never in the file.
+- Add as many providers as you like (Azure, local, etc.).
+
+**Step 3.** Set the corresponding environment variable:
+
+```bash
+# For Anthropic (when default is "anthropic")
+export ANTHROPIC_API_KEY=sk-ant-...
+
+# For OpenAI (when default is "openai")
+export OPENAI_KEY=sk-...
+```
+
+The settings file is `.gitignore`d so it won't be committed. Soteria searches for it by walking up from the current directory, so a single file at the repo root works for all subdirectories.
+
+**Supported providers:**
 
 | Provider | Model string | Environment variable |
 |----------|-------------|----------------------|
@@ -189,15 +211,27 @@ The `default` field selects which provider to use. Each provider's `api_key_env`
 | Azure OpenAI | `azure/my-deployment` | `AZURE_API_KEY` |
 | Local (Ollama) | `openai/llama3` + `api_base="http://localhost:11434/v1"` | — |
 
+You can override the default provider at runtime without editing the file:
+
+```python
+# Override via Python
+configure_lm("openai/gpt-4o")  # uses OPENAI_KEY from env
+```
+
+```bash
+# Override via CLI
+python run_experiments.py --domain airline --model openai/gpt-4o --execute
+```
+
 ### Running the agent loop
 
 ```python
 from soteria.api import AgentLoop, configure_lm
 
-# Option 1: configure_lm picks up .soteria/settings.json automatically
+# Picks up .soteria/settings.json automatically (uses the "default" provider)
 configure_lm()
 
-# Option 2: explicit model and key
+# Or override with a specific model
 configure_lm("openai/gpt-4o", api_key="...")
 configure_lm("anthropic/claude-sonnet-4-20250514", api_key="...")
 
@@ -231,6 +265,24 @@ result = agent.run(task="Cancel reservation R123 for user U456")
 ```
 
 The planner generates a plan in the DSL, the verifier checks it, and if verification fails the planner retries with diagnostic feedback (up to a configurable number of retries).
+
+You can use different models for planning and execution:
+
+```python
+from soteria.api import AgentLoop, create_lm, configure_lm
+
+configure_lm("anthropic/claude-sonnet-4-20250514")  # global default
+
+agent = AgentLoop(
+    tool_registry=tool_registry,
+    plan_registry=plan_registry,
+    policy_desc=open("policy.md").read(),
+    specs=my_specs,
+    planner_lm=create_lm("anthropic/claude-sonnet-4-20250514"),  # stronger model for planning
+    executor_lm=create_lm("openai/gpt-4o"),                      # faster model for execution
+)
+result = agent.run(task="Cancel reservation R123 for user U456")
+```
 
 ### Writing specifications
 
