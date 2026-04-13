@@ -287,33 +287,19 @@ def _infer_precondition(params: list[ParamDef]) -> str | None:
     """Infer a basic precondition from parameter types.
 
     Only generates constraints that are *sound* — i.e., they hold for every
-    value of the annotated Python type.  We skip ``str`` params (Python
-    ``str`` does not imply non-empty) and ``list`` params (``seq_len >= 0``
-    is tautological, ``seq_len >= 1`` is unsound).
+    value of the annotated Python type.  Standard Python types (``str``,
+    ``int``, ``list``, etc.) don't imply non-empty or bounded values, so
+    no constraints are generated for them.
 
-    Currently returns None for all standard types.  This function is a
-    hook for future annotation-based constraints (e.g., ``Annotated[str,
-    NonEmpty]``).
+    This is a hook for future ``typing.Annotated``-based constraints
+    (e.g., ``Annotated[str, NonEmpty]``).
 
     Returns a DSL expression string or None if no constraints can be inferred.
     """
-    clauses: list[str] = []
-    for p in params:
-        ty = p.type
-        # Normalize to string for comparison
-        if isinstance(ty, type):
-            ty_str = ty.__name__.lower()
-        else:
-            ty_str = str(ty).lower().strip()
-
-        # Hook for future type-annotation-based constraints.
-        # Currently no standard Python types yield sound, non-tautological
-        # preconditions.
-        _ = ty_str  # suppress unused-variable lint
-
-    if not clauses:
-        return None
-    return " AND ".join(clauses)
+    # Currently no standard Python types yield sound, non-tautological
+    # preconditions.  When Annotated[] support is added, inspect param
+    # metadata here and append clauses.
+    return None
 
 
 # ---------------------------------------------------------------------------

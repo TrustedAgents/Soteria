@@ -82,9 +82,9 @@ def check_contract_coverage(
         elif source == "type-inferred":
             warnings.append(
                 f"Tool '{action}' is referenced in safety specs but only has "
-                f"a type-inferred contract (basic non-empty/non-null checks). "
-                f"The verifier may not be able to prove semantic properties. "
-                f"Consider adding an explicit postcondition."
+                f"a type-inferred contract. The verifier may not be able to "
+                f"prove semantic properties. Consider adding an explicit "
+                f"postcondition."
             )
     return warnings
 
