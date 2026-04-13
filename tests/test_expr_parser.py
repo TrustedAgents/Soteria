@@ -12,7 +12,7 @@ Covers gaps not addressed by test_list_dict_encoding.py:
 import z3
 import pytest
 
-from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
+from soteria.utils.expr_parser import parse_expr
 from soteria.utils.exceptions import IncompleteContextError
 from soteria.utils.compile import (
     list_sort, dict_sort, is_list_sort,

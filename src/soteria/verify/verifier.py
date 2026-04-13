@@ -98,8 +98,8 @@ def _collect_actions(nodes: list, actions: set[str]) -> None:
         qcall = getattr(node, "qcall", None)
         if qcall is not None and isinstance(qcall, QCall):
             actions.add(qcall.action)
-        # Walk child specs (body, premise, conclusion, child)
-        for attr in ("body", "premise", "conclusion", "child"):
+        # Walk child specs, including quantifier filters such as ``where``.
+        for attr in ("body", "premise", "conclusion", "child", "where"):
             child = getattr(node, attr, None)
             if child is not None:
                 _collect_actions([child], actions)

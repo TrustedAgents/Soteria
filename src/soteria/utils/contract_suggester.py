@@ -17,7 +17,6 @@ Usage::
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import dspy
@@ -78,16 +77,25 @@ You are suggesting pre/postcondition contracts for a tool in the Soteria framewo
 """
 
 
+def _safe_type_str(ty) -> str:
+    """Convert a type to its DSL string, returning repr on failure."""
+    if isinstance(ty, str):
+        return ty
+    try:
+        return type_to_str(ty)
+    except (ValueError, TypeError):
+        return repr(ty)
+
+
 def _format_tool_info(td: ToolDef) -> str:
     """Format a ToolDef into a readable string for the LLM."""
     params_str = ", ".join(
-        f"{p.name}: {type_to_str(p.type) if not isinstance(p.type, str) else p.type}"
+        f"{p.name}: {_safe_type_str(p.type)}"
         for p in td.parameters
     )
     result_type = "unknown"
     if td.contract_def and td.contract_def.result_type:
-        rt = td.contract_def.result_type
-        result_type = type_to_str(rt) if not isinstance(rt, str) else rt
+        result_type = _safe_type_str(td.contract_def.result_type)
 
     info = f"Tool: {td.name}\n"
     info += f"Description: {td.description}\n"
@@ -96,7 +104,8 @@ def _format_tool_info(td: ToolDef) -> str:
 
     if td.contract_def:
         if td.contract_def.pre and td.contract_def.pre != "true":
-            info += f"Current precondition (type-inferred): {td.contract_def.pre}\n"
+            source_label = getattr(td, "contract_source", None) or "unknown"
+            info += f"Current precondition ({source_label}): {td.contract_def.pre}\n"
 
     return info
 
@@ -113,7 +122,6 @@ def apply_suggestions(
 
     Returns the number of tools updated.
     """
-    from soteria.utils.schemas import ContractDef
     applied = 0
     for s in suggestions:
         if s["pre"] is None and s["post"] is None:

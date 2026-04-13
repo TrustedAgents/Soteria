@@ -286,9 +286,16 @@ class ToolRegistry:
 def _infer_precondition(params: list[ParamDef]) -> str | None:
     """Infer a basic precondition from parameter types.
 
-    Generates non-empty checks for string params and non-negative length
-    checks for list params. Returns a DSL expression string or None if
-    no constraints can be inferred.
+    Only generates constraints that are *sound* — i.e., they hold for every
+    value of the annotated Python type.  We skip ``str`` params (Python
+    ``str`` does not imply non-empty) and ``list`` params (``seq_len >= 0``
+    is tautological, ``seq_len >= 1`` is unsound).
+
+    Currently returns None for all standard types.  This function is a
+    hook for future annotation-based constraints (e.g., ``Annotated[str,
+    NonEmpty]``).
+
+    Returns a DSL expression string or None if no constraints can be inferred.
     """
     clauses: list[str] = []
     for p in params:
@@ -299,14 +306,10 @@ def _infer_precondition(params: list[ParamDef]) -> str | None:
         else:
             ty_str = str(ty).lower().strip()
 
-        # Check for string types
-        if ty_str in ("str", "string") or ty is str:
-            clauses.append(f"{p.name} != ''")
-        # Check for list types (typing.List[X], list[X], or DSL list_* strings)
-        elif ty_str.startswith("list[") or ty_str.startswith("list_") or ty_str.startswith("typing.list["):
-            clauses.append(f"seq_len({p.name}) >= 0")
-        elif get_origin(ty) is list or (isinstance(ty, type) and issubclass(ty, list)):
-            clauses.append(f"seq_len({p.name}) >= 0")
+        # Hook for future type-annotation-based constraints.
+        # Currently no standard Python types yield sound, non-tautological
+        # preconditions.
+        _ = ty_str  # suppress unused-variable lint
 
     if not clauses:
         return None
@@ -396,23 +399,18 @@ def tool_def_from_callable(
     else:
         contract_source = "placeholder"
 
-    # Type-based inference: generate basic preconditions from annotations
-    # when no explicit contract is provided.
-    inferred_pre = None
-    if pre is None:
-        # Build a temporary contract to get the param list, then infer
-        temp_contract = tool_registry.make_contract(
-            fn, param_types=param_types, result_type=result_type,
-        )
-        inferred_pre = _infer_precondition(temp_contract.params)
-        if inferred_pre is not None:
-            pre = inferred_pre
-            if contract_source == "placeholder":
-                contract_source = "type-inferred"
-
+    # Build the contract (calls make_contract once).
     contract_def = tool_registry.make_contract(
         fn, param_types=param_types, result_type=result_type, pre=pre, post=post
     )
+
+    # Type-based inference: generate basic preconditions from annotations
+    # only when *neither* pre nor post was explicitly provided.
+    if pre is None and post is None:
+        inferred_pre = _infer_precondition(contract_def.params)
+        if inferred_pre is not None:
+            contract_def.pre = inferred_pre
+            contract_source = "type-inferred"
 
     tool_def = ToolDef(
         name=tool_name,
