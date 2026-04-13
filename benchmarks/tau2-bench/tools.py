@@ -108,7 +108,7 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     },
     "send_certificate": {
         "pre": "user_id != '' AND amount > 0",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "calculate": {
         "pre": "expression != ''",
@@ -124,7 +124,7 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     },
     "get_flight_status": {
         "pre": "flight_number != '' AND date != ''",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "hours_difference": {
         "pre": "date_from != '' AND date_to != ''",
