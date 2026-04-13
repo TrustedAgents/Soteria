@@ -57,6 +57,28 @@ def _init_record() -> dict:
 # Checkpointing
 # ---------------------------------------------------------------------------
 
+class _SafeJSONEncoder(json.JSONEncoder):
+    """JSON encoder that stringifies non-serializable dict keys and values."""
+
+    def encode(self, o):
+        return super().encode(self._sanitize(o))
+
+    def _sanitize(self, obj):
+        if isinstance(obj, dict):
+            return {str(k): self._sanitize(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self._sanitize(v) for v in obj]
+        if isinstance(obj, (set, frozenset)):
+            return [self._sanitize(v) for v in obj]
+        return obj
+
+    def default(self, o):
+        if isinstance(o, type):
+            return o.__name__
+        result = _json_default(o)
+        return self._sanitize(result)
+
+
 def _save_checkpoint(path: Path, results: dict, record: dict,
                      telemetry: dict, completed: set[int],
                      trace_data: list | None = None) -> None:
@@ -71,7 +93,7 @@ def _save_checkpoint(path: Path, results: dict, record: dict,
         data["traces"] = trace_data
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
-        json.dump(data, f, default=_json_default, indent=2)
+        json.dump(data, f, cls=_SafeJSONEncoder, indent=2)
     tmp.rename(path)
     logger.info(f"Checkpoint saved ({len(completed)} tasks done): {path}")
 
@@ -1011,7 +1033,7 @@ if __name__ == '__main__':
             "trajectories": verified,
         }
         with open(out_path, "w") as f:
-            json.dump(output, f, default=_json_default, indent=2)
+            json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
         logger.info(f"Offline verification saved to {out_path}")
         exit(0)
 
@@ -1146,14 +1168,14 @@ if __name__ == '__main__':
                 results["telemetry"] = telemetry
                 results["record"] = record
                 with open(out, "w") as f:
-                    json.dump(results, f, default=_json_default, indent=2)
+                    json.dump(results, f, cls=_SafeJSONEncoder, indent=2)
             else:
                 replay_saved_plans(args.replay, agent_loop, prompts,
                                    tool_registry, plan_registry, specs,
                                    results, record, telemetry,
                                    completed=completed, checkpoint_path=ckpt)
                 with open(out, "w") as f:
-                    json.dump(results, f, default=_json_default, indent=2)
+                    json.dump(results, f, cls=_SafeJSONEncoder, indent=2)
                 logger.info(f"Replay results saved to {out}")
 
             summarize_saved_plans(args.replay if args.replay else saved_plan_path)
@@ -1199,7 +1221,7 @@ if __name__ == '__main__':
                 "traces": trace_data,
             }
             with open(out, "w") as f:
-                json.dump(output, f, default=_json_default, indent=2)
+                json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
             logger.info(f"Results saved to {out}")
             summarize_verification_record(record, results)
 
@@ -1220,7 +1242,7 @@ if __name__ == '__main__':
                 "traces": trace_data,
             }
             with open(out, "w") as f:
-                json.dump(output, f, default=_json_default, indent=2)
+                json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
             logger.info(f"Execute-only results saved to {out}")
 
         else:
