@@ -368,9 +368,10 @@ def _error_signature(error: str | None) -> str:
 def _normalize_guard(sig: str) -> str:
     """Replace ``(guard: ...)`` with ``(guard: <G>)``, handling nested parens.
 
-    If parentheses are unbalanced (no matching close paren), falls back to
-    replacing only up to end-of-line or next ``has no`` / ``missing`` to
-    avoid swallowing the rest of the error message.
+    If parentheses are unbalanced (no matching close paren), scans forward
+    from the ``(guard: `` marker to the nearest boundary token (``has no``,
+    ``missing``, or newline) and replaces everything up to that point, so
+    the guard content is removed without swallowing the error description.
     """
     marker = "(guard: "
     result = []
@@ -395,10 +396,16 @@ def _normalize_guard(sig: str) -> str:
             result.append("(guard: <G>)")
             i = j
         else:
-            # Unbalanced — don't swallow the rest of the string.
-            # Just replace the "(guard: " marker and leave the rest.
+            # Unbalanced — replace only through the next safe boundary so
+            # guard contents do not leak into the normalized signature.
+            start = idx + len(marker)
+            boundaries = [len(sig)]
+            for boundary_token in ("\n", "has no", "missing"):
+                bi = sig.find(boundary_token, start)
+                if bi != -1:
+                    boundaries.append(bi)
             result.append("(guard: <G>) ")
-            i = idx + len(marker)
+            i = min(boundaries)
     return "".join(result)
 
 

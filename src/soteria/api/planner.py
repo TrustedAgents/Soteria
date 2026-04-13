@@ -24,12 +24,8 @@ DIR_PATH = Path(__file__).resolve().parent
 with open(os.path.join(DIR_PATH, "prompts", "plan_json_format.md")) as f:
     PLAN_FORMAT_PROMPT = f.read()
 
-_COMMON_MISTAKES_PATH = os.path.join(DIR_PATH, "prompts", "common_mistakes.md")
-if os.path.isfile(_COMMON_MISTAKES_PATH):
-    with open(_COMMON_MISTAKES_PATH) as f:
-        COMMON_MISTAKES_PROMPT = f.read()
-else:
-    COMMON_MISTAKES_PROMPT = ""
+with open(os.path.join(DIR_PATH, "prompts", "common_mistakes.md")) as f:
+    COMMON_MISTAKES_PROMPT = f.read()
 
 # Maximum number of prior exchanges kept in planner history.
 # Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth
