@@ -24,6 +24,18 @@ DIR_PATH = Path(__file__).resolve().parent
 with open(os.path.join(DIR_PATH, "prompts", "plan_json_format.md")) as f:
     PLAN_FORMAT_PROMPT = f.read()
 
+_COMMON_MISTAKES_PATH = os.path.join(DIR_PATH, "prompts", "common_mistakes.md")
+if os.path.isfile(_COMMON_MISTAKES_PATH):
+    with open(_COMMON_MISTAKES_PATH) as f:
+        COMMON_MISTAKES_PROMPT = f.read()
+else:
+    COMMON_MISTAKES_PROMPT = ""
+
+# Maximum number of prior exchanges kept in planner history.
+# Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth
+# while still giving the LLM its most recent attempt for context.
+_MAX_HISTORY_ENTRIES = 1
+
 
 # ---------------------------------------------------------------------------
 # Planner result
@@ -244,6 +256,12 @@ You MUST follow this policy when writing the plan:
 
 {self._policy_desc}
 
+# Common Mistakes
+
+Avoid these mistakes — they cause the majority of verification failures:
+
+{COMMON_MISTAKES_PROMPT}
+
 # Rules for Fixing Errors
 
 When fixing a verifier error:
@@ -313,10 +331,16 @@ When fixing a verifier error:
             verifier_msg=verifier_msg,
             history=self.prev_turns,
         )
+        # Store a compact history entry: verifier feedback + response summary.
+        # Exclude plan_json from history — it's large (~3-5K tokens) and already
+        # included in verifier_msg on the next retry via plan_json_context.
         self.prev_turns.messages.append({
             "verifier_msg": verifier_msg,
-            **pred
+            "response": pred.response,
         })
+        # Cap history to prevent quadratic context growth (~13K tokens/exchange).
+        if len(self.prev_turns.messages) > _MAX_HISTORY_ENTRIES:
+            self.prev_turns.messages = self.prev_turns.messages[-_MAX_HISTORY_ENTRIES:]
 
         logger.info(f"[Planner] {pred.response}")
 

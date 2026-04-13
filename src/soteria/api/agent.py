@@ -336,6 +336,27 @@ def _var_aware_parse_call(
     return (output.tool_name, tuple(args))
 
 
+def _error_signature(error: str) -> str:
+    """Extract a stable signature from an error message for loop detection.
+
+    Strips variable-specific details (state names, variable IDs, guards) to
+    detect when the planner is repeating the same structural mistake.
+    """
+    import re
+    # Normalize: remove generated IDs, state-specific names, attempt numbers
+    sig = error.strip()
+    # Remove Z3 variable suffixes like _4603590864
+    sig = re.sub(r'_\d{5,}', '', sig)
+    # Remove specific state names (keep the error type)
+    sig = re.sub(r"state '[\w_]+'", "state '<S>'", sig)
+    # Remove specific variable names in error context
+    sig = re.sub(r"variable '[\w$.]+'", "variable '<V>'", sig)
+    # Normalize guard expressions in parentheses (they change between attempts)
+    sig = re.sub(r'\(guard: [^)]+\)', '(guard: <G>)', sig)
+    # Take first 200 chars as signature
+    return sig[:200]
+
+
 def _plan_summary(plan: Plan) -> str:
     """Generate a concise human-readable plan summary for the executor prompt."""
     lines = [
@@ -1174,6 +1195,8 @@ class AgentLoop:
         verifier_msg = ''
         failure_cases = defaultdict(int)
         verification_err = None
+        prev_error_sig: str | None = None  # Track error signature for loop detection
+        consecutive_same_error = 0
         for attempt in range(num_retries):
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
@@ -1181,9 +1204,34 @@ class AgentLoop:
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): {result.error}")
+
+                # Detect retry loops: extract a stable error signature and track repeats
+                error_sig = _error_signature(result.error)
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
+
+                escalation = ""
+                if consecutive_same_error >= 2:
+                    logger.warning(
+                        f"[Retry loop] Same error repeated {consecutive_same_error}x: {error_sig}"
+                    )
+                    escalation = (
+                        f"\n\n## WARNING: You are repeating the same error"
+                        f"\nThis is the SAME error for the {consecutive_same_error}th time in a row."
+                        f"\nYour previous fix did NOT work. You MUST try a fundamentally different approach:"
+                        f"\n- If an invoke is failing, review the JSON example for invoke in the instructions — you need TWO transitions (accepted + halted) from the SAME source state."
+                        f"\n- If a type is wrong, check the available types list and use ONLY those exact strings."
+                        f"\n- If an expression fails to parse, simplify it — break complex logic into multiple states with simple guards."
+                        f"\n- Consider rewriting the failing section from scratch."
+                    )
+
                 verifier_msg = (
                     f"\n\nGeneration failed on attempt {attempt + 1}."
                     f"\n\n{result.error}"
+                    f"{escalation}"
                     f"\n\n## Instructions"
                     f"\n- Read the error message and the indicated location carefully."
                     f"\n- Fix the specific issue in your plan rather than rewriting from scratch."
@@ -1222,6 +1270,14 @@ class AgentLoop:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
                 fix_instruction = exc.fix or "Review the plan against the specification and correct the violation."
 
+                # Detect verification error loops
+                error_sig = _error_signature(exc.message)
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
+
                 # Targeted repair: include the current plan JSON so the planner
                 # can make surgical fixes instead of regenerating from scratch.
                 plan_json_context = ""
@@ -1252,12 +1308,27 @@ class AgentLoop:
                         f"or transitions. Still prefer minimal changes over a full rewrite."
                     )
 
+                escalation = ""
+                if consecutive_same_error >= 2:
+                    logger.warning(
+                        f"[Retry loop] Same verification error repeated {consecutive_same_error}x"
+                    )
+                    escalation = (
+                        f"\n\n## WARNING: You are repeating the same verification error"
+                        f"\nThis is the SAME error for the {consecutive_same_error}th time in a row."
+                        f"\nYour previous fix did NOT work. Try a fundamentally different approach:"
+                        f"\n- Re-read the error and the fix instructions carefully."
+                        f"\n- Consider rewriting the failing section from scratch."
+                        f"\n- If you keep failing on the same spec, restructure the plan to use a different approach."
+                    )
+
                 verifier_msg = (
                     f"\n\nVerification failed on attempt {attempt + 1}."
                     f"\n\n## What went wrong\n{exc.message}"
                     f"\n\n## How to fix\n{fix_instruction}"
                     f"{plan_json_context}"
                     f"{repair_guidance}"
+                    f"{escalation}"
                     f"\n\n## Instructions"
                     f"\n- Fix the current plan rather than generating a new one from scratch."
                     f"\n- Generate from scratch *only when* it is impossible to fix the current plan."
