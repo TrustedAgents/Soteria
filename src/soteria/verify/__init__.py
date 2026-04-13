@@ -31,8 +31,13 @@ def proj(expr, field_name: str):
     """
     import z3
     sort = expr.sort()
+    # 'name' fields are renamed to '_{TypeName}_name' in Z3 encoding
+    # to avoid collision with DatatypeSortRef.name(). Try both.
+    candidates = [field_name]
+    if field_name == "name":
+        candidates.append(f"_{sort.name()}_name")
     for i in range(sort.constructor(0).arity()):
         acc = sort.accessor(0, i)
-        if acc.name() == field_name:
+        if acc.name() in candidates:
             return acc(expr)
     raise ValueError(f"Field {field_name!r} not found in sort {sort.name()}")
