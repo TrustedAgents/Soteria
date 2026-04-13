@@ -167,15 +167,32 @@ class Planner(dspy.Module):
                                         for i in range(ty.num_constructors())]
         # (name, docstring)
         plan_docs = []
+        plan_examples = []
         for plan_name in self.plan_registry.plans():
             plan = self.plan_registry.get_plan(plan_name)
             if plan is not None:
                 plan_docs.append(f"{plan_name}: {self.plan_registry.get_docstring(plan_name)}")
+                dsl_src = self.plan_registry.get_dsl_source(plan_name)
+                if dsl_src and len(plan_examples) < 3:
+                    plan_examples.append((plan_name, dsl_src))
 
         self._predict = dspy.Predict(_PlanSignature, lm=lm)
 
         z3_types_str = "\n".join(f"  - {name}: {ctors}" for name, ctors in z3_types.items()) or "(none)"
         plan_docs_str = "\n".join(f"  - {doc}" for doc in plan_docs) or "(none)"
+        if plan_examples:
+            examples_parts = []
+            for name, src in plan_examples:
+                examples_parts.append(f"### Example: {name}\n```\n{src.strip()}\n```")
+            examples_section = (
+                "## Verified Plan Examples\n\n"
+                "These are verified sub-plans from this domain. Study them to understand "
+                "the correct DSL patterns, guard structure, and tool call conventions. "
+                "Follow the same style.\n\n"
+                + "\n\n".join(examples_parts)
+            )
+        else:
+            examples_section = ""
         data_models_str = data_models or "(none)"
 
         self._base_instructions = f"""\
@@ -218,6 +235,8 @@ When verifier struggles to verify or you struggle to get a plan verified, consid
 You MUST use them as much as possible to avoid repetition:
 
 {plan_docs_str}
+
+{examples_section}
 
 # Policy
 
