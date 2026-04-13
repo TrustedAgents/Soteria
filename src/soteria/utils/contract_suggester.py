@@ -88,7 +88,14 @@ def _safe_type_str(ty) -> str:
 
 
 def _format_tool_info(td: ToolDef) -> str:
-    """Format a ToolDef into a readable string for the LLM."""
+    """Format a ToolDef into a readable string for the LLM.
+
+    Includes data model field schemas when parameter or return types are
+    Pydantic models or dataclasses, so the LLM can write valid field
+    access expressions.
+    """
+    from soteria.utils.data_model_transformer import _is_data_model, _extract_fields
+
     params_str = ", ".join(
         f"{p.name}: {_safe_type_str(p.type)}"
         for p in td.parameters
@@ -101,6 +108,28 @@ def _format_tool_info(td: ToolDef) -> str:
     info += f"Description: {td.description}\n"
     info += f"Parameters: ({params_str})\n"
     info += f"Return type: {result_type}\n"
+
+    # Include field schemas for data model types
+    schemas: list[str] = []
+    for p in td.parameters:
+        if isinstance(p.type, type) and _is_data_model(p.type):
+            try:
+                fields = _extract_fields(p.type)
+                field_strs = ", ".join(f"{fn}: {_safe_type_str(ft)}" for fn, ft in fields)
+                schemas.append(f"  {p.name} ({_safe_type_str(p.type)}): {{ {field_strs} }}")
+            except Exception:
+                pass
+    if td.contract_def and td.contract_def.result_type:
+        rt = td.contract_def.result_type
+        if isinstance(rt, type) and _is_data_model(rt):
+            try:
+                fields = _extract_fields(rt)
+                field_strs = ", ".join(f"{fn}: {_safe_type_str(ft)}" for fn, ft in fields)
+                schemas.append(f"  $__result__ ({result_type}): {{ {field_strs} }}")
+            except Exception:
+                pass
+    if schemas:
+        info += "Type schemas:\n" + "\n".join(schemas) + "\n"
 
     if td.contract_def:
         if td.contract_def.pre and td.contract_def.pre != "true":
@@ -118,10 +147,18 @@ def apply_suggestions(
 
     Updates ``contract_def.pre`` and ``contract_def.post`` on each tool
     and sets ``contract_source`` to ``"llm-suggested"``.  Skips
-    suggestions where ``pre`` or ``post`` is None (LLM errors).
+    suggestions where both ``pre`` and ``post`` are None (LLM errors),
+    and skips tautological suggestions where both are ``"true"``.
+
+    Each suggested expression is validated by parsing it against the
+    tool's parameter environment before applying.  Invalid expressions
+    are logged and skipped.
 
     Returns the number of tools updated.
     """
+    from soteria.utils.expr_parser import parse_expr
+    from soteria.utils.z3_eval import type_to_str as _type_to_str
+
     applied = 0
     for s in suggestions:
         if s["pre"] is None and s["post"] is None:
@@ -129,12 +166,61 @@ def apply_suggestions(
         td = tool_registry.defs.get(s["tool"])
         if td is None or td.contract_def is None:
             continue
-        if s["pre"] and s["pre"] != "true":
-            td.contract_def.pre = s["pre"]
-        if s["post"] and s["post"] != "true":
-            td.contract_def.post = s["post"]
-        td.contract_source = "llm-suggested"
-        applied += 1
+
+        new_pre = s.get("pre")
+        new_post = s.get("post")
+
+        # Skip tautological suggestions that don't strengthen the contract
+        pre_useful = new_pre and new_pre != "true"
+        post_useful = new_post and new_post != "true"
+        if not pre_useful and not post_useful:
+            continue
+
+        # Build a type environment for validation
+        env = {}
+        for p in td.contract_def.params:
+            try:
+                from soteria.utils.registry import type_str_to_sort
+                sort = type_str_to_sort(p.type, tool_registry.nominal_ctx)
+                env[p.name] = sort
+            except (ValueError, TypeError):
+                pass
+
+        # Validate and apply pre
+        if pre_useful:
+            try:
+                parse_expr(new_pre, env, {})
+                td.contract_def.pre = new_pre
+            except Exception as exc:
+                logger.warning(
+                    f"[apply_suggestions] Skipping invalid pre for '{s['tool']}': "
+                    f"{new_pre!r} — {exc}"
+                )
+                pre_useful = False
+
+        # Validate and apply post (add $__result__ to env)
+        if post_useful:
+            post_env = dict(env)
+            try:
+                rt = td.contract_def.result_type
+                result_sort = type_str_to_sort(rt, tool_registry.nominal_ctx)
+                post_env["$__result__"] = result_sort
+            except (ValueError, TypeError):
+                pass
+            try:
+                parse_expr(new_post, post_env, {})
+                td.contract_def.post = new_post
+            except Exception as exc:
+                logger.warning(
+                    f"[apply_suggestions] Skipping invalid post for '{s['tool']}': "
+                    f"{new_post!r} — {exc}"
+                )
+                post_useful = False
+
+        if pre_useful or post_useful:
+            td.contract_source = "llm-suggested"
+            applied += 1
+
     return applied
 
 
