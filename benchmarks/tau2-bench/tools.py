@@ -112,11 +112,11 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     },
     "calculate": {
         "pre": "expression != ''",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "transfer_to_human_agents": {
         "pre": "summary != ''",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "list_all_airports": {
         "pre": "true",

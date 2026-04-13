@@ -263,11 +263,19 @@ def suggest_contracts(
 
     targets: list[ToolDef] = []
     for name, td in tool_registry.defs.items():
-        if tools is not None and name not in tools:
-            continue
-        source = td.contract_source or "placeholder"
-        if source in weak_sources:
-            targets.append(td)
+        if tools is not None:
+            # Explicit tool list: include if named, regardless of source
+            if name in tools:
+                targets.append(td)
+        else:
+            # Auto-detect: weak source OR explicit source with trivial post
+            source = td.contract_source or "placeholder"
+            has_trivial_post = (
+                td.contract_def is not None
+                and td.contract_def.post in ("true", None)
+            )
+            if source in weak_sources or has_trivial_post:
+                targets.append(td)
 
     if not targets:
         logger.info("All tools have explicit contracts — nothing to suggest.")
