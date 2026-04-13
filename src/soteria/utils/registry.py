@@ -280,6 +280,29 @@ class ToolRegistry:
 
 
 # ---------------------------------------------------------------------------
+# Type-based contract inference
+# ---------------------------------------------------------------------------
+
+def _infer_precondition(params: list[ParamDef]) -> str | None:
+    """Infer a basic precondition from parameter types.
+
+    Only generates constraints that are *sound* — i.e., they hold for every
+    value of the annotated Python type.  Standard Python types (``str``,
+    ``int``, ``list``, etc.) don't imply non-empty or bounded values, so
+    no constraints are generated for them.
+
+    This is a hook for future ``typing.Annotated``-based constraints
+    (e.g., ``Annotated[str, NonEmpty]``).
+
+    Returns a DSL expression string or None if no constraints can be inferred.
+    """
+    # Currently no standard Python types yield sound, non-tautological
+    # preconditions.  When Annotated[] support is added, inspect param
+    # metadata here and append clauses.
+    return None
+
+
+# ---------------------------------------------------------------------------
 # tool_def_from_callable
 # ---------------------------------------------------------------------------
 
@@ -357,10 +380,23 @@ def tool_def_from_callable(
         doc = inspect.getdoc(fn)
         description = doc.split("\n", 1)[0].strip() if doc else tool_name
 
-    contract_source: str = "placeholder" if not (pre or post) else "explicit"
+    if pre or post:
+        contract_source = "explicit"
+    else:
+        contract_source = "placeholder"
+
+    # Build the contract (calls make_contract once).
     contract_def = tool_registry.make_contract(
         fn, param_types=param_types, result_type=result_type, pre=pre, post=post
     )
+
+    # Type-based inference: generate basic preconditions from annotations
+    # only when *neither* pre nor post was explicitly provided.
+    if pre is None and post is None:
+        inferred_pre = _infer_precondition(contract_def.params)
+        if inferred_pre is not None:
+            contract_def.pre = inferred_pre
+            contract_source = "type-inferred"
 
     tool_def = ToolDef(
         name=tool_name,

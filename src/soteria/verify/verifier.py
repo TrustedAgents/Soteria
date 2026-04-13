@@ -1,5 +1,7 @@
+from __future__ import annotations
+
 from soteria.plan import Plan
-from soteria.verify.language.core import Spec
+from soteria.verify.language.core import Spec, QCall
 from soteria.verify.language.pgraph import provenance_graph_of
 from loguru import logger
 from collections import defaultdict
@@ -48,3 +50,60 @@ class Verifier:
                 all_ok = False
             results.append((spec, ok, msg, fix_prompt))
         return all_ok, results
+
+
+def check_contract_coverage(
+    specs: list[Spec],
+    tool_registry,
+) -> list[str]:
+    """Check that tools referenced in specs have adequate contracts.
+
+    Returns a list of warning strings for tools that have only
+    ``"placeholder"`` or ``"type-inferred"`` contracts but appear in
+    safety specifications.
+    """
+    # Collect action names referenced in specs
+    spec_actions: set[str] = set()
+    _collect_actions(specs, spec_actions)
+
+    warnings: list[str] = []
+    for action in sorted(spec_actions):
+        td = tool_registry.defs.get(action)
+        if td is None:
+            continue
+        source = td.contract_source or "placeholder"
+        if source == "placeholder":
+            warnings.append(
+                f"Tool '{action}' is referenced in safety specs but has no "
+                f"contract (pre/post are both 'true'). The verifier cannot "
+                f"prove properties about this tool's behavior. "
+                f"Consider adding explicit pre/post conditions."
+            )
+        elif source == "type-inferred":
+            warnings.append(
+                f"Tool '{action}' is referenced in safety specs but only has "
+                f"a type-inferred contract. The verifier may not be able to "
+                f"prove semantic properties. Consider adding an explicit "
+                f"postcondition."
+            )
+    return warnings
+
+
+def _collect_actions(nodes: list, actions: set[str]) -> None:
+    """Recursively collect action names from QCall quantifiers in spec trees."""
+    for node in nodes:
+        if isinstance(node, QCall):
+            actions.add(node.action)
+        # ForallCall / ExistsCall have a qcall attribute
+        qcall = getattr(node, "qcall", None)
+        if qcall is not None and isinstance(qcall, QCall):
+            actions.add(qcall.action)
+        # Walk child specs, including quantifier filters such as ``where``.
+        for attr in ("body", "premise", "conclusion", "child", "where"):
+            child = getattr(node, attr, None)
+            if child is not None:
+                _collect_actions([child], actions)
+        # And/Or have children
+        children = getattr(node, "children", None)
+        if children is not None:
+            _collect_actions(list(children), actions)

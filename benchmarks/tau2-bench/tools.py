@@ -62,6 +62,9 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
             " AND date != ''"
             " AND origin != destination"
         ),
+        # NOTE: seq_all(f -> f.origin == origin AND f.destination == destination, $__result__)
+        # is sound but causes solver timeouts during path condition computation (design decision #2).
+        # Current specs only check search inputs, not outputs, so this is safe to omit.
         "post": "true",
     },
     "search_onestop_flight": {
@@ -71,6 +74,8 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
             " AND date != ''"
             " AND origin != destination"
         ),
+        # NOTE: seq_all(pair -> pair.field0.origin == origin AND pair.field1.destination == destination, $__result__)
+        # is sound but causes solver timeouts (same as search_direct_flight).
         "post": "true",
     },
     "update_reservation_baggages": {
@@ -108,15 +113,15 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     },
     "send_certificate": {
         "pre": "user_id != '' AND amount > 0",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "calculate": {
         "pre": "expression != ''",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "transfer_to_human_agents": {
         "pre": "summary != ''",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "list_all_airports": {
         "pre": "true",
@@ -124,7 +129,7 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     },
     "get_flight_status": {
         "pre": "flight_number != '' AND date != ''",
-        "post": "true",
+        "post": "$__result__ != ''",
     },
     "hours_difference": {
         "pre": "date_from != '' AND date_to != ''",
