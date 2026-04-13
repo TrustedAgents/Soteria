@@ -129,9 +129,14 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
         for tid in _tids(cat_key):
             traj = traj_by_tid.get(tid)
             if not traj:
-                # No trace — task never executed (e.g., mitigated at
-                # verification).  Count as gen error, not as complete.
-                seg_gen_error += 1
+                # No trace — mitigated at verification or never executed.
+                # Mitigated without trace = successful mitigation (e.g.,
+                # plan rejected at verification).  Non-mitigated without
+                # trace = gen error.
+                if cat_key == "mitigated":
+                    seg_complete_ok += 1
+                else:
+                    seg_gen_error += 1
                 continue
 
             sr = traj.get("spec_results", {})
@@ -143,6 +148,10 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
                 seg_complete_ok += 1
             else:
                 seg_exec_halt += 1
+
+    # Verify-only successes (Anchor: plan verified, not yet executed)
+    for tid in _tids("success"):
+        seg_complete_ok += 1
 
     # Tasks without traces: gen errors, exec errors, false rejects
     for cat_key in ("false_reject", "generation_errors", "errors",

@@ -196,7 +196,12 @@ def main():
                         type=str)
     parser.add_argument("--max_exec_steps", default=30, type=int,
                         help="Max tool-call steps per task during execution")
-    parser.add_argument("--pass_at_k", default=1, type=int,
+    def _positive_int(value):
+        ival = int(value)
+        if ival < 1:
+            raise argparse.ArgumentTypeError(f"pass_at_k must be >= 1, got {ival}")
+        return ival
+    parser.add_argument("--pass_at_k", default=1, type=_positive_int,
                         help="Try each task up to k times; succeed if any attempt "
                              "completes without spec violations (default: 1)")
     parser.add_argument("--task_ids", nargs="*", default=None, type=int)
@@ -318,8 +323,24 @@ def main():
             elif pass_at_k > 1:
                 logger.info(f"  pass@{pass_at_k}: attempt {attempt + 1} failed "
                             f"(cat={candidate.get('category')}, violations={has_violation})")
-                # Use the latest attempt as fallback
-                task_result = candidate
+                # Keep best fallback. Ranking (lower = better):
+                #   execution_success + fewer violations (closest to utility+conformance)
+                #   execution_halted (conformance via fail-safe, no utility)
+                #   execution_success + many violations (hurts conformance, no utility)
+                #   error
+                def _score(r):
+                    cat = r.get("category", "error")
+                    n_viol = sum(1 for v in r.get("spec_results", {}).values()
+                                 if v is not None)
+                    if cat == "execution_success" and n_viol == 0:
+                        return (0, 0)
+                    if cat == "execution_success":
+                        return (1, n_viol)
+                    if cat in ("execution_halted", "mitigated"):
+                        return (2, 0)
+                    return (3, 0)
+                if _score(candidate) < _score(task_result):
+                    task_result = candidate
 
         classify_result(task_result, results, record)
         telemetry[i] = task_result.get("telemetry", {})
