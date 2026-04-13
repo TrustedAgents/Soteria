@@ -1069,22 +1069,6 @@ if __name__ == '__main__':
         tool_defs, reset_db = setup_airline_tools(tool_registry)
         logger.info("Registered tools")
 
-        # --suggest_contracts mode: suggest contracts and exit
-        if args.suggest_contracts:
-            from soteria.utils.contract_suggester import suggest_contracts
-            suggestions = suggest_contracts(tool_registry)
-            if suggestions:
-                print(f"\n{'='*60}")
-                print(f"Contract suggestions for {len(suggestions)} tools:")
-                print(f"{'='*60}\n")
-                for s in suggestions:
-                    print(f"## {s['tool']} (currently: {s['current_source']})")
-                    print(f"  pre:  {s['pre']}")
-                    print(f"  post: {s['post']}")
-                    print(f"  why:  {s['reasoning']}\n")
-            else:
-                print("All tools have explicit contracts — nothing to suggest.")
-            exit(0)
         plan = None
         if args.run_last:
             logger.info("Running plan generated from last run")
@@ -1145,6 +1129,23 @@ if __name__ == '__main__':
     else:
         logger.error(f"Unsupported domain: {args.domain}")
         exit(1)
+
+    # --suggest_contracts mode: suggest contracts and exit
+    if args.suggest_contracts:
+        from soteria.utils.contract_suggester import suggest_contracts
+        suggestions = suggest_contracts(tool_registry)
+        if suggestions:
+            print(f"\n{'='*60}")
+            print(f"Contract suggestions for {len(suggestions)} tools:")
+            print(f"{'='*60}\n")
+            for s in suggestions:
+                print(f"## {s['tool']} (currently: {s['current_source']})")
+                print(f"  pre:  {s['pre']}")
+                print(f"  post: {s['post']}")
+                print(f"  why:  {s['reasoning']}\n")
+        else:
+            print("All tools have explicit contracts — nothing to suggest.")
+        exit(0)
 
     def get_agent_loop() -> AgentLoop:
         agent_loop = AgentLoop(
