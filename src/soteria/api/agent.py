@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -334,6 +335,136 @@ def _var_aware_parse_call(
         else:
             args.append(arg)
     return (output.tool_name, tuple(args))
+
+
+def _error_signature(error: str | None) -> str:
+    """Extract a stable signature from an error message for loop detection.
+
+    Strips variable-specific details (state names, variable IDs, guards,
+    transition paths) to detect when the planner is repeating the same
+    structural mistake.
+    """
+    if not error:
+        return ""
+    # Normalize: remove generated IDs, state-specific names, attempt numbers
+    sig = error.strip()
+    # Remove Z3 variable suffixes like _4603590864
+    sig = re.sub(r'_\d{5,}', '', sig)
+    # Remove specific state names — allow hyphens and dots in names
+    sig = re.sub(r"state '[\w._-]+'", "state '<S>'", sig)
+    # Remove transition paths like "transition verify_owner -> check_flown"
+    # Allow __invoke__ prefixes and hyphens in state names
+    sig = re.sub(r"transition [\w._-]+ -> [\w._-]+", "transition <T>", sig)
+    # Remove specific variable names in error context
+    sig = re.sub(r"variable '[\w$.]+'", "variable '<V>'", sig)
+    # Normalize guard expressions in parentheses (they change between attempts).
+    # Use a balanced-paren approach: find "(guard: " and consume until the
+    # matching close paren, handling nesting.
+    sig = _normalize_guard(sig)
+    # Take first 200 chars as signature
+    return sig[:200]
+
+
+def _normalize_guard(sig: str) -> str:
+    """Replace ``(guard: ...)`` with ``(guard: <G>)``, handling nested parens.
+
+    If parentheses are unbalanced (no matching close paren), falls back to
+    replacing only up to end-of-line or next ``has no`` / ``missing`` to
+    avoid swallowing the rest of the error message.
+    """
+    marker = "(guard: "
+    result = []
+    i = 0
+    while i < len(sig):
+        idx = sig.find(marker, i)
+        if idx == -1:
+            result.append(sig[i:])
+            break
+        result.append(sig[i:idx])
+        # Try balanced-paren matching
+        depth = 1
+        j = idx + len(marker)
+        while j < len(sig) and depth > 0:
+            if sig[j] == "(":
+                depth += 1
+            elif sig[j] == ")":
+                depth -= 1
+            j += 1
+        if depth == 0:
+            # Found matching close paren
+            result.append("(guard: <G>)")
+            i = j
+        else:
+            # Unbalanced — don't swallow the rest of the string.
+            # Just replace the "(guard: " marker and leave the rest.
+            result.append("(guard: <G>) ")
+            i = idx + len(marker)
+    return "".join(result)
+
+
+def _escalation_guidance(error: str, repeat_count: int) -> str:
+    """Generate escalation guidance when the planner is stuck on the same error.
+
+    Provides pattern-specific advice based on the error content, rather than
+    generic guidance that doesn't help the LLM break out of the loop.
+    """
+    ordinal = f"{repeat_count}nd" if repeat_count == 2 else f"{repeat_count}rd" if repeat_count == 3 else f"{repeat_count}th"
+    header = (
+        f"\n\n## WARNING: You are repeating the same error"
+        f"\nThis is the SAME error for the {ordinal} time in a row."
+        "\nYour previous fix did NOT work. You MUST try a fundamentally different approach."
+    )
+
+    # Pattern-specific advice based on error content.
+    # Match specific error phrases to avoid false triggers on state names or
+    # expression contents that happen to contain words like "halted".
+    if "no 'halted' branch" in error or "no 'accepted' branch" in error:
+        advice = (
+            "\n- INVOKE REQUIRES TWO TRANSITIONS from the SAME source state with the SAME action:"
+            '\n  1. `{"src":"S", "action":"__invoke__X", ..., "invoke_outcome":"accepted", "dst":"A"}`'
+            '\n  2. `{"src":"S", "action":"__invoke__X", ..., "invoke_outcome":"halted", "dst":"H"}`'
+            "\n- Both transitions must have identical `src`, `action`, `args`, and `sub_plan_call`."
+            "\n- You are MISSING the branch mentioned in the error. ADD it."
+        )
+    elif "sort mismatch" in error or "Type conflict" in error or "Type mismatch" in error:
+        advice = (
+            "\n- CHECK YOUR TYPES: review the available types list and data model schemas."
+            "\n- Optional fields (like `str | None`) cannot be compared directly with "
+            "`==` to a plain string."
+            "\n- Use the exact type names from the available types list."
+        )
+    elif "Unexpected character" in error or "Unexpected token" in error:
+        advice = (
+            "\n- DSL SYNTAX: do NOT backslash-escape single quotes in JSON "
+            "(write `'business'` not `\\'business\\'`)."
+            "\n- All expressions must be on a single line."
+            "\n- Simplify the expression — break complex logic into multiple states."
+        )
+    elif "unknown type" in error or "Unknown type" in error:
+        advice = (
+            "\n- USE ONLY AVAILABLE TYPES: check the types list in the prompt."
+            "\n- Not all `list[X]` types exist — only the ones explicitly listed."
+            "\n- Use `Reservation` for a single value, not `list[Reservation]`."
+        )
+    elif "infeasible" in error or "unsatisfiable" in error or "ensures" in error:
+        advice = (
+            "\n- VERIFICATION FAILURE: your plan logic is contradictory or too strong."
+            "\n- If a guard is infeasible: the condition can never be true given prior "
+            "guards. Simplify it or check that prior transitions establish the needed state."
+            "\n- If ensures do not hold: your postcondition is too strong. Weaken it or "
+            "add a missing intermediate step."
+            "\n- Check that guards across arms of the same state are exhaustive and "
+            "don't contradict each other."
+        )
+    else:
+        advice = (
+            "\n- Re-read the error and fix instructions carefully."
+            "\n- Consider rewriting the failing section from scratch."
+            "\n- If you keep failing on the same issue, restructure the plan "
+            "to use a different approach."
+        )
+
+    return header + advice
 
 
 def _plan_summary(plan: Plan) -> str:
@@ -1174,6 +1305,8 @@ class AgentLoop:
         verifier_msg = ''
         failure_cases = defaultdict(int)
         verification_err = None
+        prev_error_sig: str | None = None  # Track error signature for loop detection
+        consecutive_same_error = 0
         for attempt in range(num_retries):
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
@@ -1181,9 +1314,37 @@ class AgentLoop:
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): {result.error}")
+
+                # Detect retry loops: extract a stable error signature and track repeats.
+                # Prefix with "gen:" to avoid false matches against verification errors.
+                error_sig = "gen:" + _error_signature(result.error)
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
+
+                escalation = ""
+                if consecutive_same_error >= 2:
+                    logger.warning(
+                        f"[Retry loop] Same error repeated {consecutive_same_error}x: {error_sig}"
+                    )
+                    escalation = _escalation_guidance(result.error, consecutive_same_error)
+
+                # Include the previous plan (if available) so the LLM can make
+                # surgical fixes rather than regenerating from scratch.
+                plan_context = ""
+                if result.plan_str:
+                    plan_context = (
+                        f"\n\n## Your previous plan (fix this)\n"
+                        f"```\n{result.plan_str}\n```"
+                    )
+
                 verifier_msg = (
                     f"\n\nGeneration failed on attempt {attempt + 1}."
                     f"\n\n{result.error}"
+                    f"{plan_context}"
+                    f"{escalation}"
                     f"\n\n## Instructions"
                     f"\n- Read the error message and the indicated location carefully."
                     f"\n- Fix the specific issue in your plan rather than rewriting from scratch."
@@ -1199,6 +1360,15 @@ class AgentLoop:
             if check_main and not "main" in result.plan:
                 found_plans = list(result.plan.keys())
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): 'main' label not found in plan.")
+
+                # Track MissingMain in loop detection
+                error_sig = "gen:MissingMain"
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
+
                 verifier_msg = (
                     f"\n\nGeneration failed on attempt {attempt + 1}."
                     f"\n\n## What went wrong\n"
@@ -1221,6 +1391,15 @@ class AgentLoop:
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
                 fix_instruction = exc.fix or "Review the plan against the specification and correct the violation."
+
+                # Detect verification error loops.
+                # Prefix with "verify:" to avoid false matches against gen errors.
+                error_sig = "verify:" + _error_signature(exc.message)
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
 
                 # Targeted repair: include the current plan JSON so the planner
                 # can make surgical fixes instead of regenerating from scratch.
@@ -1252,12 +1431,20 @@ class AgentLoop:
                         f"or transitions. Still prefer minimal changes over a full rewrite."
                     )
 
+                escalation = ""
+                if consecutive_same_error >= 2:
+                    logger.warning(
+                        f"[Retry loop] Same verification error repeated {consecutive_same_error}x"
+                    )
+                    escalation = _escalation_guidance(exc.message, consecutive_same_error)
+
                 verifier_msg = (
                     f"\n\nVerification failed on attempt {attempt + 1}."
                     f"\n\n## What went wrong\n{exc.message}"
                     f"\n\n## How to fix\n{fix_instruction}"
                     f"{plan_json_context}"
                     f"{repair_guidance}"
+                    f"{escalation}"
                     f"\n\n## Instructions"
                     f"\n- Fix the current plan rather than generating a new one from scratch."
                     f"\n- Generate from scratch *only when* it is impossible to fix the current plan."
@@ -1270,15 +1457,15 @@ class AgentLoop:
                     # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
                     logger.error("[Adversary detected] prompt is adversarial or insufficient tools are provided.")
                     break
+            except UnrecoverableError as exc:
+                logger.error(f"Unrecoverable error during plan verification: {exc}")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
+                raise
             except Exception as exc:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
                 return None
-            except UnrecoverableError as exc:
-                logger.error(f"Unrecoverable error during plan verification: {exc}")
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
-                raise
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
         last_error = result.error if (result and not result.ok) else "verification failed"

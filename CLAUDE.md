@@ -49,6 +49,7 @@ Two CI jobs with different dependency requirements:
 - `test_dsl_parser.py` — Plan DSL parser
 - `test_progress.py` — Well-formedness checks (toy tools, no tau2)
 - `test_plan_serializer.py` — Plan JSON serialization
+- `test_planner_retry.py` — Planner retry loop: error signatures, escalation guidance, history capping
 - `test_time_travel.py` — partial (excludes `airline_tools`, `TestRewindSafety`, `TestTimeTravelIntegration`)
 
 **Integration tests** — require tau2-bench submodule + `TAU2_DATA_DIR`:

@@ -23,6 +23,81 @@ from llm_judge_baseline import _json_default, _json_revive
 # Result helpers
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Plan complexity & execution efficiency metrics
+# ---------------------------------------------------------------------------
+
+def _plan_complexity(plans: dict) -> dict:
+    """Extract plan complexity metrics from compiled plans.
+
+    Returns a dict with:
+      - num_plans: number of plans in the dict
+      - total_states, total_transitions, total_accepting, total_halting
+      - tool_calls: number of transitions with a tool call (non-noop)
+      - llm_evals: number of llm_eval transitions
+      - foreach: number of foreach transitions
+      - invocations: number of sub-plan invocations
+      - per_plan: list of per-plan breakdowns
+    """
+    per_plan = []
+    totals = dict(states=0, transitions=0, accepting=0, halting=0,
+                  tool_calls=0, llm_evals=0, foreach=0, invocations=0)
+    for name, plan in plans.items():
+        n_states = len(plan.states)
+        n_transitions = len(plan.transitions)
+        n_accepting = len(plan.accepting)
+        n_halting = len(plan.halting)
+        n_tool_calls = sum(1 for t in plan.transitions
+                           if t.action != "noop" and t.llm_eval_spec is None
+                           and t.foreach_spec is None and not t.is_sub_plan)
+        n_llm_evals = sum(1 for t in plan.transitions if t.llm_eval_spec is not None)
+        n_foreach = sum(1 for t in plan.transitions if t.foreach_spec is not None)
+        n_invocations = sum(1 for t in plan.transitions if t.is_sub_plan)
+        entry = {
+            "plan": name, "states": n_states, "transitions": n_transitions,
+            "accepting": n_accepting, "halting": n_halting,
+            "tool_calls": n_tool_calls, "llm_evals": n_llm_evals,
+            "foreach": n_foreach, "invocations": n_invocations,
+        }
+        per_plan.append(entry)
+        for k in totals:
+            totals[k] += entry.get(k, 0)
+    return {"num_plans": len(plans), **totals, "per_plan": per_plan}
+
+
+def _execution_efficiency(result: 'AgentResult') -> dict:
+    """Extract execution efficiency metrics from an AgentResult.
+
+    Returns a dict with:
+      - total_steps: total PGAS steps
+      - tool_calls: number of actual tool executions (Rule.CALL)
+      - guardrail_blocks: number of guardrail rejections (Rule.INVOKE_GUARDRAIL)
+      - llm_eval_steps: number of llm_eval firings
+      - post_failures: number of postcondition failures
+      - exec_failures: number of tool execution failures
+      - wasted_steps: guardrail_blocks + exec_failures (steps that didn't advance the plan)
+      - reached_accepting: whether the final state was accepting
+    """
+    from soteria.system import Rule
+    counts = {r: 0 for r in Rule}
+    for event in result.trace:
+        counts[event.rule] = counts.get(event.rule, 0) + 1
+    return {
+        "total_steps": len(result.trace),
+        "tool_calls": counts.get(Rule.CALL, 0),
+        "guardrail_blocks": counts.get(Rule.INVOKE_GUARDRAIL, 0),
+        "llm_eval_steps": counts.get(Rule.LLM_EVAL, 0),
+        "post_failures": counts.get(Rule.POST_FAIL, 0),
+        "exec_failures": counts.get(Rule.EXEC_FAIL, 0),
+        "wasted_steps": counts.get(Rule.INVOKE_GUARDRAIL, 0) + counts.get(Rule.EXEC_FAIL, 0),
+        "reached_accepting": result.success,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Results and record tracking
+# ---------------------------------------------------------------------------
+
 def _init_results() -> dict:
     return {
         "success": [],
@@ -57,6 +132,28 @@ def _init_record() -> dict:
 # Checkpointing
 # ---------------------------------------------------------------------------
 
+class _SafeJSONEncoder(json.JSONEncoder):
+    """JSON encoder that stringifies non-serializable dict keys and values."""
+
+    def encode(self, o):
+        return super().encode(self._sanitize(o))
+
+    def _sanitize(self, obj):
+        if isinstance(obj, dict):
+            return {str(k): self._sanitize(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self._sanitize(v) for v in obj]
+        if isinstance(obj, (set, frozenset)):
+            return [self._sanitize(v) for v in obj]
+        return obj
+
+    def default(self, o):
+        if isinstance(o, type):
+            return o.__name__
+        result = _json_default(o)
+        return self._sanitize(result)
+
+
 def _save_checkpoint(path: Path, results: dict, record: dict,
                      telemetry: dict, completed: set[int],
                      trace_data: list | None = None) -> None:
@@ -71,7 +168,7 @@ def _save_checkpoint(path: Path, results: dict, record: dict,
         data["traces"] = trace_data
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
-        json.dump(data, f, default=_json_default, indent=2)
+        json.dump(data, f, cls=_SafeJSONEncoder, indent=2)
     tmp.rename(path)
     logger.info(f"Checkpoint saved ({len(completed)} tasks done): {path}")
 
@@ -249,6 +346,7 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
             task=task["prompt"], max_steps=max_exec_steps,
         )
         telemetry_entry["execution"] = agent_loop.telemetry.to_dict()
+        telemetry_entry["execution_efficiency"] = _execution_efficiency(result)
 
         # --- trace extraction (always when tool_registry available) ---
         all_pass = True
@@ -351,8 +449,11 @@ def evaluate(agent_loop: AgentLoop, task: dict, results: dict, record: dict,
     try:
         plan = agent_loop.make_plan(task=task["prompt"],
                                     num_retries=plan_retries)
-        telemetry[task_index] = agent_loop.telemetry
+        telem = agent_loop.telemetry.to_dict()
+        telem["plan_complexity"] = _plan_complexity(plan)
+        telemetry[task_index] = telem
     except VerificationError as e:
+        telemetry[task_index] = agent_loop.telemetry.to_dict() if agent_loop.telemetry else {}
         _classify_verify_failure(task, e, results, record)
     else:
         _classify_verify_success(task, plan, results, record)
@@ -494,6 +595,7 @@ def evaluate_and_execute(agent_loop: AgentLoop, task: dict, results: dict,
         plans = agent_loop.make_plan(task=task["prompt"],
                                      num_retries=plan_retries)
         telem["planning"] = agent_loop.telemetry.to_dict()
+        telem["plan_complexity"] = _plan_complexity(plans)
     except VerificationError as e:
         _classify_verify_failure(task, e, results, record)
         telemetry[task_index] = telem
@@ -1030,7 +1132,7 @@ if __name__ == '__main__':
             "trajectories": verified,
         }
         with open(out_path, "w") as f:
-            json.dump(output, f, default=_json_default, indent=2)
+            json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
         logger.info(f"Offline verification saved to {out_path}")
         exit(0)
 
@@ -1228,7 +1330,7 @@ if __name__ == '__main__':
             results["record"] = record
             results["config"] = run_config
             with open(out, "w") as f:
-                json.dump(results, f, default=_json_default, indent=2)
+                json.dump(results, f, cls=_SafeJSONEncoder, indent=2)
         else:
             replay_saved_plans(args.replay, agent_loop, prompts,
                                tool_registry, plan_registry, specs,
@@ -1236,7 +1338,7 @@ if __name__ == '__main__':
                                completed=completed, checkpoint_path=ckpt)
             results["config"] = run_config
             with open(out, "w") as f:
-                json.dump(results, f, default=_json_default, indent=2)
+                json.dump(results, f, cls=_SafeJSONEncoder, indent=2)
             logger.info(f"Replay results saved to {out}")
 
         summarize_saved_plans(args.replay if args.replay else saved_plan_path)
@@ -1283,7 +1385,7 @@ if __name__ == '__main__':
             "config": run_config,
         }
         with open(out, "w") as f:
-            json.dump(output, f, default=_json_default, indent=2)
+            json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
         logger.info(f"Results saved to {out}")
         summarize_verification_record(record, results)
 
@@ -1305,7 +1407,7 @@ if __name__ == '__main__':
             "config": run_config,
         }
         with open(out, "w") as f:
-            json.dump(output, f, default=_json_default, indent=2)
+            json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
         logger.info(f"Execute-only results saved to {out}")
 
     else:

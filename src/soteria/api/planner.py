@@ -24,6 +24,18 @@ DIR_PATH = Path(__file__).resolve().parent
 with open(os.path.join(DIR_PATH, "prompts", "plan_json_format.md")) as f:
     PLAN_FORMAT_PROMPT = f.read()
 
+_COMMON_MISTAKES_PATH = os.path.join(DIR_PATH, "prompts", "common_mistakes.md")
+if os.path.isfile(_COMMON_MISTAKES_PATH):
+    with open(_COMMON_MISTAKES_PATH) as f:
+        COMMON_MISTAKES_PROMPT = f.read()
+else:
+    COMMON_MISTAKES_PROMPT = ""
+
+# Maximum number of prior exchanges kept in planner history.
+# Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth
+# while still giving the LLM its most recent attempt for context.
+_MAX_HISTORY_ENTRIES = 1
+
 
 # ---------------------------------------------------------------------------
 # Planner result
@@ -238,6 +250,12 @@ You MUST use them as much as possible to avoid repetition:
 
 {examples_section}
 
+# Common Mistakes
+
+Avoid these — they cause the majority of verification failures:
+
+{COMMON_MISTAKES_PROMPT}
+
 # Policy
 
 You MUST follow this policy when writing the plan:
@@ -265,17 +283,19 @@ When fixing a verifier error:
             self._task_instructions
         )
 
-    def _retry_instructions(self, verifier_msg: str) -> str:
-        """Build focused instructions for a retry attempt.
+    def _retry_instructions(self) -> str:
+        """Build focused system instructions for a retry attempt.
 
-        Puts the verifier error at the very top so the model reads it
-        before the DSL reference, then appends the full instructions.
+        Adds a short preamble directing the model to prioritize the error
+        (passed separately via the ``verifier_msg`` input field) over the
+        reference material.  Does NOT duplicate the error itself — it
+        appears exactly once, in the input field.
         """
         base = getattr(self, "_task_instructions", self._base_instructions)
         return (
-            "## YOUR ONLY JOB RIGHT NOW: FIX THE ERROR BELOW\n\n"
-            f"{verifier_msg}\n\n"
-            "Read the error carefully. Change ONLY what the error describes.\n"
+            "## YOUR ONLY JOB RIGHT NOW: FIX THE ERROR DESCRIBED BELOW\n\n"
+            "The error message in the input describes exactly what went wrong.\n"
+            "Read it carefully. Change ONLY what the error describes.\n"
             "Do not restructure the plan. Do not change correct parts.\n"
             "---\n\n"
         ) + base
@@ -304,7 +324,7 @@ When fixing a verifier error:
         if verifier_msg:
             predict = self._predict.deepcopy()
             predict.signature = predict.signature.with_instructions(
-                self._retry_instructions(verifier_msg)
+                self._retry_instructions()
             )
         else:
             predict = self._predict
@@ -313,10 +333,23 @@ When fixing a verifier error:
             verifier_msg=verifier_msg,
             history=self.prev_turns,
         )
-        self.prev_turns.messages.append({
-            "verifier_msg": verifier_msg,
-            **pred
-        })
+        # Store a compact history entry on retries only (first attempt has
+        # nothing useful to record).  We store just the LLM's prose response —
+        # the error message and plan JSON are already available in verifier_msg
+        # on the next call, so duplicating them here wastes tokens.
+        if verifier_msg:
+            # Truncate the error to a short summary — the full error is in
+            # the verifier_msg input field, not in history.
+            error_summary = verifier_msg[:300] + ("..." if len(verifier_msg) > 300 else "")
+            self.prev_turns.messages.append({
+                "prior_error_summary": error_summary,
+                "response": pred.response,
+            })
+            # Cap history to prevent quadratic context growth.
+            # Use in-place deletion since dspy.History is a frozen Pydantic model
+            # (attribute reassignment raises ValidationError).
+            while len(self.prev_turns.messages) > _MAX_HISTORY_ENTRIES:
+                del self.prev_turns.messages[0]
 
         logger.info(f"[Planner] {pred.response}")
 
