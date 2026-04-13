@@ -17,7 +17,7 @@ Usage::
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args, get_origin
 
 import dspy
 from loguru import logger
@@ -30,7 +30,7 @@ class _ContractSignature(dspy.Signature):
     """Suggest pre/postcondition DSL expressions for a tool."""
 
     tool_info: str = dspy.InputField(
-        desc="Tool name, description, parameters with types, and return type."
+        desc="Tool name, description, parameters with types, return type, and field schemas."
     )
     contract_guidelines: str = dspy.InputField(
         desc="Guidelines for writing contracts in the plan DSL."
@@ -64,6 +64,17 @@ You are suggesting pre/postcondition contracts for a tool in the Soteria framewo
 - Result variable: `$__result__` refers to the tool's return value
 - Field access: `$__result__.field_name` for structured return types
 - Conditional: `ite(cond, then, else)`
+- Tuple fields: accessed as `.field0`, `.field1`, etc. (NOT `._f_0`)
+
+## Solver Limitations — IMPORTANT
+- **Do NOT use `seq_all`, `seq_map`, `seq_any`, or `seq_count` in postconditions**
+  for tools that return lists. These create universally quantified formulas that
+  cause Z3 solver timeouts during path condition computation. Use 'true' for
+  list-returning tools unless you can write a postcondition without list HOFs
+  (e.g., `seq_len($__result__) >= 0` is fine but tautological).
+- **Do NOT write tautological postconditions for bool-returning tools** like
+  `$__result__ == true OR $__result__ == false` — this is always true for booleans
+  and adds no value. Use 'true' instead.
 
 ## Guidelines
 - **Preconditions**: What must be true of the inputs for the tool to succeed?
@@ -73,7 +84,10 @@ You are suggesting pre/postcondition contracts for a tool in the Soteria framewo
   and observable effects (e.g., status changes).
 - Be conservative: only assert properties you are confident hold.
 - Use 'true' when nothing meaningful can be inferred.
-- Do NOT invent field names — only use fields mentioned in the type schema.
+- Do NOT invent field names — only use fields listed in the type schemas section.
+- For tools returning strings: `$__result__ != ''` is useful when the tool always returns a non-empty string.
+- For tools returning lists: prefer 'true' (see solver limitations above).
+- For tools returning booleans: prefer 'true' (see solver limitations above).
 """
 
 
@@ -87,15 +101,55 @@ def _safe_type_str(ty) -> str:
         return repr(ty)
 
 
+def _extract_model_schema(ty, label: str) -> str | None:
+    """Extract field schema string for a data model type.
+
+    Returns a formatted string like:
+        label (TypeName): { field1: str, field2: int }
+
+    Returns None if ty is not a data model or extraction fails.
+    """
+    from soteria.utils.data_model_transformer import _is_data_model, _extract_fields
+
+    if not isinstance(ty, type) or not _is_data_model(ty):
+        return None
+    try:
+        fields = _extract_fields(ty)
+        field_strs = ", ".join(f"{fn}: {_safe_type_str(ft)}" for fn, ft in fields)
+        return f"  {label} ({_safe_type_str(ty)}): {{ {field_strs} }}"
+    except Exception:
+        return None
+
+
+def _extract_inner_types(ty) -> list[tuple[str, type]]:
+    """Extract inner types from generic types like list[X] or tuple[X, Y].
+
+    Returns a list of (label, inner_type) pairs suitable for schema extraction.
+    """
+    origin = get_origin(ty)
+    args = get_args(ty)
+    if not args:
+        return []
+
+    results = []
+    if origin is list:
+        # list[X] — extract element type
+        results.append(("element", args[0]))
+    elif origin is tuple:
+        # tuple[X, Y, ...] — extract each component
+        for i, arg in enumerate(args):
+            results.append((f"field{i}", arg))
+    return results
+
+
 def _format_tool_info(td: ToolDef) -> str:
     """Format a ToolDef into a readable string for the LLM.
 
     Includes data model field schemas when parameter or return types are
     Pydantic models or dataclasses, so the LLM can write valid field
-    access expressions.
+    access expressions.  Also extracts element schemas from list[Model]
+    and component schemas from tuple[Model, ...] types.
     """
-    from soteria.utils.data_model_transformer import _is_data_model, _extract_fields
-
     params_str = ", ".join(
         f"{p.name}: {_safe_type_str(p.type)}"
         for p in td.parameters
@@ -111,30 +165,47 @@ def _format_tool_info(td: ToolDef) -> str:
 
     # Include field schemas for data model types
     schemas: list[str] = []
+
+    # Parameter schemas (direct and nested)
     for p in td.parameters:
-        if isinstance(p.type, type) and _is_data_model(p.type):
-            try:
-                fields = _extract_fields(p.type)
-                field_strs = ", ".join(f"{fn}: {_safe_type_str(ft)}" for fn, ft in fields)
-                schemas.append(f"  {p.name} ({_safe_type_str(p.type)}): {{ {field_strs} }}")
-            except Exception:
-                pass
+        schema = _extract_model_schema(p.type, p.name)
+        if schema:
+            schemas.append(schema)
+        # Also check inner types (e.g., list[Passenger] -> Passenger schema)
+        for inner_label, inner_ty in _extract_inner_types(p.type):
+            inner_schema = _extract_model_schema(inner_ty, f"{p.name}.{inner_label}")
+            if inner_schema:
+                schemas.append(inner_schema)
+
+    # Result type schemas (direct, list element, tuple components)
     if td.contract_def and td.contract_def.result_type:
         rt = td.contract_def.result_type
-        if isinstance(rt, type) and _is_data_model(rt):
-            try:
-                fields = _extract_fields(rt)
-                field_strs = ", ".join(f"{fn}: {_safe_type_str(ft)}" for fn, ft in fields)
-                schemas.append(f"  $__result__ ({result_type}): {{ {field_strs} }}")
-            except Exception:
-                pass
+        schema = _extract_model_schema(rt, "$__result__")
+        if schema:
+            schemas.append(schema)
+        # Extract inner types for list[Model] or tuple[Model, ...]
+        for inner_label, inner_ty in _extract_inner_types(rt):
+            inner_schema = _extract_model_schema(inner_ty, f"$__result__.{inner_label}")
+            if inner_schema:
+                schemas.append(inner_schema)
+            # Recurse one more level for list[tuple[X, Y]] or tuple[list[X], ...]
+            for nested_label, nested_ty in _extract_inner_types(inner_ty):
+                nested_schema = _extract_model_schema(
+                    nested_ty, f"$__result__.{inner_label}.{nested_label}"
+                )
+                if nested_schema:
+                    schemas.append(nested_schema)
+
     if schemas:
         info += "Type schemas:\n" + "\n".join(schemas) + "\n"
 
+    # Show existing contract (so LLM knows what's already there)
     if td.contract_def:
+        source_label = getattr(td, "contract_source", None) or "unknown"
         if td.contract_def.pre and td.contract_def.pre != "true":
-            source_label = getattr(td, "contract_source", None) or "unknown"
             info += f"Current precondition ({source_label}): {td.contract_def.pre}\n"
+        if td.contract_def.post and td.contract_def.post != "true":
+            info += f"Current postcondition ({source_label}): {td.contract_def.post}\n"
 
     return info
 
@@ -240,7 +311,8 @@ def suggest_contracts(
         Registry containing tool definitions.
     tools : list[str] | None
         Specific tool names to suggest for. If None, suggests for all
-        tools with placeholder or type-inferred contracts.
+        tools with weak contracts (placeholder, type-inferred, or
+        explicit source with trivial post="true").
     include_type_inferred : bool
         If True, also suggest for tools with type-inferred contracts
         (they already have basic preconditions but may benefit from
