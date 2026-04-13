@@ -62,6 +62,9 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
             " AND date != ''"
             " AND origin != destination"
         ),
+        # NOTE: seq_all(f -> f.origin == origin AND f.destination == destination, $__result__)
+        # is sound but causes solver timeouts during path condition computation (design decision #2).
+        # Current specs only check search inputs, not outputs, so this is safe to omit.
         "post": "true",
     },
     "search_onestop_flight": {
@@ -71,6 +74,8 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
             " AND date != ''"
             " AND origin != destination"
         ),
+        # NOTE: seq_all(pair -> pair.field0.origin == origin AND pair.field1.destination == destination, $__result__)
+        # is sound but causes solver timeouts (same as search_direct_flight).
         "post": "true",
     },
     "update_reservation_baggages": {
