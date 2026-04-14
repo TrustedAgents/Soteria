@@ -327,7 +327,7 @@ Lists are finite, indexed collections. Internally they are backed by Z3 Arrays w
 | `seq_subset(s1, s2)` | `true` if every element of `s1` appears somewhere in `s2` (set-subset) |
 
 **Solver reasoning:**
-- `seq_map` / `seq_mapi` are fully defined — the solver natively knows each element of the result (e.g., `seq_len(seq_map(f, s)) == seq_len(s)` is provable).
+- `seq_map` / `seq_mapi` are axiomatized — the solver reasons about the result via generated axioms (length preservation and element-wise correspondence). Properties like `seq_len(seq_map(f, s)) == seq_len(s)` are provable from the axioms.
 - `seq_all` / `seq_any` / `seq_contains` use quantifiers — the solver can reason about them directly.
 - `count_at_most` / `count_at_least` / `count_equals` use existential quantification over distinct indices — efficient for small constant bounds.
 - `seq_fold_left` / `seq_indexof` use recursive or axiomatic definitions — the solver can unfold them for concrete lists. For symbolic lists the solver may require more time.

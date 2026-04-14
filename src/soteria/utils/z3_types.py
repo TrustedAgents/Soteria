@@ -38,10 +38,12 @@ def reset_solver() -> None:
 
     Call this between independent verification runs to prevent Z3
     internal state from accumulating and eventually causing a crash.
+    Also clears the seq_map registry to prevent unbounded growth.
     """
     global _solver
     _solver.reset()
     _solver.set("timeout", 5000)
+    reset_map_registry()
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +365,18 @@ _map_registry: dict[str, tuple[z3.ExprRef, bool]] = {}
 def _map_registry_lookup(name: str):
     """Look up a map function for runtime evaluation. Returns None if not found."""
     return _map_registry.get(name)
+
+
+def reset_map_registry() -> None:
+    """Clear the seq_map/seq_mapi registry and counter.
+
+    Call this between planning trials to prevent unbounded memory growth.
+    Unlike ``reset_solver``, this does not affect Z3 sort caches or
+    type definitions.
+    """
+    global _map_counter
+    _map_counter = 0
+    _map_registry.clear()
 
 
 def list_map_expr(

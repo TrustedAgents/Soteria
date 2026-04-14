@@ -129,7 +129,7 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 2. **`seq_map`/`seq_mapi` are axiomatized** — each call site creates a unique uninterpreted function `__map_N(s)` with axioms for length preservation and element-wise correspondence. The solver sees the result as opaque, constrained only by axioms. Runtime evaluation is handled by `eval_z3` via `_map_registry`.
 
-3. **`seq_fold_left`, `seq_count` use RecFunction**; `seq_indexof` uses UF with axiom. All return `(expr, axioms)`.
+3. **`seq_fold_left` uses RecFunction**; `seq_indexof` uses UF with axiom. **`count_at_most`/`count_at_least`/`count_equals`** expand to existential quantification over distinct indices (decidable, no RecFunction). `seq_count` is removed from the DSL — use the bounded counting operators instead. All axiomatized operations return `(expr, axioms)`.
 
 4. **`eval_z3` is the runtime evaluator** (not `from_z3`), used in `_apply_update()` and `eval_expr()`. Handles nested UFs, boolean formulas, `ite`, comparisons.
 

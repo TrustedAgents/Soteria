@@ -188,8 +188,8 @@ class Plan:
         else:
             logger.warning(
                 f"compute_path_conditions did not converge after "
-                f"{max_iterations} iterations; proceeding with approximate "
-                f"path conditions."
+                f"{max_iterations} iterations; path conditions may be "
+                f"approximate."
             )
     
     # ----------------------------------------------------------------
@@ -395,20 +395,19 @@ class Plan:
     def _state_eq(s1: AbsState, s2: AbsState) -> bool:
         """Check if two state summaries are equal.
 
-        Uses Z3 structural identity (``eq``) as a fast path before
-        falling back to the solver-based ``check_tauto``.
+        Uses Z3 structural identity (``eq``) as a fast path.  When any
+        variables differ structurally, batches all mismatches into a
+        single ``check_tauto`` call to avoid O(v) solver invocations
+        per fixpoint iteration.
         """
         from soteria.utils.compile import check_tauto
         if s1.keys() != s2.keys():
             return False
-        for v in s1:
-            # Fast path: identical Z3 AST nodes
-            if s1[v].eq(s2[v]):
-                continue
-            # Slow path: ask the solver
-            if not check_tauto(s1[v] == s2[v]):
-                return False
-        return True
+        mismatches = [v for v in s1 if not s1[v].eq(s2[v])]
+        if not mismatches:
+            return True
+        # Single solver call for all mismatched variables
+        return check_tauto(z3.And(*(s1[v] == s2[v] for v in mismatches)))
 
     @staticmethod
     def from_json(plan_json: dict, tool_registry) -> Plan:

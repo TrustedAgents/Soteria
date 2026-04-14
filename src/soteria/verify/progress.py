@@ -163,44 +163,15 @@ def _relevant_axioms(
     if not plan.axioms:
         return []
 
-    # Collect all uninterpreted constant names in the state context + PC
     ctx_names: set[str] = set()
-    worklist: list[z3.ExprRef] = list(state_ctx.values()) + [pc]
-    seen: set[int] = set()
-    while worklist:
-        e = worklist.pop()
-        eid = e.get_id()
-        if eid in seen:
-            continue
-        seen.add(eid)
-        if z3.is_const(e) and e.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-            ctx_names.add(e.decl().name())
-        elif z3.is_quantifier(e):
-            worklist.append(e.body())
-        elif z3.is_app(e):
-            worklist.extend(e.children())
+    for val in state_ctx.values():
+        ctx_names |= _collect_free_names(val)
+    ctx_names |= _collect_free_names(pc)
 
-    # Filter axioms: keep those that mention at least one name from the context
-    relevant = []
-    for ax in plan.axioms:
-        ax_names: set[str] = set()
-        ax_wl: list[z3.ExprRef] = [ax]
-        ax_seen: set[int] = set()
-        while ax_wl:
-            e = ax_wl.pop()
-            eid = e.get_id()
-            if eid in ax_seen:
-                continue
-            ax_seen.add(eid)
-            if z3.is_const(e) and e.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-                ax_names.add(e.decl().name())
-            elif z3.is_quantifier(e):
-                ax_wl.append(e.body())
-            elif z3.is_app(e):
-                ax_wl.extend(e.children())
-        if ax_names & ctx_names:
-            relevant.append(ax)
-    return relevant
+    return [
+        ax for ax in plan.axioms
+        if _collect_free_names(ax) & ctx_names
+    ]
 
 
 def _topological_order(plan: Plan) -> list[str]:
@@ -208,15 +179,16 @@ def _topological_order(plan: Plan) -> list[str]:
 
     Falls back to plan.states order for states in cycles.
     """
+    from collections import deque
     in_degree: dict[str, int] = {s: 0 for s in plan.states}
     for s in plan.states:
         for t in plan.transitions_from(s):
             if t.dst in in_degree:
                 in_degree[t.dst] += 1
-    queue = [s for s in plan.states if in_degree[s] == 0]
+    queue = deque(s for s in plan.states if in_degree[s] == 0)
     result = []
     while queue:
-        s = queue.pop(0)
+        s = queue.popleft()
         result.append(s)
         for t in plan.transitions_from(s):
             if t.dst in in_degree:
@@ -224,8 +196,9 @@ def _topological_order(plan: Plan) -> list[str]:
                 if in_degree[t.dst] == 0:
                     queue.append(t.dst)
     # Append any remaining states (cycles)
+    result_set = set(result)
     for s in plan.states:
-        if s not in set(result):
+        if s not in result_set:
             result.append(s)
     return result
 
@@ -304,11 +277,13 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                     result = z3.sat
                     break
         if result == z3.unknown:
-            # Strategy 2: if the source state was already verified as
-            # reachable, any outgoing transition makes the target reachable.
-            # Check if any incoming source was verified (sat) in this pass.
+            # Strategy 2: if a verified-reachable source has an
+            # unconditional transition (guard == True) to this state,
+            # the state is trivially reachable.  We only accept
+            # unconditional transitions to avoid masking contradictory
+            # guards.
             for t in plan.transitions_to(s):
-                if t.src in verified_reachable:
+                if t.src in verified_reachable and z3.is_true(z3.simplify(t.guard)):
                     result = z3.sat
                     break
             if result == z3.unknown:
@@ -318,11 +293,11 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Solver returned 'unknown' (reason: {reason}) "
                     f"while checking path condition at state {s!r}.\n{fix}"
                 )
-        if result == z3.unsat and plan.transitions_to(s):
-            # PC is infeasible but this state has incoming transitions —
-            # the guards are contradictory.  (States with NO incoming
-            # transitions have PC = False by construction; their
-            # unreachability is caught by structurally_reach instead.)
+        if result == z3.unsat:
+            if not plan.transitions_to(s):
+                # No incoming transitions → PC = False by construction.
+                # Unreachability is caught by structurally_reach instead.
+                continue
             incoming = plan.transitions_to(s)
             incoming_guards = [
                 f"  - {t.src!r} → {s!r}: guard={t.guard}"
@@ -334,9 +309,8 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"Fix: revise the guards on transitions leading to {s!r} so they "
                 f"are not mutually contradictory."
             )
-            # Check for llm_eval in incoming transitions
             has_llm_eval_ensures = any(
-                "llm_eval" in str(t.action).lower() for t in plan.transitions_to(s)
+                "llm_eval" in str(t.action).lower() for t in incoming
             )
             if has_llm_eval_ensures:
                 fix_advice += (
@@ -354,7 +328,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"  State context: {_summarize_state(plan.states[s], show_auxiliary=False)}\n"
                 f"{fix_advice}"
             )
-        # State is reachable (sat) — record for strategy 2 fallback
+        # State is proven reachable (sat) — record for strategy 2 fallback
         verified_reachable.add(s)
         if s in plan.accepting | plan.halting:
             continue

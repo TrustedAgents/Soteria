@@ -22,7 +22,7 @@ import traceback
 
 # --- Re-exports from z3_types ------------------------------------------------
 from soteria.utils.z3_types import (  # noqa: F401
-    SolverWrapper, get_solver, reset_solver,
+    SolverWrapper, get_solver, reset_solver, reset_map_registry,
     _sanitize_sort_name,
     _list_arr_sort, list_sort, array_sort, is_list_sort, list_elem_sort,
     list_elems, list_len, list_get, list_append, list_concat,
