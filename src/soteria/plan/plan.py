@@ -188,8 +188,8 @@ class Plan:
         else:
             logger.warning(
                 f"compute_path_conditions did not converge after "
-                f"{max_iterations} iterations; proceeding with approximate "
-                f"path conditions."
+                f"{max_iterations} iterations; path conditions may be "
+                f"approximate."
             )
     
     # ----------------------------------------------------------------
@@ -330,7 +330,18 @@ class Plan:
                         if z3.simplify(upd) == z3.BoolVal(False):
                             var_formulas.setdefault(var, []).append(z3.BoolVal(True))
                         else:
-                            var_formulas.setdefault(var, []).append(z3_var == update_bound)
+                            # Include the contract postcondition alongside the
+                            # equality when the post references $__result__
+                            # (e.g., multi-output llm_eval: each output var is
+                            # a field accessor of $__result__, and the ensures
+                            # clause constrains these fields).
+                            post_with_result = z3.substitute(post, (contract.result, t.result_var()))
+                            if z3.is_true(z3.simplify(post_with_result)):
+                                var_formulas.setdefault(var, []).append(z3_var == update_bound)
+                            else:
+                                var_formulas.setdefault(var, []).append(
+                                    z3.And(post_with_result, z3_var == update_bound)
+                                )
                 else:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)
@@ -384,20 +395,19 @@ class Plan:
     def _state_eq(s1: AbsState, s2: AbsState) -> bool:
         """Check if two state summaries are equal.
 
-        Uses Z3 structural identity (``eq``) as a fast path before
-        falling back to the solver-based ``check_tauto``.
+        Uses Z3 structural identity (``eq``) as a fast path.  When any
+        variables differ structurally, batches all mismatches into a
+        single ``check_tauto`` call to avoid O(v) solver invocations
+        per fixpoint iteration.
         """
         from soteria.utils.compile import check_tauto
         if s1.keys() != s2.keys():
             return False
-        for v in s1:
-            # Fast path: identical Z3 AST nodes
-            if s1[v].eq(s2[v]):
-                continue
-            # Slow path: ask the solver
-            if not check_tauto(s1[v] == s2[v]):
-                return False
-        return True
+        mismatches = [v for v in s1 if not s1[v].eq(s2[v])]
+        if not mismatches:
+            return True
+        # Single solver call for all mismatched variables
+        return check_tauto(z3.And(*(s1[v] == s2[v] for v in mismatches)))
 
     @staticmethod
     def from_json(plan_json: dict, tool_registry) -> Plan:

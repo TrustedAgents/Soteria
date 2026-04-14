@@ -1310,6 +1310,11 @@ class AgentLoop:
         prev_error_sig: str | None = None  # Track error signature for loop detection
         consecutive_same_error = 0
         for attempt in range(num_retries):
+            # Clear seq_map registry between attempts to prevent unbounded
+            # memory growth from accumulated map UF entries.
+            from soteria.utils.z3_types import reset_map_registry
+            reset_map_registry()
+
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
 

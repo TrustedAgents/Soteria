@@ -81,11 +81,9 @@ def _eval_list_arr(expr: z3.ExprRef, ctx: dict[str, type]) -> list:
 def eval_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Any:
     """Evaluate a Z3 expression to a Python value.
 
-    Extends ``from_z3`` with concrete evaluation of list UF applications
-    (seq_fold_left, seq_count, seq_indexof) by walking the Z3 AST and
-    computing in Python.  Fully-defined operations (seq_map, seq_mapi)
-    are handled natively by ``from_z3`` since they are expressed as
-    Array Lambdas.
+    Extends ``from_z3`` with concrete evaluation of list HOF applications
+    (seq_map, seq_mapi, seq_fold_left, seq_indexof) by walking
+    the Z3 AST and computing in Python.
 
     This function should be used instead of ``from_z3`` at runtime
     evaluation sites (e.g., ``_apply_update``, ``eval_expr``) where
@@ -160,6 +158,31 @@ def eval_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Any:
                 return i
         return -1
 
+    # --- Axiomatized map UFs (__map_N / __mapi_N) ---
+    # These are uninterpreted function applications produced by
+    # list_map_expr / list_mapi_expr: __map_N(source_list).
+    # At runtime, look up the lambda in the registry and compute
+    # the map concretely over the (now-concrete) source list argument.
+    if name.startswith("__map_") or name.startswith("__mapi_"):
+        from soteria.utils.z3_types import _map_registry_lookup
+        entry = _map_registry_lookup(name)
+        if entry is not None:
+            lam_expr, is_mapi = entry
+            s_expr = expr.arg(0)  # source list (concrete after substitution)
+            s_val = eval_z3(s_expr, nominal_pyty_ctx)
+            if not isinstance(s_val, list):
+                s_val = [s_val]
+            result = []
+            elem_sort = list_elems(s_expr).sort().range() if is_list_sort(s_expr.sort()) else s_expr.sort()
+            for idx, elem in enumerate(s_val):
+                z3_elem = to_z3(elem, elem_sort)
+                if is_mapi:
+                    z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3.IntVal(idx), z3_elem))
+                else:
+                    z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3_elem))
+                result.append(eval_z3(z3_result, nominal_pyty_ctx))
+            return result
+
     # --- Not a recognized UF at the top level. ---
     # Check if the AST contains any nested UFs that need eval_z3.
     # If so, recursively evaluate each child, rebuild the expression
@@ -175,7 +198,7 @@ def eval_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Any:
     return from_z3(expr, nominal_pyty_ctx)
 
 
-_EVAL_UF_PREFIXES = ("fold_", "foldi_", "count_")
+_EVAL_UF_PREFIXES = ("fold_", "foldi_", "count_", "__map_", "__mapi_")
 
 
 def _contains_eval_uf(expr: z3.ExprRef) -> bool:

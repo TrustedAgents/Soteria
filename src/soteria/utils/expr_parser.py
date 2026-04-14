@@ -104,7 +104,7 @@ _SEQ_BUILTINS = frozenset({
     "seq_len", "seq_at", "seq_extract", "seq_indexof",
     "seq_contains", "seq_prefixof", "seq_suffixof",
     "seq_map", "seq_mapi", "seq_fold_left", "seq_fold_lefti",
-    "seq_all", "seq_any", "seq_count",
+    "seq_all", "seq_any",
     "seq_head", "seq_last", "seq_set", "seq_reverse",
     "seq_distinct", "seq_subset",
     "count_at_most", "count_at_least", "count_equals",
@@ -788,12 +788,22 @@ class _Parser:
         def _is_z3_seq(expr: z3.ExprRef) -> bool:
             return expr.sort().kind() == z3.Z3_SEQ_SORT or expr.sort() == z3.StringSort()
 
+        def _check_seq_or_list(expr: z3.ExprRef, fn_name: str) -> None:
+            """Raise a parse error if *expr* is neither a Z3 sequence nor a ListArr."""
+            if not _is_z3_seq(expr) and not is_list_sort(expr.sort()):
+                raise self._error(
+                    f"'{fn_name}' requires a list or string argument, "
+                    f"but got sort {expr.sort()}.\n"
+                    f"Fix: check that you are passing a list variable, not a scalar.",
+                )
+
         # ---- Tier 1: direct Array operations ----
 
         if fn == "seq_len":
             s = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return z3.Length(s)
+            _check_seq_or_list(s, "seq_len")
             return list_len(s)
 
         if fn == "seq_at":
@@ -801,6 +811,7 @@ class _Parser:
             i = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return s[i]
+            _check_seq_or_list(s, "seq_at")
             return list_get(s, i)
 
         if fn == "seq_extract":
@@ -809,6 +820,7 @@ class _Parser:
             ln = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return z3.SubSeq(s, off, ln)
+            _check_seq_or_list(s, "seq_extract")
             mk = s.sort().constructor(0)
             elems = list_elems(s)
             idx = z3.FreshInt("ei")
@@ -822,6 +834,7 @@ class _Parser:
             sub = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return z3.Contains(s, sub)
+            _check_seq_or_list(s, "seq_contains")
             elems = list_elems(s)
             length = list_len(s)
             i = z3.FreshInt("ci")
@@ -834,6 +847,7 @@ class _Parser:
             s = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return z3.PrefixOf(pre, s)
+            _check_seq_or_list(s, "seq_prefixof")
             pre_e, pre_n = list_elems(pre), list_len(pre)
             s_e, s_n = list_elems(s), list_len(s)
             i = z3.FreshInt("pi")
@@ -850,6 +864,7 @@ class _Parser:
             s = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return z3.SuffixOf(suf, s)
+            _check_seq_or_list(s, "seq_suffixof")
             suf_e, suf_n = list_elems(suf), list_len(suf)
             s_e, s_n = list_elems(s), list_len(s)
             i = z3.FreshInt("si")
@@ -870,6 +885,7 @@ class _Parser:
             offset = self.parse_expr(); close()
             if _is_z3_seq(s):
                 return z3.IndexOf(s, sub, offset)
+            _check_seq_or_list(s, "seq_indexof")
             result, axioms = list_indexof_uf(s, sub, offset)
             self.axioms.extend(axioms)
             return result
@@ -938,7 +954,7 @@ class _Parser:
             self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [i, acc, x])
 
-        if fn in ("seq_all", "seq_any", "seq_count"):
+        if fn in ("seq_all", "seq_any"):
             x = self.expect("ID").value
             self.expect("OP", "->")
             return self._parse_seq_hof_body(fn, [x])
@@ -968,7 +984,7 @@ class _Parser:
         from soteria.utils.compile import (
             list_elems, list_len, list_elem_sort,
             list_map_expr, list_mapi_expr,
-            list_fold_uf, list_foldi_uf, list_count_uf,
+            list_fold_uf, list_foldi_uf,
         )
 
         body_start = self.pos
@@ -1004,7 +1020,7 @@ class _Parser:
             )
         elem_sort = list_elem_sort(s.sort())
 
-        if fn in ("seq_map", "seq_all", "seq_any", "seq_count",
+        if fn in ("seq_map", "seq_all", "seq_any",
                   "count_at_most", "count_at_least", "count_equals"):
             (x_name,) = binder_names
             binder_env = {x_name: elem_sort}
@@ -1096,21 +1112,20 @@ class _Parser:
             # count_equals
             return z3.And(_exists_k_distinct(n), z3.Not(_exists_k_distinct(n + 1)))
 
-        # ---- Fully-defined: seq_map / seq_mapi ----
+        # ---- Axiomatized: seq_map / seq_mapi ----
         lam = z3.Lambda(binder_vars, body)
 
         if fn == "seq_map":
-            return list_map_expr(lam, s, body.sort())
-
-        if fn == "seq_mapi":
-            return list_mapi_expr(lam, s, body.sort())
-
-        # ---- Axiomatized UFs: seq_count / seq_fold_left ----
-
-        if fn == "seq_count":
-            result, axioms = list_count_uf(lam, s)
+            result, axioms = list_map_expr(lam, s, body.sort())
             self.axioms.extend(axioms)
             return result
+
+        if fn == "seq_mapi":
+            result, axioms = list_mapi_expr(lam, s, body.sort())
+            self.axioms.extend(axioms)
+            return result
+
+        # ---- Axiomatized UFs: seq_fold_left ----
 
         if fn == "seq_fold_left":
             result, axioms = list_fold_uf(lam, init, s)
