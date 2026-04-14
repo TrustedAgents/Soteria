@@ -20,7 +20,7 @@ from loguru import logger
 
 DIR_PATH = Path(__file__).resolve().parent
 
-with open(os.path.join(DIR_PATH, "prompts", "plan_dsl_format.md")) as f:
+with open(os.path.join(DIR_PATH, "prompts", "plan_dsl_syntax.md")) as f:
     PLAN_DSL_FORMAT_PROMPT = f.read()
 
 _COMMON_MISTAKES_PATH = os.path.join(DIR_PATH, "prompts", "common_mistakes.md")
