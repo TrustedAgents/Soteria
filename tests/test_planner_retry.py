@@ -10,9 +10,14 @@ import pytest
 
 from soteria.api.agent import _error_signature, _escalation_guidance
 from soteria.api.planner import (
-    COMMON_MISTAKES_PROMPT,
+    MISTAKES_SUMMARY_PROMPT,
     PLAN_DSL_FORMAT_PROMPT,
     _MAX_HISTORY_ENTRIES,
+)
+from soteria.api.error_handlers import (
+    format_error_feedback,
+    get_relevant_mistakes,
+    get_error_guidance,
 )
 
 
@@ -444,35 +449,62 @@ class TestRetryLoopStateMachine:
 class TestPromptLoading:
     """Verify that prompt files are loaded and contain expected content."""
 
-    def test_common_mistakes_loaded(self):
-        assert len(COMMON_MISTAKES_PROMPT) > 0, "common_mistakes.md not loaded"
+    def test_mistakes_summary_loaded(self):
+        """Minimal summary should be loaded for base prompt."""
+        assert len(MISTAKES_SUMMARY_PROMPT) > 0, "mistakes_summary.md not loaded"
 
-    def test_common_mistakes_has_invoke_entry(self):
-        """Invoke entry — the most common mistake (33% of failures)."""
-        assert "invoke_outcome" in COMMON_MISTAKES_PROMPT
+    def test_mistakes_summary_has_quick_reference(self):
+        """Summary should have the quick reference table."""
+        assert "Quick Reference" in MISTAKES_SUMMARY_PROMPT
 
-    def test_common_mistakes_has_quote_escaping_entry(self):
-        """Quote escaping entry — backslash-escaped single quotes."""
-        assert "Escaping single quotes" in COMMON_MISTAKES_PROMPT
+    def test_mistakes_summary_has_critical_rules(self):
+        """Summary should have the critical rules section."""
+        assert "Critical Rules" in MISTAKES_SUMMARY_PROMPT
 
-    def test_common_mistakes_has_list_type_entry(self):
-        """List type entry — unavailable list types."""
-        assert "list[X]" in COMMON_MISTAKES_PROMPT
+    def test_category_specific_mistakes_loaded(self):
+        """Category-specific mistake files should be loadable."""
+        # Test that key categories return content
+        guard_mistakes = get_relevant_mistakes("GuardFeasibility")
+        assert len(guard_mistakes) > 0, "guard mistakes not loaded"
 
-    def test_common_mistakes_inline_json_pattern(self):
-        """Invoke entry should include an inline JSON pattern for Haiku."""
-        assert "__invoke__" in COMMON_MISTAKES_PROMPT
+        precond_mistakes = get_relevant_mistakes("PreconditionFeasibility")
+        assert len(precond_mistakes) > 0, "precondition mistakes not loaded"
 
-    def test_common_mistakes_parallel_update_consolidated(self):
-        """Entries about parallel updates should be consolidated (was 7/22/23/29)."""
-        # There should be exactly one entry mentioning "parallel" updates
-        count = COMMON_MISTAKES_PROMPT.lower().count("updates are **parallel**")
-        assert count == 1, f"Expected 1 consolidated parallel-update entry, found {count}"
+    def test_error_guidance_has_fix_patterns(self):
+        """Error guidance should have fix patterns."""
+        guidance = get_error_guidance("GuardFeasibility", "test error")
+        assert len(guidance.fix_patterns) > 0
+        assert len(guidance.common_causes) > 0
 
-    def test_common_mistakes_single_line_consolidated(self):
-        """Entries about single-line requirement should be consolidated (was 20/21)."""
-        # Should mention both expressions and call/invoke in one entry
-        assert "Everything must be on a single line" in COMMON_MISTAKES_PROMPT
+    def test_format_error_feedback_includes_category(self):
+        """Formatted error feedback should include the category."""
+        feedback = format_error_feedback(
+            spec="PreconditionFeasibility",
+            message="Test error message",
+            fix="Add x != '' to ensures",
+        )
+        assert "PreconditionFeasibility" in feedback
+        assert "Test error message" in feedback
+
+    def test_format_error_feedback_includes_plan_on_retry(self):
+        """Formatted error feedback should include plan on retry attempts."""
+        feedback = format_error_feedback(
+            spec="GuardFeasibility",
+            message="Test error",
+            plan_str="plan main { inputs {} start { goto done } accepting done }",
+            attempt=2,
+        )
+        assert "plan main" in feedback
+        assert "Current Plan" in feedback or "Your Current Plan" in feedback
+
+    def test_format_error_feedback_escalates_on_multiple_attempts(self):
+        """Formatted error feedback should escalate on multiple failed attempts."""
+        feedback = format_error_feedback(
+            spec="GuardFeasibility",
+            message="Test error",
+            attempt=3,
+        )
+        assert "Multiple Attempts" in feedback or "attempt 3" in feedback.lower()
 
     def test_plan_format_loaded(self):
         assert len(PLAN_DSL_FORMAT_PROMPT) > 0, "planner DSL format prompt not loaded"

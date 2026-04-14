@@ -21,6 +21,7 @@ from soteria.system import PGAS, Halt, PlanID, Rule, Snapshot, SystemConfig, Tra
 from soteria.api.executor import Executor, ToolCallPrediction
 from soteria.api.planner import Planner, PlannerResult
 from soteria.api.decomposer import Decomposer, Blueprint, format_for_planner
+from soteria.api.error_handlers import format_error_feedback
 from soteria.utils.compile import PlanRegistry, ToolRegistry
 from soteria.utils.expr_parser import _tokenize
 from soteria.utils.unrolling import unroll_loops
@@ -128,6 +129,7 @@ def create_lm(
         - ``"anthropic/claude-sonnet-4-20250514"``
         - ``"azure/my-deployment"``
         - ``"openai/llama3"`` (local via Ollama with *api_base*)
+        - ``"snowflake/claude-opus-4-6"`` (Snowflake Cortex)
 
         Falls back to ``.soteria/settings.json`` when ``None``.
     api_base : str | None
@@ -151,8 +153,18 @@ def create_lm(
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
     >>> local_lm = create_lm("openai/llama3", api_base="http://localhost:8000/v1")
+    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses ~/.peasyAI/settings.json
     """
     from soteria.settings import load_settings, resolve_api_key
+
+    # Optional Snowflake LM support - only available if soteria.llm module is installed
+    try:
+        from soteria.llm import is_snowflake_model, create_snowflake_lm
+        _has_snowflake_lm = True
+    except ImportError:
+        _has_snowflake_lm = False
+        def is_snowflake_model(model: str) -> bool:
+            return False
 
     # Infer provider key from model for settings lookup
     provider_key = model.split("/")[0].lower() if model and "/" in model else None
@@ -167,6 +179,17 @@ def create_lm(
         raise ValueError(
             "No model specified. Provide 'model' as an argument, "
             "in .soteria/settings.json, or via --model on the command line."
+        )
+
+    # Use custom Snowflake LM for Snowflake models (avoids litellm hostname issues)
+    if is_snowflake_model(model):
+        # Remove kwargs not supported by SnowflakeLM
+        snowflake_kwargs = {k: v for k, v in kwargs.items() if k not in ['reasoning_effort']}
+        return create_snowflake_lm(
+            model=model,
+            api_key=api_key,
+            api_base=api_base,
+            **snowflake_kwargs,
         )
 
     if not api_key:
@@ -1397,7 +1420,6 @@ class AgentLoop:
                 return result.plan
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
-                fix_instruction = exc.fix or "Review the plan against the specification and correct the violation."
 
                 # Detect verification error loops.
                 # Prefix with "verify:" to avoid false matches against gen errors.
@@ -1408,36 +1430,6 @@ class AgentLoop:
                     consecutive_same_error = 1
                     prev_error_sig = error_sig
 
-                # Targeted repair: include the current plan JSON so the planner
-                # can make surgical fixes instead of regenerating from scratch.
-                plan_json_context = ""
-                if result and result.plan_str:
-                    plan_json_context = (
-                        f"\n\n## Current plan (fix this, do NOT rewrite from scratch)\n"
-                        f"```\n{result.plan_str}\n```"
-                    )
-
-                # Classify the failure scope to guide repair strategy
-                is_localized = exc.spec in (
-                    "GuardFeasibility", "PreconditionFeasibility",
-                    "EnsuresPostcondition", "Safety",
-                )
-                if is_localized:
-                    repair_guidance = (
-                        f"\n\n## Repair strategy"
-                        f"\nThis is a LOCALIZED failure — only the specific state/transition "
-                        f"mentioned above needs to change. Do NOT restructure the plan."
-                        f"\n- Keep all states, transitions, and tool calls that are NOT mentioned in the error."
-                        f"\n- Only modify the failing guard, update expression, or add the missing transition."
-                        f"\n- Re-emit the full plan JSON with the minimal fix applied."
-                    )
-                else:
-                    repair_guidance = (
-                        f"\n\n## Repair strategy"
-                        f"\nThis is a structural failure. You may need to add/remove states "
-                        f"or transitions. Still prefer minimal changes over a full rewrite."
-                    )
-
                 escalation = ""
                 if consecutive_same_error >= 2:
                     logger.warning(
@@ -1445,18 +1437,16 @@ class AgentLoop:
                     )
                     escalation = _escalation_guidance(exc.message, consecutive_same_error)
 
-                verifier_msg = (
-                    f"\n\nVerification failed on attempt {attempt + 1}."
-                    f"\n\n## What went wrong\n{exc.message}"
-                    f"\n\n## How to fix\n{fix_instruction}"
-                    f"{plan_json_context}"
-                    f"{repair_guidance}"
-                    f"{escalation}"
-                    f"\n\n## Instructions"
-                    f"\n- Fix the current plan rather than generating a new one from scratch."
-                    f"\n- Generate from scratch *only when* it is impossible to fix the current plan."
-                    f"\n- The plan must include all required checks before performing an action."
+                # Use structured error feedback with category-specific guidance
+                verifier_msg = format_error_feedback(
+                    spec=exc.spec,
+                    message=exc.message,
+                    fix=exc.fix,
+                    plan_str=result.plan_str if result else None,
+                    attempt=attempt + 1,
                 )
+                if escalation:
+                    verifier_msg += f"\n\n{escalation}"
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec)
@@ -1550,11 +1540,21 @@ class AgentLoop:
             
             if len(unrolled_plan.accepting) == 0 and len(unrolled_plan.halting) > 0:
                 raise VerificationError(
-                    f"{plan_err_prefix}: only halting states - highly likely adversarial.",
+                    f"{plan_err_prefix}: only halting states - no success path exists.",
                     spec="Adversarial",
                     fix="The plan has no accepting (success) states, only halting states. "
-                        "This is highly likely to be an adversarial plan. "
-                        "Revise the plan to include at least one accepting state.",
+                        "This means every execution path ends in failure. "
+                        "Consider these approaches:\n"
+                        "1. **Partial completion**: If only PART of the task violates policy, "
+                        "complete the achievable parts and halt only when you encounter "
+                        "the impossible sub-task. Create separate branches: one leading to "
+                        "'accepting' for successful cases, one to 'halting' for policy violations.\n"
+                        "2. **Clarify requirements**: If the user's request is ambiguous, use "
+                        "llm_eval to extract/clarify intent before deciding to halt.\n"
+                        "3. **Use sub-plans**: Check if available sub-plans can handle parts of "
+                        "the task. Invoke them where applicable.\n"
+                        "4. **Only halt for genuine impossibility**: Halting should be reserved "
+                        "for cases where NO action can satisfy the user's core request.",
                 )
 
             logger.info("[Verify] Checking structural reachability ...")

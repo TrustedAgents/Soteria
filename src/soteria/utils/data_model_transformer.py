@@ -43,7 +43,7 @@ def attach_tag(tag: DatatypeTag):
         @wraps(func)
         def wrapper(*args, **kwargs):
             z3_ty = func(*args, **kwargs)
-            setattr(z3_ty, soteria.ANCHOR_DT_TAG, tag)
+            setattr(z3_ty, soteria.SOTERIA_DT_TAG, tag)
             return z3_ty
         return wrapper
     return decorator
