@@ -245,14 +245,40 @@ class InputOf(VarRef):
         args = self._effective_args(call.transition)
         return args[idx], call.src.label
 
+    def _is_foreach_elem_var(self, arg, transition) -> bool:
+        """True if *arg* is the bound element variable of a foreach."""
+        return (
+            transition.foreach_spec is not None
+            and isinstance(arg, Var)
+            and arg.name == transition.foreach_spec.elem_var
+        )
+
     def resolve_all(self, pgraph: ProvGraph, env: Env) -> list[z3.DatatypeRef]:
         arg, state = self._get_arg_and_state(env)
+        call = env[self.qcall.name]
+        if self._is_foreach_elem_var(arg, call.transition):
+            # Foreach elem_var draws from the list — resolve to the
+            # list expression's free variables (matching pgraph).
+            fs = call.transition.foreach_spec
+            return [
+                pgraph.vnode_of(name, state)
+                for name in _free_vars(fs.list_expr)
+                if pgraph.has_var(name, state)
+            ]
         if isinstance(arg, Var):
             return [pgraph.vnode_of(arg.name, state)]
         return [pgraph.vnode_of(name, state) for name in _free_vars(arg)]
 
     def resolve_var_nodes(self, pgraph: ProvGraph, env: Env) -> list[VarNode]:
         arg, state = self._get_arg_and_state(env)
+        call = env[self.qcall.name]
+        if self._is_foreach_elem_var(arg, call.transition):
+            fs = call.transition.foreach_spec
+            return [
+                pgraph.get_var_node(name, state)
+                for name in _free_vars(fs.list_expr)
+                if pgraph.has_var(name, state)
+            ]
         if isinstance(arg, Var):
             return [pgraph.get_var_node(arg.name, state)]
         return [pgraph.get_var_node(name, state) for name in _free_vars(arg)]
@@ -263,6 +289,17 @@ class InputOf(VarRef):
         args = self._effective_args(call.transition)
         arg = args[idx]
         state = call.src.label
+        if self._is_foreach_elem_var(arg, call.transition):
+            # Foreach elem_var: resolve to the list expression with
+            # free variables qualified to the source state.
+            fs = call.transition.foreach_spec
+            expr = fs.list_expr
+            for name in _free_vars(expr):
+                if pgraph.has_var(name, state):
+                    vn = pgraph.get_var_node(name, state)
+                    orig_var = z3.Const(name, vn._z3_type)
+                    expr = z3.substitute(expr, (orig_var, vn.z3_var))
+            return expr
         if isinstance(arg, Var):
             return pgraph.get_var_node(arg.name, state).z3_var
         # Substitute free vars with state-qualified z3 vars
@@ -1114,20 +1151,41 @@ class Constraint(Spec):
                 return call.transition.foreach_spec is not None
         return False
 
+    @staticmethod
+    def _is_foreach_elem_input(ref: VarRef, env: Env) -> bool:
+        """Check if *ref* is an InputOf whose argument is a foreach element variable."""
+        if not isinstance(ref, InputOf):
+            return False
+        call = env.get(ref.qcall.name)
+        if call is None or not hasattr(call, 'transition'):
+            return False
+        t = call.transition
+        if t.foreach_spec is None:
+            return False
+        idx = ref._arg_index or ref._get_arg_index(call, ref.index)
+        args = InputOf._effective_args(t)
+        arg = args[idx]
+        return isinstance(arg, Var) and arg.name == t.foreach_spec.elem_var
+
     def _resolve(self, pgraph: ProvGraph, env: Env) -> tuple[z3.BoolRef, list[z3.BoolRef]]:
         """Resolve variable references and collect (predicate, assumptions).
 
         When a resolved expression is the output of a foreach call (a
         ListArr), automatically lift the predicate over elements:
         ``Exists(i, 0 <= i < len(list) AND pred(list[i]))``.
+
+        When a resolved expression is the element-variable input of a
+        foreach call, similarly lift: the element variable is bound by
+        the foreach loop, so the predicate is lifted to
+        ``Exists(i, 0 <= i < len(list) AND pred(list[i]))``.
         """
         from soteria.utils.z3_types import list_elems, list_len
         z3_exprs = [ref.resolve_expr(pgraph, env) for ref in self.var_refs]
-        # Detect foreach outputs and lift the predicate over elements
+        # Detect foreach outputs/inputs and lift the predicate over elements
         foreach_indices: list[tuple[int, z3.ArithRef]] = []
         lifted_exprs = list(z3_exprs)
         for idx, ref in enumerate(self.var_refs):
-            if self._is_foreach_output(ref, env):
+            if self._is_foreach_output(ref, env) or self._is_foreach_elem_input(ref, env):
                 fi = z3.FreshInt(f"fe_{idx}")
                 lifted_exprs[idx] = z3.Select(list_elems(z3_exprs[idx]), fi)
                 foreach_indices.append((idx, fi))

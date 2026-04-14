@@ -1537,6 +1537,7 @@ def main():
         "trajectories": trajectories,
         "telemetry": {str(k): v for k, v in telemetry.items()},
         "config": {
+            "domain": args.domain,
             "model": args.model,
             "executor_model": args.executor_model or args.model,
             "judge_model": args.judge_model or args.model,

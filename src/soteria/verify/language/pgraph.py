@@ -291,8 +291,8 @@ class ProvGraph:
         self.ctx = Context(plan)
         self.plan = plan
         self._solver = z3.Solver()
-        self._solver.set("timeout", 10000)
-        self._solver.set("max_memory", 32768)
+        self._solver.set("timeout", 30000)
+        self._solver.set("max_memory", 65536)
         for ax in plan.axioms:
             self._solver.add(ax)
         self.scope = []

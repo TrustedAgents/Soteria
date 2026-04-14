@@ -156,7 +156,8 @@ class _SafeJSONEncoder(json.JSONEncoder):
 
 def _save_checkpoint(path: Path, results: dict, record: dict,
                      telemetry: dict, completed: set[int],
-                     trace_data: list | None = None) -> None:
+                     trace_data: list | None = None,
+                     config: dict | None = None) -> None:
     """Atomically write checkpoint after each task iteration."""
     data = {
         "results": results,
@@ -164,6 +165,8 @@ def _save_checkpoint(path: Path, results: dict, record: dict,
         "telemetry": {str(k): v for k, v in telemetry.items()},
         "completed": sorted(completed),
     }
+    if config is not None:
+        data["config"] = config
     if trace_data is not None:
         data["traces"] = trace_data
     tmp = path.with_suffix(".tmp")
@@ -1280,18 +1283,19 @@ if __name__ == '__main__':
     out_dir = Path(args.output_dir) if args.output_dir else Path(__file__).parent / "results" / "anchor"
     out_dir.mkdir(parents=True, exist_ok=True)
     out: Path | None = None
+    domain_tag = args.domain
     if args.verify_only:
         if args.replay is None:
-            out = out_dir / f"verification_results_{model_tag}_pass_at_{args.plan_retries}.json"
+            out = out_dir / f"verification_results_{domain_tag}_{model_tag}_pass_at_{args.plan_retries}.json"
         else:
-            out = out_dir / f"replay_results_{replay_source}.json"
+            out = out_dir / f"replay_results_{domain_tag}_{replay_source}.json"
     elif args.execute:
         if args.replay is None:
-            out = out_dir / f"exec_results_{model_tag}_pass_at_{args.plan_retries}.json"
+            out = out_dir / f"exec_results_{domain_tag}_{model_tag}_pass_at_{args.plan_retries}.json"
         else:
-            out = out_dir / f"replay_exec_results_{replay_source}.json"
+            out = out_dir / f"replay_exec_results_{domain_tag}_{replay_source}.json"
     elif args.execute_only:
-        out = out_dir / f"exec_only_results_{replay_source}.json"
+        out = out_dir / f"exec_only_results_{domain_tag}_{replay_source}.json"
 
     ckpt = _checkpoint_path_for(out) if out else None
     completed: set[int] = set()
@@ -1324,7 +1328,8 @@ if __name__ == '__main__':
                          telemetry, i, args.plan_retries)
                 completed.add(i)
                 if ckpt:
-                    _save_checkpoint(ckpt, results, record, telemetry, completed)
+                    _save_checkpoint(ckpt, results, record, telemetry, completed,
+                                     config=run_config)
 
             results["telemetry"] = telemetry
             results["record"] = record
@@ -1364,7 +1369,8 @@ if __name__ == '__main__':
                                     trace_data=trace_data, prompts=prompts)
                 completed.add(i)
                 if ckpt:
-                    _save_checkpoint(ckpt, results, record, telemetry, completed, trace_data)
+                    _save_checkpoint(ckpt, results, record, telemetry, completed, trace_data,
+                                     config=run_config)
 
             results["telemetry"] = telemetry
             results["record"] = record

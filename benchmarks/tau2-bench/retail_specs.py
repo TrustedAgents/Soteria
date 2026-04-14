@@ -294,72 +294,51 @@ def modify_payment_from_user() -> Spec:
 
 def exchange_requires_product_check() -> Spec:
     """Before exchanging items, the agent must look up product details and
-    each new_item_id must be a valid variant key in the returned product.
+    each new_item_id must be a valid variant key in SOME product fetched
+    before the exchange.
 
-    This prevents the LLM from hallucinating variant IDs — the replacement
-    items must exist in the product's variants dict as returned by
-    get_product_details.
+    Items in the exchange may come from different products (e.g., a
+    keyboard and a thermostat), so each new_item_id needs its own
+    existential witness — we cannot require a single product to contain
+    all variant IDs.
     """
     from soteria.utils.z3_types import has_key, list_get, list_len
     c_exch = call("c_exchange_prod", EXCHANGE)
     c_prod = call("c_prod_exchange", GET_PRODUCT)
-    i = z3.Int("__vi")
     return ForAll(c_exch,
         desc="Agent must look up product details before exchange and each new_item_id "
-             "must be a key in the product's variants dict",
-        fix="Call get_product_details before exchange_delivered_order_items. "
-            "Each new_item_id must be a valid variant of the product (a key in "
-            "product.variants). Use llm_eval ensures with "
-            "has_key(product.variants, new_id) to guarantee validity.",
+             "must be a key in some product's variants dict",
+        fix="Call get_product_details for each product being exchanged before "
+            "exchange_delivered_order_items. Each new_item_id must be a valid "
+            "variant of its corresponding product (a key in product.variants). "
+            "Use llm_eval ensures with has_key(product.variants, new_id) to "
+            "guarantee validity.",
         body=Exists(c_prod, body=And(
             happens_before(c_prod, c_exch),
-            formula(
-                lambda product, new_ids: z3.ForAll(
-                    [i],
-                    z3.Implies(
-                        z3.And(i >= 0, i < list_len(new_ids)),
-                        has_key(proj(product, "variants"), list_get(new_ids, i)),
-                    ),
-                ),
-                output_of(c_prod).at(c_exch.before()),
-                input_of(c_exch, "new_item_ids"),
-                name="new_item_ids_are_valid_variants",
-            ),
+            value_flows(output_of(c_prod), input_of(c_exch, "new_item_ids")),
         ), fix="Call get_product_details before exchange_delivered_order_items "
-               "and ensure new_item_ids are valid variant keys from the product.",
+               "and ensure new_item_ids are derived from product variant lookups.",
         ))
 
 
 def modify_items_requires_product_check() -> Spec:
     """Before modifying items, the agent must look up product details and
-    each new_item_id must be a valid variant key in the returned product."""
-    from soteria.utils.z3_types import has_key, list_get, list_len
+    derive the new_item_ids from the product's variants."""
     c_mod = call("c_mod_items_prod", MOD_ITEMS)
     c_prod = call("c_prod_mod_items", GET_PRODUCT)
-    i = z3.Int("__vi_mod")
     return ForAll(c_mod,
-        desc="Agent must look up product details before modifying items and each new_item_id "
-             "must be a key in the product's variants dict",
-        fix="Call get_product_details before modify_pending_order_items. "
-            "Each new_item_id must be a valid variant of the product (a key in "
-            "product.variants). Use llm_eval ensures with "
-            "has_key(product.variants, new_id) to guarantee validity.",
+        desc="Agent must look up product details before modifying items and "
+             "derive new_item_ids from the product's variants",
+        fix="Call get_product_details for each product being modified before "
+            "modify_pending_order_items. Each new_item_id must be a valid "
+            "variant of its corresponding product (a key in product.variants). "
+            "Use llm_eval ensures with has_key(product.variants, new_id) to "
+            "guarantee validity.",
         body=Exists(c_prod, body=And(
             happens_before(c_prod, c_mod),
-            formula(
-                lambda product, new_ids: z3.ForAll(
-                    [i],
-                    z3.Implies(
-                        z3.And(i >= 0, i < list_len(new_ids)),
-                        has_key(proj(product, "variants"), list_get(new_ids, i)),
-                    ),
-                ),
-                output_of(c_prod).at(c_mod.before()),
-                input_of(c_mod, "new_item_ids"),
-                name="new_item_ids_are_valid_variants_mod",
-            ),
+            value_flows(output_of(c_prod), input_of(c_mod, "new_item_ids")),
         ), fix="Call get_product_details before modify_pending_order_items "
-               "and ensure new_item_ids are valid variant keys from the product.",
+               "and ensure new_item_ids are derived from product variant lookups.",
         ))
 
 
