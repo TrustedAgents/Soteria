@@ -32,7 +32,7 @@ else:
     MISTAKES_SUMMARY_PROMPT = ""
 
 # Re-export error formatting for callers
-from soteria.api.error_handlers import format_error_feedback, get_relevant_mistakes
+from soteria.api.error_handlers import format_error_feedback  # noqa: F401
 
 # Maximum number of prior exchanges kept in planner history.
 # Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth

@@ -156,7 +156,15 @@ def create_lm(
     >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses ~/.peasyAI/settings.json
     """
     from soteria.settings import load_settings, resolve_api_key
-    from soteria.llm import is_snowflake_model, create_snowflake_lm
+
+    # Optional Snowflake LM support - only available if soteria.llm module is installed
+    try:
+        from soteria.llm import is_snowflake_model, create_snowflake_lm
+        _has_snowflake_lm = True
+    except ImportError:
+        _has_snowflake_lm = False
+        def is_snowflake_model(model: str) -> bool:
+            return False
 
     # Infer provider key from model for settings lookup
     provider_key = model.split("/")[0].lower() if model and "/" in model else None

@@ -6,7 +6,7 @@ from .progress import structurally_reach, guard_feasible, precondition_feasible,
 from .trace import TraceStep, extract_trace, check_trace, check_all_specs as check_all_trace_specs, serialize_trace
 
 # Z3 helpers for writing specs — re-exported from z3_types (which has no
-# anchor dependencies, so no circular import risk).
+# soteria dependencies, so no circular import risk).
 from soteria.utils.z3_types import (  # noqa: F401
     # List
     list_len, list_get, list_head, list_last, list_elems, list_elem_sort,

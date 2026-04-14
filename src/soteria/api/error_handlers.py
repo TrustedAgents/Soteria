@@ -536,4 +536,13 @@ def format_error_feedback(
             "- Simplify by removing unnecessary states",
         ])
 
+    # Add category-specific detailed guidance from markdown files
+    relevant_mistakes = get_relevant_mistakes(spec)
+    if relevant_mistakes:
+        parts.extend([
+            "",
+            "### Reference: Category-Specific Guidance",
+            relevant_mistakes,
+        ])
+
     return "\n".join(parts)

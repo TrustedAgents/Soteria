@@ -939,7 +939,7 @@ def _topo_sort_plans(plan_defs: dict[str, PlanDef], plan_registry: PlanRegistry)
 
 
 def parse_plan(name: str, text: str) -> PlanDef:
-    """Extract a :class:`PlanDef` from a plan written in the Anchor DSL.
+    """Extract a :class:`PlanDef` from a plan written in the Soteria DSL.
 
     All expression strings (guards, updates, arguments, initial values)
     are kept as raw strings — :func:`compile_plan` handles parsing them.

@@ -6,7 +6,7 @@ Dicts:  DictMap_K_V = { mk_dict(dict_vals: Array(K, V), dict_keys: Array(K, Bool
 Also contains list higher-order operation helpers (map, fold, count, indexof)
 and their axiomatizations.
 
-This module has NO anchor dependencies — only z3 and re.
+This module has NO soteria dependencies — only z3 and re.
 """
 from __future__ import annotations
 

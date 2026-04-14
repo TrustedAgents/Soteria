@@ -1,6 +1,6 @@
 # Expression DSL Syntax
 
-The Anchor expression DSL is used in four places:
+The Soteria expression DSL is used in four places:
 
 | Location | Field | Scope of variables |
 | -------- | ----- | ------------------ |

@@ -1,4 +1,4 @@
-# Anchor Plan JSON — Quick Reference
+# Soteria Plan JSON — Quick Reference
 
 A plan is a finite-state machine. You should avoid using loops whenever possible.
 Output raw JSON only.
