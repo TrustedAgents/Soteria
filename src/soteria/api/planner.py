@@ -14,15 +14,14 @@ import z3
 
 from soteria.utils.data_model_transformer import _extract_fields, _is_data_model, DatatypeTag
 from soteria.utils.compile import ToolRegistry, PlanRegistry, compile_plans, parse_plans, type_to_str
-from soteria.utils.plan_serializer import json_to_plan_defs, plandef_to_dsl
 from soteria.utils.schemas import PlanDef, ToolDef
 from soteria.plan.plan import Plan
 from loguru import logger
 
 DIR_PATH = Path(__file__).resolve().parent
 
-with open(os.path.join(DIR_PATH, "prompts", "plan_json_format.md")) as f:
-    PLAN_FORMAT_PROMPT = f.read()
+with open(os.path.join(DIR_PATH, "prompts", "plan_dsl_format.md")) as f:
+    PLAN_DSL_FORMAT_PROMPT = f.read()
 
 _COMMON_MISTAKES_PATH = os.path.join(DIR_PATH, "prompts", "common_mistakes.md")
 if os.path.isfile(_COMMON_MISTAKES_PATH):
@@ -70,18 +69,17 @@ class PlannerResult:
 # Planner signature and helpers
 # ---------------------------------------------------------------------------
 
-class _PlanSignature(dspy.Signature):
-    """Generate a plan as a structured JSON object from a task description and available tools."""
+class _PlanSignatureDSL(dspy.Signature):
+    """Generate a plan as DSL text from a task description and available tools."""
 
     verifier_msg: str = dspy.InputField(
         desc="Error message from the verifier regarding the previous attempt. Empty on the first attempt."
     )
     history: dspy.History = dspy.InputField()
-    plan_json: str = dspy.OutputField(
+    plan_dsl: str = dspy.OutputField(
         desc=(
-            "A JSON string representing the plan(s). Must be valid JSON matching the schema in the instructions. "
-            "Expression strings in 'guard', 'update', 'requires', 'ensures', and 'llm_eval_def.ensures' "
-            "must follow the DSL expression syntax described in the instructions. "
+            "The plan(s) as DSL text. Must follow the DSL syntax exactly as shown in the instructions. "
+            "The plan named 'main' is the entry point. "
             "Do NOT wrap in markdown fences."
         )
     )
@@ -90,18 +88,9 @@ class _PlanSignature(dspy.Signature):
     )
 
 
-def _format_json_error(exc: Exception, raw: str) -> str:
-    """Format a JSON parsing error for LLM feedback."""
-    return (
-        f"JSON parse error: {exc}\n"
-        f"Fix: output valid JSON matching the schema in the instructions. "
-        f"Check for: missing commas, unquoted keys, trailing commas, single quotes instead of double quotes."
-    )
-
-
 def _format_parse_error(exc: Exception, raw_plan: str) -> str:
     """Format a plan DSL parsing error for LLM feedback."""
-    return f"DSL parse error after serialization: {exc}"
+    return f"DSL parse error: {exc}"
 
 
 def _format_compile_error(exc: Exception, raw_plan: str, category: str = "Compilation error") -> str:
@@ -140,16 +129,21 @@ def _tool_defs_to_json(tool_defs: List[ToolDef]) -> str:
 class Planner(dspy.Module):
     """DSPy module that generates an Anchor Plan from a task description.
 
-    The LM is instructed with the Plan DSL reference
-    (``PLAN_FORMAT_PROMPT``).  Its output is a DSL program string that is:
+    The LM is instructed with the Plan DSL format reference. Its output is:
 
-      1. Extracted into a ``PlanDef`` via :func:`parse_plan`.
-      2. Compiled into an Anchor ``Plan`` via :func:`compile_plan`.
+      1. Parsed directly via :func:`parse_plans`.
+      2. Compiled via :func:`compile_plans`.
 
     Parameters
     ----------
     tool_registry : ToolRegistry
         Registry containing tool definitions and typing context.
+    plan_registry : PlanRegistry
+        Registry containing sub-plan definitions.
+    policy_desc : str | None
+        Optional policy description for the planner.
+    lm : Any
+        Optional DSPy language model.
     """
 
     def __init__(self, tool_registry: ToolRegistry, plan_registry: PlanRegistry, policy_desc: str | None = None, lm=None) -> None:
@@ -188,7 +182,7 @@ class Planner(dspy.Module):
                 if dsl_src and len(plan_examples) < 3:
                     plan_examples.append((plan_name, dsl_src))
 
-        self._predict = dspy.Predict(_PlanSignature, lm=lm)
+        self._predict = dspy.Predict(_PlanSignatureDSL, lm=lm)
 
         z3_types_str = "\n".join(f"  - {name}: {ctors}" for name, ctors in z3_types.items()) or "(none)"
         plan_docs_str = "\n".join(f"  - {doc}" for doc in plan_docs) or "(none)"
@@ -208,11 +202,11 @@ class Planner(dspy.Module):
         data_models_str = data_models or "(none)"
 
         self._base_instructions = f"""\
-You are a plan generator. Given a task description, produce a plan as a JSON object following the schema below exactly.
+You are a plan generator. Given a task description, produce a plan as DSL text following the syntax below exactly.
 
-# Plan JSON Format
+# Plan DSL Format
 
-{PLAN_FORMAT_PROMPT}
+{PLAN_DSL_FORMAT_PROMPT}
 
 # Available Tools, Types, and Data Models
 
@@ -295,8 +289,15 @@ When fixing a verifier error:
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX THE ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
-            "Read it carefully. Change ONLY what the error describes.\n"
-            "Do not restructure the plan. Do not change correct parts.\n"
+            "Read it carefully. Apply the MINIMAL fix needed.\n\n"
+            "**Common fix patterns:**\n"
+            "- 'Precondition violation' with counterexample `x=\"\"` → Add `x != ''` to `llm_eval ensures`\n"
+            "- 'Path condition infeasible' / 'unreachable state' → Remove the redundant `otherwise` branch; the llm_eval ensures already prevents that case\n"
+            "- 'Sub-plan not in uses' → Add the sub-plan name to `uses`\n\n"
+            "**Do NOT:**\n"
+            "- Restructure the entire plan\n"
+            "- Add defensive guards for conditions already guaranteed by ensures\n"
+            "- Return an empty plan — always output a complete plan\n"
             "---\n\n"
         ) + base
 
@@ -335,7 +336,7 @@ When fixing a verifier error:
         )
         # Store a compact history entry on retries only (first attempt has
         # nothing useful to record).  We store just the LLM's prose response —
-        # the error message and plan JSON are already available in verifier_msg
+        # the error message and plan DSL are already available in verifier_msg
         # on the next call, so duplicating them here wastes tokens.
         if verifier_msg:
             # Truncate the error to a short summary — the full error is in
@@ -353,16 +354,32 @@ When fixing a verifier error:
 
         logger.info(f"[Planner] {pred.response}")
 
-        raw_json_str = pred.plan_json.strip()
-        logger.info(f"[Planner] Raw plan JSON:\n{raw_json_str}")
+        return self._process_dsl_output(pred)
 
-        # Step 1: Parse JSON → dict[str, PlanDef]
-        try:
-            plan_defs = json_to_plan_defs(raw_json_str)
-        except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
+    def _process_dsl_output(self, pred) -> PlannerResult:
+        """Process DSL text output from the LM."""
+        # Handle missing or None plan_dsl
+        if pred.plan_dsl is None:
             return PlannerResult(
-                plan=None, plan_def=None, plan_str=raw_json_str,
-                error=_format_json_error(exc, raw_json_str),
+                plan=None, plan_def=None, plan_str=None,
+                error="Model returned empty plan_dsl. Check model compatibility with DSPy output format.",
+            )
+
+        raw_dsl = pred.plan_dsl.strip()
+        # Strip markdown fences the LLM may wrap around DSL
+        if raw_dsl.startswith("```"):
+            raw_dsl = raw_dsl.split("\n", 1)[-1]
+            raw_dsl = raw_dsl.rsplit("```", 1)[0].strip()
+
+        logger.info(f"[Planner] Raw DSL:\n{raw_dsl}")
+
+        # Step 1: Parse DSL text → dict[str, PlanDef]
+        try:
+            plan_defs = parse_plans(raw_dsl)
+        except (SyntaxError, KeyError, TypeError, ValueError) as exc:
+            return PlannerResult(
+                plan=None, plan_def=None, plan_str=raw_dsl,
+                error=_format_parse_error(exc, raw_dsl),
             )
 
         # Step 2: Pre-validate expression strings before compilation
@@ -371,57 +388,36 @@ When fixing a verifier error:
         for pdef in plan_defs.values():
             expr_errors.extend(validate_plan_expressions(pdef, self.tool_registry, self.plan_registry))
         if expr_errors:
-            dsl_text_for_log = "(serialization skipped due to expression errors)"
             error_msg = (
                 "Expression errors in plan:\n"
                 + "\n".join(f"  - {e}" for e in expr_errors)
             )
             return PlannerResult(
-                plan=None, plan_def=plan_defs, plan_str=dsl_text_for_log,
+                plan=None, plan_def=plan_defs, plan_str=raw_dsl,
                 error=error_msg,
             )
 
-        # Step 3: Serialize PlanDef → DSL text (deterministic)
+        # Step 3: Compile
         try:
-            dsl_text = plandef_to_dsl(plan_defs)
-        except Exception as exc:
-            return PlannerResult(
-                plan=None, plan_def=plan_defs, plan_str=None,
-                error=f"Internal serialization error: {exc}",
-            )
-
-        logger.info(f"[Planner] Serialized DSL:\n{dsl_text}")
-
-        # Step 4: Re-parse DSL text → PlanDef (validates the serializer output)
-        try:
-            plans = parse_plans(dsl_text)
-        except (KeyError, TypeError, ValueError) as exc:
-            return PlannerResult(
-                plan=None, plan_def=plan_defs, plan_str=dsl_text,
-                error=_format_parse_error(exc, dsl_text),
-            )
-
-        # Step 5: Compile (existing pipeline, unchanged)
-        try:
-            plans = compile_plans(plans, self.tool_registry, self.plan_registry)
+            plans = compile_plans(plan_defs, self.tool_registry, self.plan_registry)
             available_actions = set([t.name for t in self.tool_registry.defs.values()])
             for p in plans:
                 invoke_actions = {t.action for t in plans[p].transitions if t.is_sub_plan}
                 plans[p].actions = available_actions | invoke_actions
         except SyntaxError as exc:
             return PlannerResult(
-                plan=None, plan_def=plans, plan_str=dsl_text,
-                error=_format_compile_error(exc, dsl_text, category="Expression syntax error"),
+                plan=None, plan_def=plan_defs, plan_str=raw_dsl,
+                error=_format_compile_error(exc, raw_dsl, category="Expression syntax error"),
             )
         except (TypeError, ValueError) as exc:
             return PlannerResult(
-                plan=None, plan_def=plans, plan_str=dsl_text,
-                error=_format_compile_error(exc, dsl_text, category="Plan compilation error"),
+                plan=None, plan_def=plan_defs, plan_str=raw_dsl,
+                error=_format_compile_error(exc, raw_dsl, category="Plan compilation error"),
             )
         except Exception as exc:
             return PlannerResult(
-                plan=None, plan_def=plans, plan_str=dsl_text,
-                error=_format_compile_error(exc, dsl_text, category="Unexpected build error"),
+                plan=None, plan_def=plan_defs, plan_str=raw_dsl,
+                error=_format_compile_error(exc, raw_dsl, category="Unexpected build error"),
             )
 
-        return PlannerResult(plan=plans, plan_def=plans, plan_str=dsl_text, error=None)
+        return PlannerResult(plan=plans, plan_def=plan_defs, plan_str=raw_dsl, error=None)

@@ -128,6 +128,7 @@ def create_lm(
         - ``"anthropic/claude-sonnet-4-20250514"``
         - ``"azure/my-deployment"``
         - ``"openai/llama3"`` (local via Ollama with *api_base*)
+        - ``"snowflake/claude-sonnet-4"`` (Snowflake Cortex)
 
         Falls back to ``.soteria/settings.json`` when ``None``.
     api_base : str | None
@@ -150,8 +151,10 @@ def create_lm(
     --------
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
+    >>> snowflake_lm = create_lm("snowflake/claude-sonnet-4")  # uses ~/.peasyAI/settings.json
     """
     from soteria.settings import load_settings, resolve_api_key
+    from soteria.llm import is_snowflake_model, create_snowflake_lm
 
     # Infer provider key from model for settings lookup
     provider_key = model.split("/")[0].lower() if model and "/" in model else None
@@ -167,6 +170,17 @@ def create_lm(
             "No model specified. Provide 'model' as an argument, "
             "in .soteria/settings.json, or via --model on the command line."
         )
+
+    # Snowflake models use a custom LM that bypasses litellm's hostname
+    # lowercasing issue which causes SSL certificate verification failures.
+    if is_snowflake_model(model):
+        return create_snowflake_lm(
+            model=model,
+            api_key=api_key,
+            api_base=api_base,
+            **kwargs,
+        )
+
     if not api_key:
         raise ValueError(
             "No API key found. Provide 'api_key' as an argument, "

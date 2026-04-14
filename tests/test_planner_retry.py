@@ -11,7 +11,7 @@ import pytest
 from soteria.api.agent import _error_signature, _escalation_guidance
 from soteria.api.planner import (
     COMMON_MISTAKES_PROMPT,
-    PLAN_FORMAT_PROMPT,
+    PLAN_DSL_FORMAT_PROMPT,
     _MAX_HISTORY_ENTRIES,
 )
 
@@ -475,11 +475,12 @@ class TestPromptLoading:
         assert "Everything must be on a single line" in COMMON_MISTAKES_PROMPT
 
     def test_plan_format_loaded(self):
-        assert len(PLAN_FORMAT_PROMPT) > 0, "plan_json_format.md not loaded"
+        assert len(PLAN_DSL_FORMAT_PROMPT) > 0, "plan_dsl_format.md not loaded"
 
     def test_plan_format_invoke_required_callout(self):
-        """Invoke section should have the 'both required' callout."""
-        assert "Both transitions are REQUIRED" in PLAN_FORMAT_PROMPT
+        """Invoke section should have the halted branch requirement callout."""
+        # DSL format uses invoke with accepted/halted branches
+        assert "halted" in PLAN_DSL_FORMAT_PROMPT and "branch" in PLAN_DSL_FORMAT_PROMPT
 
     def test_max_history_entries_is_positive(self):
         assert _MAX_HISTORY_ENTRIES >= 1
