@@ -467,6 +467,16 @@ class Spec(ABC):
 
 # -- Quantifiers ------------------------------------------------------------
 
+# Env key: set of qcall names that are bound by ForAll to foreach call
+# nodes.  Constraint._resolve uses this to determine quantifier direction:
+#   - ForAll-bound foreach vars → universal (ForAll) lifting
+#   - Exists-bound foreach vars → existential (Exists) lifting
+# No structural filtering is applied at ExistsCall — all call nodes
+# (direct and foreach) are considered as candidates.  Z3 determines
+# validity via the quantified formula.
+_FORALL_FOREACH_QCALLS = "__forall_foreach_qcalls__"
+
+
 class ForallCall(Spec):
     def __init__(self, qcall: QCall, *, body: 'Spec', fix: str, desc: str | None = None):
         self.qcall = qcall
@@ -475,16 +485,17 @@ class ForallCall(Spec):
         self.fix_prompt = fix
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
-        calls = [
-            c for c in pgraph.ctx._call_by_id.values()
-            if c.transition.action == self.qcall.action
-        ]
+        calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if len(calls) == 0:
             return None
         for c in calls:
             if not _is_reachable(c, pgraph):
                 continue
             new_env = {**env, self.qcall.name: c}
+            if c.transition.foreach_spec is not None:
+                qcalls = set(env.get(_FORALL_FOREACH_QCALLS, set()))
+                qcalls.add(self.qcall.name)
+                new_env[_FORALL_FOREACH_QCALLS] = qcalls
             err = self.body.check(pgraph, new_env, proof_cache)
             if err is not None:
                 binding = f"{c.src.label}--{c.transition.action}-->{c.dst.label}"
@@ -503,10 +514,7 @@ class ForallCall(Spec):
         must satisfy the body).  If any binding cannot be extracted,
         returns ``None`` to fall back to the per-binding ``check`` path.
         """
-        calls = [
-            c for c in pgraph.ctx._call_by_id.values()
-            if c.transition.action == self.qcall.action
-        ]
+        calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if not calls:
             # Vacuously true — no instances to check.
             return (z3.BoolVal(True), [])
@@ -517,6 +525,10 @@ class ForallCall(Spec):
             if not _is_reachable(c, pgraph):
                 continue
             new_env = {**env, self.qcall.name: c}
+            if c.transition.foreach_spec is not None:
+                qcalls = set(env.get(_FORALL_FOREACH_QCALLS, set()))
+                qcalls.add(self.qcall.name)
+                new_env[_FORALL_FOREACH_QCALLS] = qcalls
             result = self.body.to_z3_pred(pgraph, new_env, proof_cache)
             if result is None:
                 # Cannot extract z3 pred for this binding — fall back.
@@ -554,7 +566,6 @@ class ExistsCall(Spec):
         calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if len(calls) == 0:
             return f"no call to '{self.qcall.action}' found in plan"
-        # Try individual bindings first (fast path for convex cases)
         last_err = None
         for c in calls:
             new_env = {**env, self.qcall.name: c}
@@ -1167,36 +1178,64 @@ class Constraint(Spec):
         arg = args[idx]
         return isinstance(arg, Var) and arg.name == t.foreach_spec.elem_var
 
+    def _get_ref_qcall_name(self, ref: VarRef) -> str | None:
+        """Return the qcall name for a VarRef, or None."""
+        if isinstance(ref, InputOf):
+            return ref.qcall.name
+        if isinstance(ref, OutputOf):
+            return ref.qcall.name
+        if isinstance(ref, VarAt) and hasattr(ref, 'var_name'):
+            return self._get_ref_qcall_name(ref.var_name)
+        return None
+
     def _resolve(self, pgraph: ProvGraph, env: Env) -> tuple[z3.BoolRef, list[z3.BoolRef]]:
         """Resolve variable references and collect (predicate, assumptions).
 
-        When a resolved expression is the output of a foreach call (a
-        ListArr), automatically lift the predicate over elements:
-        ``Exists(i, 0 <= i < len(list) AND pred(list[i]))``.
+        Foreach lifting uses the correct quantifier based on the
+        enclosing spec quantifier:
+        - ForAll-bound foreach vars → universal (ForAll) lifting
+        - Exists-bound foreach vars → existential (Exists) lifting
 
-        When a resolved expression is the element-variable input of a
-        foreach call, similarly lift: the element variable is bound by
-        the foreach loop, so the predicate is lifted to
-        ``Exists(i, 0 <= i < len(list) AND pred(list[i]))``.
+        This produces VCs like:
+        ``ForAll k. 0<=k<len(L) => Exists j. 0<=j<len(M) AND pred(L[k], M[j])``
         """
         from soteria.utils.z3_types import list_elems, list_len
         z3_exprs = [ref.resolve_expr(pgraph, env) for ref in self.var_refs]
-        # Detect foreach outputs/inputs and lift the predicate over elements
-        foreach_indices: list[tuple[int, z3.ArithRef]] = []
+        forall_qcalls = env.get(_FORALL_FOREACH_QCALLS, set())
+
+        # Detect foreach outputs/inputs and determine quantifier direction
+        # universal_indices: ForAll-bound foreach (quantified universally)
+        # existential_indices: Exists-bound foreach (quantified existentially)
+        universal_indices: list[tuple[int, z3.ArithRef]] = []
+        existential_indices: list[tuple[int, z3.ArithRef]] = []
         lifted_exprs = list(z3_exprs)
         for idx, ref in enumerate(self.var_refs):
             if self._is_foreach_output(ref, env) or self._is_foreach_elem_input(ref, env):
                 fi = z3.FreshInt(f"fe_{idx}")
                 lifted_exprs[idx] = z3.Select(list_elems(z3_exprs[idx]), fi)
-                foreach_indices.append((idx, fi))
-        if foreach_indices:
+                qname = self._get_ref_qcall_name(ref)
+                if qname in forall_qcalls:
+                    universal_indices.append((idx, fi))
+                else:
+                    existential_indices.append((idx, fi))
+
+        all_indices = universal_indices + existential_indices
+        if all_indices:
             inner_pred = self.predicate(*lifted_exprs)
-            bounds = []
-            quant_vars = []
-            for orig_idx, fi in foreach_indices:
-                bounds.append(z3.And(fi >= 0, fi < list_len(z3_exprs[orig_idx])))
-                quant_vars.append(fi)
-            pred = z3.Exists(quant_vars, z3.And(*bounds, inner_pred))
+
+            # Build existential part: ∃ j. bounds ∧ inner_pred
+            if existential_indices:
+                ex_bounds = [z3.And(fi >= 0, fi < list_len(z3_exprs[oi])) for oi, fi in existential_indices]
+                ex_vars = [fi for _, fi in existential_indices]
+                inner_pred = z3.Exists(ex_vars, z3.And(*ex_bounds, inner_pred))
+
+            # Wrap with universal part: ∀ k. bounds → inner_pred
+            if universal_indices:
+                fa_bounds = [z3.And(fi >= 0, fi < list_len(z3_exprs[oi])) for oi, fi in universal_indices]
+                fa_vars = [fi for _, fi in universal_indices]
+                pred = z3.ForAll(fa_vars, z3.Implies(z3.And(*fa_bounds), inner_pred))
+            else:
+                pred = inner_pred
         else:
             pred = self.predicate(*z3_exprs)
         assumptions: list[z3.BoolRef] = []

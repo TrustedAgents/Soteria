@@ -111,10 +111,10 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 - **`plan_serializer.py`** — JSON serialization/deserialization of compiled plans.
 
 ### `src/soteria/verify/` — Verification Pipeline
-- **`progress.py`**: Well-formedness checks — `guard_feasible()`, `precondition_feasible()`, `ensures_hold()`. Each creates a Z3 Solver, asserts `plan.axioms`.
+- **`progress.py`**: Well-formedness checks — `guard_feasible()`, `precondition_feasible()`, `ensures_hold()`. Each creates a fresh Z3 Solver per state (prevents global state leakage). Skips `$__result__` vars from solver context (eliminates duplicate quantified postconditions). `guard_feasible` processes states in topological order with per-arm fallback for complex PCs. `_relevant_axioms()` filters axioms to those sharing free variables with the current state context.
 - **`verifier.py`**: Spec checker entry point. Creates `ProvGraph`, checks specs.
-- **`language/pgraph.py`**: Provenance graph for dataflow analysis. `FlowPath-Chain` rule composes flow segments across action boundaries.
-- **`language/core.py`**: Spec DSL nodes — `ForAll`, `Exists`, `And`, `Or`, `Implies`, `HappensBefore`, `ValueFlows`, `Constraint`. `Constraint._resolve` auto-lifts foreach outputs with existential quantifier.
+- **`language/pgraph.py`**: Provenance graph for dataflow analysis. `FlowPath-Chain` rule composes flow segments across action boundaries. `VarNode.constraint` is fully localized (all variable references state-qualified) after StateNode construction to avoid bare-name indirection in solver.
+- **`language/core.py`**: Spec DSL nodes — `ForAll`, `Exists`, `And`, `Or`, `Implies`, `HappensBefore`, `ValueFlows`, `Constraint`. Foreach-aware: `ForallCall` uses `_call_by_action` (effective action name) to find both direct and foreach call nodes. `Constraint._resolve` lifts foreach elem vars with the correct quantifier (ForAll-bound → universal, Exists-bound → existential) via `_FORALL_FOREACH_QCALLS` env tracking. `InputOf` handles foreach element variables by resolving to the list expression and its free variables.
 - **`trace.py`**: Runtime trace validation. `extract_trace` includes `Rule.LLM_EVAL` events for provenance chains. `effective_trace()` resolves cached WRITE events for TimeTravel.
 
 ### `src/soteria/api/` — Agent API
@@ -161,6 +161,10 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 18. **`_free_vars` filters Z3-internal names** (containing `!`). All downstream consumers (pgraph, provenance) are protected.
 
+19. **Foreach call nodes in specs** — `ForallCall` and `ExistsCall` both find foreach call nodes via `_call_by_action` (indexed by the inner tool name, not the `$foreach_*` container action). When `ForallCall` binds to a foreach node, it tracks the qcall name in `_FORALL_FOREACH_QCALLS`. `Constraint._resolve` uses this to produce `∀ k. bounds(k) → ∃ j. bounds(j) ∧ pred(L[k], M[j])` — ForAll-bound foreach gets universal lifting, Exists-bound gets existential. No structural filtering is applied; Z3 determines validity via the quantified formula. `HappensBefore` works at the transition level without foreach-specific handling.
+
+20. **`_state_eq` uses batched solver calls** — mismatched variables are collected first, then checked in a single `check_tauto(z3.And(...))` call instead of one solver invocation per variable.
+
 ## Maintenance
 
 **Keep `src/soteria/api/prompts/plan_dsl_syntax.md` in sync** whenever the DSL parser or compiler changes. This is the LLM-facing reference for plan syntax. Update on changes to: `expr_parser.py` (grammar), `z3_types.py`/`data_model_transformer.py` (types), `dsl_parser.py` (`llm_eval` parsing).
@@ -169,7 +173,9 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 **Keep `common_mistakes.md` in sync** when adding new parser features or changing DSL semantics. Included in the planner prompt.
 
-**Solver limits**: `progress.py` sets Z3 solver timeout to 10s and memory to 64GB.
+**Solver limits**: `progress.py` sets Z3 solver timeout to 10s and memory to 64GB per state check. `pgraph.py` sets 30s timeout and 64GB for spec checking.
+
+**`reset_map_registry()`**: Clears the `seq_map` UF registry between planning trials (called in the planner retry loop). `reset_solver()` also calls it. Prevents unbounded memory growth from accumulated map entries.
 
 **Backward compatibility**: `compile.py` re-exports all public symbols from `z3_types`, `z3_eval`, `registry`, and `dsl_parser`. `from soteria.utils.compile import X` works. New code should import from the specific module directly.
 

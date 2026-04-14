@@ -96,6 +96,14 @@ class StateNode(Node):
             self.var_nodes[name] = var_node
             z3_constraints = z3.Concat(z3_constraints, z3.Unit(var_node.to_z3(ctx)))
 
+        # Re-localize all constraints now that every VarNode at this
+        # state exists.  VarNode.__init__ only qualifies the variable
+        # being defined; other variables in the formula remain bare.
+        # Fully localizing ensures the solver doesn't waste time
+        # chaining bare names through equality assumptions.
+        for vn in self.var_nodes.values():
+            vn.constraint = self.localize(self.constraints[vn.var_label])
+
         self.z3_node = SNode.make(z3.IntVal(self._id), z3.StringVal(self.label), self.path_condition, z3_constraints)
         return self.z3_node
 

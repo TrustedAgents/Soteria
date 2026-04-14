@@ -103,11 +103,34 @@ def eval_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Any:
 
     if name.startswith("fold_") or name == "seq_fold_left":
         # fold_<sort>(lam, init, elems_arr, n)
-        # Evaluate: iterate lam over elems[0..n-1] starting from init
+        # Evaluate: iterate lam over elems[0..n-1] starting from init.
+        # When the source list is a __map_ UF (composition like
+        # fold(f, init, map(g, s))), evaluate the map first to get
+        # a concrete Python list, then fold over it.
         lam_expr = expr.arg(0)
         init_expr = expr.arg(1)
         elems_expr = expr.arg(2)
         n_expr = expr.arg(3)
+        # Check if elems/n contain nested eval-UFs (e.g., __map_)
+        if _contains_eval_uf(elems_expr) or _contains_eval_uf(n_expr):
+            # elems_expr is list_elems(X), n_expr is list_len(X) where X
+            # is a __map_ UF.  Evaluate X to a Python list, then fold.
+            if (z3.is_app(elems_expr) and elems_expr.num_args() == 1
+                    and is_list_sort(elems_expr.arg(0).sort())):
+                source_list = eval_z3(elems_expr.arg(0), nominal_pyty_ctx)
+            else:
+                source_list = eval_z3(elems_expr, nominal_pyty_ctx)
+                if not isinstance(source_list, list):
+                    source_list = [source_list]
+            acc = eval_z3(init_expr, nominal_pyty_ctx)
+            acc_sort = init_expr.sort()
+            elem_sort = elems_expr.sort().range() if hasattr(elems_expr.sort(), 'range') else z3.IntSort()
+            for i, elem in enumerate(source_list):
+                z3_acc = to_z3(acc, acc_sort)
+                z3_elem = to_z3(elem, elem_sort)
+                z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3_acc, z3_elem))
+                acc = eval_z3(z3_result, nominal_pyty_ctx)
+            return acc
         n = from_z3(z3.simplify(n_expr), nominal_pyty_ctx)
         acc = eval_z3(init_expr, nominal_pyty_ctx)
         acc_sort = init_expr.sort()

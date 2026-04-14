@@ -295,6 +295,218 @@ class TestSeqMapAxiomatized:
         result = eval_z3(substituted, {})
         assert result == []
 
+    def test_seq_mapi_sort(self):
+        e = parse_expr("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
+        assert is_list_sort(e.sort())
+
+    def test_seq_mapi_produces_axioms(self):
+        _, axioms = parse_expr_with_axioms("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
+        assert len(axioms) >= 2
+
+    def test_seq_mapi_concrete_eval_z3(self):
+        """eval_z3 can evaluate seq_mapi: result[i] = s[i] + i."""
+        concrete = to_z3([10, 20, 30], LS_INT)
+        e = parse_expr("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
+        substituted = z3.substitute(e, (z3.Const("s", LS_INT), concrete))
+        result = eval_z3(substituted, {})
+        assert result == [10, 21, 32]
+
+    def test_seq_map_two_independent_maps(self):
+        """Two seq_map calls produce independent UFs (not conflated)."""
+        e1, ax1 = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        e2, ax2 = parse_expr_with_axioms("seq_map(x -> x * 2, s)", {"s": LS_INT}, {})
+        # They should be different expressions
+        assert not e1.eq(e2)
+        # Both should produce correct results independently
+        concrete = to_z3([5, 10], LS_INT)
+        s_var = z3.Const("s", LS_INT)
+        r1 = eval_z3(z3.substitute(e1, (s_var, concrete)), {})
+        r2 = eval_z3(z3.substitute(e2, (s_var, concrete)), {})
+        assert r1 == [6, 11]
+        assert r2 == [10, 20]
+
+    def test_reset_map_registry(self):
+        """reset_map_registry clears the UF registry."""
+        from soteria.utils.z3_types import reset_map_registry, _map_registry
+        _ = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        assert len(_map_registry) > 0
+        reset_map_registry()
+        assert len(_map_registry) == 0
+
+
+# ===========================================================================
+# seq_map with custom data types and composition
+# ===========================================================================
+
+class TestSeqMapCustomTypes:
+    """Non-trivial seq_map tests with Pydantic models and compositions."""
+
+    @pytest.fixture(autouse=True)
+    def setup_types(self):
+        """Register Point and Segment data types for tests."""
+        from pydantic import BaseModel
+        from soteria.utils.compile import ToolRegistry, tool_def_from_callable
+
+        class Point(BaseModel):
+            x: int
+            y: int
+
+        class Segment(BaseModel):
+            length: int
+            label: str
+
+        self.Point = Point
+        self.Segment = Segment
+
+        tr = ToolRegistry()
+        # Register a dummy tool that uses these types so they get Z3 sorts
+        def make_point(x: int, y: int) -> Point:
+            return Point(x=x, y=y)
+
+        def make_segment(length: int, label: str) -> Segment:
+            return Segment(length=length, label=label)
+
+        def get_points() -> list[Point]:
+            return []
+
+        tool_def_from_callable(make_point, tr)
+        tool_def_from_callable(make_segment, tr)
+        tool_def_from_callable(get_points, tr)
+
+        self.tr = tr
+        self.point_sort = tr.nominal_ctx["Point"]
+        self.segment_sort = tr.nominal_ctx["Segment"]
+        self.ls_point = list_sort(self.point_sort)
+        self.custom_sorts = tr.nominal_ctx
+
+    def test_seq_map_field_projection(self):
+        """seq_map extracting a field: points -> list of x-coordinates."""
+        env = {"points": self.ls_point}
+        expr, axioms = parse_expr_with_axioms(
+            "seq_map(p -> p.x, points)", env, self.custom_sorts,
+        )
+        assert is_list_sort(expr.sort())
+        assert list_elem_sort(expr.sort()) == z3.IntSort()
+        assert len(axioms) >= 2
+
+    def test_seq_map_field_projection_concrete(self):
+        """Concrete eval of seq_map extracting fields."""
+        env = {"points": self.ls_point}
+        expr = parse_expr("seq_map(p -> p.x, points)", env, self.custom_sorts)
+        concrete = to_z3(
+            [self.Point(x=10, y=20), self.Point(x=30, y=40)],
+            self.ls_point,
+        )
+        substituted = z3.substitute(expr, (z3.Const("points", self.ls_point), concrete))
+        result = eval_z3(substituted, self.tr.nominal_pyty_ctx)
+        assert result == [10, 30]
+
+    def test_seq_map_constructor(self):
+        """seq_map building new data types from fields."""
+        env = {"points": self.ls_point}
+        expr, axioms = parse_expr_with_axioms(
+            "seq_map(p -> Segment.make(p.x + p.y, 'seg'), points)",
+            env, self.custom_sorts,
+        )
+        assert is_list_sort(expr.sort())
+        assert list_elem_sort(expr.sort()) == self.segment_sort
+        assert len(axioms) >= 2
+
+    def test_seq_map_constructor_concrete(self):
+        """Concrete eval of seq_map constructing data types."""
+        env = {"points": self.ls_point}
+        expr = parse_expr(
+            "seq_map(p -> Segment.make(p.x + p.y, 'seg'), points)",
+            env, self.custom_sorts,
+        )
+        concrete = to_z3(
+            [self.Point(x=3, y=4), self.Point(x=10, y=20)],
+            self.ls_point,
+        )
+        substituted = z3.substitute(expr, (z3.Const("points", self.ls_point), concrete))
+        result = eval_z3(substituted, self.tr.nominal_pyty_ctx)
+        assert result == [
+            self.Segment(length=7, label="seg"),
+            self.Segment(length=30, label="seg"),
+        ]
+
+    def test_seq_map_with_ite(self):
+        """seq_map with conditional: ite(x > 0, x, 0)."""
+        expr, axioms = parse_expr_with_axioms(
+            "seq_map(x -> ite(x > 0, x, 0), s)", {"s": LS_INT}, {},
+        )
+        concrete = to_z3([-5, 3, -1, 7], LS_INT)
+        substituted = z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
+        result = eval_z3(substituted, {})
+        assert result == [0, 3, 0, 7]
+
+    def test_seq_map_result_in_seq_all(self):
+        """Solver proves: seq_all(x -> x >= 0, seq_map(x -> x * x, s))."""
+        expr, axioms = parse_expr_with_axioms(
+            "seq_all(y -> y >= 0, seq_map(x -> x * x, s))", {"s": LS_INT}, {},
+        )
+        solver = z3.Solver()
+        for ax in axioms:
+            solver.add(ax)
+        solver.add(z3.Not(expr))
+        assert solver.check() == z3.unsat, "x*x is always >= 0"
+
+    def test_seq_map_result_in_seq_len(self):
+        """Solver proves: seq_len(seq_map(f, s)) == seq_len(s) via axioms."""
+        expr, axioms = parse_expr_with_axioms(
+            "seq_len(seq_map(x -> x + 1, s))", {"s": LS_INT}, {},
+        )
+        s_var = z3.Const("s", LS_INT)
+        solver = z3.Solver()
+        for ax in axioms:
+            solver.add(ax)
+        solver.add(expr != list_len(s_var))
+        assert solver.check() == z3.unsat
+
+    def test_seq_map_result_in_seq_contains(self):
+        """Solver proves: seq_contains(seq_map(x -> x * 2, s), 6) for s=[1,2,3]."""
+        expr, axioms = parse_expr_with_axioms(
+            "seq_contains(seq_map(x -> x * 2, s), 6)", {"s": LS_INT}, {},
+        )
+        concrete = to_z3([1, 2, 3], LS_INT)
+        substituted = z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
+        sub_axioms = [z3.substitute(a, (z3.Const("s", LS_INT), concrete)) for a in axioms]
+        solver = z3.Solver()
+        for a in sub_axioms:
+            solver.add(a)
+        solver.add(z3.Not(substituted))
+        assert solver.check() == z3.unsat, "6 should be in [2,4,6]"
+
+    def test_seq_fold_over_seq_map(self):
+        """Concrete: sum of squared elements via fold(map(x -> x*x, s))."""
+        expr = parse_expr(
+            "seq_fold_left(acc, x -> acc + x, 0, seq_map(x -> x * x, s))",
+            {"s": LS_INT}, {},
+        )
+        concrete = to_z3([1, 2, 3], LS_INT)
+        substituted = z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
+        result = eval_z3(substituted, {})
+        assert result == 14  # 1 + 4 + 9
+
+    def test_seq_map_preserves_element_properties(self):
+        """Solver proves: if seq_all(p -> p.x > 0, points),
+        then seq_all(y -> y > 0, seq_map(p -> p.x, points))."""
+        env = {"points": self.ls_point}
+        premise, ax1 = parse_expr_with_axioms(
+            "seq_all(p -> p.x > 0, points)", env, self.custom_sorts,
+        )
+        conclusion, ax2 = parse_expr_with_axioms(
+            "seq_all(y -> y > 0, seq_map(p -> p.x, points))",
+            env, self.custom_sorts,
+        )
+        solver = z3.Solver()
+        for ax in ax1 + ax2:
+            solver.add(ax)
+        solver.add(premise)
+        solver.add(z3.Not(conclusion))
+        assert solver.check() == z3.unsat, \
+            "If all points have x>0, mapping to x should give all >0"
+
 
 # ===========================================================================
 # Axiomatized UFs: sorts and axiom generation
