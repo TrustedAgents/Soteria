@@ -150,6 +150,7 @@ def create_lm(
     --------
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
+    >>> local_lm = create_lm("openai/llama3", api_base="http://localhost:8000/v1")
     """
     from soteria.settings import load_settings, resolve_api_key
 
@@ -167,6 +168,7 @@ def create_lm(
             "No model specified. Provide 'model' as an argument, "
             "in .soteria/settings.json, or via --model on the command line."
         )
+
     if not api_key:
         raise ValueError(
             "No API key found. Provide 'api_key' as an argument, "
