@@ -116,6 +116,22 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
             guard_str = "\n".join(incoming_guards) if incoming_guards else "  (no incoming transitions)"
             solver.pop()
             solver.reset()
+            # Check if this might be due to an llm_eval ensures making a branch unreachable
+            fix_advice = (
+                f"Fix: revise the guards on transitions leading to {s!r} so they "
+                f"are not mutually contradictory."
+            )
+            # Check for llm_eval in incoming transitions
+            has_llm_eval_ensures = any(
+                "llm_eval" in str(t.action).lower() for t in plan.transitions_to(s)
+            )
+            if has_llm_eval_ensures:
+                fix_advice += (
+                    "\n\n**An llm_eval with ensures may have made this branch unreachable.** "
+                    "If llm_eval `ensures { x != '' }`, you don't need a separate "
+                    "`otherwise => goto error` branch for `x == ''` — that case is already impossible. "
+                    "Remove the redundant `otherwise` branch or the halting state if no other transitions lead to it."
+                )
             return False, (
                 f"Path condition is infeasible at state {s!r}. "
                 f"The guards along the path to this state are contradictory, "
@@ -123,8 +139,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"  Path condition: {plan.path_conditions[s]}\n"
                 f"  Incoming transitions:\n{guard_str}\n"
                 f"  State context: {_summarize_state(plan.states[s], show_auxiliary=False)}\n"
-                f"Fix: revise the guards on transitions leading to {s!r} so they "
-                f"are not mutually contradictory."
+                f"{fix_advice}"
             )
         if s in plan.accepting | plan.halting:
             solver.pop()
@@ -320,15 +335,38 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     )
 
                 solver.reset()
+                # Build actionable fix advice based on the failing transition
+                fix_advice = (
+                    "Fix: ensure the arguments passed to the action satisfy "
+                    "its precondition whenever the guard is true."
+                )
+                # Check if there's an llm_eval in the path to this state
+                llm_eval_in_path = any(
+                    "_llm_eval_" in str(t.action) or "llm_eval" in str(t.action).lower()
+                    for t in plan.transitions_to(s)
+                )
+                if llm_eval_in_path:
+                    fix_advice += (
+                        "\n\n**This state follows an llm_eval.** "
+                        "Add the precondition requirements to the llm_eval's `ensures` clause. "
+                        "For example, if the action requires `x != ''`, add `x != ''` to the ensures."
+                    )
+                # Check if the failing precondition involves empty string
+                for t, orig_pre, subst_pre, cex in failing_transitions:
+                    if '""' in cex or "= \"\"" in cex or '""' in str(subst_pre):
+                        fix_advice += (
+                            "\n\n**Counterexample involves empty string.** "
+                            "If a variable is set by llm_eval, ensure it satisfies `var != ''` "
+                            "in the ensures clause. `seq_contains(list, x)` does NOT guarantee `x != ''`."
+                        )
+                        break
                 return False, (
                     f"Precondition violation at state {s!r}: "
                     f"the guard is satisfiable but the action's precondition "
                     f"cannot be met.\n"
                     f"State context: {_summarize_state(plan.states[s], show_auxiliary=False)}\n"
                     f"Failing transitions:\n{detail_str}\n"
-                    f"Fix: ensure the arguments passed to the action satisfy "
-                    f"its precondition whenever the guard is true. Check that "
-                    f"required prior actions have been performed."
+                    f"{fix_advice}"
                 )
             solver.pop()
         solver.pop()
