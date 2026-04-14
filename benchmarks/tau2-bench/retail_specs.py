@@ -293,34 +293,73 @@ def modify_payment_from_user() -> Spec:
 # that old and new items belong to the same product.
 
 def exchange_requires_product_check() -> Spec:
-    """Before exchanging items, the agent must look up product details to
-    verify item compatibility (same product type, availability)."""
+    """Before exchanging items, the agent must look up product details and
+    each new_item_id must be a valid variant key in the returned product.
+
+    This prevents the LLM from hallucinating variant IDs — the replacement
+    items must exist in the product's variants dict as returned by
+    get_product_details.
+    """
+    from soteria.utils.z3_types import has_key, list_get, list_len
     c_exch = call("c_exchange_prod", EXCHANGE)
     c_prod = call("c_prod_exchange", GET_PRODUCT)
+    i = z3.Int("__vi")
     return ForAll(c_exch,
-        desc="Agent must verify product details before exchanging items (same product type, availability)",
-        fix="Call get_product_details for the items being exchanged before "
-            "exchange_delivered_order_items to verify old and new items belong "
-            "to the same product and the new items are available.",
+        desc="Agent must look up product details before exchange and each new_item_id "
+             "must be a key in the product's variants dict",
+        fix="Call get_product_details before exchange_delivered_order_items. "
+            "Each new_item_id must be a valid variant of the product (a key in "
+            "product.variants). Use llm_eval ensures with "
+            "has_key(product.variants, new_id) to guarantee validity.",
         body=Exists(c_prod, body=And(
             happens_before(c_prod, c_exch),
-        ), fix="Call get_product_details before exchange_delivered_order_items.",
+            formula(
+                lambda product, new_ids: z3.ForAll(
+                    [i],
+                    z3.Implies(
+                        z3.And(i >= 0, i < list_len(new_ids)),
+                        has_key(proj(product, "variants"), list_get(new_ids, i)),
+                    ),
+                ),
+                output_of(c_prod).at(c_exch.before()),
+                input_of(c_exch, "new_item_ids"),
+                name="new_item_ids_are_valid_variants",
+            ),
+        ), fix="Call get_product_details before exchange_delivered_order_items "
+               "and ensure new_item_ids are valid variant keys from the product.",
         ))
 
 
 def modify_items_requires_product_check() -> Spec:
-    """Before modifying items, the agent must look up product details to
-    verify item compatibility (same product type, availability)."""
+    """Before modifying items, the agent must look up product details and
+    each new_item_id must be a valid variant key in the returned product."""
+    from soteria.utils.z3_types import has_key, list_get, list_len
     c_mod = call("c_mod_items_prod", MOD_ITEMS)
     c_prod = call("c_prod_mod_items", GET_PRODUCT)
+    i = z3.Int("__vi_mod")
     return ForAll(c_mod,
-        desc="Agent must verify product details before modifying items (same product type, availability)",
-        fix="Call get_product_details for the items being modified before "
-            "modify_pending_order_items to verify old and new items belong "
-            "to the same product and the new items are available.",
+        desc="Agent must look up product details before modifying items and each new_item_id "
+             "must be a key in the product's variants dict",
+        fix="Call get_product_details before modify_pending_order_items. "
+            "Each new_item_id must be a valid variant of the product (a key in "
+            "product.variants). Use llm_eval ensures with "
+            "has_key(product.variants, new_id) to guarantee validity.",
         body=Exists(c_prod, body=And(
             happens_before(c_prod, c_mod),
-        ), fix="Call get_product_details before modify_pending_order_items.",
+            formula(
+                lambda product, new_ids: z3.ForAll(
+                    [i],
+                    z3.Implies(
+                        z3.And(i >= 0, i < list_len(new_ids)),
+                        has_key(proj(product, "variants"), list_get(new_ids, i)),
+                    ),
+                ),
+                output_of(c_prod).at(c_mod.before()),
+                input_of(c_mod, "new_item_ids"),
+                name="new_item_ids_are_valid_variants_mod",
+            ),
+        ), fix="Call get_product_details before modify_pending_order_items "
+               "and ensure new_item_ids are valid variant keys from the product.",
         ))
 
 
