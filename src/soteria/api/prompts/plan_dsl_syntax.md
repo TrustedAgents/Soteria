@@ -249,7 +249,9 @@ seq_atom ::= "make_seq"       "(" expr ("," expr)* ")"
            | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
            | "seq_all"        "(" IDENTIFIER "->" expr "," expr ")"
            | "seq_any"        "(" IDENTIFIER "->" expr "," expr ")"
-           | "seq_count"      "(" IDENTIFIER "->" expr "," expr ")"
+           | "count_at_most"  "(" IDENTIFIER "->" expr "," expr "," INTEGER ")"
+           | "count_at_least" "(" IDENTIFIER "->" expr "," expr "," INTEGER ")"
+           | "count_equals"   "(" IDENTIFIER "->" expr "," expr "," INTEGER ")"
            | "seq_head"       "(" expr ")"
            | "seq_last"       "(" expr ")"
            | "seq_set"        "(" expr "," expr "," expr ")"
@@ -314,7 +316,9 @@ Lists are finite, indexed collections. Internally they are backed by Z3 Arrays w
 | `seq_fold_lefti(i, acc, x -> body, init, s)` | Like `seq_fold_left` but the lambda also receives the index `i` |
 | `seq_all(x -> pred, s)` | `true` if `pred` holds for every element |
 | `seq_any(x -> pred, s)` | `true` if `pred` holds for at least one element |
-| `seq_count(x -> pred, s)` | Count of elements for which `pred` holds |
+| `count_at_most(x -> pred, s, n)` | `true` if at most `n` elements satisfy `pred` (`n` must be a constant integer) |
+| `count_at_least(x -> pred, s, n)` | `true` if at least `n` elements satisfy `pred` (`n` must be a constant integer) |
+| `count_equals(x -> pred, s, n)` | `true` if exactly `n` elements satisfy `pred` (`n` must be a constant integer) |
 | `seq_head(s)` | First element — same as `s[0]` |
 | `seq_last(s)` | Last element — same as `s[seq_len(s) - 1]` |
 | `seq_set(s, i, v)` | New list with element at index `i` replaced by `v` (length preserved) |
@@ -323,9 +327,10 @@ Lists are finite, indexed collections. Internally they are backed by Z3 Arrays w
 | `seq_subset(s1, s2)` | `true` if every element of `s1` appears somewhere in `s2` (set-subset) |
 
 **Solver reasoning:**
-- `seq_map` / `seq_mapi` are fully defined — the solver natively knows each element of the result (e.g., `seq_len(seq_map(f, s)) == seq_len(s)` is provable).
+- `seq_map` / `seq_mapi` are axiomatized — the solver reasons about the result via generated axioms (length preservation and element-wise correspondence). Properties like `seq_len(seq_map(f, s)) == seq_len(s)` are provable from the axioms.
 - `seq_all` / `seq_any` / `seq_contains` use quantifiers — the solver can reason about them directly.
-- `seq_fold_left` / `seq_count` / `seq_indexof` use recursive or axiomatic definitions — the solver can unfold them for concrete lists. For symbolic lists the solver may require more time.
+- `count_at_most` / `count_at_least` / `count_equals` use existential quantification over distinct indices — efficient for small constant bounds.
+- `seq_fold_left` / `seq_indexof` use recursive or axiomatic definitions — the solver can unfold them for concrete lists. For symbolic lists the solver may require more time.
 
 **String overloading:** `seq_len`, `seq_at`, `seq_extract`, `seq_contains`, `seq_indexof`, `seq_prefixof`, `seq_suffixof` also work on `string` values (using Z3's native string theory). The dispatch is automatic based on argument type.
 
@@ -815,9 +820,9 @@ update_name {
 }
 ```
 
-### Use `seq_len` and `seq_any` in guards, not `seq_count` or `seq_fold_left`
+### Use `seq_len` and `seq_any` in guards, not `seq_fold_left`
 
-`seq_len` is a simple accessor (instant for the solver). `seq_any` and `seq_all` use quantifiers that Z3 handles well. But `seq_count` and `seq_fold_left` use recursive definitions that can slow verification.
+`seq_len` is a simple accessor (instant for the solver). `seq_any` and `seq_all` use quantifiers that Z3 handles well. `count_at_most` / `count_at_least` / `count_equals` use bounded existential quantification (efficient for small `n`). But `seq_fold_left` uses recursive definitions that can slow verification.
 
 ```
 # GOOD — seq_any in guard (quantifier-based, efficient)
@@ -826,10 +831,8 @@ seq_any(f -> f.flight_number == target, flights) => { ... }
 # GOOD — seq_len in guard (accessor, instant)
 seq_len(reservation.flights) >= 1 => { ... }
 
-# AVOID in guards if possible — seq_count (recursive definition)
-seq_count(p -> p.first_name == 'Alice', passengers) >= 1 => { ... }
-# BETTER — use seq_any instead
-seq_any(p -> p.first_name == 'Alice', passengers) => { ... }
+# GOOD — count_at_most in guard (bounded existential, efficient)
+count_at_most(p -> p.first_name == 'Alice', passengers, 1) => { ... }
 ```
 
 ### Keep list operations close to the tool call

@@ -227,11 +227,23 @@ class InputOf(VarRef):
         self.index = index
         self._arg_index = None
 
+    @staticmethod
+    def _effective_args(transition) -> tuple:
+        """Return the effective argument list for a transition.
+
+        For foreach transitions, args live in foreach_spec.args_template
+        (transition.args is empty).  For all others, use transition.args.
+        """
+        if transition.foreach_spec is not None:
+            return tuple(transition.foreach_spec.args_template)
+        return transition.args
+
     def _get_arg_and_state(self, env: Env) -> tuple:
         """Return (arg, src_state_label) for the input argument."""
         call = env[self.qcall.name]
         idx = self._arg_index or self._get_arg_index(call, self.index)
-        return call.transition.args[idx], call.src.label
+        args = self._effective_args(call.transition)
+        return args[idx], call.src.label
 
     def resolve_all(self, pgraph: ProvGraph, env: Env) -> list[z3.DatatypeRef]:
         arg, state = self._get_arg_and_state(env)
@@ -248,7 +260,8 @@ class InputOf(VarRef):
     def resolve_expr(self, pgraph: ProvGraph, env: Env) -> z3.ExprRef:
         call = env[self.qcall.name]
         idx = self._arg_index or self._get_arg_index(call, self.index)
-        arg = call.transition.args[idx]
+        args = self._effective_args(call.transition)
+        arg = args[idx]
         state = call.src.label
         if isinstance(arg, Var):
             return pgraph.get_var_node(arg.name, state).z3_var
