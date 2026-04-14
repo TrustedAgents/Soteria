@@ -1,4 +1,4 @@
-"""Planner module — generates Anchor Plans from task descriptions via an LLM."""
+"""Planner module — generates Soteria Plans from task descriptions via an LLM."""
 
 from __future__ import annotations
 
@@ -23,12 +23,16 @@ DIR_PATH = Path(__file__).resolve().parent
 with open(os.path.join(DIR_PATH, "prompts", "plan_dsl_syntax.md")) as f:
     PLAN_DSL_FORMAT_PROMPT = f.read()
 
-_COMMON_MISTAKES_PATH = os.path.join(DIR_PATH, "prompts", "common_mistakes.md")
-if os.path.isfile(_COMMON_MISTAKES_PATH):
-    with open(_COMMON_MISTAKES_PATH) as f:
-        COMMON_MISTAKES_PROMPT = f.read()
+# Load the minimal mistakes summary for base prompt (category-specific guidance loaded on-demand)
+_MISTAKES_SUMMARY_PATH = os.path.join(DIR_PATH, "prompts", "mistakes_summary.md")
+if os.path.isfile(_MISTAKES_SUMMARY_PATH):
+    with open(_MISTAKES_SUMMARY_PATH) as f:
+        MISTAKES_SUMMARY_PROMPT = f.read()
 else:
-    COMMON_MISTAKES_PROMPT = ""
+    MISTAKES_SUMMARY_PROMPT = ""
+
+# Re-export error formatting for callers
+from soteria.api.error_handlers import format_error_feedback, get_relevant_mistakes
 
 # Maximum number of prior exchanges kept in planner history.
 # Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth
@@ -47,7 +51,7 @@ class PlannerResult:
     Attributes
     ----------
     plan : Plan | None
-        Compiled Anchor Plan, or None if an error occurred.
+        Compiled Soteria Plan, or None if an error occurred.
     plan_def : PlanDef | None
         Parsed PlanDef (available even when plan build fails).
     plan_str : str | None
@@ -121,13 +125,91 @@ def _tool_defs_to_json(tool_defs: List[ToolDef]) -> str:
     return json.dumps(entries, indent=2)
 
 
+def _generate_field_access_cheatsheet(custom_data_models: dict[str, type]) -> str:
+    """Generate a field access cheatsheet from registered data models.
+
+    This helps the LLM understand how to access fields in complex data types,
+    including nested structures and list elements.
+    """
+    from typing import get_origin, get_args, List
+
+    if not custom_data_models:
+        return ""
+
+    lines = []
+
+    for tname, ty in custom_data_models.items():
+        fields = _extract_fields(ty)
+        if not fields:
+            continue
+
+        # Generate example variable name (lowercase type name)
+        var_name = tname.lower()
+        if var_name == tname:  # Already lowercase, add prefix
+            var_name = f"my_{var_name}"
+
+        field_examples = []
+        for fname, ftype in fields:
+            origin = get_origin(ftype)
+            args = get_args(ftype)
+
+            # Basic field access
+            access_expr = f"{var_name}.{fname}"
+
+            # Determine type description and nested access
+            if origin is list or (origin is not None and getattr(origin, '__name__', '') == 'List'):
+                elem_type = args[0] if args else "element"
+                elem_type_name = getattr(elem_type, '__name__', str(elem_type))
+                type_desc = f"list[{elem_type_name}]"
+
+                # Add examples for list operations
+                field_examples.append(f"  - `{access_expr}` → {type_desc}")
+                field_examples.append(f"  - `seq_len({access_expr})` → list length")
+                field_examples.append(f"  - `{access_expr}[0]` → first {elem_type_name}")
+
+                # If element is a data model, show nested access
+                if _is_data_model(elem_type):
+                    nested_fields = _extract_fields(elem_type)
+                    if nested_fields:
+                        nf_name, _ = nested_fields[0]
+                        field_examples.append(f"  - `{access_expr}[0].{nf_name}` → nested field")
+            elif origin is dict:
+                key_type = args[0] if args else "str"
+                val_type = args[1] if len(args) > 1 else "any"
+                type_desc = f"dict[{getattr(key_type, '__name__', str(key_type))}, {getattr(val_type, '__name__', str(val_type))}]"
+                field_examples.append(f"  - `{access_expr}` → {type_desc}")
+                field_examples.append(f"  - `{access_expr}['key']` → value at key")
+                field_examples.append(f"  - `has_key({access_expr}, 'key')` → check key exists")
+            elif _is_data_model(ftype):
+                type_desc = ftype.__name__
+                field_examples.append(f"  - `{access_expr}` → {type_desc}")
+                # Show nested field access
+                nested_fields = _extract_fields(ftype)
+                if nested_fields:
+                    nf_name, _ = nested_fields[0]
+                    field_examples.append(f"  - `{access_expr}.{nf_name}` → nested field")
+            else:
+                type_desc = getattr(ftype, '__name__', str(ftype))
+                field_examples.append(f"  - `{access_expr}` → {type_desc}")
+
+        if field_examples:
+            lines.append(f"**{tname}** (e.g., `{var_name}`):")
+            lines.extend(field_examples)
+            lines.append("")
+
+    if not lines:
+        return ""
+
+    return "## Field Access Cheatsheet\n\n" + "\n".join(lines)
+
+
 
 # ---------------------------------------------------------------------------
 # Planner module
 # ---------------------------------------------------------------------------
 
 class Planner(dspy.Module):
-    """DSPy module that generates an Anchor Plan from a task description.
+    """DSPy module that generates a Soteria Plan from a task description.
 
     The LM is instructed with the Plan DSL format reference. Its output is:
 
@@ -166,7 +248,7 @@ class Planner(dspy.Module):
 
         z3_types = {}
         for ty in self._typing_ctx.values():
-            if hasattr(ty, soteria.ANCHOR_DT_TAG):
+            if hasattr(ty, soteria.SOTERIA_DT_TAG):
                 z3_types[ty.name()] = [(ty.constructor(i).name(),
                                            [f"{ty.accessor(i, j)}"
                                                 for j in range(ty.constructor(i).arity())])
@@ -186,6 +268,7 @@ class Planner(dspy.Module):
 
         z3_types_str = "\n".join(f"  - {name}: {ctors}" for name, ctors in z3_types.items()) or "(none)"
         plan_docs_str = "\n".join(f"  - {doc}" for doc in plan_docs) or "(none)"
+        field_access_cheatsheet = _generate_field_access_cheatsheet(custom_data_models)
         if plan_examples:
             examples_parts = []
             for name, src in plan_examples:
@@ -228,6 +311,8 @@ Format: <name>: <JSON schema>
 
 {data_models_str}
 
+{field_access_cheatsheet}
+
 ## Data Model Constructors
 
 Use these constructor names when calling `Type.ctor(...)`:
@@ -244,11 +329,9 @@ You MUST use them as much as possible to avoid repetition:
 
 {examples_section}
 
-# Common Mistakes
+# Common Mistakes (Quick Reference)
 
-Avoid these — they cause the majority of verification failures:
-
-{COMMON_MISTAKES_PROMPT}
+{MISTAKES_SUMMARY_PROMPT}
 
 # Policy
 
