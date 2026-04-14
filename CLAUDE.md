@@ -101,7 +101,7 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 ### `src/soteria/utils/` — Compiler, Z3 Encoding, Parsing
 
-- **`z3_types.py`** — Z3 type encodings (no soteria dependencies). Lists as `ListArr_T { mk_list(list_elems: Array(Int, T), list_len: Int) }`. Dicts as `DictMap_K_V { mk_dict(dict_vals: Array(K,V), dict_keys: Array(K,Bool)) }`. Three tiers of list HOFs: fully defined (`list_map_expr`), axiomatized RecFunctions (`list_fold_uf`, `list_count_uf`), axiomatized UF (`list_indexof_uf`). Axiomatized UFs return `(expr, axioms: list[BoolRef])`.
+- **`z3_types.py`** — Z3 type encodings (no soteria dependencies). Lists as `ListArr_T { mk_list(list_elems: Array(Int, T), list_len: Int) }`. Dicts as `DictMap_K_V { mk_dict(dict_vals: Array(K,V), dict_keys: Array(K,Bool)) }`. All list HOFs are axiomatized: `list_map_expr`/`list_mapi_expr` (unique UF per call site + axioms), `list_fold_uf`/`list_count_uf` (RecFunctions), `list_indexof_uf` (UF). All return `(expr, axioms: list[BoolRef])`.
 - **`z3_eval.py`** — `to_z3`/`from_z3` for Python↔Z3 conversion. `eval_z3` is the runtime evaluator extending `from_z3` with concrete UF evaluation (walks AST via `_contains_eval_uf`). `eval_expr` evaluates DSL expression strings in concrete state.
 - **`expr_parser.py`** — Parses DSL expressions into Z3 ASTs. Grammar: `expr → or → and → not → cmp → add → mul → postfix → atom`. `seq_*` builtins dispatch to ListArr or native Z3 Seq ops based on sort. `parse_expr_with_axioms()` returns `(expr, axioms)`.
 - **`dsl_parser.py`** — Plan DSL text parsing. `parse_plan`/`parse_plans` → `PlanDef`. `_find_matching_brace` skips `hint` lines entirely (they may contain unescaped apostrophes).
@@ -127,9 +127,9 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 1. **Lists and dicts use Z3 Datatypes wrapping native Arrays** (not Z3 Sequences). O(1) Select/Store via Z3's Array theory.
 
-2. **`seq_map` is fully defined** via Lambda — the solver natively proves properties by construction. **But**: causes solver timeouts when stored in intermediate variables. Pass `seq_map` results directly as tool call arguments instead.
+2. **`seq_map`/`seq_mapi` are axiomatized** — each call site creates a unique uninterpreted function `__map_N(s)` with axioms for length preservation and element-wise correspondence. The solver sees the result as opaque, constrained only by axioms. Runtime evaluation is handled by `eval_z3` via `_map_registry`.
 
-3. **`seq_fold_left`, `seq_count` use RecFunction**; `seq_indexof` uses UF with axiom.
+3. **`seq_fold_left`, `seq_count` use RecFunction**; `seq_indexof` uses UF with axiom. All return `(expr, axioms)`.
 
 4. **`eval_z3` is the runtime evaluator** (not `from_z3`), used in `_apply_update()` and `eval_expr()`. Handles nested UFs, boolean formulas, `ite`, comparisons.
 

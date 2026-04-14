@@ -330,7 +330,18 @@ class Plan:
                         if z3.simplify(upd) == z3.BoolVal(False):
                             var_formulas.setdefault(var, []).append(z3.BoolVal(True))
                         else:
-                            var_formulas.setdefault(var, []).append(z3_var == update_bound)
+                            # Include the contract postcondition alongside the
+                            # equality when the post references $__result__
+                            # (e.g., multi-output llm_eval: each output var is
+                            # a field accessor of $__result__, and the ensures
+                            # clause constrains these fields).
+                            post_with_result = z3.substitute(post, (contract.result, t.result_var()))
+                            if z3.is_true(z3.simplify(post_with_result)):
+                                var_formulas.setdefault(var, []).append(z3_var == update_bound)
+                            else:
+                                var_formulas.setdefault(var, []).append(
+                                    z3.And(post_with_result, z3_var == update_bound)
+                                )
                 else:
                     var_formulas.setdefault(var, []).append(
                         z3.BoolVal(True)

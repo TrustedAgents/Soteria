@@ -340,37 +340,104 @@ def _get_list_uf(
     return _list_uf_cache[key]
 
 
-# ---- Fully-defined: seq_map / seq_mapi ------------------------------------
+# ---- Axiomatized: seq_map / seq_mapi --------------------------------------
+#
+# Each seq_map/seq_mapi call produces a unique uninterpreted function
+# application ``__map_N(s)`` where ``s`` is the source list.  The function
+# is uninterpreted — the solver sees it as opaque, constrained only by
+# axioms (length preservation + element-wise correspondence).
+#
+# Wrapping the source list as an argument (rather than using a bare Const)
+# ensures that ``z3.substitute`` propagates concrete values into the map
+# expression, which is critical for runtime evaluation via ``eval_z3``.
+#
+# A side-table (_map_registry) maps the function name to the lambda so
+# that ``eval_z3`` can compute the map concretely at runtime.
+
+_map_counter = 0
+
+# Maps function name → (lam, is_mapi)
+_map_registry: dict[str, tuple[z3.ExprRef, bool]] = {}
+
+
+def _map_registry_lookup(name: str):
+    """Look up a map function for runtime evaluation. Returns None if not found."""
+    return _map_registry.get(name)
+
 
 def list_map_expr(
     lam: z3.ExprRef, s: z3.ExprRef, result_elem_sort: z3.SortRef,
-) -> z3.ExprRef:
-    """Build ``seq_map(lam, s)`` as a fully-defined ListArr.
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Build ``seq_map(lam, s)`` as an axiomatized UF application.
 
-    Result: ``mk_list(Lambda([i], lam(elems[i])), len(s))``.
-    The solver natively knows: ``list_get(result, i) == lam(list_get(s, i))``.
+    Returns ``(result, axioms)`` where *result* is ``__map_N(s)`` — a
+    unique uninterpreted function applied to the source list — and
+    *axioms* encode:
+
+    1. ``list_len(result) == list_len(s)``
+    2. ``ForAll i, 0 <= i < list_len(s) => result[i] == lam(s[i])``
+
+    The solver sees ``__map_N`` as uninterpreted and reasons only via
+    the axioms.  Concrete evaluation at runtime is handled by
+    ``eval_z3`` which recognizes the ``__map_`` prefix.
     """
+    global _map_counter
+    _map_counter += 1
     result_ls = list_sort(result_elem_sort)
-    mk = result_ls.constructor(0)
-    elems = list_elems(s)
+    fn_name = f"__map_{_map_counter}"
+    fn = z3.Function(fn_name, s.sort(), result_ls)
+    result = fn(s)
+
+    _map_registry[fn_name] = (lam, False)
+
+    src_elems = list_elems(s)
+    src_len = list_len(s)
+
+    len_ax = list_len(result) == src_len
+
     i = z3.FreshInt("mi")
-    mapped_arr = z3.Lambda([i], _apply_z3_lambda(lam, z3.Select(elems, i)))
-    return mk(mapped_arr, list_len(s))
+    elem_ax = z3.ForAll(
+        [i],
+        z3.Implies(
+            z3.And(i >= 0, i < src_len),
+            list_get(result, i) == _apply_z3_lambda(lam, z3.Select(src_elems, i)),
+        ),
+    )
+
+    return result, [len_ax, elem_ax]
 
 
 def list_mapi_expr(
     lam: z3.ExprRef, s: z3.ExprRef, result_elem_sort: z3.SortRef,
-) -> z3.ExprRef:
-    """Build ``seq_mapi(lam, s)`` as a fully-defined ListArr.
+) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
+    """Build ``seq_mapi(lam, s)`` as an axiomatized UF application.
 
-    Result: ``mk_list(Lambda([i], lam(i, elems[i])), len(s))``.
+    Like :func:`list_map_expr` but the lambda receives ``(index, element)``.
     """
+    global _map_counter
+    _map_counter += 1
     result_ls = list_sort(result_elem_sort)
-    mk = result_ls.constructor(0)
-    elems = list_elems(s)
+    fn_name = f"__mapi_{_map_counter}"
+    fn = z3.Function(fn_name, s.sort(), result_ls)
+    result = fn(s)
+
+    _map_registry[fn_name] = (lam, True)
+
+    src_elems = list_elems(s)
+    src_len = list_len(s)
+
+    len_ax = list_len(result) == src_len
+
     i = z3.FreshInt("mi")
-    mapped_arr = z3.Lambda([i], _apply_z3_lambda(lam, i, z3.Select(elems, i)))
-    return mk(mapped_arr, list_len(s))
+    elem_ax = z3.ForAll(
+        [i],
+        z3.Implies(
+            z3.And(i >= 0, i < src_len),
+            list_get(result, i) == _apply_z3_lambda(lam, i, z3.Select(src_elems, i)),
+        ),
+    )
+
+    return result, [len_ax, elem_ax]
 
 
 # ---- Axiomatized UF: seq_fold_left / seq_fold_lefti -----------------------

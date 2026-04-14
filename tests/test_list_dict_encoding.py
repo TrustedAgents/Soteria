@@ -3,7 +3,7 @@
 Covers:
 - Tier 1: Direct Array operations (seq_len, seq_at, make_seq, seq_extract)
 - Tier 2: Quantifier-based operations (seq_contains, seq_all, seq_any)
-- Tier 3: UF-based operations evaluated by eval_z3 (seq_map, seq_fold_left, seq_count, seq_indexof)
+- Tier 3: UF-based operations evaluated by eval_z3 (seq_map, seq_fold_left, seq_indexof)
 - Dict operations (dict_get, dict_put, has_key, to_z3/from_z3 roundtrip)
 - Composition (nested operations, list concat/append)
 """
@@ -18,7 +18,7 @@ from soteria.utils.compile import (
     dict_get, dict_put, has_key,
     to_z3, from_z3, eval_z3,
 )
-from soteria.utils.expr_parser import parse_expr
+from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
 
 
 # ---------------------------------------------------------------------------
@@ -244,46 +244,55 @@ class TestExprParserTier2:
 # seq_map: fully-defined (solver can reason about elements)
 # ===========================================================================
 
-class TestSeqMapFullyDefined:
+class TestSeqMapAxiomatized:
     def test_seq_map_sort(self):
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         assert is_list_sort(e.sort())
 
+    def test_seq_map_produces_axioms(self):
+        """parse_expr_with_axioms returns axioms for seq_map."""
+        expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        assert len(axioms) >= 2, "seq_map should produce length + element axioms"
+
     def test_seq_map_len_preservation(self):
-        """Solver can prove: seq_len(seq_map(f, s)) == seq_len(s)."""
-        from soteria.utils.compile import list_len
-        e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        """Solver can prove len preservation given axioms."""
+        expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)
-        # ForAll s: len(map(f, s)) == len(s)
-        claim = list_len(e) == list_len(s_var)
+        claim = list_len(expr) == list_len(s_var)
         solver = z3.Solver()
+        for ax in axioms:
+            solver.add(ax)
         solver.add(z3.Not(claim))
-        assert solver.check() == z3.unsat, "Solver should prove len preservation"
+        assert solver.check() == z3.unsat, "Solver should prove len preservation with axioms"
 
     def test_seq_map_element_access(self):
-        """Solver can prove: map(f, s)[i] == f(s[i])."""
-        from soteria.utils.compile import list_get
-        e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        """Solver can prove element-wise semantics given axioms."""
+        expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)
         i = z3.Int("i")
-        claim = list_get(e, i) == list_get(s_var, i) + 1
+        claim = z3.Implies(
+            z3.And(i >= 0, i < list_len(s_var)),
+            list_get(expr, i) == list_get(s_var, i) + 1,
+        )
         solver = z3.Solver()
+        for ax in axioms:
+            solver.add(ax)
         solver.add(z3.Not(claim))
-        assert solver.check() == z3.unsat, "Solver should prove element-wise semantics"
+        assert solver.check() == z3.unsat, "Solver should prove element-wise semantics with axioms"
 
-    def test_seq_map_concrete_from_z3(self):
-        """from_z3 can evaluate seq_map on a concrete list."""
+    def test_seq_map_concrete_eval_z3(self):
+        """eval_z3 can evaluate seq_map on a concrete list via the registry."""
         concrete = to_z3([10, 20, 30], LS_INT)
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         substituted = z3.substitute(e, (z3.Const("s", LS_INT), concrete))
-        result = from_z3(substituted, {})
+        result = eval_z3(substituted, {})
         assert result == [11, 21, 31]
 
     def test_seq_map_empty(self):
         concrete = to_z3([], LS_INT)
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         substituted = z3.substitute(e, (z3.Const("s", LS_INT), concrete))
-        result = from_z3(substituted, {})
+        result = eval_z3(substituted, {})
         assert result == []
 
 
@@ -296,9 +305,9 @@ class TestAxiomatizedUFs:
         e = parse_expr("seq_fold_left(acc, x -> acc + x, 0, s)", {"s": LS_INT}, {})
         assert e.sort() == z3.IntSort()
 
-    def test_seq_count_sort(self):
-        e = parse_expr("seq_count(x -> x > 5, s)", {"s": LS_INT}, {})
-        assert e.sort() == z3.IntSort()
+    def test_count_at_most_sort(self):
+        e = parse_expr("count_at_most(x -> x > 5, s, 2)", {"s": LS_INT}, {})
+        assert e.sort() == z3.BoolSort()
 
     def test_seq_indexof_sort(self):
         e = parse_expr("seq_indexof(s, 20, 0)", {"s": LS_INT}, {})
@@ -333,7 +342,7 @@ class TestEvalZ3:
         return z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
 
     def test_seq_map(self):
-        """seq_map is fully-defined; from_z3 handles it, eval_z3 delegates."""
+        """seq_map is axiomatized; eval_z3 computes concretely via registry."""
         concrete = to_z3([10, 20, 30], LS_INT)
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         result = eval_z3(self._subst(e, concrete), {})
@@ -345,11 +354,13 @@ class TestEvalZ3:
         result = eval_z3(self._subst(e, concrete), {})
         assert result == 60
 
-    def test_seq_count(self):
+    def test_count_at_least(self):
+        """count_at_least(x -> x > 15, s, 2) should be true for [10, 20, 30]."""
         concrete = to_z3([10, 20, 30], LS_INT)
-        e = parse_expr("seq_count(x -> x > 15, s)", {"s": LS_INT}, {})
-        result = eval_z3(self._subst(e, concrete), {})
-        assert result == 2
+        e = parse_expr("count_at_least(x -> x > 15, s, 2)", {"s": LS_INT}, {})
+        substituted = z3.substitute(e, (z3.Const("s", LS_INT), concrete))
+        from soteria.utils.z3_eval import check_tauto
+        assert check_tauto(substituted)
 
     def test_seq_indexof_found(self):
         concrete = to_z3([10, 20, 30], LS_INT)

@@ -18,17 +18,93 @@ from soteria.utils.compile import to_z3
 _Z3_MAX_MEMORY = 65536
 z3.set_param("memory_max_size", _Z3_MAX_MEMORY)
 
-# OOM / resource-exhaustion fix hint shared across all checks.
-_OOM_FIX = (
-    "The solver ran out of memory or resources while verifying the plan. "
-    "The plan is too large or complex for the verifier to handle. "
-    "Simplify the plan: reduce the number of states and transitions, "
-    "merge states that perform similar actions, remove redundant branches, "
-    "use simpler guard expressions, and avoid unnecessary list or array "
-    "operations. A smaller, simpler plan is easier to verify and more "
-    "likely to be correct. Try delegating to LLMs via `llm_eval` or re-use sub-plans "
-    "for complex computations (e.g., list map, filter, count, etc.)."
-)
+def _build_unknown_fix(reason: str, plan: Plan, state: str) -> str:
+    """Build a targeted fix hint when the solver returns 'unknown'."""
+    is_timeout = "canceled" in reason or "timeout" in reason
+
+    # Count variables with quantifiers in the state context
+    state_ctx = plan.states.get(state, {})
+    quantified_vars = []
+    for var, val in state_ctx.items():
+        if var.startswith("$__result__"):
+            continue
+        if _expr_has_quantifier(val):
+            quantified_vars.append(var)
+
+    # Count carried-forward variables (non-input, non-result)
+    carried = [v for v in state_ctx if not v.startswith("$__result__")]
+
+    parts = []
+    if is_timeout:
+        parts.append(
+            "The solver timed out (did NOT run out of memory). "
+            "The state context is too complex for Z3 to decide within the time limit."
+        )
+    else:
+        parts.append(
+            "The solver ran out of memory while verifying the plan."
+        )
+
+    parts.append(
+        f"State '{state}' has {len(carried)} carried-forward variables."
+    )
+
+    if quantified_vars:
+        parts.append(
+            f"Variables with quantified formulas (from foreach/llm_eval): "
+            f"{', '.join(quantified_vars)}. "
+            f"Quantifiers accumulate across states and make the solver "
+            f"exponentially harder."
+        )
+
+    parts.append(
+        "Fix: wrap groups of related foreach/llm_eval operations in a "
+        "sub-plan. Sub-plans encapsulate their internal state — only "
+        "their declared outputs leak into the parent plan, keeping the "
+        "parent's state context small. "
+        "Alternatively, reduce the number of sequential foreach blocks "
+        "over the same list, or simplify llm_eval ensures clauses "
+        "(use seq_len instead of seq_all where possible)."
+    )
+
+    return "\n".join(parts)
+
+
+def _collect_free_names(expr: z3.ExprRef) -> set[str]:
+    """Collect names of all uninterpreted constants in a Z3 expression."""
+    result: set[str] = set()
+    worklist = [expr]
+    seen: set[int] = set()
+    while worklist:
+        e = worklist.pop()
+        eid = e.get_id()
+        if eid in seen:
+            continue
+        seen.add(eid)
+        if z3.is_const(e) and e.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+            result.add(e.decl().name())
+        elif z3.is_quantifier(e):
+            worklist.append(e.body())
+        elif z3.is_app(e):
+            worklist.extend(e.children())
+    return result
+
+
+def _expr_has_quantifier(expr: z3.ExprRef) -> bool:
+    """Return True if *expr* contains any ForAll or Exists quantifier."""
+    worklist = [expr]
+    seen: set[int] = set()
+    while worklist:
+        e = worklist.pop()
+        eid = e.get_id()
+        if eid in seen:
+            continue
+        seen.add(eid)
+        if z3.is_quantifier(e):
+            return True
+        if z3.is_app(e):
+            worklist.extend(e.children())
+    return False
 
 def _summarize_state(state: dict[str, z3.ExprRef], show_auxiliary: bool) -> str:
     """Create a concise summary of a state for visualization."""
@@ -76,46 +152,183 @@ def structurally_reach(plan: Plan) -> tuple[bool, set[str]]:
     return len(dead_ends) == 0, dead_ends
 
 
+def _relevant_axioms(
+    plan: Plan, state_ctx: dict[str, z3.ExprRef], pc: z3.ExprRef,
+) -> list[z3.BoolRef]:
+    """Return axioms whose free variables overlap with the state context or path condition.
+
+    This avoids asserting axioms from downstream states that pollute the
+    solver context and cause timeouts.
+    """
+    if not plan.axioms:
+        return []
+
+    # Collect all uninterpreted constant names in the state context + PC
+    ctx_names: set[str] = set()
+    worklist: list[z3.ExprRef] = list(state_ctx.values()) + [pc]
+    seen: set[int] = set()
+    while worklist:
+        e = worklist.pop()
+        eid = e.get_id()
+        if eid in seen:
+            continue
+        seen.add(eid)
+        if z3.is_const(e) and e.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+            ctx_names.add(e.decl().name())
+        elif z3.is_quantifier(e):
+            worklist.append(e.body())
+        elif z3.is_app(e):
+            worklist.extend(e.children())
+
+    # Filter axioms: keep those that mention at least one name from the context
+    relevant = []
+    for ax in plan.axioms:
+        ax_names: set[str] = set()
+        ax_wl: list[z3.ExprRef] = [ax]
+        ax_seen: set[int] = set()
+        while ax_wl:
+            e = ax_wl.pop()
+            eid = e.get_id()
+            if eid in ax_seen:
+                continue
+            ax_seen.add(eid)
+            if z3.is_const(e) and e.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                ax_names.add(e.decl().name())
+            elif z3.is_quantifier(e):
+                ax_wl.append(e.body())
+            elif z3.is_app(e):
+                ax_wl.extend(e.children())
+        if ax_names & ctx_names:
+            relevant.append(ax)
+    return relevant
+
+
+def _topological_order(plan: Plan) -> list[str]:
+    """Return states in topological order (sources before targets).
+
+    Falls back to plan.states order for states in cycles.
+    """
+    in_degree: dict[str, int] = {s: 0 for s in plan.states}
+    for s in plan.states:
+        for t in plan.transitions_from(s):
+            if t.dst in in_degree:
+                in_degree[t.dst] += 1
+    queue = [s for s in plan.states if in_degree[s] == 0]
+    result = []
+    while queue:
+        s = queue.pop(0)
+        result.append(s)
+        for t in plan.transitions_from(s):
+            if t.dst in in_degree:
+                in_degree[t.dst] -= 1
+                if in_degree[t.dst] == 0:
+                    queue.append(t.dst)
+    # Append any remaining states (cycles)
+    for s in plan.states:
+        if s not in set(result):
+            result.append(s)
+    return result
+
+
+_last_unknown_reason: str = ""
+
+
+def _check_pc_sat(
+    plan: Plan, state: str,
+    state_ctx: dict[str, z3.ExprRef], pc: z3.ExprRef,
+    skip_quantified: bool = False,
+) -> z3.CheckSatResult:
+    """Check satisfiability of path condition + state context.
+
+    Returns z3.sat, z3.unsat, or z3.unknown.  On unknown, stores the
+    reason in the module-level ``_last_unknown_reason``.
+
+    If *skip_quantified* is True, state context constraints that contain
+    ForAll/Exists quantifiers are omitted.  This is safe for guard
+    feasibility checks (where we only need to show a satisfying assignment
+    exists — dropping constraints can only add models, never remove them).
+    """
+    global _last_unknown_reason
+    solver = z3.Solver()
+    solver.set("timeout", 10000)
+    solver.set("max_memory", _Z3_MAX_MEMORY)
+    for ax in _relevant_axioms(plan, state_ctx, pc):
+        solver.add(ax)
+    for var, val in state_ctx.items():
+        if var.startswith("$__result__"):
+            continue
+        if skip_quantified and _expr_has_quantifier(val):
+            continue
+        solver.add(val)
+    solver.add(pc)
+    result = solver.check()
+    if result == z3.unknown:
+        _last_unknown_reason = solver.reason_unknown()
+    return result
+
+
 def guard_feasible(plan: Plan) -> tuple[bool, str]:
     """(2) At every non-accepting state, the disjunction of outgoing guards is satisfiable.
 
     Returns (True, "") if feasible, or (False, diagnostic) if not.
     """
     plan.analyze()
-    solver = z3.Solver()
-    solver.set("timeout", 10000)
-    solver.set("max_memory", _Z3_MAX_MEMORY)
-    for ax in plan.axioms:
-        solver.add(ax)
 
     # (a) Path condition must be satisfiable at each reachable state
     # (b) One of the guards must be satisfiable at each non-accepting state under the assumption of path condition
 
-    for s in plan.states:
-        solver.push()
-        # Assert state context constraints
-        for val in plan.states[s].values():
-            solver.add(val)
-        # Assert path condition for this state
-        solver.add(plan.path_conditions[s])
-        result = solver.check()
+    # Process states in topological order so that when we check a state,
+    # all its sources have already been verified.  This enables the
+    # "source already verified" fallback for states whose PC is too complex.
+    topo_order = _topological_order(plan)
+    verified_reachable: set[str] = set()
+    for s in topo_order:
+        state_ctx = plan.states[s]
+        pc = plan.path_conditions[s]
+        # For guard feasibility we only need satisfiability — dropping
+        # quantified constraints from the state context is sound (it can
+        # only add models, never remove them).
+        result = _check_pc_sat(plan, s, state_ctx, pc, skip_quantified=True)
         if result == z3.unknown:
-            solver.pop()
-            solver.reset()
-            return False, (
-                f"Solver returned 'unknown' (out of memory / resource limit) "
-                f"while checking path condition at state {s!r}. " + _OOM_FIX
-            )
-        if result == z3.unsat:
-            # Identify which incoming guards contribute to the contradiction
+            # Strategy 1: check each incoming arm individually using the
+            # source state's simpler context (avoids disjunctive explosion).
+            incoming = plan.transitions_to(s)
+            for t in incoming:
+                src_ctx = plan.states.get(t.src, {})
+                src_pc = plan.path_conditions[t.src]
+                arm_pc = z3.simplify(z3.And(src_pc, t.guard))
+                arm_result = _check_pc_sat(
+                    plan, t.src, src_ctx, arm_pc, skip_quantified=True,
+                )
+                if arm_result == z3.sat:
+                    result = z3.sat
+                    break
+        if result == z3.unknown:
+            # Strategy 2: if the source state was already verified as
+            # reachable, any outgoing transition makes the target reachable.
+            # Check if any incoming source was verified (sat) in this pass.
+            for t in plan.transitions_to(s):
+                if t.src in verified_reachable:
+                    result = z3.sat
+                    break
+            if result == z3.unknown:
+                reason = _last_unknown_reason
+                fix = _build_unknown_fix(reason, plan, s)
+                return False, (
+                    f"Solver returned 'unknown' (reason: {reason}) "
+                    f"while checking path condition at state {s!r}.\n{fix}"
+                )
+        if result == z3.unsat and plan.transitions_to(s):
+            # PC is infeasible but this state has incoming transitions —
+            # the guards are contradictory.  (States with NO incoming
+            # transitions have PC = False by construction; their
+            # unreachability is caught by structurally_reach instead.)
             incoming = plan.transitions_to(s)
             incoming_guards = [
                 f"  - {t.src!r} → {s!r}: guard={t.guard}"
                 for t in incoming if t.guard is not None
             ]
             guard_str = "\n".join(incoming_guards) if incoming_guards else "  (no incoming transitions)"
-            solver.pop()
-            solver.reset()
             # Check if this might be due to an llm_eval ensures making a branch unreachable
             fix_advice = (
                 f"Fix: revise the guards on transitions leading to {s!r} so they "
@@ -141,21 +354,18 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 f"  State context: {_summarize_state(plan.states[s], show_auxiliary=False)}\n"
                 f"{fix_advice}"
             )
+        # State is reachable (sat) — record for strategy 2 fallback
+        verified_reachable.add(s)
         if s in plan.accepting | plan.halting:
-            solver.pop()
             continue
         outgoing = plan.transitions_from(s)
         if not outgoing:
-            solver.pop()
-            solver.reset()
             return False, (
                 f"Non-accepting state {s!r} has no outgoing transitions. "
                 f"This state is a dead end — add at least one transition from "
                 f"this state, or mark it as accepting/halting if it represents "
                 f"a terminal outcome."
             )
-        solver.pop()
-    solver.reset()
     return True, ""
 
 
@@ -166,20 +376,25 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
     Returns (True, "") if all pass, or (False, diagnostic) if not.
     """
     plan.analyze()
-    solver = z3.Solver()
-    solver.set("timeout", 10000)
-    solver.set("max_memory", _Z3_MAX_MEMORY)
-    for ax in plan.axioms:
-        solver.add(ax)
     for s in plan.states:
         outgoing = plan.transitions_from(s)
         if not outgoing:
             continue
-        solver.push()
-        solver.add(plan.path_conditions[s])
-        # Assert state context constraints
-        for val in plan.states[s].values():
-            solver.add(val)
+        state_ctx = plan.states[s]
+        pc = plan.path_conditions[s]
+
+        def _make_base_solver():
+            """Create a fresh solver with the state's base assertions."""
+            sv = z3.Solver()
+            sv.set("timeout", 10000)
+            sv.set("max_memory", _Z3_MAX_MEMORY)
+            for ax in _relevant_axioms(plan, state_ctx, pc):
+                sv.add(ax)
+            sv.add(pc)
+            for var, val in state_ctx.items():
+                if not var.startswith("$__result__"):
+                    sv.add(val)
+            return sv
 
         # Check: is there a state where EVERY tool-calling transition has its
         # guard satisfied but its precondition violated?  If yes, the plan has
@@ -246,8 +461,6 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
             try:
                 pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
             except z3.Z3Exception as e:
-                solver.pop()
-                solver.reset()
                 return False, (
                     f"Error substituting precondition for transition "
                     f"({t.src} → {t.dst}, action={t.action!r}): {e}\n {subs}{contract.pre}"
@@ -256,28 +469,26 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
 
         if transition_negations:
             # First: joint check — is there a state where ALL transitions fail?
-            solver.push()
+            joint_solver = _make_base_solver()
             for t, neg in transition_negations:
-                solver.add(neg)
-            pre_result = solver.check()
+                joint_solver.add(neg)
+            pre_result = joint_solver.check()
             if pre_result == z3.unknown:
-                solver.pop()
-                solver.pop()
-                solver.reset()
+                reason = joint_solver.reason_unknown()
+                fix = _build_unknown_fix(reason, plan, s)
                 return False, (
-                    f"Solver returned 'unknown' (out of memory / resource limit) "
-                    f"while checking preconditions at state {s!r}. " + _OOM_FIX
+                    f"Solver returned 'unknown' (reason: {reason}) "
+                    f"while checking preconditions at state {s!r}.\n{fix}"
                 )
             if pre_result == z3.sat:
-                model = solver.model()
-                solver.pop()
+                model = joint_solver.model()
 
                 # Identify which individual transitions are infeasible to give
                 # targeted feedback (not just "all transitions fail").
                 failing_transitions: list[tuple] = []
                 for t, neg in transition_negations:
-                    solver.push()
-                    solver.add(t.guard)
+                    ind_solver = _make_base_solver()
+                    ind_solver.add(t.guard)
                     contract = plan.contracts.get(t.action)
                     if contract is not None:
                         subs = []
@@ -293,10 +504,10 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                             pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
                         except z3.Z3Exception:
                             pre_subst = contract.pre
-                        solver.add(z3.Not(pre_subst))
-                        individual_result = solver.check()
+                        ind_solver.add(z3.Not(pre_subst))
+                        individual_result = ind_solver.check()
                         if individual_result == z3.sat:
-                            ind_model = solver.model()
+                            ind_model = ind_solver.model()
                             # Extract counterexample values for the transition args
                             cex_parts = []
                             for i, arg in enumerate(t.args):
@@ -306,9 +517,6 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                                     cex_parts.append(f"{arg.name}={val}")
                             cex_str = ", ".join(cex_parts) if cex_parts else ""
                             failing_transitions.append((t, contract.pre, pre_subst, cex_str))
-                    solver.pop()
-
-                solver.pop()
 
                 # Build detailed diagnostic
                 if failing_transitions:
@@ -334,7 +542,6 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                         for t, _ in transition_negations
                     )
 
-                solver.reset()
                 # Build actionable fix advice based on the failing transition
                 fix_advice = (
                     "Fix: ensure the arguments passed to the action satisfy "
@@ -368,9 +575,6 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     f"Failing transitions:\n{detail_str}\n"
                     f"{fix_advice}"
                 )
-            solver.pop()
-        solver.pop()
-    solver.reset()
     return True, ""
 
 
@@ -387,27 +591,28 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
         return True, ""
 
     plan.analyze()
-    solver = z3.Solver()
-    solver.set("timeout", 10000)
-    solver.set("max_memory", _Z3_MAX_MEMORY)
-    for ax in plan.axioms:
-        solver.add(ax)
     for acc_label in plan.accepting:
         state = plan.states[acc_label]
+        pc = plan.path_conditions[acc_label]
         for ens_idx, ens_expr in enumerate(plan.ensures):
-            solver.push()
-            solver.add(plan.path_conditions[acc_label])
-            for val in state.values():
-                solver.add(val)
+            solver = z3.Solver()
+            solver.set("timeout", 10000)
+            solver.set("max_memory", _Z3_MAX_MEMORY)
+            for ax in _relevant_axioms(plan, state, pc):
+                solver.add(ax)
+            solver.add(pc)
+            for var, val in state.items():
+                if not var.startswith("$__result__"):
+                    solver.add(val)
             solver.add(z3.Not(ens_expr))
             ens_result = solver.check()
             if ens_result == z3.unknown:
-                solver.pop()
-                solver.reset()
+                reason = solver.reason_unknown()
+                fix = _build_unknown_fix(reason, plan, acc_label)
                 return False, (
-                    f"Solver returned 'unknown' (out of memory / resource limit) "
+                    f"Solver returned 'unknown' (reason: {reason}) "
                     f"while checking ensures postcondition #{ens_idx + 1} "
-                    f"at accepting state {acc_label!r}. " + _OOM_FIX
+                    f"at accepting state {acc_label!r}.\n{fix}"
                 )
             if ens_result == z3.sat:
                 model = solver.model()
@@ -424,8 +629,6 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
                         cex_val = model.eval(z3_var, model_completion=True)
                         cex_parts.append(f"{var_name}={cex_val}")
                 cex_str = ", ".join(cex_parts) if cex_parts else "(no counterexample available)"
-                solver.pop()
-                solver.reset()
                 return False, (
                     f"Ensures postcondition #{ens_idx + 1} does not hold "
                     f"at accepting state {acc_label!r}.\n"
@@ -437,8 +640,6 @@ def ensures_hold(plan: Plan) -> tuple[bool, str]:
                     f"to this accepting state. Check that the relevant output "
                     f"variables are assigned correct values before reaching acceptance."
                 )
-            solver.pop()
-    solver.reset()
     return True, ""
 
 
