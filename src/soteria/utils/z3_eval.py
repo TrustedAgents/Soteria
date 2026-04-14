@@ -22,7 +22,7 @@ from soteria.utils.z3_types import (
 from soteria.utils.data_model_transformer import _type_to_sort, _extract_fields, _is_data_model
 
 def type_to_str(ty: type) -> str:
-    """Convert a Python type to an Anchor DSL type string.
+    """Convert a Python type to a Soteria DSL type string.
 
     Handles built-in types, common generics (List, Dict), and data-model types
     (Pydantic BaseModel, dataclass) by converting them to Z3 datatypes and using
@@ -68,7 +68,7 @@ def type_to_str(ty: type) -> str:
         # Convert data-model type to Z3 datatype and use the datatype name as the type string.
         return ty.__name__
     else:
-        raise ValueError(f"Unsupported type for conversion to Anchor DSL: {ty!r}")
+        raise ValueError(f"Unsupported type for conversion to Soteria DSL: {ty!r}")
 
 
 def _eval_list_arr(expr: z3.ExprRef, ctx: dict[str, type]) -> list:

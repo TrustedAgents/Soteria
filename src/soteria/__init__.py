@@ -18,4 +18,4 @@ except ValueError:
     pass
 logger.add(sys.stderr, format="<level>{level: <8}</level> | <level>{message}</level>", colorize=True)
 
-from .constants import RESULT_VAR_NAME, ANCHOR_DT_TAG  # noqa: F401
+from .constants import RESULT_VAR_NAME, SOTERIA_DT_TAG, ANCHOR_DT_TAG  # noqa: F401

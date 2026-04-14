@@ -1,4 +1,4 @@
-# Anchor Plan JSON Format
+# Soteria Plan JSON Format
 
 A plan is a finite-state machine over typed variables. Each state is a node; each
 transition is a guarded, labelled edge that fires an action and optionally updates

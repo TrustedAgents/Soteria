@@ -1,4 +1,4 @@
-# Anchor Plan DSL — Reference
+# Soteria Plan DSL — Reference
 
 A plan is a **finite-state machine (FSM)**. Avoid loops whenever possible — prefer a DAG of states. You should keep the plan as concise as possible, as long as it follows the given policy and specifications.
 
