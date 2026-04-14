@@ -475,7 +475,7 @@ class TestPromptLoading:
         assert "Everything must be on a single line" in COMMON_MISTAKES_PROMPT
 
     def test_plan_format_loaded(self):
-        assert len(PLAN_DSL_FORMAT_PROMPT) > 0, "plan_dsl_format.md not loaded"
+        assert len(PLAN_DSL_FORMAT_PROMPT) > 0, "planner DSL format prompt not loaded"
 
     def test_plan_format_invoke_required_callout(self):
         """Invoke section should have the halted branch requirement callout."""
