@@ -1,0 +1,21 @@
+Modify items in a pending order after authenticating the user and verifying the order status.
+
+Inputs (in order):
+  1. email: str — the user's email for authentication (empty if using name+zip)
+  2. first_name: str — the user's first name (empty if using email)
+  3. last_name: str — the user's last name (empty if using email)
+  4. zip: str — the user's zip code (empty if using email)
+  5. order_id: str — the order identifier
+  6. item_ids: list[str] — the item IDs to modify
+  7. new_item_ids: list[str] — the replacement item IDs (same product, different options)
+
+Preconditions:
+  - order_id != ''
+  - seq_len(item_ids) >= 1
+  - seq_len(new_item_ids) >= 1
+  - seq_len(item_ids) == seq_len(new_item_ids)
+
+Output:
+  - modify_result: Order — the order record after modification
+
+This plan authenticates the user, looks up the order, verifies it is pending and belongs to the user, looks up the user profile, selects a payment method via llm_eval, then calls modify_pending_order_items. This action can only be called once per order and changes the status to 'pending (item modified)'. Halts if any check fails.
