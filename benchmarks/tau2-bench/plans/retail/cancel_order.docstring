@@ -1,0 +1,18 @@
+Cancel a pending order after authenticating the user and verifying the order status and cancellation reason.
+
+Inputs (in order):
+  1. email: str — the user's email for authentication (empty if using name+zip)
+  2. first_name: str — the user's first name (empty if using email)
+  3. last_name: str — the user's last name (empty if using email)
+  4. zip: str — the user's zip code (empty if using email)
+  5. order_id: str — the order identifier to cancel
+  6. reason: str — the cancellation reason ('no longer needed' or 'ordered by mistake')
+
+Preconditions:
+  - order_id != ''
+  - reason != ''
+
+Output:
+  - cancel_result: Order — the cancelled order record
+
+This plan first authenticates the user via find_user_id_by_email or find_user_id_by_name_zip depending on which credentials are provided. It then calls get_order_details(order_id) to look up the order, verifies the order is pending and belongs to the authenticated user, and checks the cancellation reason is valid. If all checks pass, it calls cancel_pending_order(order_id, reason) and accepts in done; otherwise it halts in not_allowed.
