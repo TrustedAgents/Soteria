@@ -1,0 +1,73 @@
+plan modify_order_payment {
+    inputs {
+        email: str
+        first_name: str
+        last_name: str
+        zip: str
+        order_id: str
+    }
+
+    requires {
+        order_id != ''
+    }
+
+    outputs {
+        modify_result: Order
+    }
+
+    authenticate {
+        email != '' => {
+            call find_user_id_by_email(email)
+            user_id = $__result__
+            goto lookup_order
+        }
+        first_name != '' AND last_name != '' AND zip != '' => {
+            call find_user_id_by_name_zip(first_name, last_name, zip)
+            user_id = $__result__
+            goto lookup_order
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    lookup_order {
+        {
+            call get_order_details(order_id)
+            order = $__result__
+            goto check_status
+        }
+    }
+
+    check_status {
+        order.status == 'pending' AND order.user_id == user_id => {
+            call get_user_details(user_id)
+            user = $__result__
+            goto select_payment
+        }
+        otherwise => {
+            goto not_allowed
+        }
+    }
+
+    select_payment {
+        {
+            llm_eval payment_method_id: str = infer(user, order) {
+                hint 'Select a NEW payment method from user.payment_methods that is DIFFERENT from the current order payment method. The user can only choose a single payment method different from the original. If using a gift card, it must have enough balance to cover the order total. Return just the payment_method_id string.'
+                ensures { payment_method_id != '' AND has_key(user.payment_methods, payment_method_id) }
+                goto do_modify
+            }
+        }
+    }
+
+    do_modify {
+        {
+            call modify_pending_order_payment(order_id, payment_method_id)
+            modify_result = $__result__
+            goto done
+        }
+    }
+
+    accepting done
+    halting not_allowed
+}
