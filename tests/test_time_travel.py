@@ -526,6 +526,181 @@ class TestLLMGuidedRewind:
         result = al._tt_ask_rewind_target([snap_b, snap_a], config, "error", agent)
         assert result is snap_b  # most recent (first in list)
 
+    def test_find_safe_targets_excludes_failing_state(self):
+        """The state where the error occurred is never a rewind candidate."""
+        from soteria.system import Snapshot, SystemConfig, PlanID
+        from soteria.utils.compile import ToolRegistry, PlanRegistry
+        from soteria.api.agent import AgentLoop
+
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        al = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[],
+                       verify=False, enable_time_travel=True)
+
+        snap_a = Snapshot(label="choose", context={}, input_queue=[],
+                          output_history=[], trace_len=0,
+                          executor_history_len=0, step_index=0)
+        snap_b = Snapshot(label="act", context={}, input_queue=[],
+                          output_history=[], trace_len=1,
+                          executor_history_len=1, step_index=1)
+
+        al._tt_snapshots = [snap_a, snap_b]
+        al._tt_downstream_writes = {"choose": set(), "act": set()}
+
+        # The error occurred at state "act" (EXEC_FAIL with error)
+        config = SystemConfig(
+            agent=lambda x: x,
+            plan_id=PlanID(label="act", context={}, pending=None),
+            input_queue=[], output_history=[],
+            trace=[
+                TraceEvent(rule=Rule.CALL, src_label="choose",
+                           dst_label="act", action="some_tool"),
+                TraceEvent(rule=Rule.EXEC_FAIL, src_label="act",
+                           action="bad_tool", error="item not found"),
+            ],
+        )
+        targets = al._tt_find_all_safe_targets(config)
+        labels = [t.label for t in targets]
+        assert "act" not in labels, "Failing state should be excluded"
+        assert "choose" in labels
+
+    def test_find_safe_targets_excludes_failing_state_non_exec_fail(self):
+        """Failing state is excluded for any error rule, not just EXEC_FAIL."""
+        from soteria.system import Snapshot, SystemConfig, PlanID
+        from soteria.utils.compile import ToolRegistry, PlanRegistry
+        from soteria.api.agent import AgentLoop
+
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        al = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[],
+                       verify=False, enable_time_travel=True)
+
+        snap_a = Snapshot(label="s0", context={}, input_queue=[],
+                          output_history=[], trace_len=0,
+                          executor_history_len=0, step_index=0)
+        snap_b = Snapshot(label="s1", context={}, input_queue=[],
+                          output_history=[], trace_len=1,
+                          executor_history_len=1, step_index=1)
+
+        al._tt_snapshots = [snap_a, snap_b]
+        al._tt_downstream_writes = {"s0": set(), "s1": set()}
+
+        # Error at s1 via INVOKE_GUARDRAIL (not EXEC_FAIL)
+        config = SystemConfig(
+            agent=lambda x: x,
+            plan_id=PlanID(label="s1", context={}, pending=None),
+            input_queue=[], output_history=[],
+            trace=[
+                TraceEvent(rule=Rule.CALL, src_label="s0", dst_label="s1",
+                           action="tool_a"),
+                TraceEvent(rule=Rule.INVOKE_GUARDRAIL, src_label="s1",
+                           action="sub_plan", error="precondition failed"),
+            ],
+        )
+        targets = al._tt_find_all_safe_targets(config)
+        labels = [t.label for t in targets]
+        assert "s1" not in labels, "Failing state should be excluded for any error rule"
+        assert "s0" in labels
+
+    def test_ask_rewind_excludes_tried_targets(self):
+        """Already-tried rewind targets are excluded from available_actions."""
+        from soteria.system import Snapshot, SystemConfig, PlanID
+        from soteria.api.agent import AgentLoop, _ExecutorAgent
+        from soteria.api.executor import Executor, ToolCallPrediction
+        from soteria.utils.compile import ToolRegistry, PlanRegistry
+        from unittest.mock import MagicMock
+
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        al = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[],
+                       verify=False, enable_time_travel=True)
+        al._tt_initial_snapshot = Snapshot(
+            label="start", context={}, input_queue=[], output_history=[],
+            trace_len=0, executor_history_len=0, step_index=0)
+        al._tt_snapshots = [al._tt_initial_snapshot]
+
+        snap_a = Snapshot(label="a", context={}, input_queue=[],
+                          output_history=[], trace_len=0,
+                          executor_history_len=0, step_index=0)
+        snap_b = Snapshot(label="b", context={}, input_queue=[],
+                          output_history=[], trace_len=1,
+                          executor_history_len=1, step_index=1)
+
+        # Mark "b" as already tried
+        al._tt_tried_rewind_targets = ["b"]
+
+        config = SystemConfig(
+            agent=lambda x: x,
+            plan_id=PlanID(label="c", context={}, pending=None),
+            input_queue=[], output_history=[], trace=[],
+        )
+
+        mock_executor = MagicMock(spec=Executor)
+        # The LLM will be forced to pick "a" since "b" is excluded
+        mock_executor.return_value = ToolCallPrediction(
+            tool_name="a", tool_args=None, text="picking a")
+
+        agent = MagicMock(spec=_ExecutorAgent)
+        agent.executor = mock_executor
+        agent._build_plan_context.return_value = ""
+
+        result = al._tt_ask_rewind_target([snap_b, snap_a], config, "error", agent)
+
+        # Verify "b" was not offered as an available action
+        call_kwargs = mock_executor.call_args
+        available = call_kwargs.kwargs.get("available_actions",
+                    call_kwargs[1].get("available_actions", []))
+        assert "b" not in available, "Already-tried target should be excluded"
+        assert "a" in available
+        assert result is snap_a
+
+    def test_ask_rewind_allows_tried_when_all_exhausted(self):
+        """When all targets have been tried, they become available again."""
+        from soteria.system import Snapshot, SystemConfig, PlanID
+        from soteria.api.agent import AgentLoop, _ExecutorAgent
+        from soteria.api.executor import Executor, ToolCallPrediction
+        from soteria.utils.compile import ToolRegistry, PlanRegistry
+        from unittest.mock import MagicMock
+
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        al = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[],
+                       verify=False, enable_time_travel=True)
+        al._tt_initial_snapshot = Snapshot(
+            label="start", context={}, input_queue=[], output_history=[],
+            trace_len=0, executor_history_len=0, step_index=0)
+        al._tt_snapshots = [al._tt_initial_snapshot]
+
+        snap_a = Snapshot(label="a", context={}, input_queue=[],
+                          output_history=[], trace_len=0,
+                          executor_history_len=0, step_index=0)
+
+        # ALL targets already tried
+        al._tt_tried_rewind_targets = ["a"]
+
+        config = SystemConfig(
+            agent=lambda x: x,
+            plan_id=PlanID(label="c", context={}, pending=None),
+            input_queue=[], output_history=[], trace=[],
+        )
+
+        mock_executor = MagicMock(spec=Executor)
+        mock_executor.return_value = ToolCallPrediction(
+            tool_name="a", tool_args=None, text="last resort")
+
+        agent = MagicMock(spec=_ExecutorAgent)
+        agent.executor = mock_executor
+        agent._build_plan_context.return_value = ""
+
+        result = al._tt_ask_rewind_target([snap_a], config, "error", agent)
+
+        # When all exhausted, tried targets should be available again
+        call_kwargs = mock_executor.call_args
+        available = call_kwargs.kwargs.get("available_actions",
+                    call_kwargs[1].get("available_actions", []))
+        assert "a" in available, "All-exhausted targets should be re-offered"
+        assert result is snap_a
+
 
 # ---------------------------------------------------------------------------
 # Test: Integration (requires API)

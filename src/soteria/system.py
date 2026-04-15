@@ -524,6 +524,11 @@ class PGAS:
             else:
                 result, error = self.eval_action(f, V_bar)
 
+            # Compute provenance before error check so it's available
+            # for both EXEC_FAIL and CALL trace events.
+            contract = self.plan.contracts.get(f)
+            prov, prov_input_vars = _transition_provenance(tau, set(sigma.keys()))
+
             # Rule 3c: Exec-Fail
             if error is not None:
                 logger.warning(f"[Rule 3c] Exec-Fail  {_fmt_call(f, V_bar)}  error={_fmt(error)}")
@@ -534,14 +539,13 @@ class PGAS:
                     TraceEvent(
                         rule=Rule.EXEC_FAIL, src_label=label,
                         action=f, args=V_bar, error=error,
+                        provenance=prov, input_vars=prov_input_vars,
                     ),
                     new_pending=None,
                     new_in=[err_msg] + In,
                 )
 
             # Check postcondition
-            contract = self.plan.contracts.get(f)
-            prov, prov_input_vars = _transition_provenance(tau, set(sigma.keys()))
             if contract is not None and not _check_post(contract, V_bar, result):
                 # Rule 3b: Post-Fail → Halt⊥
                 logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)} (post={contract.post.sexpr()})  -> HALT")
@@ -745,6 +749,9 @@ class PGAS:
         Repeatedly apply step() until acceptance, halting, or Halt⊥,
         up to *max_steps*.
 
+        Returns ``(config, trace)`` in all cases — never raises on
+        step-limit or repeated-error exhaustion.
+
         Parameters
         ----------
         on_step : callable, optional
@@ -753,7 +760,8 @@ class PGAS:
             current-label tracker) during sub-plan execution.
         max_repeated_errors : int
             If any single error message is seen more than this many
-            times, abort with a RuntimeError.  Set to 0 to disable.
+            times, return the current config with its trace.
+            Set to 0 to disable.
         """
         error_counts: dict[str, int] = {}
         for _ in range(max_steps):
