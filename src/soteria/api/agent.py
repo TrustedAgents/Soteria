@@ -672,14 +672,17 @@ class AgentLoop:
         Returns
         -------
         AgentResult
+            On success (accepting state), ``success=True``.
+            On failure (halting state, repeated errors, or step limit
+            exceeded), ``success=False`` with the accumulated trace
+            preserved for post-hoc analysis.
 
         Raises
         ------
         ValueError
             If no plan is provided and no Planner is configured.
-        RuntimeError
-            If plan generation or verification fails, or the step limit
-            is exceeded.
+        VerificationError
+            If plan generation or verification fails after all retries.
         """
         self._telemetry = Telemetry()
 
@@ -879,6 +882,7 @@ class AgentLoop:
                             self._tt_rewind_count = 0
                             self._tt_snapshots.clear()
                             self._tt_write_cache.clear()
+                            self._tt_tried_rewind_targets.clear()
                             self._tt_downstream_writes = (
                                 self._tt_precompute_rewind_safety(plan))
                             error_counts.clear()
@@ -922,7 +926,6 @@ class AgentLoop:
         self._tt_downstream_writes: dict[str, set[str]] = {}
         self._tt_debug_trace: list[TraceEvent] = []
         self._tt_write_cache: list[tuple[str, tuple, Val, TraceEvent]] = []
-        self._tt_current_plan_dsl: str | None = None
         self._tt_reference_plan: Plan | None = None
         self._tt_tried_rewind_targets: list[str] = []
         self._tt_initial_snapshot: Snapshot | None = None
@@ -990,12 +993,13 @@ class AgentLoop:
         The rewind must go to an earlier state where a different decision
         can be made.
         """
-        # Identify the state where the failure occurred
+        # Identify the state where the failure occurred.  Use the current
+        # plan label when the last trace event carries an error — this
+        # covers all error-producing rules (EXEC_FAIL, INVOKE_GUARDRAIL,
+        # CALL_REJECTED, LLM_EVAL_FAIL), not just EXEC_FAIL.
         failing_label: str | None = None
-        for ev in reversed(config.trace):
-            if ev.rule == Rule.EXEC_FAIL and ev.error is not None:
-                failing_label = ev.src_label
-                break
+        if config.trace and config.trace[-1].error is not None:
+            failing_label = config.plan_id.label
 
         executed_writes: set[str] = set()
         for ev in config.trace:
@@ -1041,10 +1045,11 @@ class AgentLoop:
         provenance_chain is a list of human-readable lines tracing
         each argument back to the state/action that produced it.
         """
-        # Find the EXEC_FAIL event
+        # Find the most recent trace event with this error (covers
+        # EXEC_FAIL, INVOKE_GUARDRAIL, CALL_REJECTED, LLM_EVAL_FAIL).
         fail_ev: TraceEvent | None = None
         for ev in reversed(config.trace):
-            if ev.rule == Rule.EXEC_FAIL and ev.error == error:
+            if ev.error == error:
                 fail_ev = ev
                 break
 
@@ -1221,12 +1226,15 @@ class AgentLoop:
             if snap.label == chosen:
                 return snap
 
-        # Invalid choice — fall back to most recent safe target
+        # Invalid choice — fall back to most recent untried target, or
+        # most recent overall if all have been tried.
+        fallback = available_targets[0] if available_targets else (
+            targets[0] if targets else None)
         logger.warning(
             f"[TimeTravel] LLM chose invalid target '{chosen}', "
-            f"falling back to most recent: '{targets[0].label}'"
+            f"falling back to: '{fallback.label if fallback else None}'"
         )
-        return targets[0] if targets else None
+        return fallback
 
     def _tt_build_failure_summary(self, config: SystemConfig, snapshot: Snapshot) -> str:
         """Summarize what the executor tried and why it failed."""
@@ -1237,7 +1245,11 @@ class AgentLoop:
                     f"- Called {ev.action}(...) at '{ev.src_label}' -> '{ev.dst_label}'"
                 )
             elif ev.rule == Rule.EXEC_FAIL and ev.action:
-                lines.append(f"- FAILED: {ev.action} error: {ev.error}")
+                args_str = ", ".join(repr(a) for a in (ev.args or ()))
+                lines.append(f"- FAILED: {ev.action}({args_str}) error: {ev.error}")
+            elif ev.error is not None and ev.action:
+                # Other error rules (INVOKE_GUARDRAIL, CALL_REJECTED, etc.)
+                lines.append(f"- BLOCKED: {ev.action} ({ev.rule.value}): {ev.error}")
             elif ev.rule == Rule.LLM_EVAL:
                 lines.append(f"- LLM eval at '{ev.src_label}' -> '{ev.dst_label}'")
             elif ev.rule == Rule.LLM_EVAL_FAIL:

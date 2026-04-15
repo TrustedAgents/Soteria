@@ -749,6 +749,9 @@ class PGAS:
         Repeatedly apply step() until acceptance, halting, or Halt⊥,
         up to *max_steps*.
 
+        Returns ``(config, trace)`` in all cases — never raises on
+        step-limit or repeated-error exhaustion.
+
         Parameters
         ----------
         on_step : callable, optional
@@ -757,7 +760,8 @@ class PGAS:
             current-label tracker) during sub-plan execution.
         max_repeated_errors : int
             If any single error message is seen more than this many
-            times, abort with a RuntimeError.  Set to 0 to disable.
+            times, return the current config with its trace.
+            Set to 0 to disable.
         """
         error_counts: dict[str, int] = {}
         for _ in range(max_steps):
