@@ -1066,9 +1066,8 @@ class AgentLoop:
         # Trace provenance: for each argument, find where the variable
         # was last set by walking the trace backwards
         provenance: list[str] = []
-        input_vars = fail_ev.input_vars or {}
-        for param_idx, var_names in input_vars.items():
-            pname = tool_def.parameters[int(param_idx)].name if (tool_def and int(param_idx) < len(tool_def.parameters)) else f"arg{param_idx}"
+        for param_idx, var_names in enumerate(fail_ev.input_vars or ()):
+            pname = tool_def.parameters[param_idx].name if (tool_def and param_idx < len(tool_def.parameters)) else f"arg{param_idx}"
             for vname in var_names:
                 # Find the most recent event that defined this variable
                 for ev in reversed(config.trace):

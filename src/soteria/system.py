@@ -524,6 +524,11 @@ class PGAS:
             else:
                 result, error = self.eval_action(f, V_bar)
 
+            # Compute provenance before error check so it's available
+            # for both EXEC_FAIL and CALL trace events.
+            contract = self.plan.contracts.get(f)
+            prov, prov_input_vars = _transition_provenance(tau, set(sigma.keys()))
+
             # Rule 3c: Exec-Fail
             if error is not None:
                 logger.warning(f"[Rule 3c] Exec-Fail  {_fmt_call(f, V_bar)}  error={_fmt(error)}")
@@ -534,14 +539,13 @@ class PGAS:
                     TraceEvent(
                         rule=Rule.EXEC_FAIL, src_label=label,
                         action=f, args=V_bar, error=error,
+                        provenance=prov, input_vars=prov_input_vars,
                     ),
                     new_pending=None,
                     new_in=[err_msg] + In,
                 )
 
             # Check postcondition
-            contract = self.plan.contracts.get(f)
-            prov, prov_input_vars = _transition_provenance(tau, set(sigma.keys()))
             if contract is not None and not _check_post(contract, V_bar, result):
                 # Rule 3b: Post-Fail → Halt⊥
                 logger.error(f"[Rule 3b] Post-Fail  {_fmt_call(f, V_bar)}  result={_fmt(result)} (post={contract.post.sexpr()})  -> HALT")
