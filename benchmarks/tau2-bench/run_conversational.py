@@ -56,9 +56,7 @@ from tau2.run import (
 # Soteria trace-based evaluation
 # ---------------------------------------------------------------------------
 from soteria.verify.trace import (
-    extract_trace,
     check_all_specs as check_all_trace_specs,
-    serialize_trace,
 )
 
 
@@ -205,7 +203,7 @@ def main():
     )
 
     # Model configuration
-    parser.add_argument("--domain", required=True, default="airline")
+    parser.add_argument("--domain", default="airline")
     parser.add_argument(
         "--model", required=True, type=str,
         help="Default model in 'provider/name' format (e.g. 'openai/gpt-4o')",
@@ -397,7 +395,7 @@ def main():
             )
 
             # Access agent and its state from the orchestrator
-            agent: SoteriaAgent = orchestrator.agent
+            agent: Tau2SoteriaAgent = orchestrator.agent
             agent_state = orchestrator.agent_state
 
             # Compute utility and conformance

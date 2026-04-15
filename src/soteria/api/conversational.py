@@ -12,7 +12,6 @@ subclasses or wrappers (e.g. a tau2-bench adapter).
 
 from __future__ import annotations
 
-import json
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -29,8 +28,8 @@ from soteria.api.agent import (
 from soteria.api.executor import Executor
 from soteria.plan.annotation import Auto
 from soteria.plan.plan import Plan
-from soteria.plan.transition import ConcreteState, Val, Var
-from soteria.system import PGAS, Halt, SystemConfig, TraceEvent
+from soteria.plan.transition import Val
+from soteria.system import PGAS, Halt, Rule, SystemConfig, TraceEvent
 from soteria.utils.compile import PlanRegistry, ToolRegistry
 from soteria.utils.exceptions import VerificationError
 from soteria.verify.language.core import Spec
@@ -407,7 +406,16 @@ class SoteriaAgent:
     def _step_until_yield(
         self, state: SoteriaAgentState
     ) -> tuple[AgentResponse, SoteriaAgentState]:
-        """Step PGAS repeatedly until a tool call yield, acceptance, or halt."""
+        """Step PGAS repeatedly until a tool call yield, acceptance, halt, or
+        text-only output.
+
+        After each step, checks the last trace event:
+        - ``Rule.STEP`` means the executor produced text without a tool call.
+          This text is surfaced as an ``AgentResponseKind.TEXT`` so the outer
+          conversational loop can relay it (e.g., clarification requests).
+        - ``_ToolCallYield`` means a tool call is pending — yield it.
+        - Terminal states (accepting / halting / Halt) end the sub-goal.
+        """
         max_internal_steps = 50
         pgas = state.pgas
         config = state.pgas_config
@@ -435,8 +443,32 @@ class SoteriaAgent:
                 state.executor_agent.current_label = config.plan_id.label
                 state.executor_agent.context = config.plan_id.context
 
+            # Detect text-only executor output (Rule 1: Step).
+            # The executor produced a response without a tool call — surface
+            # it so the conversational loop can relay it to the user.
+            if config.trace and config.trace[-1].rule == Rule.STEP:
+                text = self._extract_last_output_text(config)
+                if text:
+                    logger.info(f"[SoteriaAgent] Text-only step: {text[:100]}")
+                    resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
+                    state.messages.append({"role": "assistant", "content": text})
+                    return resp, state
+
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
         return self._abort_execution(state, "Step limit exceeded")
+
+    @staticmethod
+    def _extract_last_output_text(config: SystemConfig) -> str | None:
+        """Extract the text from the most recent executor output, if any."""
+        if not config.output_history:
+            return None
+        last_output = config.output_history[0]  # most recent first
+        # ToolCallPrediction has a .text attribute
+        if hasattr(last_output, 'text') and last_output.text:
+            return last_output.text
+        if isinstance(last_output, str):
+            return last_output
+        return None
 
     # ------------------------------------------------------------------
     # Response builders

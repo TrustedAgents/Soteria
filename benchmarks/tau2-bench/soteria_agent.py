@@ -11,14 +11,11 @@ import json
 import uuid
 from typing import Any, Callable, Optional
 
-from loguru import logger
-
 from tau2.agent.base_agent import HalfDuplexAgent, ValidAgentInputMessage
 from tau2.data_model.message import (
     AssistantMessage,
     Message,
     MultiToolMessage,
-    SystemMessage,
     ToolCall,
     ToolMessage,
     UserMessage,
@@ -86,11 +83,20 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
         inner = state.inner
 
         if inner.mode == "executing":
-            # Feed tool result back into PGAS
-            result_val, is_error = _extract_tool_result(message)
-            resp, inner = self._agent.handle_tool_result(
-                result=result_val, error=is_error, state=inner,
-            )
+            if isinstance(message, (ToolMessage, MultiToolMessage)):
+                # Feed tool result back into PGAS
+                result_val, is_error = _extract_tool_result(message)
+                resp, inner = self._agent.handle_tool_result(
+                    result=result_val, error=is_error, state=inner,
+                )
+            else:
+                # User replied during execution (e.g. after a text-only
+                # step).  Treat as a new user message — switch back to
+                # conversation mode so sub-goal re-evaluation can occur.
+                user_text = _extract_user_text(message) or ""
+                resp, inner = self._agent.handle_user_message(
+                    text=user_text, state=inner,
+                )
         else:
             # Extract user text and forward to agent
             user_text = _extract_user_text(message)
