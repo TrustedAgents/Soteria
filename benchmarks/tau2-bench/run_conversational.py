@@ -37,8 +37,8 @@ from tools import setup_airline_tools
 from airline_specs import all_specs
 from run_experiments import load_airline_plans, _SafeJSONEncoder
 
-# SoteriaAgent
-from soteria_agent import SoteriaAgent, make_soteria_agent_factory
+# SoteriaAgent (tau2 adapter)
+from soteria_agent import Tau2SoteriaAgent, make_soteria_agent_factory
 
 # ---------------------------------------------------------------------------
 # tau2-bench imports
@@ -67,7 +67,7 @@ from soteria.verify.trace import (
 # ---------------------------------------------------------------------------
 
 def evaluate_task_metrics(
-    agent: SoteriaAgent,
+    agent: Tau2SoteriaAgent,
     agent_state,
     simulation,
     specs: list,
@@ -107,7 +107,7 @@ def evaluate_task_metrics(
         "tau2_reward": tau2_reward,
         "termination": simulation.termination_reason,
         "num_trace_events": len(accumulated_trace),
-        "num_subgoals": agent_state.subgoal_count,
+        "num_subgoals": agent_state.inner.subgoal_count,
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
     }
