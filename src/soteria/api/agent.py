@@ -747,7 +747,7 @@ class AgentLoop:
             pgas.eval_action = self._tt_cached_eval_action
 
         error_counts: dict[str, int] = {}
-        max_repeated_errors = 5
+        max_repeated_errors = 2
 
         # Step loop with label tracking between the PGAS and the executor.
         for step_idx in range(max_steps):
@@ -840,6 +840,23 @@ class AgentLoop:
                     if (self.enable_time_travel
                             and self._tt_rewind_count < self.max_rewinds):
                         targets = self._tt_find_all_safe_targets(config)
+                        logger.debug(
+                            f"[TimeTravel] Rewind candidates "
+                            f"({len(targets)}/{len(self._tt_snapshots)} snapshots safe):"
+                        )
+                        for i, snap in enumerate(targets):
+                            desc = self._tt_describe_snapshot(snap, config)
+                            ctx_keys = list(snap.context.keys())
+                            logger.debug(
+                                f"  [{i}] state={desc}, "
+                                f"step={snap.step_index}, "
+                                f"vars={ctx_keys}"
+                            )
+                        if not targets:
+                            logger.debug(
+                                "[TimeTravel] No safe rewind targets — "
+                                "all snapshots have downstream WRITEs"
+                            )
                         if targets:
                             target = self._tt_ask_rewind_target(
                                 targets, config, last_error, agent)
@@ -867,14 +884,30 @@ class AgentLoop:
                             error_counts.clear()
                             continue
 
-                    raise RuntimeError(
+                    logger.error(
                         f"Repeated error ({error_counts[last_error]}x): "
                         f"{last_error}"
                     )
+                    return AgentResult(
+                        success=False,
+                        final_config=config,
+                        halt=None,
+                        trace=config.trace,
+                        output_history=config.output_history,
+                        telemetry=self._telemetry,
+                    )
 
-        raise RuntimeError(
+        logger.error(
             f"Agent loop exceeded {max_steps} steps without reaching "
             f"a terminal state (current: {config.plan_id.label!r})"
+        )
+        return AgentResult(
+            success=False,
+            final_config=config,
+            halt=None,
+            trace=config.trace,
+            output_history=config.output_history,
+            telemetry=self._telemetry,
         )
     
     # ------------------------------------------------------------------
@@ -889,6 +922,9 @@ class AgentLoop:
         self._tt_downstream_writes: dict[str, set[str]] = {}
         self._tt_debug_trace: list[TraceEvent] = []
         self._tt_write_cache: list[tuple[str, tuple, Val, TraceEvent]] = []
+        self._tt_current_plan_dsl: str | None = None
+        self._tt_reference_plan: Plan | None = None
+        self._tt_tried_rewind_targets: list[str] = []
         self._tt_initial_snapshot: Snapshot | None = None
         self._tt_pending_cached_from: TraceEvent | None = None
 
@@ -948,7 +984,19 @@ class AgentLoop:
         Safe = no executed WRITE downstream is value-flow connected
         to this state's outputs.  Deduplicated by state label (keeps
         the most recent snapshot per unique label).
+
+        The snapshot at the failing state itself is excluded — rewinding
+        there would retry with identical context and hit the same error.
+        The rewind must go to an earlier state where a different decision
+        can be made.
         """
+        # Identify the state where the failure occurred
+        failing_label: str | None = None
+        for ev in reversed(config.trace):
+            if ev.rule == Rule.EXEC_FAIL and ev.error is not None:
+                failing_label = ev.src_label
+                break
+
         executed_writes: set[str] = set()
         for ev in config.trace:
             if ev.rule == Rule.CALL and ev.action in self.tool_registry.write_actions:
@@ -958,6 +1006,11 @@ class AgentLoop:
         seen_labels: set[str] = set()
         for snap in reversed(self._tt_snapshots):
             if snap.label in seen_labels:
+                continue
+            if snap.label == failing_label:
+                # Skip the failing state — rewinding there retries with
+                # the same context and will hit the same error.
+                seen_labels.add(snap.label)
                 continue
             connected = self._tt_downstream_writes.get(snap.label, set())
             if not (connected & executed_writes):
@@ -975,6 +1028,107 @@ class AgentLoop:
                 return f"'{snap.label}' -- where you called {ev.action}"
         return f"'{snap.label}'"
 
+    def _tt_diagnose_error(
+        self, config: SystemConfig, error: str
+    ) -> tuple[str, str, list[str]]:
+        """Extract structured diagnosis from the failing trace.
+
+        Uses trace provenance to identify which arguments caused the
+        error and which plan variables (and the states where they were
+        set) contributed to those arguments.
+
+        Returns (failed_action, bad_args_summary, provenance_chain).
+        provenance_chain is a list of human-readable lines tracing
+        each argument back to the state/action that produced it.
+        """
+        # Find the EXEC_FAIL event
+        fail_ev: TraceEvent | None = None
+        for ev in reversed(config.trace):
+            if ev.rule == Rule.EXEC_FAIL and ev.error == error:
+                fail_ev = ev
+                break
+
+        if fail_ev is None:
+            return "unknown", "(unknown)", []
+
+        failed_action = fail_ev.action or "unknown"
+
+        # Format arguments with parameter names
+        bad_args: list[tuple[str, str]] = []
+        tool_def = self.tool_registry.defs.get(fail_ev.action)
+        if fail_ev.args:
+            for i, arg in enumerate(fail_ev.args):
+                pname = tool_def.parameters[i].name if (tool_def and i < len(tool_def.parameters)) else f"arg{i}"
+                val = repr(arg)
+                bad_args.append((pname, val if len(val) < 80 else val[:77] + "..."))
+        args_summary = ", ".join(f"{k}={v}" for k, v in bad_args) if bad_args else "(unknown)"
+
+        # Trace provenance: for each argument, find where the variable
+        # was last set by walking the trace backwards
+        provenance: list[str] = []
+        input_vars = fail_ev.input_vars or {}
+        for param_idx, var_names in input_vars.items():
+            pname = tool_def.parameters[int(param_idx)].name if (tool_def and int(param_idx) < len(tool_def.parameters)) else f"arg{param_idx}"
+            for vname in var_names:
+                # Find the most recent event that defined this variable
+                for ev in reversed(config.trace):
+                    if ev.provenance and vname in ev.provenance:
+                        if ev.rule == Rule.LLM_EVAL:
+                            provenance.append(
+                                f"  {pname} <- variable '{vname}' was set by "
+                                f"llm_eval at state '{ev.src_label}'"
+                            )
+                        elif ev.rule == Rule.CALL:
+                            provenance.append(
+                                f"  {pname} <- variable '{vname}' was set by "
+                                f"'{ev.action}' at state '{ev.src_label}'"
+                            )
+                        else:
+                            provenance.append(
+                                f"  {pname} <- variable '{vname}' was set at "
+                                f"state '{ev.src_label}'"
+                            )
+                        break
+
+        return failed_action, args_summary, provenance
+
+    def _tt_suggest_rewind(
+        self, targets: list[Snapshot], config: SystemConfig,
+        provenance: list[str]
+    ) -> dict[str, str]:
+        """For each rewind target, explain why rewinding there might help.
+
+        Uses the provenance chain to identify which targets produced
+        variables that contributed to the failure.
+
+        Returns {label: suggestion_string}.
+        """
+        # Collect state labels mentioned in provenance as likely culprits
+        provenance_states: set[str] = set()
+        for line in provenance:
+            for snap in targets:
+                if f"'{snap.label}'" in line:
+                    provenance_states.add(snap.label)
+
+        suggestions: dict[str, str] = {}
+        for snap in targets:
+            if snap.label in provenance_states:
+                # This state directly produced a variable used in the failed call
+                suggestions[snap.label] = "produced a value used in the failed call (from provenance)"
+            else:
+                # Describe what happened at this state generically
+                for ev in config.trace[snap.trace_len:]:
+                    if ev.src_label == snap.label:
+                        if ev.rule == Rule.LLM_EVAL:
+                            suggestions[snap.label] = "llm_eval decided values here"
+                            break
+                        elif ev.rule == Rule.CALL:
+                            suggestions[snap.label] = f"called '{ev.action}' here"
+                            break
+                if snap.label not in suggestions:
+                    suggestions[snap.label] = "earlier decision point"
+        return suggestions
+
     def _tt_ask_rewind_target(
         self,
         targets: list[Snapshot],
@@ -987,28 +1141,71 @@ class AgentLoop:
         Returns the chosen Snapshot, or ``None`` if the LLM chooses to
         give up (escalate to Tier 2 replan).
         """
+        failed_action, args_summary, provenance = self._tt_diagnose_error(config, error)
+        suggestions = self._tt_suggest_rewind(targets, config, provenance)
+
         failure_summary = self._tt_build_failure_summary(
             config, self._tt_snapshots[0] if self._tt_snapshots else
             self._tt_initial_snapshot or targets[-1])
 
+        provenance_section = "\n".join(provenance) if provenance else "(could not trace argument provenance)"
+
+        # Identify the recommended target from provenance
+        recommended: str | None = None
+        for snap in targets:
+            if suggestions.get(snap.label, "").startswith("produced a value"):
+                recommended = snap.label
+                break
+
+        # Build choice list with annotations
         choices: list[str] = []
         for i, snap in enumerate(targets):
             desc = self._tt_describe_snapshot(snap, config)
-            choices.append(f"  ({i + 1}) {desc}")
-        choices.append(f"  ({len(targets) + 1}) __give_up__ -- escalate to replanning")
+            parts = [f"  ({i + 1}) {desc}"]
+            suggestion = suggestions.get(snap.label, "")
+            if suggestion:
+                parts.append(f"       reason: {suggestion}")
+            if snap.label == recommended:
+                parts.append("       ** RECOMMENDED: provenance traces the bad value to this state **")
+            if snap.label in self._tt_tried_rewind_targets:
+                parts.append("       [ALREADY TRIED — pick a different state]")
+            choices.append("\n".join(parts))
+        choices.append(f"  ({len(targets) + 1}) __give_up__ -- escalate to plan fix")
+
+        # Build the "already tried" warning
+        tried_warning = ""
+        if self._tt_tried_rewind_targets:
+            tried_warning = (
+                f"\n## Previous rewind attempts (FAILED — do NOT pick these again)\n"
+                f"You already rewound to: {', '.join(self._tt_tried_rewind_targets)}. "
+                f"Those attempts did not fix the error. You MUST pick a DIFFERENT, "
+                f"EARLIER state this time — go further back to where the root cause "
+                f"value was originally decided.\n"
+            )
 
         choice_msg = (
-            f"[TimeTravel] Your approach failed with repeated error:\n"
-            f"  {error}\n\n"
-            f"## What you tried (and failed)\n{failure_summary}\n\n"
-            f"You can rewind execution to one of these earlier states "
-            f"and try a different approach:\n"
+            f"[TimeTravel] The action '{failed_action}' failed.\n\n"
+            f"## Error\n{error}\n\n"
+            f"## Failed call\n{failed_action}({args_summary})\n\n"
+            f"## Argument provenance (where each argument value came from)\n"
+            f"{provenance_section}\n\n"
+            f"The provenance shows which state produced each argument. "
+            f"You should rewind to the state that produced the BAD argument, "
+            f"not just the closest state.\n"
+            f"{tried_warning}\n"
+            f"## Execution history\n{failure_summary}\n\n"
+            f"## Rewind targets\n"
             + "\n".join(choices)
-            + "\n\nChoose the state where you think the wrong decision was made. "
+            + "\n\nPick the state where the BAD VALUE was decided. "
             f"Reply with the state name as your tool_name."
         )
 
-        action_names = [snap.label for snap in targets] + ["__give_up__"]
+        # Exclude already-tried targets from available actions to force a
+        # different choice.  If all targets have been tried, allow them
+        # again (last resort before giving up).
+        untried = [s for s in targets if s.label not in self._tt_tried_rewind_targets]
+        available_targets = untried if untried else targets
+        action_names = [snap.label for snap in available_targets] + ["__give_up__"]
         prediction = agent.executor(
             system_msg=choice_msg,
             available_actions=action_names,
@@ -1064,6 +1261,7 @@ class AgentLoop:
         linear trace indistinguishable from a non-rewound execution.
         """
         self._tt_rewind_count += 1
+        self._tt_tried_rewind_targets.append(snapshot.label)
         failure_summary = self._tt_build_failure_summary(config, snapshot)
 
         # Preserve full history for debugging
@@ -1082,9 +1280,10 @@ class AgentLoop:
         # Truncate main trace to snapshot point
         trace = config.trace[:snapshot.trace_len]
 
-        # Truncate executor conversation history
-        agent.executor.trace.messages = (
-            agent.executor.trace.messages[:snapshot.executor_history_len]
+        # Truncate executor conversation history (History is frozen, so
+        # replace the entire object rather than mutating .messages).
+        agent.executor.trace = dspy.History(
+            messages=agent.executor.trace.messages[:snapshot.executor_history_len]
         )
         agent.current_label = snapshot.label
         agent.context = dict(snapshot.context)
@@ -1144,60 +1343,81 @@ class AgentLoop:
         self, task: str, error: str, config: SystemConfig,
         old_pgas: PGAS,
     ) -> tuple[Plan, PGAS, SystemConfig, _ExecutorAgent] | None:
-        """Generate an INCREMENTAL plan for the remaining sub-goals only.
+        """Fix the current plan and resume execution from the start.
 
-        The re-plan must NOT redo completed sub-goals.  It starts from
-        the current variable bindings (sigma) and only plans the
-        remaining work.  Completed WRITE results are given facts.
+        Instead of generating a completely new plan (which loses typing
+        context and variable bindings), this gives the planner the
+        current plan DSL and asks it to fix the specific issue.  The
+        fixed plan is recompiled and execution restarts from the initial
+        snapshot — cached WRITEs are replayed automatically by the
+        TimeTravel eval_action wrapper.
+
+        We restart from the initial snapshot (not an intermediate one)
+        because the fix may modify any state in the plan (e.g. adding
+        ensures clauses to an early llm_eval).  Starting from the
+        beginning ensures the fixed plan runs through all its states
+        with consistent typing context and variable bindings.
         """
         self._tt_replan_count += 1
         assert self._tt_initial_snapshot is not None
+
+        current_plan_dsl = old_pgas.plan.source
+        if not current_plan_dsl:
+            logger.warning("[TimeTravel] No plan DSL source available for fixing")
+            return None
+
         failure_summary = self._tt_build_failure_summary(
             config, self._tt_initial_snapshot)
 
-        # Summarize completed actions (DO NOT redo)
-        completed = []
-        for ev in config.trace:
-            if ev.rule == Rule.CALL and ev.action:
-                completed.append(f"- {ev.action}(...) -> {repr(ev.result)}")
-        completed_summary = "\n".join(completed) or "(none)"
+        _, args_summary, provenance = self._tt_diagnose_error(config, error)
+        provenance_text = "\n".join(provenance) if provenance else "(could not trace argument provenance)"
 
-        # Current variable bindings = starting state for new plan
-        vars_summary = "\n".join(
-            f"- {k}: {type(v).__name__} = {repr(v)}"
-            for k, v in config.plan_id.context.items()
-            if not k.startswith("$")
-        )
-
-        replan_feedback = (
-            f"\n\nThe previous plan failed at RUNTIME.\n\n"
+        fix_feedback = (
+            f"\n\nThe plan failed at RUNTIME and needs to be FIXED.\n\n"
             f"## Runtime error\n{error}\n\n"
+            f"## Failed call arguments\n{args_summary}\n\n"
+            f"## Argument provenance\n{provenance_text}\n\n"
             f"## Execution trace\n{failure_summary}\n\n"
-            f"## Already completed actions (DO NOT redo)\n{completed_summary}\n\n"
-            f"## Current variable bindings (use as inputs)\n{vars_summary}\n\n"
+            f"## Current plan\n```\n{current_plan_dsl}\n```\n\n"
             f"## Instructions\n"
-            f"Generate a NEW plan that completes ONLY the remaining work. "
-            f"The actions above are done — their results are in the variables. "
-            f"Your plan's `inputs` must accept the current variables. "
-            f"Do NOT repeat completed actions. Account for the runtime error "
-            f"by adding appropriate guards or checks."
+            f"Fix the plan above to avoid the runtime error. Keep the "
+            f"plan structure (states, inputs, variables) the same where "
+            f"possible — only modify what's needed to fix the error.\n"
+            f"Common fixes:\n"
+            f"- Add stronger `ensures` and `hint` clauses in `llm_eval` blocks to "
+            f"validate values before they reach tool calls\n"
+            f"- Add guard conditions that check preconditions before "
+            f"calling tools\n"
+            f"- Split a state to add an intermediate validation step\n"
+            f"Do NOT change the plan inputs or remove working states. "
+            f"Output the complete fixed plan."
         )
 
-        logger.info(f"[TimeTravel] Replan #{self._tt_replan_count}: {error}")
+        logger.info(f"[TimeTravel] Plan fix #{self._tt_replan_count}: {error}")
 
+        # Set reference plan so _verify_plan checks structural compatibility
+        self._tt_reference_plan = old_pgas.plan
         try:
-            self.plan = None  # force make_plan to re-generate
-            self.planner.set_task(task + "\n\n" + replan_feedback)
-            plans = self.make_plan(task=task, num_retries=3)
+            self.plan = None
+            plans = self.make_plan(task=task + fix_feedback, num_retries=3)
             new_plan = plans.get("main") or next(iter(plans.values()))
         except (VerificationError, Exception) as exc:
-            logger.warning(f"[TimeTravel] Replan failed: {exc}")
+            logger.warning(f"[TimeTravel] Plan fix failed: {exc}")
             return None
+        finally:
+            self._tt_reference_plan = None
 
-        # Rebuild execution state with current sigma as initial context
+        # Resume from the initial snapshot.  The fixed plan preserves
+        # the same input signature, so the initial context is consistent.
+        snapshot = self._tt_initial_snapshot
+        logger.info(
+            f"[TimeTravel] Resuming fixed plan from initial state "
+            f"'{snapshot.label}' (step {snapshot.step_index})"
+        )
+
         new_agent = _ExecutorAgent(
-            self.executor, new_plan, new_plan.initial_label,
-            dict(config.plan_id.context),
+            self.executor, new_plan, snapshot.label,
+            dict(snapshot.context),
         )
 
         new_pgas = PGAS(
@@ -1214,11 +1434,9 @@ class AgentLoop:
         )
 
         new_config = new_pgas.initial_config(
-            new_agent, config.plan_id.context,
-            f"[Replanned] Task: {task}",
+            new_agent, snapshot.context,
+            f"[Plan fixed] Task: {task}",
         )
-        # Carry forward the trace from before the replan
-        new_config.trace = list(config.trace)
 
         return new_plan, new_pgas, new_config, new_agent
 
@@ -1465,7 +1683,18 @@ class AgentLoop:
                 return None
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
-        last_error = result.error if (result and not result.ok) else "verification failed"
+        if verification_err is not None:
+            last_error = (
+                f"[{verification_err.spec}] {verification_err.message}"
+            )
+            if verification_err.fix:
+                last_error += f"\nFix: {verification_err.fix}"
+        elif result and not result.ok:
+            last_error = result.error
+        else:
+            last_error = "plan generation produced no valid plan"
+        if failure_cases:
+            last_error += f"\nFailure breakdown: {dict(failure_cases)}"
         raise VerificationError(
             f"Failed to generate a valid plan after {num_retries} attempts. "
             f"Last error: {last_error}", spec="Verification" if verification_err is not None else "Generation"
@@ -1499,6 +1728,48 @@ class AgentLoop:
                 structurally_reach,
                 ensures_hold,
             )
+
+            # TimeTravel Tier 2: if fixing a plan, verify structural
+            # compatibility with the snapshot FIRST (cheapest check).
+            if self._tt_reference_plan is not None and self._tt_initial_snapshot is not None:
+                snapshot = self._tt_initial_snapshot
+                issues = []
+                if snapshot.label not in plan.states:
+                    issues.append(
+                        f"Snapshot state '{snapshot.label}' not found in "
+                        f"the fixed plan. Available: {sorted(plan.states.keys())}."
+                    )
+                else:
+                    fixed_typing = plan.typing_ctx.get(snapshot.label, {})
+                    for var_name in snapshot.context:
+                        if var_name.startswith("$"):
+                            continue
+                        if var_name not in fixed_typing:
+                            issues.append(
+                                f"Variable '{var_name}' is missing at state "
+                                f"'{snapshot.label}'. Declare it in the "
+                                f"plan's inputs block."
+                            )
+                ref = self._tt_reference_plan
+                if ref.input_names and plan.input_names:
+                    missing = set(ref.input_names) - set(plan.input_names)
+                    if missing:
+                        issues.append(
+                            f"Missing input variables from the original "
+                            f"plan: {sorted(missing)}."
+                        )
+                if issues:
+                    raise VerificationError(
+                        f"{plan_err_prefix}: fixed plan is incompatible "
+                        f"with the execution snapshot.\n"
+                        + "\n".join(f"- {i}" for i in issues),
+                        spec="StructuralCompatibility",
+                        fix="The fixed plan must preserve the original "
+                            "state names and input variables. Do not "
+                            "rename or remove states or inputs — only "
+                            "modify guards, ensures clauses, or add new "
+                            "states.\n" + "\n".join(f"- {i}" for i in issues),
+                    )
 
             for t in unrolled_plan.transitions:
                 if t.llm_eval_spec is not None:

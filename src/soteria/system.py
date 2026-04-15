@@ -739,7 +739,7 @@ class PGAS:
         config: SystemConfig,
         max_steps: int = 1000,
         on_step: Callable[['SystemConfig'], None] | None = None,
-        max_repeated_errors: int = 5,
+        max_repeated_errors: int = 2,
     ) -> tuple[SystemConfig | Halt, list[TraceEvent]]:
         """
         Repeatedly apply step() until acceptance, halting, or Halt⊥,
@@ -771,10 +771,12 @@ class PGAS:
                 if last.error is not None:
                     error_counts[last.error] = error_counts.get(last.error, 0) + 1
                     if error_counts[last.error] > max_repeated_errors:
-                        raise RuntimeError(
+                        logger.error(
                             f"Repeated error ({error_counts[last.error]}x): {last.error}"
                         )
-        raise RuntimeError(f"Exceeded max_steps={max_steps} without termination")
+                        return config, config.trace
+        logger.error(f"Exceeded max_steps={max_steps} without termination")
+        return config, config.trace
 
     # ------------------------------------------------------------------
     # Sub-plan execution
