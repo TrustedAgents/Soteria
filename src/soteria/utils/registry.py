@@ -101,13 +101,37 @@ def type_str_to_sort(
     t = type_str.lower().strip()
     if t in _BUILTIN_TYPES_MAP:
         return _BUILTIN_TYPES_MAP[t]
+
+    # Recognize compound types: list[X] and dict[K, V] where X/K/V may
+    # be custom sorts (e.g. list[Order], dict[str, Order]).
+    import re
+    list_match = re.fullmatch(r'list\[(.+)\]', type_str.strip())
+    if list_match:
+        inner = list_match.group(1).strip()
+        try:
+            inner_sort = type_str_to_sort(inner, custom_sorts)
+            return array_sort(inner_sort)
+        except ValueError:
+            pass  # fall through to error below
+
+    dict_match = re.fullmatch(r'dict\[(.+),\s*(.+)\]', type_str.strip())
+    if dict_match:
+        key_str, val_str = dict_match.group(1).strip(), dict_match.group(2).strip()
+        try:
+            key_sort = type_str_to_sort(key_str, custom_sorts)
+            val_sort = type_str_to_sort(val_str, custom_sorts)
+            return dict_sort(key_sort, val_sort)
+        except ValueError:
+            pass  # fall through to error below
+
     available = list(_BUILTIN_TYPES_MAP.keys())
     if custom_sorts:
         available += [k for k in custom_sorts if k not in _BUILTIN_TYPES_MAP]
     raise ValueError(
         f"Unknown type: {type_str!r}.\n"
         f"Fix: use one of the available types: {available}. "
-        f"Check spelling (types are case-sensitive for custom data models)."
+        f"You can also use list[T] or dict[K, V] where T/K/V is any known type "
+        f"(e.g. list[Order], dict[str, Order])."
     )
 
 

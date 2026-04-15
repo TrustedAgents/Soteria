@@ -598,7 +598,8 @@ def evaluate_and_execute(agent_loop: AgentLoop, task: dict, results: dict,
         plans = agent_loop.make_plan(task=task["prompt"],
                                      num_retries=plan_retries)
         telem["planning"] = agent_loop.telemetry.to_dict()
-        telem["plan_complexity"] = _plan_complexity(plans)
+        if plans is not None:
+            telem["plan_complexity"] = _plan_complexity(plans)
     except VerificationError as e:
         _classify_verify_failure(task, e, results, record)
         telemetry[task_index] = telem
@@ -1419,7 +1420,19 @@ if __name__ == '__main__':
     else:
         logger.warning("No mode selected. Use --verify_only, --execute, --execute_only --replay, or --trace_eval --replay.")
 
-    # Clean up checkpoint after successful completion
+    # Clean up checkpoint only when all intended tasks have been completed.
+    # When --task_ids is used (partial run), or a run is interrupted, the
+    # checkpoint preserves recovery data for --resume workflows.
     if ckpt and ckpt.exists():
-        ckpt.unlink()
-        logger.info(f"Checkpoint removed: {ckpt}")
+        intended = set(range(len(prompts)))
+        if args.task_ids:
+            intended = set(args.task_ids)
+        if intended <= completed:
+            ckpt.unlink()
+            logger.info(f"All intended tasks completed — checkpoint removed: {ckpt}")
+        else:
+            remaining = sorted(intended - completed)
+            logger.info(
+                f"Checkpoint kept (incomplete run, {len(remaining)} tasks "
+                f"remaining): {ckpt}"
+            )

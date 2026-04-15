@@ -42,7 +42,7 @@ from soteria.plan.plan import Plan
 from .pgraph import (
     ProvGraph, CallNode, VarNode, StateNode,
     value_flows as _value_flows, happened as _happened,
-    _free_vars,
+    _free_vars, SolverTimeoutError,
 )
 from soteria.plan.transition import Var
 
@@ -955,11 +955,21 @@ class HappensBefore(Spec):
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         before_call = env[self.before.name]
         after_call = env[self.after.name]
-        if (after_call.src._id, before_call._id) in proof_cache[HappensBefore]:
-            ok = proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
-        else:
-            ok = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
-            proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = ok
+        try:
+            if (after_call.src._id, before_call._id) in proof_cache[HappensBefore]:
+                ok = proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
+            else:
+                ok = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
+                proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = ok
+        except SolverTimeoutError as e:
+            return (
+                f"Solver timeout while checking whether '{self.before.action}' "
+                f"happens before '{self.after.action}': {e}\n"
+                f"Fix: the plan has too many states or transitions for the "
+                f"solver to verify execution order. Reduce the number of "
+                f"states by merging sequential operations or wrapping groups "
+                f"of related steps in a sub-plan."
+            )
         if ok:
             return None
         return (f"'{self.before.action}' at {before_call.src.label}→{before_call.dst.label} "
@@ -1015,15 +1025,28 @@ class ValueFlows(Spec):
         srcs = self.from_ref.resolve_all(pgraph, env)
         dsts = self.to_ref.resolve_all(pgraph, env)
         cache = proof_cache[ValueFlows]
-        for src in srcs:
-            for dst in dsts:
-                if (src.get_id(), dst.get_id()) in cache:
-                    if cache[(src.get_id(), dst.get_id())]:
-                        return None
-                else:
-                    cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
-                    if cache[(src.get_id(), dst.get_id())]:
-                        return None
+        try:
+            for src in srcs:
+                for dst in dsts:
+                    if (src.get_id(), dst.get_id()) in cache:
+                        if cache[(src.get_id(), dst.get_id())]:
+                            return None
+                    else:
+                        cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
+                        if cache[(src.get_id(), dst.get_id())]:
+                            return None
+        except SolverTimeoutError as e:
+            return (
+                f"Solver timeout while checking data flow from "
+                f"{self.from_ref.describe()} to {self.to_ref.describe()}: {e}\n"
+                f"Fix: the plan has too many variables or states for the solver "
+                f"to trace data provenance. Reduce the number of variables "
+                f"carried between states — wrap groups of related operations "
+                f"in a sub-plan so intermediate variables don't leak into the "
+                f"parent plan. Also ensure that values passed to tool calls "
+                f"are directly derived from prior tool outputs (use variable "
+                f"assignments, not re-inference via llm_eval)."
+            )
         return f"no data flow from {self.from_ref.describe()} to {self.to_ref.describe()}"
 
     def describe(self) -> str:
@@ -1049,10 +1072,10 @@ class IsInputOf(Spec):
         call_id = call._id
 
         for vn in var_nodes:
-            if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
-                return None
-            cache[(vn._id, call_id)] = any(pgraph._uses(vn._id, call_id) for vn in var_nodes)
-            if cache[(vn._id, call_id)]:
+            key = (vn._id, call_id)
+            if key not in cache:
+                cache[key] = pgraph._uses(vn._id, call_id)
+            if cache[key]:
                 return None
         return f"{self.var_ref.describe()} is not an input of {call.transition.action} at {call.src.label}→{call.dst.label}"
 
@@ -1080,13 +1103,22 @@ class IsOutputOf(Spec):
         var_nodes = self.var_ref.resolve_var_nodes(pgraph, env)
         call_id = call._id
 
-        for vn in var_nodes:
-            if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
-                return None
-        cache[(vn._id, call_id)] = any(pgraph._defines(vn._id, call_id) for vn in var_nodes)\
-                                or any(pgraph._flows(result_var_node.z3_var, vn.z3_var) for vn in var_nodes)
-        if cache[(vn._id, call_id)]:
-            return None
+        try:
+            for vn in var_nodes:
+                key = (vn._id, call_id)
+                if key not in cache:
+                    cache[key] = (
+                        pgraph._defines(vn._id, call_id)
+                        or pgraph._flows(result_var_node.z3_var, vn.z3_var)[0]
+                    )
+                if cache[key]:
+                    return None
+        except SolverTimeoutError as e:
+            return (
+                f"Solver timeout while checking output of "
+                f"{call.transition.action}: {e}\n"
+                f"Fix: reduce the number of variables in the plan."
+            )
         return f"{self.var_ref.describe()} is not an output of {call.transition.action} at {call.src.label}→{call.dst.label}"
 
     def describe(self) -> str:
@@ -1398,11 +1430,11 @@ def _is_state_reachable(state: StateNode, pgraph: ProvGraph) -> bool:
 
 _Quantifiers = Quantifier | list[Quantifier]
 
-def _check_argument(*args: int | str, ty: tuple[type, ...] = (Quantifier,)):
+def _check_argument(*check_indices: int | str, ty: tuple[type, ...] = (Quantifier,)):
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            for idx in args:
+            for idx in check_indices:
                 if isinstance(idx, int) and idx < len(args) and not isinstance(args[idx], ty):
                     raise TypeError(f"Argument {idx} of {func.__name__} must be one of {ty}, got {type(args[idx]).__name__}")
                 if isinstance(idx, str) and idx in kwargs and not isinstance(kwargs[idx], ty):

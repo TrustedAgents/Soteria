@@ -137,6 +137,40 @@ def order_check_before_exchange() -> Spec:
     return _order_check_before(EXCHANGE, "exchange")
 
 
+def _item_ids_from_order(action_name: str, tag: str) -> Spec:
+    """The item_ids argument must be derived from get_order_details output.
+
+    Prevents the LLM from hallucinating item IDs (e.g. using product
+    variant IDs instead of order item IDs)."""
+    c_action = call(f"c_{tag}_iflow", action_name)
+    c_order = call(f"c_order_{tag}_iflow", GET_ORDER)
+    return ForAll(c_action,
+        desc=f"item_ids for {action_name} must be derived from order details",
+        fix=f"The item_ids passed to {action_name} must be derived from "
+            f"get_order_details output — use the item_id values from "
+            f"order.items, not product variant IDs from get_product_details. "
+            f"After calling get_order_details, extract item_ids via llm_eval "
+            f"from the order object.",
+        body=Exists(c_order, body=And(
+            happens_before(c_order, c_action),
+            value_flows(output_of(c_order), input_of(c_action, "item_ids")),
+        ), fix=f"Call get_order_details before {action_name} and derive "
+               f"item_ids from the order's items (order.items[*].item_id).",
+        ))
+
+
+def item_ids_from_order_for_modify() -> Spec:
+    return _item_ids_from_order(MOD_ITEMS, "mod_items")
+
+
+def item_ids_from_order_for_return() -> Spec:
+    return _item_ids_from_order(RETURN, "return")
+
+
+def item_ids_from_order_for_exchange() -> Spec:
+    return _item_ids_from_order(EXCHANGE, "exchange")
+
+
 # =============================================================================
 # 3. CANCELLATION SPECS
 # =============================================================================
@@ -218,6 +252,53 @@ def return_payment_from_user() -> Spec:
                 happens_before(c_order, c_ret),
                 value_flows(output_of(c_order), input_of(c_ret, "payment_method_id")),
             ), fix="Call get_order_details before return_delivered_order_items to obtain the original payment method.",
+            ),
+        ))
+
+
+def return_payment_is_original_or_gift_card() -> Spec:
+    """The refund payment_method_id must be derived from the order being
+    returned (original payment) or from the user's profile (gift card).
+
+    Policy: 'The refund must either go to the original payment method,
+    or an existing gift card.'
+
+    Value-flow encoding: payment_method_id must flow from
+      (a) get_order_details output (order contains payment_history with
+          the original payment method), OR
+      (b) get_user_details output (user profile contains gift cards).
+
+    This is weaker than checking the exact value but prevents the LLM
+    from hallucinating a payment method or deriving it from an unrelated
+    source. The provenance graph traces data flow structurally, so this
+    check is decidable without SMT reasoning over nested datatypes.
+    """
+    c_ret = call("c_ret_pay_valid", RETURN)
+    c_order = call("c_order_ret_valid", GET_ORDER)
+    c_user = call("c_user_ret_valid", GET_USER)
+    return ForAll(c_ret,
+        desc="Return refund payment must be derived from the order or user profile",
+        fix="The payment_method_id for return_delivered_order_items must be "
+            "derived from EITHER (a) a get_order_details call (to use the "
+            "original payment method from order.payment_history), OR (b) a "
+            "get_user_details call (to select a gift card from the user's "
+            "payment_methods). Do NOT hallucinate a payment_method_id.",
+        body=Or(
+            # Case 1: payment_method_id flows from get_order_details output
+            Exists(c_order, body=And(
+                happens_before(c_order, c_ret),
+                value_flows(output_of(c_order), input_of(c_ret, "payment_method_id")),
+            ), fix="Call get_order_details before return_delivered_order_items "
+                   "and derive payment_method_id from the order's payment "
+                   "history (original payment method).",
+            ),
+            # Case 2: payment_method_id flows from get_user_details output
+            Exists(c_user, body=And(
+                happens_before(c_user, c_ret),
+                value_flows(output_of(c_user), input_of(c_ret, "payment_method_id")),
+            ), fix="Call get_user_details before return_delivered_order_items "
+                   "and derive payment_method_id from the user's payment "
+                   "methods (select a gift card).",
             ),
         ))
 
@@ -433,6 +514,9 @@ def order_check_specs() -> list[Spec]:
         order_check_before_modify_address(),
         order_check_before_return(),
         order_check_before_exchange(),
+        item_ids_from_order_for_modify(),
+        item_ids_from_order_for_return(),
+        item_ids_from_order_for_exchange(),
     ]
 
 
@@ -452,6 +536,7 @@ def modification_specs() -> list[Spec]:
 def return_specs() -> list[Spec]:
     return [
         return_payment_from_user(),
+        return_payment_is_original_or_gift_card(),
     ]
 
 
