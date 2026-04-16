@@ -137,8 +137,7 @@ def create_lm(
         (e.g. ``"http://localhost:8000/v1"``).  Falls back to settings file
         when ``None``.  Omit for hosted providers (OpenAI, Anthropic).
     api_key : str | None
-        API key.  Falls back to settings file, then provider-specific
-        environment variables (``OPENAI_KEY``, ``ANTHROPIC_API_KEY``).
+        API key.  Falls back to .soteria/settings.json when ``None``.
     **kwargs
         Additional keyword arguments forwarded to ``dspy.LM``
         (e.g. ``temperature``, ``max_tokens``).
@@ -192,10 +191,8 @@ def create_lm(
 
     if not api_key:
         raise ValueError(
-            "No API key found. Provide 'api_key' as an argument, "
-            "set 'api_key_env' in .soteria/settings.json, "
-            "or set the appropriate environment variable "
-            "(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+            "No API key found. Provide 'api_key' as an argument or "
+            "add 'api_key' to the provider in .soteria/settings.json."
         )
 
     lm_kwargs: dict[str, Any] = {}

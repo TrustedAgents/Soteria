@@ -189,15 +189,24 @@ def main():
     parser = argparse.ArgumentParser(description="Convert tau2-bench tasks to single-turn prompts")
     parser.add_argument("--tasks_path", type=str, default=str(TASKS_PATH))
     parser.add_argument("--output", type=str, default=str(Path(__file__).parent / "airline_prompts.json"))
-    parser.add_argument("--model", type=str, default="gpt-4o-mini")
-    parser.add_argument("--api_key", type=str, default=os.environ.get("OPENAI_KEY", ""))
-    parser.add_argument("--base_url", type=str, default="https://api.openai.com/v1/")
+    parser.add_argument("--model", type=str, default="openai/gpt-4o-mini")
+    parser.add_argument("--api_key", type=str, default=None,
+                        help="API key. If not provided, loaded from .soteria/settings.json.")
+    parser.add_argument("--base_url", type=str, default=None,
+                        help="API base URL. If not provided, loaded from .soteria/settings.json.")
     parser.add_argument("--task_ids", type=str, default=None,
                         help="Comma-separated list of task IDs to convert (default: all)")
     args = parser.parse_args()
 
+    # Resolve API key and base URL from settings
+    from soteria.settings import resolve_api_key, resolve_base_url
+    args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
+    args.base_url = resolve_base_url(model=args.model, base_url=args.base_url) or "https://api.openai.com/v1/"
+
     if not args.api_key:
-        raise ValueError("OpenAI API key required. Set OPENAI_KEY env var or pass --api_key")
+        raise ValueError(
+            "No API key found. Set --api_key or add 'api_key' to the provider in .soteria/settings.json."
+        )
 
     tasks = load_tasks(args.tasks_path)
 

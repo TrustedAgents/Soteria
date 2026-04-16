@@ -1162,7 +1162,7 @@ def main():
     )
     parser.add_argument(
         "--api_key", default=None, type=str,
-        help="API key. Auto-detected from OPENAI_KEY or ANTHROPIC_API_KEY based on --model provider.",
+        help="API key. If not provided, loaded from .soteria/settings.json.",
     )
     parser.add_argument("--plan_retries", default=5, type=int,
                         help="Max rounds of plan revision (k)")
@@ -1193,9 +1193,7 @@ def main():
         provider = args.model.split('/')[0] if '/' in args.model else args.model
         parser.error(
             f"No API key found for provider '{provider}'. "
-            f"Set --api_key, configure .soteria/settings.json, or set the "
-            f"appropriate environment variable "
-            f"(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+            f"Set --api_key or add 'api_key' to the provider in .soteria/settings.json."
         )
 
     # -- configure LLMs ----------------------------------------------------

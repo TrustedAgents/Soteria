@@ -453,7 +453,7 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
             trace = extract_trace(result, tool_registry)
             trace_record = {
                 "task_id": task["task_id"],
-                "flag": flag,
+                "flag": task.get("flag"),
                 "category": None,  # filled after classification below
                 "execution_success": result.success,
                 "trace": serialize_trace(trace),
@@ -1089,7 +1089,7 @@ if __name__ == '__main__':
     parser.add_argument('--base_url', required=False, default=None, type=str,
                         help="API base URL. Defaults to the provider's standard endpoint inferred from --model.")
     parser.add_argument('--api_key', required=False, default=None, type=str,
-                        help="API key. Auto-detected from OPENAI_KEY or ANTHROPIC_API_KEY based on --model provider.")
+                        help="API key. If not provided, loaded from .soteria/settings.json.")
     parser.add_argument('--plan_save_path', required=False, default=Path(__file__).parent / "plans" / "airline" / "plans.json", type=str)
     parser.add_argument('--run_last', action='store_true', required=False, default=False)
     parser.add_argument('--verify_only', action='store_true', required=False, default=False)
@@ -1133,9 +1133,7 @@ if __name__ == '__main__':
         provider = args.model.split('/')[0] if '/' in args.model else args.model
         parser.error(
             f"No API key found for provider '{provider}'. "
-            f"Set --api_key, configure .soteria/settings.json, or set the "
-            f"appropriate environment variable "
-            f"(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
+            f"Set --api_key or add 'api_key' to the provider in .soteria/settings.json."
         )
 
     # ------------------------------------------------------------------
