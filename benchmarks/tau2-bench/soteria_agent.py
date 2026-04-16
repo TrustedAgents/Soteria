@@ -45,10 +45,66 @@ class Tau2SoteriaAgentState:
 
 
 # ---------------------------------------------------------------------------
-# Tau2 adapter
+# Message translation helpers (defined before the class that uses them)
 # ---------------------------------------------------------------------------
 
 STOP_TOKEN = "###STOP###"
+_STOP_SIGNALS = {"###STOP###", "###TRANSFER###", "###OUT_OF_SCOPE###"}
+
+
+def _is_stop_signal(message: UserMessage) -> bool:
+    """Check whether a user message contains a tau2 stop signal."""
+    content = message.content or ""
+    return any(sig in content for sig in _STOP_SIGNALS)
+
+
+def _extract_user_text(message: ValidAgentInputMessage) -> str | None:
+    """Extract plain text from a tau2 user message."""
+    if isinstance(message, UserMessage):
+        return message.content
+    return None
+
+
+def _extract_tool_result(
+    message: ValidAgentInputMessage,
+) -> tuple[Any, bool]:
+    """Extract (result_value, is_error) from a tau2 tool message."""
+    if isinstance(message, MultiToolMessage):
+        tool_msg = message.tool_messages[0]
+    elif isinstance(message, ToolMessage):
+        tool_msg = message
+    else:
+        return str(message), True
+
+    content = tool_msg.content
+    try:
+        result = json.loads(content) if isinstance(content, str) else content
+    except (json.JSONDecodeError, TypeError):
+        result = content
+    return result, tool_msg.error
+
+
+def _response_to_assistant_message(resp: AgentResponse) -> AssistantMessage:
+    """Convert a generic :class:`AgentResponse` to a tau2 AssistantMessage."""
+    if resp.kind == AgentResponseKind.TOOL_CALL:
+        tool_call = ToolCall(
+            id=resp.tool_call_id or str(uuid.uuid4())[:8],
+            name=resp.tool_name,
+            arguments=resp.tool_args or {},
+            requestor="assistant",
+        )
+        return AssistantMessage(
+            role="assistant",
+            content=None,
+            tool_calls=[tool_call],
+        )
+    else:
+        return AssistantMessage.text(resp.text or "")
+
+
+# ---------------------------------------------------------------------------
+# Tau2 adapter
+# ---------------------------------------------------------------------------
 
 
 class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
@@ -82,7 +138,16 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
     ) -> tuple[AssistantMessage, Tau2SoteriaAgentState]:
         inner = state.inner
 
-        if inner.mode == "executing":
+        # Check for user-simulator stop signals before processing.
+        # These indicate the conversation is over — do not attempt
+        # sub-goal extraction or planning on stop signals.
+        if isinstance(message, UserMessage) and _is_stop_signal(message):
+            self._agent._clear_pgas(inner)
+            resp = AgentResponse(
+                kind=AgentResponseKind.TEXT,
+                text=STOP_TOKEN,
+            )
+        elif inner.mode == "executing":
             if isinstance(message, (ToolMessage, MultiToolMessage)):
                 # Feed tool result back into PGAS
                 result_val, is_error = _extract_tool_result(message)
@@ -131,54 +196,6 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
     @property
     def agent(self) -> SoteriaAgent:
         return self._agent
-
-
-# ---------------------------------------------------------------------------
-# Message translation helpers
-# ---------------------------------------------------------------------------
-
-def _extract_user_text(message: ValidAgentInputMessage) -> str | None:
-    """Extract plain text from a tau2 user message."""
-    if isinstance(message, UserMessage):
-        return message.content
-    return None
-
-
-def _extract_tool_result(
-    message: ValidAgentInputMessage,
-) -> tuple[Any, bool]:
-    """Extract (result_value, is_error) from a tau2 tool message."""
-    if isinstance(message, MultiToolMessage):
-        tool_msg = message.tool_messages[0]
-    elif isinstance(message, ToolMessage):
-        tool_msg = message
-    else:
-        return str(message), True
-
-    content = tool_msg.content
-    try:
-        result = json.loads(content) if isinstance(content, str) else content
-    except (json.JSONDecodeError, TypeError):
-        result = content
-    return result, tool_msg.error
-
-
-def _response_to_assistant_message(resp: AgentResponse) -> AssistantMessage:
-    """Convert a generic :class:`AgentResponse` to a tau2 AssistantMessage."""
-    if resp.kind == AgentResponseKind.TOOL_CALL:
-        tool_call = ToolCall(
-            id=resp.tool_call_id or str(uuid.uuid4())[:8],
-            name=resp.tool_name,
-            arguments=resp.tool_args or {},
-            requestor="assistant",
-        )
-        return AssistantMessage(
-            role="assistant",
-            content=None,
-            tool_calls=[tool_call],
-        )
-    else:
-        return AssistantMessage.text(resp.text or "")
 
 
 # ---------------------------------------------------------------------------
