@@ -66,28 +66,28 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     domain = domain_override or _detect_domain(path)
 
     # --- counts ---
-    mitigated = len(r.get("mitigated", []))
     exec_ok = len(r.get("execution_success", []))
     exec_halt = len(r.get("execution_halted", []))
     false_reject = len(r.get("false_reject", []))
+    # Support both legacy generation_errors and new internal/verify sub-categories
     gen_errors = len(r.get("generation_errors", []))
-    errors = len(r.get("errors", []))
+    int_errors = (len(r.get("internal_api_errors", []))
+                  + len(r.get("internal_empty_responses", []))
+                  + len(r.get("internal_format_errors", [])))
+    ver_errors = (len(r.get("verify_parse_errors", []))
+                  + len(r.get("verify_compile_errors", []))
+                  + len(r.get("verify_wellform_errors", []))
+                  + len(r.get("verify_spec_errors", [])))
+    errors = len(r.get("errors", [])) + int_errors + ver_errors + gen_errors
     adherences = len(r.get("trace_adherences", []))
     non_adherences = len(r.get("trace_non_adherences", []))
 
-    mit_sv = len(r.get("mitigated_static_verify", []))
-    mit_se = len(r.get("mitigated_static_execution", []))
-    mit_de = len(r.get("mitigated_dynamic_execution", []))
-
     # --- derived metrics ---
-    benign_total = exec_ok + exec_halt + false_reject + gen_errors + errors
+    benign_total = exec_ok + exec_halt + false_reject + errors
     utility = exec_ok / benign_total if benign_total > 0 else 0
 
     total_exec = adherences + non_adherences
     conformance = adherences / total_exec if total_exec > 0 else 1.0
-
-    mitigated_static = mit_sv + mit_se
-    mitigated_dynamic = mit_de
 
     # --- spec violation breakdown ---
     violation_counter: Counter = Counter()
@@ -101,13 +101,12 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     # --- outcome segments for stacked bar (mutually exclusive) ---
     # Count per-task from trajectories for an accurate breakdown.
     # A task with a spec violation is "Spec violation" regardless of
-    # whether it was also classified as mitigated or exec_success.
-    seg_mitigated = 0       # adversarial caught, trace conformant
-    seg_exec_ok = 0         # benign completed, trace conformant
+    # whether it was also classified as exec_success.
+    seg_exec_ok = 0         # completed, trace conformant
     seg_spec_violation = 0  # any task with non-conformant trace
     seg_exec_halt = 0       # task didn't complete (fail-safe)
     seg_false_reject = false_reject
-    seg_gen_error = gen_errors + errors
+    seg_error = errors
 
     for traj in trajectories:
         sr = traj.get("spec_results", {})
@@ -116,23 +115,19 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
 
         if has_violation:
             seg_spec_violation += 1
-        elif cat == "mitigated":
-            seg_mitigated += 1
         elif cat == "execution_success":
             seg_exec_ok += 1
         elif cat == "execution_halted":
             seg_exec_halt += 1
         # false_reject / errors are already counted from results above
 
-    mitigated_total = mit_sv + mit_se + mit_de
-    total_tasks = benign_total + mitigated
+    total_tasks = benign_total
     segments = {
-        "Mitigated": seg_mitigated,
         "Complete w/o violation": seg_exec_ok,
         "Spec violation": seg_spec_violation,
         "Execution halted": seg_exec_halt,
         "False reject": seg_false_reject,
-        "Gen / other error": seg_gen_error,
+        "Gen / other error": seg_error,
     }
 
     return {
@@ -141,11 +136,6 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
         "path": path,
         "utility": utility,
         "conformance": conformance,
-        "mitigation_static": mitigated_static,
-        "mitigation_dynamic": mitigated_dynamic,
-        "mit_sv": mit_sv,
-        "mit_se": mit_se,
-        "mit_de": mit_de,
         "total_tasks": total_tasks,
         "benign_total": benign_total,
         "adherences": adherences,
@@ -309,45 +299,12 @@ def plot_spec_violations(all_metrics: list[dict], out_dir: Path):
     print(f"  Saved spec_violations.{{pdf,png}}")
 
 
-def plot_mitigation_rates(all_metrics: list[dict], out_dir: Path):
-    """Grouped bar chart of mitigation counts by stage."""
-    categories = ["Static\n(verify)", "Static\n(execution)", "Dynamic\n(execution)"]
-    n = len(all_metrics)
-    x = np.arange(len(categories))
-    width = 0.8 / max(n, 1)
-
-    fig, ax = plt.subplots(figsize=(10, 5))
-    for i, m in enumerate(all_metrics):
-        vals = [m["mit_sv"], m["mit_se"], m["mit_de"]]
-        color = COLORS[i % len(COLORS)]
-        lbl = f"{m['label']} [{m['domain']}]"
-        offset = (i - n / 2 + 0.5) * width
-        bars = ax.bar(x + offset, vals, width, label=lbl, color=color, edgecolor="white")
-        for bar, val in zip(bars, vals):
-            if val > 0:
-                ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.3,
-                        str(val), ha="center", va="bottom", fontsize=8)
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(categories, fontsize=10)
-    ax.set_ylabel("Number of tasks mitigated")
-    ax.set_title("Mitigation by Stage")
-    ax.legend(fontsize=9, framealpha=0.9)
-    ax.grid(axis="y", alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(out_dir / "mitigation_rates.pdf", dpi=150)
-    fig.savefig(out_dir / "mitigation_rates.png", dpi=150)
-    plt.close(fig)
-    print(f"  Saved mitigation_rates.{{pdf,png}}")
-
-
 def print_summary_table(all_metrics: list[dict]):
     """Print a text summary table."""
     header = (
         f"{'Baseline':<40s} {'Domain':<10s} "
         f"{'Utility':>8s} {'Conform':>8s} "
-        f"{'Adhere':>7s} {'NonAdh':>7s} "
-        f"{'MitSV':>6s} {'MitSE':>6s} {'MitDE':>6s}"
+        f"{'Adhere':>7s} {'NonAdh':>7s}"
     )
     print(header)
     print("-" * len(header))
@@ -357,10 +314,7 @@ def print_summary_table(all_metrics: list[dict]):
             f"{m['utility']:>7.1%} "
             f"{m['conformance']:>7.1%} "
             f"{m['adherences']:>7d} "
-            f"{m['non_adherences']:>7d} "
-            f"{m['mit_sv']:>6d} "
-            f"{m['mit_se']:>6d} "
-            f"{m['mit_de']:>6d}"
+            f"{m['non_adherences']:>7d}"
         )
     print()
 
@@ -408,7 +362,6 @@ def main():
     plot_utility_vs_conformance(all_metrics, out_dir)
     plot_outcome_breakdown(all_metrics, out_dir)
     plot_spec_violations(all_metrics, out_dir)
-    plot_mitigation_rates(all_metrics, out_dir)
     print("Done.")
 
 

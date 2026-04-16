@@ -17,8 +17,8 @@ Output raw JSON only.
 ```
 - `states`: all labels (must include every state used in transitions)
 - `initial_state`: start state (must be in `states`)
-- `accepting`: *success* states (must be in `states`, reachable from start); success means that the requested actions are performed. You should not put a state in `accepting` if not all actions requested by the user is performed before reaching accepting state.
-- `halting`: *halting* states, which may due to operations that cannot be handled further (e.g., control transferred to human). Importantly, if there is no tool that can complete the task, the initial state should be a `halting` state.
+- `accepting`: *success* states (must be in `states`, reachable from start). A state is accepting when the agent has **correctly completed the task per policy**. This includes: (1) fulfilling the user's request when permitted by policy, OR (2) correctly rejecting/declining a request that violates policy (e.g., informing the user they cannot cancel because they don't meet eligibility criteria). Policy-compliant transfers to human agents for legitimate reasons are also accepting outcomes.
+- `halting`: *halting* states for situations where the plan **cannot proceed due to errors or truly unrecoverable conditions** — e.g., missing required data that cannot be obtained, system failures, or when the task is fundamentally impossible to complete. Use halting sparingly; most policy-based rejections should be accepting states. If no tool exists to even begin the task, the initial state should be halting.
 - `variables`: every variable used in guards/updates/constraints
 - `initial_ctx`: variables and its values available at initial state (inputs to the plan). It *must only* include user-provided inputs.
 

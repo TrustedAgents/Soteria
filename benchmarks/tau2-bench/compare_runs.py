@@ -40,15 +40,20 @@ def load_run(path: str) -> dict:
 
     # Build per-task outcome map: task_id -> category
     task_outcomes: dict[int, str] = {}
-    for cat in ("OK", "FALSE_REJECT", "GENERATION_ERROR",
+    for cat in ("OK", "FALSE_REJECT",
+                # New fine-grained error categories
+                "INTERNAL_API_ERROR", "INTERNAL_EMPTY_RESPONSE", "INTERNAL_FORMAT_ERROR",
+                "VERIFY_PARSE_ERROR", "VERIFY_COMPILE_ERROR", "VERIFY_WELLFORM_ERROR",
+                "VERIFY_SPEC_ERROR",
+                # Legacy category (old result files)
+                "GENERATION_ERROR",
                 "EXECUTION_SUCCESS", "EXECUTION_HALTED", "EXECUTION_ERROR"):
         for tid in record.get(cat, []):
             task_outcomes[int(tid)] = cat
 
     # Extract aggregate metrics
     metrics = {}
-    for key in ("conformance", "utility", "mitigation_rate_static",
-                "mitigation_rate_dynamic", "mitigation_rate_overall"):
+    for key in ("conformance", "utility"):
         if key in results:
             metrics[key] = results[key]
 
@@ -127,7 +132,7 @@ def compare(baseline: dict, current: dict) -> dict:
                 "task_id": tid, "was": old_cat, "now": new_cat,
             })
         else:
-            # Category changed but neither was/is OK (e.g., GENERATION_ERROR -> FALSE_REJECT)
+            # Category changed but neither was/is OK (e.g., VERIFY_COMPILE_ERROR -> FALSE_REJECT)
             regressions.append({
                 "task_id": tid, "was": old_cat, "now": new_cat,
             })
