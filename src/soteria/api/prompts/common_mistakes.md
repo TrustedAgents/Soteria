@@ -13,7 +13,7 @@
 | 9 | Putting computed/derived values in `inputs` | Only user-provided inputs belong in `inputs`; move computed variables to `vars` with no initial value |
 | 10 | Adding an unnecessary loop for a task that is inherently linear | Model as a straight chain of states; only use back-edges when the task genuinely requires iteration |
 | 11 | Guard conditions across arms of the same state are not exhaustive or overlap | Guards in the same state should be mutually exclusive and cover all relevant cases; missing branches leave the FSM stuck |
-| 12 | Using lowercase `and`/`or`/`not` in expressions | Boolean keywords are uppercase: `AND`, `OR`, `NOT` |
+| 12 | Mixing boolean operator casing inconsistently | Both `AND`/`and`, `OR`/`or`, `NOT`/`not` are accepted; pick one style and use it consistently |
 | 13 | Using `=` for equality check — e.g., `status = 'ok'` | Use `==` for equality; `=` is only valid in update assignments |
 | 14 | Chained comparisons — e.g., `0 < x < 10` | Write `x > 0 AND x < 10`; chained comparisons are not supported |
 | 15 | Using `[1, 2, 3]` as a sequence literal | Use `make_seq(1, 2, 3)`; bracket literals are not valid |
@@ -37,3 +37,5 @@
 | 33 | Adding a guard that is already guaranteed by prior `llm_eval` ensures — e.g., `llm_eval` ensures `x != ''`, then adding `x != '' => { ... }` with `otherwise => { goto error }` | If `llm_eval ensures { x != '' }` already guarantees the condition, do NOT add a redundant guard with an `otherwise` branch — that `otherwise` state becomes unreachable and verification fails. Trust the llm_eval postcondition |
 | 34 | Assuming `seq_contains(list, x)` implies `x != ''` | An empty string `''` can be a valid list element. If you need `x != ''`, add it explicitly to the `ensures` clause alongside `seq_contains` |
 | 35 | Using the same halting state for multiple unrelated failure modes — e.g., both "no reservations" and "empty llm_eval result" go to `not_eligible` | Each distinct failure mode should have a clear path. If you have `llm_eval ensures { x != '' }`, there's no need for a "result was empty" fallback — the ensures already prevents it. Only add failure branches for genuinely possible outcomes |
+| 36 | Using a variable in a guard that is only assigned on some paths to that state — e.g., `comp_ok` is assigned in one branch but the guard `comp_ok == true` is checked at a state reachable by paths that don't assign it | **Initialize variables in the `vars` block**, or ensure ALL incoming transitions to a state assign the variable before it's used in a guard. Restructure the plan so the guard only runs at states that always receive the variable |
+| 37 | Not handling payment method failures (gift card insufficient balance, credit card declined) | Use sub-plan `halted` branches to handle payment failures. The compensation sub-plan may halt if payment fails; always provide a fallback path (e.g., try alternative payment, transfer to human, or proceed without compensation) |

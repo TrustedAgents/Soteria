@@ -92,13 +92,99 @@ class _PlanSignatureDSL(dspy.Signature):
     )
 
 
-def _format_parse_error(exc: Exception, raw_plan: str) -> str:
+_INVOKE_HALTED_CALL_FIX = (
+    "The `halted` branch of an `invoke` can ONLY contain variable updates and `goto`.\n"
+    "You CANNOT put a `call` statement inside it.\n\n"
+    "**WRONG:**\n"
+    "```\n"
+    "invoke sub_plan(args) {\n"
+    "    accepted(r) => { goto done }\n"
+    "    halted => { call transfer_to_human_agents('msg') goto error }  # ERROR!\n"
+    "}\n"
+    "```\n\n"
+    "**RIGHT:**\n"
+    "```\n"
+    "invoke sub_plan(args) {\n"
+    "    accepted(r) => { goto done }\n"
+    "    halted => { goto handle_failure }  # Only 'goto' here!\n"
+    "}\n"
+    "handle_failure {\n"
+    "    { call transfer_to_human_agents('msg') goto error }  # Call in separate state\n"
+    "}\n"
+    "```\n\n"
+    "Apply this pattern to EVERY invoke that has a `call` in its halted branch."
+)
+
+
+def _format_parse_error(exc: Exception) -> str:
     """Format a plan DSL parsing error for LLM feedback."""
+    error_str = str(exc)
+
+    if "call" in error_str and "not allowed inside invoke" in error_str:
+        return f"DSL parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_HALTED_CALL_FIX}"
+
     return f"DSL parse error: {exc}"
 
 
-def _format_compile_error(exc: Exception, raw_plan: str, category: str = "Compilation error") -> str:
+def _format_compile_error(exc: Exception, category: str = "Compilation error") -> str:
     """Format a plan compilation error for LLM feedback."""
+    error_str = str(exc)
+
+    # Provide extra guidance for "only halting states" error
+    if "only halting states" in error_str.lower():
+        return (
+            f"{category}: {exc}\n\n"
+            "## HOW TO FIX 'only halting states':\n\n"
+            "Your plan has NO path to an `accepting` state. Every path leads to `halting`.\n"
+            "This means you're treating the task as impossible when it may not be.\n\n"
+            "**Check these things:**\n"
+            "1. Is there a path where the user's request CAN be fulfilled?\n"
+            "2. Can you complete PART of the task even if not all of it?\n"
+            "3. Are you halting too early based on assumptions?\n\n"
+            "**Solutions:**\n"
+            "- Add at least ONE path to an `accepting` state for the success case\n"
+            "- Use `accepting partial_success` if only some actions complete\n"
+            "- Only use `halting` for genuinely impossible cases\n\n"
+            "**Example:**\n"
+            "```\n"
+            "# If task A succeeds, accept. If it fails, try task B.\n"
+            "try_a {\n"
+            "    success => { goto done }\n"
+            "    otherwise => { goto try_b }\n"
+            "}\n"
+            "try_b {\n"
+            "    success => { goto partial_done }\n"
+            "    otherwise => { goto cannot_help }\n"
+            "}\n"
+            "accepting done\n"
+            "accepting partial_done  # Partial success is still accepting!\n"
+            "halting cannot_help     # Only if NOTHING can be done\n"
+            "```"
+        )
+
+    # Type conflict errors
+    if "Type conflict" in error_str or "conflicting sorts" in error_str:
+        return (
+            f"{category}: {exc}\n\n"
+            "## HOW TO FIX TYPE CONFLICT:\n\n"
+            "Multiple paths to the same state have different variable types.\n"
+            "The verifier can't merge them because they're incompatible.\n\n"
+            "**Solutions:**\n"
+            "1. Use SEPARATE destination states for different paths\n"
+            "2. Don't merge paths that have different `$__result__` types\n"
+            "3. Ensure variables have consistent types on all incoming edges\n\n"
+            "**Example:**\n"
+            "```\n"
+            "# WRONG — both paths go to 'next' but have different result types\n"
+            "path_a { { call get_user() x = $__result__ goto next } }  # x is User\n"
+            "path_b { { call get_count() x = $__result__ goto next } } # x is int — CONFLICT!\n"
+            "\n"
+            "# RIGHT — use separate states\n"
+            "path_a { { call get_user() user = $__result__ goto process_user } }\n"
+            "path_b { { call get_count() count = $__result__ goto process_count } }\n"
+            "```"
+        )
+
     return f"{category}: {exc}"
 
 
@@ -374,9 +460,11 @@ When fixing a verifier error:
             "The error message in the input describes exactly what went wrong.\n"
             "Read it carefully. Apply the MINIMAL fix needed.\n\n"
             "**Common fix patterns:**\n"
+            "- **'call not allowed inside invoke halted'** → Move the `call` to a SEPARATE STATE\n"
             "- 'Precondition violation' with counterexample `x=\"\"` → Add `x != ''` to `llm_eval ensures`\n"
             "- 'Path condition infeasible' / 'unreachable state' → Remove the redundant `otherwise` branch; the llm_eval ensures already prevents that case\n"
-            "- 'Sub-plan not in uses' → Add the sub-plan name to `uses`\n\n"
+            "- 'Sub-plan not in uses' → Add the sub-plan name to `uses`\n"
+            "- 'only halting states' → Add a path to an `accepting` state for achievable tasks\n\n"
             "**Do NOT:**\n"
             "- Restructure the entire plan\n"
             "- Add defensive guards for conditions already guaranteed by ensures\n"
@@ -462,7 +550,7 @@ When fixing a verifier error:
         except (SyntaxError, KeyError, TypeError, ValueError) as exc:
             return PlannerResult(
                 plan=None, plan_def=None, plan_str=raw_dsl,
-                error=_format_parse_error(exc, raw_dsl),
+                error=_format_parse_error(exc),
             )
 
         # Step 2: Pre-validate expression strings before compilation
@@ -483,24 +571,25 @@ When fixing a verifier error:
         # Step 3: Compile
         try:
             plans = compile_plans(plan_defs, self.tool_registry, self.plan_registry)
-            available_actions = set([t.name for t in self.tool_registry.defs.values()])
+            available_actions = {t.name for t in self.tool_registry.defs.values()}
             for p in plans:
-                invoke_actions = {t.action for t in plans[p].transitions if t.is_sub_plan}
-                plans[p].actions = available_actions | invoke_actions
+                plans[p].actions = available_actions | {
+                    t.action for t in plans[p].transitions if t.is_sub_plan
+                }
         except SyntaxError as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,
-                error=_format_compile_error(exc, raw_dsl, category="Expression syntax error"),
+                error=_format_compile_error(exc, category="Expression syntax error"),
             )
         except (TypeError, ValueError) as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,
-                error=_format_compile_error(exc, raw_dsl, category="Plan compilation error"),
+                error=_format_compile_error(exc, category="Plan compilation error"),
             )
         except Exception as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,
-                error=_format_compile_error(exc, raw_dsl, category="Unexpected build error"),
+                error=_format_compile_error(exc, category="Unexpected build error"),
             )
 
         return PlannerResult(plan=plans, plan_def=plan_defs, plan_str=raw_dsl, error=None)

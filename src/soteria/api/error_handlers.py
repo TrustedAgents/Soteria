@@ -4,7 +4,6 @@ Instead of showing the entire common_mistakes.md for every error,
 this module provides targeted guidance based on the specific error category.
 """
 
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -23,27 +22,25 @@ def _load_mistake_file(category: str) -> str | None:
     return None
 
 
+_SPEC_TO_MISTAKE_CATEGORIES: dict[str, list[str]] = {
+    "GuardFeasibility": ["guards", "llm_eval"],
+    "PreconditionFeasibility": ["preconditions", "llm_eval"],
+    "EnsuresPostcondition": ["llm_eval", "variables"],
+    "StructuralReach": ["structural"],
+    "Adversarial": ["structural", "policy"],
+    "NoAcceptingState": ["structural", "policy"],
+    "Safety": ["policy"],
+    "InvokeOutcome": ["invoke"],
+    "Well-formedness": ["structural", "expressions"],
+    "Generation": ["expressions", "variables"],
+    "UndefinedVariable": ["variables", "guards"],
+    "PaymentFailure": ["invoke", "policy"],
+}
+
+
 def get_relevant_mistakes(spec: str) -> str:
-    """Get relevant mistake guidance for an error category.
-
-    Maps error spec categories to relevant mistake files.
-    """
-    # Mapping from spec categories to relevant mistake files
-    category_mapping = {
-        "GuardFeasibility": ["guards", "llm_eval"],
-        "PreconditionFeasibility": ["preconditions", "llm_eval"],
-        "EnsuresPostcondition": ["llm_eval", "variables"],
-        "StructuralReach": ["structural"],
-        "Adversarial": ["structural", "policy"],
-        "NoAcceptingState": ["structural", "policy"],
-        "Safety": ["policy"],
-        "InvokeOutcome": ["invoke"],
-        "Well-formedness": ["structural", "expressions"],
-        "Generation": ["expressions", "variables"],
-    }
-
-    # Default categories for unknown specs
-    categories = category_mapping.get(spec, ["expressions", "guards"])
+    """Get relevant mistake guidance for an error category."""
+    categories = _SPEC_TO_MISTAKE_CATEGORIES.get(spec, ["expressions", "guards"])
 
     parts = []
     for cat in categories:
@@ -124,7 +121,7 @@ def _handle_precondition_feasibility(message: str, fix: str | None) -> ErrorGuid
     # Add specific pattern if counterexample shows empty string
     if '=""' in counterexample or "=''" in counterexample:
         fix_patterns.insert(0,
-            f"The counterexample shows an empty value. Add `!= ''` to your llm_eval ensures."
+            "The counterexample shows an empty value. Add `!= ''` to your llm_eval ensures."
         )
 
     return ErrorGuidance(
@@ -310,26 +307,24 @@ def _handle_expression_syntax(message: str, fix: str | None) -> ErrorGuidance:
         category="ExpressionSyntax",
         summary="DSL expression has syntax or type errors.",
         fix_patterns=[
-            "Use uppercase AND/OR/NOT (not lowercase)",
+            "Boolean operators: `AND`/`and`, `OR`/`or`, `NOT`/`not` (both casings accepted; pick one consistently)",
             "Use single quotes for strings: 'value' not \"value\"",
             "Use == for comparison, = for assignment",
             "No chained comparisons: use `x > 0 AND x < 10` not `0 < x < 10`",
         ],
         examples=[
             """# WRONG
-x > 0 and y < 10        # lowercase 'and'
 status == "active"       # double quotes
 0 < x < 10              # chained comparison
 
 # RIGHT
-x > 0 AND y < 10        # uppercase AND
 status == 'active'      # single quotes
 x > 0 AND x < 10        # separate comparisons""",
         ],
         common_causes=[
             "Using Python syntax instead of DSL syntax",
-            "Lowercase boolean operators",
             "Double quotes instead of single quotes",
+            "Chained comparisons instead of explicit AND",
         ],
     )
 
@@ -386,6 +381,98 @@ reservation: Reservation""",
     )
 
 
+def _handle_undefined_variable(message: str, fix: str | None) -> ErrorGuidance:
+    """Handle undefined variable errors — variable used in guard but not defined on all paths."""
+    return ErrorGuidance(
+        category="UndefinedVariable",
+        summary="A variable is used in a guard but may not be defined on all paths to that state.",
+        fix_patterns=[
+            "Initialize the variable in the `vars` block with a default value",
+            "Ensure ALL incoming transitions to the state assign the variable",
+            "Restructure: split the state so the guard only runs after the variable is assigned",
+            "Move the check to a state that's only reachable after the assignment",
+        ],
+        examples=[
+            """# WRONG — comp_ok only assigned on one path
+check_compensation {
+    eligible => { invoke compensation(...) {
+        accepted(ok) => { comp_ok = ok goto final_check }
+        halted => { goto final_check }  # comp_ok NOT assigned!
+    }}
+}
+final_check {
+    comp_ok == true => { goto done }  # UNDEFINED on halted path!
+}
+
+# RIGHT (Option 1) — initialize in vars block
+vars { comp_ok: bool = false }
+check_compensation {
+    eligible => { invoke compensation(...) {
+        accepted(ok) => { comp_ok = ok goto final_check }
+        halted => { comp_ok = false goto final_check }  # Explicit assignment
+    }}
+}
+
+# RIGHT (Option 2) — use separate states per outcome
+check_compensation {
+    eligible => { invoke compensation(...) {
+        accepted(ok) => { goto comp_succeeded }
+        halted => { goto comp_failed }
+    }}
+}
+comp_succeeded { { goto done } }
+comp_failed { { goto handle_failure } }""",
+        ],
+        common_causes=[
+            "Sub-plan halted branch doesn't assign the same variables as accepted branch",
+            "Conditional assignment where some branches skip the assignment",
+            "Merging paths with different variable assignments at a common state",
+        ],
+    )
+
+
+def _handle_payment_failure(message: str, fix: str | None) -> ErrorGuidance:
+    """Handle payment-related errors (gift card balance, credit card declined, etc.)."""
+    return ErrorGuidance(
+        category="PaymentFailure",
+        summary="Payment method failed (insufficient balance, declined, etc.).",
+        fix_patterns=[
+            "Add `halted` branch to compensation/payment invoke to handle payment failures",
+            "Consider alternative payment methods or partial compensation",
+            "Transfer to human agent when payment cannot be processed",
+            "Document why compensation couldn't be applied and proceed with other tasks",
+        ],
+        examples=[
+            """# WRONG — no handling for payment failure
+invoke compensation(user_id, res_id, reason) {
+    accepted(amount) => { goto done }
+    halted => { goto error }  # Generic error, no recovery
+}
+
+# RIGHT — handle payment failure gracefully
+invoke compensation(user_id, res_id, reason) {
+    accepted(amount) => { comp_applied = true goto done }
+    halted => {
+        comp_applied = false
+        goto try_alternative  # Try another payment or proceed without
+    }
+}
+try_alternative {
+    # Try alternative payment, notify user, or transfer to human
+    { call send_message('Compensation could not be applied due to payment issue.')
+      goto partial_success }
+}
+accepting partial_success  # Task completed but compensation failed""",
+        ],
+        common_causes=[
+            "Gift card has insufficient balance",
+            "Credit card declined",
+            "Payment method expired or invalid",
+            "Compensation amount exceeds available credit",
+        ],
+    )
+
+
 def _handle_default(message: str, fix: str | None) -> ErrorGuidance:
     """Default handler for uncategorized errors."""
     return ErrorGuidance(
@@ -418,6 +505,8 @@ _HANDLERS: dict[str, Callable[[str, str | None], ErrorGuidance]] = {
     "ExpressionSyntax": _handle_expression_syntax,
     "InvokeOutcome": _handle_invoke_outcome,
     "UnknownType": _handle_unknown_type,
+    "UndefinedVariable": _handle_undefined_variable,
+    "PaymentFailure": _handle_payment_failure,
     "NoAcceptingState": _handle_adversarial,  # Similar to Adversarial
 }
 
@@ -500,13 +589,10 @@ def format_error_feedback(
         parts.append(f"{i}. {pattern}")
 
     if guidance.examples:
-        parts.extend([
-            "",
-            "### Example Fix",
-            "```",
-            guidance.examples[0],
-            "```",
-        ])
+        parts.append("")
+        parts.append("### Example Fix")
+        for example in guidance.examples:
+            parts.extend(["```", example, "```"])
 
     parts.extend([
         "",
