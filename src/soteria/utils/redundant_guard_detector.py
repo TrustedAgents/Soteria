@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from soteria.utils.schemas import PlanDef, LLMEvalDef
 
-from soteria.utils.precondition_propagator import compute_reachable
+from soteria.utils.precondition_propagator import compute_reachable, _build_outgoing_index
 
 
 @dataclass
@@ -27,18 +27,6 @@ class RedundantGuardWarning:
     guard_state: str
     guard_expr: str
     reason: str
-
-    def to_message(self) -> str:
-        """Generate a warning message."""
-        return (
-            f"Guard `{self.guard_expr}` at state '{self.guard_state}' is made "
-            f"unreachable by the llm_eval ensures at state '{self.llm_eval_state}'.\n"
-            f"  Ensures clause: `{self.ensures_clause}`\n"
-            f"  {self.reason}\n"
-            f"**Fix:** Remove the guard branch `{self.guard_expr} => {{ ... }}` "
-            f"and any associated halting/error states that are now unreachable."
-        )
-
 
 def detect_redundant_guards(plan_def: "PlanDef") -> list[RedundantGuardWarning]:
     """Detect guards that are made unreachable by prior llm_eval ensures.
@@ -66,14 +54,16 @@ def detect_redundant_guards(plan_def: "PlanDef") -> list[RedundantGuardWarning]:
         if dst not in reachable_cache:
             reachable_cache[dst] = compute_reachable(dst, plan_def)
 
+    outgoing = _build_outgoing_index(plan_def)
+
     for (llm_src, llm_dst), (output_vars, llm_def) in llm_eval_info.items():
         ensures = llm_def.ensures or ""
         if not ensures:
             continue
 
         for state in reachable_cache.get(llm_dst, set()):
-            for tdef in plan_def.transitions:
-                if tdef.src != state or not tdef.guard or tdef.guard == "otherwise":
+            for tdef in outgoing.get(state, []):
+                if not tdef.guard or tdef.guard == "otherwise":
                     continue
 
                 warning = _check_contradiction(

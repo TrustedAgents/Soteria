@@ -23,13 +23,12 @@ import z3
 _GUARD_KEYWORDS: frozenset[str] = frozenset({
     "AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False",
     "seq_len", "seq_map", "seq_fold_left", "seq_fold_lefti",
-    "seq_contains", "seq_all", "seq_any", "seq_count", "seq_indexof",
+    "seq_contains", "seq_all", "seq_any", "seq_indexof",
     "seq_filter", "seq_get", "seq_at", "seq_head", "seq_last",
     "has_key", "dict_get", "dict_get_or", "dict_keys",
     "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
     "otherwise", "int", "str", "bool", "float",
 })
-import traceback
 
 # --- Re-exports from z3_types ------------------------------------------------
 from soteria.utils.z3_types import (  # noqa: F401
@@ -71,7 +70,7 @@ from soteria.utils.dsl_parser import (  # noqa: F401
 
 # --- Direct imports for compile_plan ------------------------------------------
 from soteria.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
-from soteria.utils.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, ContractDef, TransitionDef
+from soteria.utils.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, TransitionDef
 from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
 from soteria.utils.exceptions import IncompleteContextError
 from soteria.plan.transition import AbsState, ActionContract, Transition, Val, Var
@@ -324,7 +323,7 @@ def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
 
             preds = incoming.get(state, [])
             if not preds:
-                # Unreachable state - leave as is
+                defined_at[state] = set()
                 continue
 
             # Compute intersection of (defined_at[pred] | vars_assigned_by_transition)

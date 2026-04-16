@@ -4,7 +4,6 @@ Instead of showing the entire common_mistakes.md for every error,
 this module provides targeted guidance based on the specific error category.
 """
 
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -23,29 +22,25 @@ def _load_mistake_file(category: str) -> str | None:
     return None
 
 
+_SPEC_TO_MISTAKE_CATEGORIES: dict[str, list[str]] = {
+    "GuardFeasibility": ["guards", "llm_eval"],
+    "PreconditionFeasibility": ["preconditions", "llm_eval"],
+    "EnsuresPostcondition": ["llm_eval", "variables"],
+    "StructuralReach": ["structural"],
+    "Adversarial": ["structural", "policy"],
+    "NoAcceptingState": ["structural", "policy"],
+    "Safety": ["policy"],
+    "InvokeOutcome": ["invoke"],
+    "Well-formedness": ["structural", "expressions"],
+    "Generation": ["expressions", "variables"],
+    "UndefinedVariable": ["variables", "guards"],
+    "PaymentFailure": ["invoke", "policy"],
+}
+
+
 def get_relevant_mistakes(spec: str) -> str:
-    """Get relevant mistake guidance for an error category.
-
-    Maps error spec categories to relevant mistake files.
-    """
-    # Mapping from spec categories to relevant mistake files
-    category_mapping = {
-        "GuardFeasibility": ["guards", "llm_eval"],
-        "PreconditionFeasibility": ["preconditions", "llm_eval"],
-        "EnsuresPostcondition": ["llm_eval", "variables"],
-        "StructuralReach": ["structural"],
-        "Adversarial": ["structural", "policy"],
-        "NoAcceptingState": ["structural", "policy"],
-        "Safety": ["policy"],
-        "InvokeOutcome": ["invoke"],
-        "Well-formedness": ["structural", "expressions"],
-        "Generation": ["expressions", "variables"],
-        "UndefinedVariable": ["variables", "guards"],
-        "PaymentFailure": ["invoke", "policy"],
-    }
-
-    # Default categories for unknown specs
-    categories = category_mapping.get(spec, ["expressions", "guards"])
+    """Get relevant mistake guidance for an error category."""
+    categories = _SPEC_TO_MISTAKE_CATEGORIES.get(spec, ["expressions", "guards"])
 
     parts = []
     for cat in categories:
@@ -126,7 +121,7 @@ def _handle_precondition_feasibility(message: str, fix: str | None) -> ErrorGuid
     # Add specific pattern if counterexample shows empty string
     if '=""' in counterexample or "=''" in counterexample:
         fix_patterns.insert(0,
-            f"The counterexample shows an empty value. Add `!= ''` to your llm_eval ensures."
+            "The counterexample shows an empty value. Add `!= ''` to your llm_eval ensures."
         )
 
     return ErrorGuidance(
@@ -312,26 +307,24 @@ def _handle_expression_syntax(message: str, fix: str | None) -> ErrorGuidance:
         category="ExpressionSyntax",
         summary="DSL expression has syntax or type errors.",
         fix_patterns=[
-            "Use uppercase AND/OR/NOT (not lowercase)",
+            "Boolean operators: `AND`/`and`, `OR`/`or`, `NOT`/`not` (both casings accepted; pick one consistently)",
             "Use single quotes for strings: 'value' not \"value\"",
             "Use == for comparison, = for assignment",
             "No chained comparisons: use `x > 0 AND x < 10` not `0 < x < 10`",
         ],
         examples=[
             """# WRONG
-x > 0 and y < 10        # lowercase 'and'
 status == "active"       # double quotes
 0 < x < 10              # chained comparison
 
 # RIGHT
-x > 0 AND y < 10        # uppercase AND
 status == 'active'      # single quotes
 x > 0 AND x < 10        # separate comparisons""",
         ],
         common_causes=[
             "Using Python syntax instead of DSL syntax",
-            "Lowercase boolean operators",
             "Double quotes instead of single quotes",
+            "Chained comparisons instead of explicit AND",
         ],
     )
 
@@ -596,13 +589,10 @@ def format_error_feedback(
         parts.append(f"{i}. {pattern}")
 
     if guidance.examples:
-        parts.extend([
-            "",
-            "### Example Fix",
-            "```",
-            guidance.examples[0],
-            "```",
-        ])
+        parts.append("")
+        parts.append("### Example Fix")
+        for example in guidance.examples:
+            parts.extend(["```", example, "```"])
 
     parts.extend([
         "",

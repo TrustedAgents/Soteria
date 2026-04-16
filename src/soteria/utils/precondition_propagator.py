@@ -30,15 +30,6 @@ class PreconditionRequirement:
     precondition: str
     precondition_description: str
 
-    def to_hint(self) -> str:
-        """Generate a hint for the planner about this requirement."""
-        return (
-            f"Variable '{self.output_var}' (from llm_eval at state '{self.llm_eval_state}') "
-            f"is used as an argument to '{self.downstream_action}' at state '{self.downstream_state}'. "
-            f"Add `{self.precondition}` to the llm_eval ensures clause."
-        )
-
-
 def compute_reachable(start: str, plan_def: "PlanDef") -> set[str]:
     """Compute all states reachable from *start* via BFS."""
     reachable: set[str] = set()
@@ -75,11 +66,12 @@ def analyze_llm_eval_preconditions(
     requirements: list[PreconditionRequirement] = []
 
     # Collect all llm_eval outputs keyed by (state, var) to handle duplicates.
-    llm_eval_outputs: dict[tuple[str, str], tuple["LLMEvalDef", "TransitionDef"]] = {}
+    # Stores (llm_eval_def, transition_def, output_type).
+    llm_eval_outputs: dict[tuple[str, str], tuple["LLMEvalDef", "TransitionDef", str | None]] = {}
     for tdef in plan_def.transitions:
         if tdef.llm_eval_def is not None:
             for odef in tdef.llm_eval_def.outputs:
-                llm_eval_outputs[(tdef.src, odef.name)] = (tdef.llm_eval_def, tdef)
+                llm_eval_outputs[(tdef.src, odef.name)] = (tdef.llm_eval_def, tdef, odef.type)
 
     if not llm_eval_outputs:
         return requirements
@@ -92,11 +84,8 @@ def analyze_llm_eval_preconditions(
         if dst not in reachable_cache:
             reachable_cache[dst] = compute_reachable(dst, plan_def)
 
-    for (src, out_var), (llm_eval_def, llm_tdef) in llm_eval_outputs.items():
+    for (src, out_var), (llm_eval_def, llm_tdef, out_type) in llm_eval_outputs.items():
         llm_dst = llm_tdef.dst
-        out_type = next(
-            (o.type for o in llm_eval_def.outputs if o.name == out_var), None
-        )
 
         reachable = reachable_cache.get(llm_dst, set())
 
@@ -263,20 +252,22 @@ def check_llm_eval_ensures_coverage(
     results: list[str] = []
     requirements = analyze_llm_eval_preconditions(plan_def, tool_registry, plan_registry)
 
+    llm_eval_by_state: dict[str, "TransitionDef"] = {}
+    for tdef in plan_def.transitions:
+        if tdef.llm_eval_def is not None:
+            llm_eval_by_state[tdef.src] = tdef
+
     for req in requirements:
-        if f"{req.output_var} != ''" not in req.precondition:
+        nonempty_check = f"{req.output_var} != ''"
+        if nonempty_check not in req.precondition:
             continue
 
-        llm_tdef = next(
-            (t for t in plan_def.transitions
-             if t.src == req.llm_eval_state and t.llm_eval_def is not None),
-            None,
-        )
+        llm_tdef = llm_eval_by_state.get(req.llm_eval_state)
         if llm_tdef is None:
             continue
 
         ensures_str = llm_tdef.llm_eval_def.ensures or ""
-        if f"{req.output_var} != ''" not in ensures_str:
+        if nonempty_check not in ensures_str:
             results.append(
                 f"llm_eval at state '{req.llm_eval_state}' produces '{req.output_var}' "
                 f"which is used by '{req.downstream_action}' requiring non-empty value. "

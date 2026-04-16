@@ -37,15 +37,6 @@ class SnowflakeLM(dspy.LM):
         Additional parameters passed to chat completions.
     """
 
-    AVAILABLE_MODELS = [
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-        "claude-opus-4-5",
-        "claude-sonnet-4-5",
-        "claude-sonnet-4",
-        "claude-haiku-4-5",
-    ]
-
     def __init__(
         self,
         model: str,
@@ -62,14 +53,10 @@ class SnowflakeLM(dspy.LM):
         self._api_key = api_key
         self._api_base = api_base.rstrip("/")
         self._timeout = timeout
-        self._kwargs = kwargs
         self._client = None
 
-        # DSPy LM attributes
         self.history: list[dict] = []
         self.kwargs = kwargs
-
-        # Initialize the provider name for DSPy compatibility
         self.provider = "snowflake"
 
     def _get_client(self):
@@ -118,20 +105,14 @@ class SnowflakeLM(dspy.LM):
         if prompt:
             messages = [{"role": "user", "content": prompt}] + messages
 
-        # Merge kwargs
-        call_kwargs = {**self._kwargs, **kwargs}
+        call_kwargs = {**self.kwargs, **kwargs}
         temperature = call_kwargs.pop("temperature", 0.7)
         max_tokens = call_kwargs.pop("max_tokens", 4096)
         # Cap max_tokens for Snowflake (some models have lower limits)
         max_tokens = min(max_tokens, 16000)
 
-        # Remove DSPy-specific parameters that shouldn't go to the OpenAI client
-        dspy_params = ["lm", "signature", "demos", "config", "cache"]
-        for param in dspy_params:
+        for param in ("lm", "signature", "demos", "config", "cache", "reasoning_effort"):
             call_kwargs.pop(param, None)
-
-        # Remove parameters that Snowflake doesn't support
-        call_kwargs.pop("reasoning_effort", None)
 
         logger.debug(
             f"Snowflake request: model={self.model}, "
@@ -169,8 +150,8 @@ class SnowflakeLM(dspy.LM):
 
             return [content]
 
-        except Exception as e:
-            logger.error(f"Snowflake request failed: {e}")
+        except Exception:
+            logger.exception("Snowflake request failed")
             raise
 
     def inspect_history(self, n: int = 1) -> list[dict]:

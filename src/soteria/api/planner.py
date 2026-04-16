@@ -92,36 +92,36 @@ class _PlanSignatureDSL(dspy.Signature):
     )
 
 
+_INVOKE_HALTED_CALL_FIX = (
+    "The `halted` branch of an `invoke` can ONLY contain variable updates and `goto`.\n"
+    "You CANNOT put a `call` statement inside it.\n\n"
+    "**WRONG:**\n"
+    "```\n"
+    "invoke sub_plan(args) {\n"
+    "    accepted(r) => { goto done }\n"
+    "    halted => { call transfer_to_human_agents('msg') goto error }  # ERROR!\n"
+    "}\n"
+    "```\n\n"
+    "**RIGHT:**\n"
+    "```\n"
+    "invoke sub_plan(args) {\n"
+    "    accepted(r) => { goto done }\n"
+    "    halted => { goto handle_failure }  # Only 'goto' here!\n"
+    "}\n"
+    "handle_failure {\n"
+    "    { call transfer_to_human_agents('msg') goto error }  # Call in separate state\n"
+    "}\n"
+    "```\n\n"
+    "Apply this pattern to EVERY invoke that has a `call` in its halted branch."
+)
+
+
 def _format_parse_error(exc: Exception) -> str:
     """Format a plan DSL parsing error for LLM feedback."""
     error_str = str(exc)
 
-    # Provide extra guidance for the most common parse error
     if "call" in error_str and "not allowed inside invoke" in error_str:
-        return (
-            f"DSL parse error: {exc}\n\n"
-            "## HOW TO FIX THIS SPECIFIC ERROR:\n\n"
-            "The `halted` branch of an `invoke` can ONLY contain variable updates and `goto`.\n"
-            "You CANNOT put a `call` statement inside it.\n\n"
-            "**WRONG:**\n"
-            "```\n"
-            "invoke sub_plan(args) {\n"
-            "    accepted(r) => { goto done }\n"
-            "    halted => { call transfer_to_human_agents('msg') goto error }  # ERROR!\n"
-            "}\n"
-            "```\n\n"
-            "**RIGHT:**\n"
-            "```\n"
-            "invoke sub_plan(args) {\n"
-            "    accepted(r) => { goto done }\n"
-            "    halted => { goto handle_failure }  # Only 'goto' here!\n"
-            "}\n"
-            "handle_failure {\n"
-            "    { call transfer_to_human_agents('msg') goto error }  # Call in separate state\n"
-            "}\n"
-            "```\n\n"
-            "Apply this pattern to EVERY invoke that has a `call` in its halted branch."
-        )
+        return f"DSL parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_HALTED_CALL_FIX}"
 
     return f"DSL parse error: {exc}"
 
@@ -460,12 +460,7 @@ When fixing a verifier error:
             "The error message in the input describes exactly what went wrong.\n"
             "Read it carefully. Apply the MINIMAL fix needed.\n\n"
             "**Common fix patterns:**\n"
-            "- **'call not allowed inside invoke halted'** → Move the `call` to a SEPARATE STATE:\n"
-            "  ```\n"
-            "  # WRONG: halted => { call transfer_to_human_agents('msg') goto err }\n"
-            "  # RIGHT: halted => { goto handle_fail }\n"
-            "  #        handle_fail { { call transfer_to_human_agents('msg') goto err } }\n"
-            "  ```\n"
+            "- **'call not allowed inside invoke halted'** → Move the `call` to a SEPARATE STATE\n"
             "- 'Precondition violation' with counterexample `x=\"\"` → Add `x != ''` to `llm_eval ensures`\n"
             "- 'Path condition infeasible' / 'unreachable state' → Remove the redundant `otherwise` branch; the llm_eval ensures already prevents that case\n"
             "- 'Sub-plan not in uses' → Add the sub-plan name to `uses`\n"
@@ -576,10 +571,11 @@ When fixing a verifier error:
         # Step 3: Compile
         try:
             plans = compile_plans(plan_defs, self.tool_registry, self.plan_registry)
-            available_actions = set([t.name for t in self.tool_registry.defs.values()])
+            available_actions = {t.name for t in self.tool_registry.defs.values()}
             for p in plans:
-                invoke_actions = {t.action for t in plans[p].transitions if t.is_sub_plan}
-                plans[p].actions = available_actions | invoke_actions
+                plans[p].actions = available_actions | {
+                    t.action for t in plans[p].transitions if t.is_sub_plan
+                }
         except SyntaxError as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,

@@ -13,7 +13,7 @@
 | 9 | Putting computed/derived values in `inputs` | Only user-provided inputs belong in `inputs`; move computed variables to `vars` with no initial value |
 | 10 | Adding an unnecessary loop for a task that is inherently linear | Model as a straight chain of states; only use back-edges when the task genuinely requires iteration |
 | 11 | Guard conditions across arms of the same state are not exhaustive or overlap | Guards in the same state should be mutually exclusive and cover all relevant cases; missing branches leave the FSM stuck |
-| 12 | Using lowercase `and`/`or`/`not` in expressions | Boolean keywords are uppercase: `AND`, `OR`, `NOT` |
+| 12 | Mixing boolean operator casing inconsistently | Both `AND`/`and`, `OR`/`or`, `NOT`/`not` are accepted; pick one style and use it consistently |
 | 13 | Using `=` for equality check — e.g., `status = 'ok'` | Use `==` for equality; `=` is only valid in update assignments |
 | 14 | Chained comparisons — e.g., `0 < x < 10` | Write `x > 0 AND x < 10`; chained comparisons are not supported |
 | 15 | Using `[1, 2, 3]` as a sequence literal | Use `make_seq(1, 2, 3)`; bracket literals are not valid |

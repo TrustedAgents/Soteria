@@ -33,8 +33,8 @@ def is_v2_format(data: dict) -> bool:
     """
     if "plans" in data:
         plans = data["plans"]
-        if plans and isinstance(plans[0], dict):
-            return "states" in plans[0] and isinstance(plans[0].get("states"), dict)
+        if plans and isinstance(plans[0], dict) and isinstance(plans[0].get("states"), dict):
+            return True
     elif "states" in data and isinstance(data.get("states"), dict):
         return True
     return False
@@ -166,9 +166,9 @@ def _parse_transition_v2(src: str, t: dict, plan_name: str) -> list[TransitionDe
     if "invoke" in t:
         return _parse_invoke_v2(src, t, guard, plan_name)
     elif "llm_eval" in t:
-        return [_parse_llm_eval_v2(src, dst, t, guard, update, plan_name)]
+        return [_parse_llm_eval_v2(src, dst, t, guard, update)]
     elif "foreach" in t:
-        return [_parse_foreach_v2(src, dst, t, guard, update, plan_name)]
+        return [_parse_foreach_v2(src, dst, t, guard, update)]
     else:
         # Simple call or noop
         action = t.get("call", "noop")
@@ -234,7 +234,7 @@ def _parse_invoke_v2(src: str, t: dict, guard: str | None, plan_name: str) -> li
 
 def _parse_llm_eval_v2(
     src: str, dst: str, t: dict, guard: str | None,
-    extra_update: dict[str, str], _plan_name: str,
+    extra_update: dict[str, str],
 ) -> TransitionDef:
     """Parse an llm_eval transition."""
     le = t["llm_eval"]
@@ -244,9 +244,14 @@ def _parse_llm_eval_v2(
     type_ = le.get("type")
 
     if isinstance(output, list):
+        types = type_ if isinstance(type_, list) else [type_] * len(output)
+        if len(types) != len(output):
+            raise ValueError(
+                f"llm_eval has {len(output)} outputs but {len(types)} types"
+            )
         outputs = [
             LLMEvalOutputDef(name=n, type=tp)
-            for n, tp in zip(output, type_ if isinstance(type_, list) else [type_] * len(output))
+            for n, tp in zip(output, types)
         ]
     else:
         outputs = [LLMEvalOutputDef(name=output, type=type_)]
@@ -282,7 +287,7 @@ def _parse_llm_eval_v2(
 
 def _parse_foreach_v2(
     src: str, dst: str, t: dict, guard: str | None,
-    extra_update: dict[str, str], _plan_name: str,
+    extra_update: dict[str, str],
 ) -> TransitionDef:
     """Parse a foreach transition."""
     fe = t["foreach"]
