@@ -5,12 +5,15 @@ Uses tau2-bench's orchestrator infrastructure (Orchestrator, UserSimulator,
 Environment, evaluation, checkpointing) with a custom SoteriaAgent that does
 per-sub-goal planning and plan-guarded execution.
 
+Supported domains: airline, retail
+
 Metrics computed per task:
   - **utility**: 1 if the task successfully executed (tau2 reward > 0), else 0
   - **conformance**: 1 if the Soteria trace does not violate any spec, else 0
 
 Usage:
     python run_conversational.py --domain airline --model openai/gpt-4o
+    python run_conversational.py --domain retail --model openai/gpt-4o
     python run_conversational.py --domain airline --model openai/gpt-4o --task_ids 0 1 2
     python run_conversational.py --domain airline --model openai/gpt-4o --use_decomposer
 """
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import traceback
 from pathlib import Path
 
@@ -33,9 +37,7 @@ from soteria.settings import resolve_api_key
 from soteria.utils.compile import PlanRegistry, ToolRegistry
 
 # Local benchmark imports
-from tools import setup_airline_tools
-from airline_specs import all_specs
-from run_experiments import load_airline_plans, _SafeJSONEncoder
+from run_experiments import _SafeJSONEncoder
 
 # SoteriaAgent (tau2 adapter)
 from soteria_agent import Tau2SoteriaAgent, make_soteria_agent_factory
@@ -58,6 +60,64 @@ from tau2.run import (
 from soteria.verify.trace import (
     check_all_specs as check_all_trace_specs,
 )
+
+
+# ---------------------------------------------------------------------------
+# Domain setup
+# ---------------------------------------------------------------------------
+
+SUPPORTED_DOMAINS = ("airline", "retail")
+
+_POLICY_SUFFIX = (
+    "\n<note> you should re-use available plans as much as possible."
+    "\n you must follow the above policy when generating the plan "
+    "by writing guards that check the requirements for each action. "
+    "You should not ask for user confirmation - assume they have approved "
+    "all the actions.</note>"
+)
+
+
+def _setup_domain(
+    domain: str,
+    tool_registry: ToolRegistry,
+    plan_registry: PlanRegistry,
+) -> tuple[list, str]:
+    """Register tools, load sub-plans, and return (specs, policy_str).
+
+    Each domain has a setup module that handles tool registration, built-in
+    plan loading, and spec definitions.
+    """
+    if domain == "airline":
+        from tools import setup_airline_tools
+        from airline_specs import all_specs
+        from run_experiments import load_airline_plans
+
+        setup_airline_tools(tool_registry)
+        load_airline_plans(tool_registry, plan_registry)
+        specs = all_specs()
+
+    elif domain == "retail":
+        import retail_setup
+        result = retail_setup.setup(tool_registry, plan_registry)
+        specs = result["specs"]["all"]()
+
+    else:
+        raise ValueError(
+            f"Unsupported domain: {domain!r}. Supported: {SUPPORTED_DOMAINS}"
+        )
+
+    logger.info(
+        f"Domain '{domain}': {len(tool_registry.defs)} tools, "
+        f"{len(plan_registry._plans)} sub-plans, {len(specs)} specs"
+    )
+
+    # Load policy
+    policy_path = Path(__file__).parent / "plans" / domain / "policy.md"
+    with open(policy_path) as f:
+        policy_str = f.read()
+    policy_str += _POLICY_SUFFIX
+
+    return specs, policy_str
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +315,17 @@ def main():
             f"Set --api_key or the appropriate environment variable."
         )
 
+    # Expose the API key via environment variables so tau2-bench's litellm
+    # calls (UserSimulator, evaluation) can pick it up automatically.
+    provider = args.model.split("/")[0].lower() if "/" in args.model else ""
+    if provider == "openai":
+        os.environ.setdefault("OPENAI_API_KEY", args.api_key)
+    elif provider == "anthropic":
+        os.environ.setdefault("ANTHROPIC_API_KEY", args.api_key)
+
+    if args.base_url:
+        os.environ.setdefault("OPENAI_API_BASE", args.base_url)
+
     # ------------------------------------------------------------------
     # Configure DSPy LM (global default for Soteria)
     # ------------------------------------------------------------------
@@ -274,32 +345,12 @@ def main():
     executor_lm = _make_lm(args.executor_model)
 
     # ------------------------------------------------------------------
-    # Set up Soteria components (airline domain)
+    # Set up Soteria components (domain-specific)
     # ------------------------------------------------------------------
-    if args.domain != "airline":
-        parser.error(f"Unsupported domain: {args.domain}. Supported: airline")
-
     tool_registry = ToolRegistry()
     plan_registry = PlanRegistry()
 
-    tool_defs, reset_db = setup_airline_tools(tool_registry)
-    logger.info(f"Registered {len(tool_defs)} airline tools")
-
-    load_airline_plans(tool_registry, plan_registry)
-    logger.info(f"Loaded {len(plan_registry._plans)} built-in sub-plans")
-
-    specs = all_specs()
-
-    policy_path = Path(__file__).parent / "plans" / "airline" / "policy.md"
-    with open(policy_path) as f:
-        policy_str = f.read()
-    policy_str += (
-        "\n<note> you should re-use available plans as much as possible."
-        "\n you must follow the above policy when generating the plan "
-        "by writing guards that check the requirements for each action. "
-        "You should not ask for user confirmation - assume they have approved "
-        "all the actions.</note>"
-    )
+    specs, policy_str = _setup_domain(args.domain, tool_registry, plan_registry)
 
     # ------------------------------------------------------------------
     # Register SoteriaAgent with tau2-bench
