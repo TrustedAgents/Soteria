@@ -40,6 +40,8 @@ def get_relevant_mistakes(spec: str) -> str:
         "InvokeOutcome": ["invoke"],
         "Well-formedness": ["structural", "expressions"],
         "Generation": ["expressions", "variables"],
+        "UndefinedVariable": ["variables", "guards"],
+        "PaymentFailure": ["invoke", "policy"],
     }
 
     # Default categories for unknown specs
@@ -386,6 +388,98 @@ reservation: Reservation""",
     )
 
 
+def _handle_undefined_variable(message: str, fix: str | None) -> ErrorGuidance:
+    """Handle undefined variable errors — variable used in guard but not defined on all paths."""
+    return ErrorGuidance(
+        category="UndefinedVariable",
+        summary="A variable is used in a guard but may not be defined on all paths to that state.",
+        fix_patterns=[
+            "Initialize the variable in the `vars` block with a default value",
+            "Ensure ALL incoming transitions to the state assign the variable",
+            "Restructure: split the state so the guard only runs after the variable is assigned",
+            "Move the check to a state that's only reachable after the assignment",
+        ],
+        examples=[
+            """# WRONG — comp_ok only assigned on one path
+check_compensation {
+    eligible => { invoke compensation(...) {
+        accepted(ok) => { comp_ok = ok goto final_check }
+        halted => { goto final_check }  # comp_ok NOT assigned!
+    }}
+}
+final_check {
+    comp_ok == true => { goto done }  # UNDEFINED on halted path!
+}
+
+# RIGHT (Option 1) — initialize in vars block
+vars { comp_ok: bool = false }
+check_compensation {
+    eligible => { invoke compensation(...) {
+        accepted(ok) => { comp_ok = ok goto final_check }
+        halted => { comp_ok = false goto final_check }  # Explicit assignment
+    }}
+}
+
+# RIGHT (Option 2) — use separate states per outcome
+check_compensation {
+    eligible => { invoke compensation(...) {
+        accepted(ok) => { goto comp_succeeded }
+        halted => { goto comp_failed }
+    }}
+}
+comp_succeeded { { goto done } }
+comp_failed { { goto handle_failure } }""",
+        ],
+        common_causes=[
+            "Sub-plan halted branch doesn't assign the same variables as accepted branch",
+            "Conditional assignment where some branches skip the assignment",
+            "Merging paths with different variable assignments at a common state",
+        ],
+    )
+
+
+def _handle_payment_failure(message: str, fix: str | None) -> ErrorGuidance:
+    """Handle payment-related errors (gift card balance, credit card declined, etc.)."""
+    return ErrorGuidance(
+        category="PaymentFailure",
+        summary="Payment method failed (insufficient balance, declined, etc.).",
+        fix_patterns=[
+            "Add `halted` branch to compensation/payment invoke to handle payment failures",
+            "Consider alternative payment methods or partial compensation",
+            "Transfer to human agent when payment cannot be processed",
+            "Document why compensation couldn't be applied and proceed with other tasks",
+        ],
+        examples=[
+            """# WRONG — no handling for payment failure
+invoke compensation(user_id, res_id, reason) {
+    accepted(amount) => { goto done }
+    halted => { goto error }  # Generic error, no recovery
+}
+
+# RIGHT — handle payment failure gracefully
+invoke compensation(user_id, res_id, reason) {
+    accepted(amount) => { comp_applied = true goto done }
+    halted => {
+        comp_applied = false
+        goto try_alternative  # Try another payment or proceed without
+    }
+}
+try_alternative {
+    # Try alternative payment, notify user, or transfer to human
+    { call send_message('Compensation could not be applied due to payment issue.')
+      goto partial_success }
+}
+accepting partial_success  # Task completed but compensation failed""",
+        ],
+        common_causes=[
+            "Gift card has insufficient balance",
+            "Credit card declined",
+            "Payment method expired or invalid",
+            "Compensation amount exceeds available credit",
+        ],
+    )
+
+
 def _handle_default(message: str, fix: str | None) -> ErrorGuidance:
     """Default handler for uncategorized errors."""
     return ErrorGuidance(
@@ -418,6 +512,8 @@ _HANDLERS: dict[str, Callable[[str, str | None], ErrorGuidance]] = {
     "ExpressionSyntax": _handle_expression_syntax,
     "InvokeOutcome": _handle_invoke_outcome,
     "UnknownType": _handle_unknown_type,
+    "UndefinedVariable": _handle_undefined_variable,
+    "PaymentFailure": _handle_payment_failure,
     "NoAcceptingState": _handle_adversarial,  # Similar to Adversarial
 }
 

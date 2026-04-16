@@ -79,3 +79,17 @@ plan main {
     accepting partial_success # Partial success is still accepting!
 }
 ```
+
+## Handle payment errors gracefully
+
+Payment operations can fail at runtime even if the plan is valid. Common errors:
+- "Gift card balance is not enough"
+- "Payment method not found"
+- "Not enough balance in payment method"
+
+**See [invoke.md](invoke.md) for detailed patterns on handling payment failures in sub-plan `halted` branches.**
+
+**Key principle**: Even if a payment fails, the plan should reach an accepting or halting state gracefully, not crash with an unhandled tool error. Options:
+1. Try a different payment method from `user.payment_methods`
+2. Notify user of the issue and transfer to human
+3. Complete other parts of the task and report partial success

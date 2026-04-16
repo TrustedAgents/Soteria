@@ -16,6 +16,11 @@ Example .soteria/settings.json::
             "anthropic": {
                 "model": "anthropic/claude-sonnet-4-20250514",
                 "api_key_env": "ANTHROPIC_API_KEY"
+            },
+            "snowflake": {
+                "model": "snowflake/claude-opus-4-6",
+                "api_key": "<your-snowflake-programmatic-access-token>",
+                "base_url": "https://<your-account>.snowflakecomputing.com/api/v2/cortex/v1"
             }
         }
     }
@@ -23,6 +28,9 @@ Example .soteria/settings.json::
 The ``default`` field selects which provider to use.  Each provider entry
 has a ``model`` string and an ``api_key_env`` naming the environment variable
 that holds the API key (keeping secrets out of the JSON file).
+
+For Snowflake Cortex, use ``api_key`` directly (programmatic access token)
+and ``base_url`` for the Cortex endpoint.
 
 Override the default at runtime with ``--model`` on the CLI or by passing
 ``model=`` to ``configure_lm`` / ``create_lm``.
@@ -151,6 +159,8 @@ def resolve_api_key(
             or os.environ.get("OPENAI_KEY")
             or os.environ.get("OPENAI_API_KEY")
         )
+    elif provider == "snowflake":
+        return os.environ.get("SNOWFLAKE_API_KEY")
     else:
         return (
             os.environ.get("OPENAI_KEY")
@@ -159,3 +169,29 @@ def resolve_api_key(
             or os.environ.get("AZURE_API_KEY")
             or os.environ.get("AZURE_OPENAI_API_KEY")
         )
+
+
+def resolve_base_url(
+    model: str | None = None,
+    base_url: str | None = None,
+) -> str | None:
+    """Resolve a base URL from explicit value or settings.
+
+    For Snowflake Cortex, the base_url is required and comes from settings.
+
+    Resolution order:
+    1. Explicit *base_url* argument (returned as-is if not None)
+    2. ``base_url`` from settings file (matching provider inferred from *model*)
+    """
+    if base_url:
+        return base_url
+
+    # Infer provider key from model string for settings lookup
+    if model and "/" in model:
+        provider_key = model.split("/")[0].lower()
+    else:
+        provider_key = None
+
+    # Try settings file
+    settings = load_settings(provider=provider_key)
+    return settings.get("base_url")

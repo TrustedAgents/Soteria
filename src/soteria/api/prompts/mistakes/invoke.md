@@ -42,3 +42,60 @@ log_and_error {
 ## Always check for reusable sub-plans
 
 Before writing complex logic, check if a sub-plan exists for it. Sub-plans are pre-verified.
+
+## Handle payment failures gracefully in halted branches
+
+Sub-plans that involve payments (compensation, reservation updates) may halt due to:
+- Gift card insufficient balance
+- Credit card declined
+- Certificate expired or already used
+- Payment amount mismatch
+
+**Always provide fallback logic in the halted branch**:
+```
+# WRONG — generic error handling
+invoke compensation(user_id, res_id, reason) {
+    accepted(amount) => { goto done }
+    halted => { goto error }  # No recovery attempted
+}
+
+# RIGHT — provide recovery or partial success path
+invoke compensation(user_id, res_id, reason) {
+    accepted(amount) => {
+        comp_applied = true
+        goto done
+    }
+    halted => {
+        comp_applied = false
+        goto try_alternative_or_notify
+    }
+}
+try_alternative_or_notify {
+    # Option 1: Try alternative payment method
+    # Option 2: Notify user and proceed without compensation
+    # Option 3: Transfer to human with full context
+    { call send_message('Unable to process compensation. A representative will follow up.')
+      goto partial_success }
+}
+accepting partial_success  # Task completed despite compensation failure
+```
+
+## Assign consistent variables across both branches
+
+When using invoke results in later guards, ensure BOTH branches assign the variable:
+```
+# WRONG — result only available in accepted branch
+invoke process(id) {
+    accepted(r) => { result = r  goto check }
+    halted => { goto check }  # result undefined!
+}
+check {
+    result.status == 'ok' => { ... }  # ERROR if halted
+}
+
+# RIGHT — assign default or use separate paths
+invoke process(id) {
+    accepted(r) => { result = r  success = true  goto check }
+    halted => { success = false  goto handle_failure }
+}
+```
