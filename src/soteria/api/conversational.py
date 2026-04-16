@@ -310,6 +310,14 @@ class SoteriaAgent:
         assert state.pgas_config is not None
         assert state.pending_action is not None
 
+        # Coerce the result to the expected type if it's a plain dict or
+        # list of dicts.  External tool execution (e.g. tau2-bench
+        # Environment) returns JSON-parsed dicts, but PGAS postcondition
+        # checking needs typed DataModel (Pydantic) instances for Z3
+        # conversion.
+        if not error and isinstance(result, (dict, list)):
+            result = self._coerce_tool_result(state.pending_action, result)
+
         # Install eval_action that returns the cached result
         if error:
             state.pgas.eval_action = lambda _f, _a: (None, str(result))
@@ -345,6 +353,45 @@ class SoteriaAgent:
     def get_accumulated_trace(self, state: SoteriaAgentState) -> list[TraceEvent]:
         """Return the accumulated trace across all sub-goals."""
         return list(state.accumulated_trace)
+
+    def _coerce_tool_result(self, action: str, result: Any) -> Any:
+        """Coerce a plain dict/list to the tool's expected return type.
+
+        PGAS postcondition checking requires typed DataModel instances
+        (Pydantic models) for Z3 conversion.  When tool results arrive
+        as JSON-parsed dicts (e.g. from an external Environment), this
+        method reconstructs the expected Pydantic model.
+        """
+        tool_def = self.tool_registry.defs.get(action)
+        if tool_def is None or tool_def.contract_def is None:
+            return result
+        result_type = tool_def.contract_def.result_type
+        if result_type is None:
+            return result
+        # Direct Pydantic model: dict -> Model.model_validate(dict)
+        if isinstance(result, dict) and hasattr(result_type, 'model_validate'):
+            try:
+                return result_type.model_validate(result)
+            except Exception as e:
+                logger.debug(f"[SoteriaAgent] Could not coerce {action} result "
+                             f"to {result_type.__name__}: {e}")
+        # List of dicts -> list of Pydantic models
+        if isinstance(result, list) and result:
+            import typing
+            origin = getattr(result_type, '__origin__', None)
+            if origin is list:
+                args = typing.get_args(result_type)
+                if args and hasattr(args[0], 'model_validate'):
+                    elem_type = args[0]
+                    try:
+                        return [
+                            elem_type.model_validate(item) if isinstance(item, dict) else item
+                            for item in result
+                        ]
+                    except Exception as e:
+                        logger.debug(f"[SoteriaAgent] Could not coerce {action} "
+                                     f"list result to list[{elem_type.__name__}]: {e}")
+        return result
 
     # ------------------------------------------------------------------
     # PGAS initialisation
@@ -396,9 +443,16 @@ class SoteriaAgent:
     def _step_pgas_once(
         self, state: SoteriaAgentState
     ) -> SystemConfig | Halt | None:
-        """Execute a single PGAS step."""
+        """Execute a single PGAS step.
+
+        Only called from :meth:`handle_tool_result` where ``eval_action``
+        returns a cached result.  ``_ToolCallYield`` is re-raised (it
+        should not fire here, but must not be swallowed).
+        """
         try:
             return state.pgas.step(state.pgas_config)
+        except _ToolCallYield:
+            raise
         except Exception as e:
             logger.error(f"[SoteriaAgent] PGAS step error: {e}")
             return None
@@ -641,8 +695,14 @@ class SoteriaAgent:
 # ---------------------------------------------------------------------------
 
 def _make_deferred_eval_action():
-    """Create an ``eval_action`` that raises :class:`_ToolCallYield`."""
+    """Create an ``eval_action`` that raises :class:`_ToolCallYield`.
+
+    ``noop`` is handled internally (returns 0, matching the registered
+    noop tool) so it never reaches the external Environment.
+    """
     def _deferred(action: str, args: tuple[Val, ...]):
+        if action == "noop":
+            return (0, None)
         raise _ToolCallYield(action, args)
     return _deferred
 
