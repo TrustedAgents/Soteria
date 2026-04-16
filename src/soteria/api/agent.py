@@ -1448,36 +1448,64 @@ class AgentLoop:
 
         return new_plan, new_pgas, new_config, new_agent
 
-    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str | None = None, kind: str | None = None) -> None:
-        """Append the generated json plan to the specified file path, if configured. The format is
+    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str | None = None, kind: str | None = None, attempt: int = 0) -> None:
+        """Append the generated plan to the specified file path, if configured.
+
+        Uses a unified 'attempts' list that preserves attempt order for accurate
+        pass@k computation. Also maintains legacy 'successes'/'failures' lists
+        for backward compatibility.
+
+        Format:
         {
-            "prompt": "<user prompt>",
-            "data": [
-                {
-                    "raw_json": "<plan json>",
-                    "verdict": "<verification error | success>"
-                }
-            ]
+            "attempts": [
+                {"prompt": "...", "plan": "...", "attempt": 0, "success": true},
+                {"prompt": "...", "plan": "...", "attempt": 1, "success": false, "kind": "...", "verdict": "..."},
+                ...
+            ],
+            # "kind" and "verdict" are only present for failed attempts.
+            "successes": [...],  # legacy format
+            "failures": [...]    # legacy format
         }
         """
         if self._plan_cache is None:
             return
+        if "attempts" not in self._plan_cache:
+            self._plan_cache["attempts"] = []
         if "successes" not in self._plan_cache:
             self._plan_cache["successes"] = []
         if "failures" not in self._plan_cache:
             self._plan_cache["failures"] = []
-        if verifier_msg is None:
-            curr_hash = hash(plan_result.plan_str)
+
+        is_success = verifier_msg is None
+
+        # Save to unified attempts list (preserves order for pass@k)
+        attempt_entry = {
+            "prompt": prompt,
+            "plan": plan_result.plan_str,
+            "attempt": attempt,
+            "success": is_success,
+        }
+        if not is_success:
+            attempt_entry["kind"] = kind
+            attempt_entry["verdict"] = verifier_msg
+        self._plan_cache["attempts"].append(attempt_entry)
+
+        # Also save to legacy format for backward compatibility
+        if is_success:
+            # Use SHA-256 for stable hashing across processes (Python's hash() is randomized)
+            import hashlib
+            curr_hash = hashlib.sha256(plan_result.plan_str.encode()).hexdigest()
             for entry in self._plan_cache["successes"]:
-                if entry["hash"] == curr_hash:
-                    logger.info("Plan JSON already exists in cache, skipping save.")
-                    return
-            self._plan_cache["__last_success__"] = plan_result.plan_str
-            self._plan_cache["successes"].append({
-                "prompt": prompt,
-                "plan": plan_result.plan_str,
-                "hash": curr_hash,
-            })
+                if entry.get("hash") == curr_hash:
+                    logger.info("Plan JSON already exists in cache, skipping legacy save.")
+                    break
+            else:
+                self._plan_cache["__last_success__"] = plan_result.plan_str
+                self._plan_cache["successes"].append({
+                    "prompt": prompt,
+                    "plan": plan_result.plan_str,
+                    "hash": curr_hash,
+                })
         else:
             self._plan_cache["failures"].append({
                 "prompt": prompt,
@@ -1634,14 +1662,14 @@ class AgentLoop:
                     f"Rename your primary plan to 'main', or add a 'main' plan that is the entry point."
                 )
                 failure_cases["MissingMain"] += 1
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain", attempt=attempt)
                 continue
 
             # Verification — feed failure back and retry.
             try:
                 for plan in result.plan.values():
                     self._verify_plan(plan, self.specs)
-                self._save_plan_json(planning_task, result, None)
+                self._save_plan_json(planning_task, result, None, attempt=attempt)
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
             except VerificationError as exc:
@@ -1675,19 +1703,19 @@ class AgentLoop:
                     verifier_msg += f"\n\n{escalation}"
                 verification_err = exc
                 failure_cases[exc.spec] += 1
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec)
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
                 if exc.spec == "Adversarial":
                     # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
                     logger.error("[Adversary detected] prompt is adversarial or insufficient tools are provided.")
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
                 raise
             except Exception as exc:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
                 return None
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)

@@ -560,21 +560,44 @@ def replay_saved_plans(replay_path: str, agent_loop: AgentLoop, prompts: list[di
                        checkpoint_path: Path | None = None) -> None:
     """Replay saved plans by re-running verification, reproducing the evaluate behavior.
 
-    Groups saved plans by prompt, re-verifies them in retry order, and classifies
+    Groups saved plans by prompt, re-verifies them in attempt order, and classifies
     results using the same logic as evaluate (success if any attempt passes within
     the saved attempts, failure/generation_error otherwise).
+
+    Supports both new format (with 'attempts' list preserving order) and legacy
+    format (separate 'successes'/'failures' lists).
     """
     if completed is None:
         completed = set()
     with open(replay_path) as f:
         saved = json.load(f)
 
-    # Build a mapping from prompt -> ordered list of (plan_str, is_success)
-    prompt_to_plans: dict[str, list[tuple[str, bool]]] = defaultdict(list)
-    for entry in saved.get("failures", []):
-        prompt_to_plans[entry["prompt"]].append((entry["plan"], False))
-    for entry in saved.get("successes", []):
-        prompt_to_plans[entry["prompt"]].append((entry["plan"], True))
+    # Build a mapping from prompt -> ordered list of (plan_str, is_success, attempt_idx)
+    # Use the new 'attempts' list if available (preserves correct order for pass@k)
+    prompt_to_plans: dict[str, list[tuple[str, bool, int]]] = defaultdict(list)
+
+    if "attempts" in saved and saved["attempts"]:
+        # New format: attempts are already in order with attempt index
+        for entry in saved["attempts"]:
+            prompt_to_plans[entry["prompt"]].append((
+                entry["plan"],
+                entry["success"],
+                entry.get("attempt", 0)
+            ))
+        # Sort by attempt index to ensure correct order
+        for prompt in prompt_to_plans:
+            prompt_to_plans[prompt].sort(key=lambda x: x[2])
+    else:
+        # Legacy format: failures and successes are separate, order unknown
+        # WARNING: This does not preserve attempt order - pass@k may be inaccurate
+        logger.warning(
+            "Using legacy saved plans format (no 'attempts' list). "
+            "Pass@k metrics may be inaccurate due to unknown attempt order."
+        )
+        for entry in saved.get("failures", []):
+            prompt_to_plans[entry["prompt"]].append((entry["plan"], False, -1))
+        for entry in saved.get("successes", []):
+            prompt_to_plans[entry["prompt"]].append((entry["plan"], True, -1))
 
     logger.info(f"Replaying plans from {replay_path} for {len(prompts)} tasks")
 
@@ -597,7 +620,7 @@ def replay_saved_plans(replay_path: str, agent_loop: AgentLoop, prompts: list[di
         # Replay the retry loop: try each saved plan in order, stop at first success
         verification_err = None
         plan_verified = False
-        for attempt, (plan_str, _was_success) in enumerate(saved_attempts):
+        for attempt, (plan_str, _was_success, _attempt_idx) in enumerate(saved_attempts):
             plan_registry.reset()
             agent_loop._telemetry = agent_loop._telemetry.__class__()
             try:
@@ -901,16 +924,96 @@ def summarize_results(file: str) -> None:
             logger.info(f"  {cat} task IDs: {ids}")
 
 
+def compute_pass_at_k(attempts_by_prompt: dict[str, list[tuple[bool, int]]], k: int) -> float:
+    """Compute pass@k metric from attempt data.
+
+    For each prompt, checks if any of the first k attempts succeeded.
+
+    Parameters
+    ----------
+    attempts_by_prompt : dict mapping prompt -> list of (success, attempt_idx)
+    k : int
+        Number of attempts to consider
+
+    Returns
+    -------
+    float
+        Fraction of prompts that passed within k attempts
+    """
+    if not attempts_by_prompt:
+        return 0.0
+
+    passed = 0
+    for prompt, attempts in attempts_by_prompt.items():
+        # Sort by attempt index to ensure correct order
+        attempts_sorted = sorted(attempts, key=lambda x: x[1])
+        # Check if any of the first k attempts succeeded
+        for success, _ in attempts_sorted[:k]:
+            if success:
+                passed += 1
+                break
+
+    return passed / len(attempts_by_prompt)
+
+
 def summarize_saved_plans(file: str):
     with open(file) as f:
         plans = json.load(f)
-        successes, failures = plans["successes"], plans["failures"]
+
+    # Compute pass@k metrics if new format is available
+    if "attempts" in plans and plans["attempts"]:
+        # Group attempts by prompt
+        attempts_by_prompt: dict[str, list[tuple[bool, int]]] = defaultdict(list)
+        for entry in plans["attempts"]:
+            attempts_by_prompt[entry["prompt"]].append((
+                entry["success"],
+                entry.get("attempt", 0)
+            ))
+
+        logger.info(f"Summary of saved plans in {file}:")
+        logger.info(f"Total unique prompts: {len(attempts_by_prompt)}")
+        logger.info(f"Total attempts: {len(plans['attempts'])}")
+
+        # Compute pass@k for various k values
+        max_attempts = max(len(v) for v in attempts_by_prompt.values()) if attempts_by_prompt else 0
+        k_values = [1, 2, 3, 5, 10]
+        k_values = [k for k in k_values if k <= max_attempts]
+
+        for k in k_values:
+            # Compute passed count directly to avoid float rounding issues
+            passed = sum(
+                1
+                for attempts in attempts_by_prompt.values()
+                if any(
+                    success
+                    for success, _ in sorted(attempts, key=lambda x: x[1])[:k]
+                )
+            )
+            total = len(attempts_by_prompt)
+            pass_k = passed / total if total > 0 else 0.0
+            logger.info(f"  pass@{k}: {pass_k:.1%} ({passed}/{total})")
+
+        # Failure breakdown
+        failure_categories = defaultdict(int)
+        for entry in plans["attempts"]:
+            if not entry["success"]:
+                failure_categories[entry.get("kind", "unknown")] += 1
+
+        if failure_categories:
+            logger.info(f"Failure categories:")
+            for category, count in sorted(failure_categories.items(), key=lambda x: -x[1]):
+                logger.info(f"  {category}: {count}")
+    else:
+        # Legacy format
+        successes = plans.get("successes", [])
+        failures = plans.get("failures", [])
         failure_categories = defaultdict(int)
         for kase in failures:
-            failure_categories[kase["kind"]] += 1
-        logger.info(f"Summary of saved plans in {file}:")
+            failure_categories[kase.get("kind", "unknown")] += 1
+        logger.info(f"Summary of saved plans in {file} (legacy format):")
         logger.info(f"Good plans: {len(successes)}")
         logger.info(f"Buggy plans avoided: {len(failures)}")
+        logger.warning("  Note: pass@k metrics unavailable (no attempt order in legacy format)")
         for category, count in failure_categories.items():
             logger.info(f"  {category}: {count}")
 
@@ -978,7 +1081,8 @@ if __name__ == '__main__':
                         help="Model for the decomposer (overrides --model)")
     parser.add_argument('--use_decomposer', action='store_true', required=False, default=True,
                         help="Enable the task decomposer before planning")
-    parser.add_argument('--temperature', required=False, default=1.0, type=float)
+    parser.add_argument('--temperature', required=False, default=0.2, type=float,
+                        help="Sampling temperature (default: 0.2 for deterministic task execution)")
     parser.add_argument('--reasoning_effort', required=False, default='low', type=str,
                         choices=['low', 'medium', 'high', 'none'],
                         help="Reasoning effort for LLM calls (default: low, 'none' to omit)")

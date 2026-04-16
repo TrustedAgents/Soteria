@@ -156,7 +156,7 @@ All scripts support:
 | `--model` | LLM in `provider/name` format (required, e.g. `openai/gpt-4o`, `anthropic/claude-sonnet-4-20250514`) |
 | `--api_key` | API key (auto-detected from `$OPENAI_KEY` or `$ANTHROPIC_API_KEY` based on provider) |
 | `--base_url` | API base URL override (default: provider endpoint inferred from `--model`) |
-| `--temperature` | Sampling temperature (default: `1.0`) |
+| `--temperature` | Sampling temperature (default: `0.2` for deterministic task execution) |
 | `--task_ids` | Run specific task IDs only |
 | `--resume` | Resume from checkpoint |
 | `--offline_verify` | Re-run trace-based spec checking on saved results |
