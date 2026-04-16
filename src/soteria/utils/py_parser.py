@@ -1,0 +1,1261 @@
+"""Python AST-based plan parser — parses restricted Python into PlanDef structures.
+
+Plans are written as valid Python functions and parsed via ``ast.parse()``.
+An AST walker extracts plan structure and converts Python expressions to DSL
+strings consumed by the existing ``parse_expr_with_axioms()``.
+
+Public API
+----------
+parse_plans_py(source: str) -> dict[str, PlanDef]
+"""
+from __future__ import annotations
+
+import ast
+import re
+from typing import Any
+
+from soteria.utils.schemas import (
+    ForeachDef, LLMEvalDef, LLMEvalOutputDef,
+    PlanDef, SubPlanCallDef, TransitionDef,
+)
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+def _error(msg: str, node: ast.AST, source: str) -> ValueError:
+    """Create a ValueError with source location context."""
+    lines = source.splitlines()
+    lineno = getattr(node, "lineno", 0)
+    col = getattr(node, "col_offset", 0)
+    line_text = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+    return ValueError(
+        f"Line {lineno}: {msg}\n"
+        f"  {line_text}\n"
+        f"  {' ' * col}^"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Expression conversion: Python AST → DSL string
+# ---------------------------------------------------------------------------
+
+# Comparison operator mapping
+_CMP_OPS = {
+    ast.Eq: "==",
+    ast.NotEq: "!=",
+    ast.Lt: "<",
+    ast.LtE: "<=",
+    ast.Gt: ">",
+    ast.GtE: ">=",
+}
+
+# Binary operator mapping
+_BIN_OPS = {
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.Div: "/",
+    ast.Mod: "%",
+}
+
+def normalize_expr_string(text: str) -> str:
+    """Convert a Python expression *string* to DSL-compatible form.
+
+    This handles ensures strings and other cases where the LLM writes
+    Python syntax inside a string literal that will be parsed by the
+    DSL expression parser.  Uses ``ast.parse`` + ``_ast_to_dsl`` to
+    perform the conversion.
+
+    If the string cannot be parsed as a Python expression (e.g. it
+    already uses DSL syntax like ``seq_map(x -> ...)``), it is returned
+    unchanged.
+    """
+    text = text.strip()
+    if not text:
+        return text
+    try:
+        tree = ast.parse(text, mode="eval")
+        return _ast_to_dsl(tree.body, text)
+    except SyntaxError:
+        # Not valid Python (may already be DSL syntax) — return as-is
+        return text
+
+
+# Mapping of Python function names to DSL equivalents
+_FUNC_RENAMES = {
+    "fold": "seq_fold_left",
+    "foldi": "seq_fold_lefti",
+    "at_most": "count_at_most",
+    "at_least": "count_at_least",
+    "exactly": "count_equals",
+}
+
+
+def _ast_to_dsl(node: ast.expr, source: str) -> str:
+    """Convert a Python AST expression node to a DSL expression string.
+
+    Recursively walks the AST and produces a string compatible with
+    ``parse_expr_with_axioms()``.  Python-specific constructs (``len()``,
+    list literals, comprehensions, ternary, ``in``) are converted to their
+    DSL equivalents.  DSL-native function calls pass through unchanged.
+    """
+    match node:
+        # -- Boolean operators --
+        case ast.BoolOp(op=ast.And(), values=vals):
+            parts = [_ast_to_dsl(v, source) for v in vals]
+            return " AND ".join(f"({p})" if " OR " in p else p for p in parts)
+        case ast.BoolOp(op=ast.Or(), values=vals):
+            parts = [_ast_to_dsl(v, source) for v in vals]
+            return " OR ".join(f"({p})" if " AND " in p else p for p in parts)
+        case ast.UnaryOp(op=ast.Not(), operand=x):
+            inner = _ast_to_dsl(x, source)
+            return f"NOT ({inner})" if " AND " in inner or " OR " in inner else f"NOT {inner}"
+        case ast.UnaryOp(op=ast.USub(), operand=x):
+            return f"-{_ast_to_dsl(x, source)}"
+
+        # -- Comparisons (including `in` / `not in`) --
+        case ast.Compare(left=left, ops=ops, comparators=comps):
+            return _convert_compare(left, ops, comps, source)
+
+        # -- Binary operators --
+        case ast.BinOp(left=l, op=op, right=r):
+            op_str = _BIN_OPS.get(type(op))
+            if op_str is None:
+                return ast.get_source_segment(source, node) or ast.unparse(node)
+            left_s = _ast_to_dsl(l, source)
+            right_s = _ast_to_dsl(r, source)
+            return f"{left_s} {op_str} {right_s}"
+
+        # -- len(x) → seq_len(x) --
+        case ast.Call(func=ast.Name(id="len"), args=[arg]) if not node.keywords:
+            return f"seq_len({_ast_to_dsl(arg, source)})"
+
+        # -- all(pred for x in s) → seq_all(x -> pred, s) --
+        case ast.Call(func=ast.Name(id="all"), args=[gen]) if isinstance(gen, ast.GeneratorExp):
+            return _convert_generator_builtin("seq_all", gen, source)
+        # -- any(pred for x in s) → seq_any(x -> pred, s) --
+        case ast.Call(func=ast.Name(id="any"), args=[gen]) if isinstance(gen, ast.GeneratorExp):
+            return _convert_generator_builtin("seq_any", gen, source)
+
+        # -- d.get(k, default) → dict_get_or(d, k, default) --
+        case ast.Call(func=ast.Attribute(value=obj, attr="get"), args=args) if len(args) == 2:
+            d = _ast_to_dsl(obj, source)
+            k = _ast_to_dsl(args[0], source)
+            default = _ast_to_dsl(args[1], source)
+            return f"dict_get_or({d}, {k}, {default})"
+
+        # -- Renamed function calls with lambda binders --
+        case ast.Call(func=ast.Name(id=fname), args=args) if fname in _FUNC_RENAMES:
+            return _convert_lambda_call(fname, args, node, source)
+
+        # -- Generic function calls (pass through) --
+        case ast.Call(func=func_node, args=args, keywords=kwargs):
+            return _convert_generic_call(func_node, args, kwargs, source)
+
+        # -- List literal → make_seq(...) --
+        case ast.List(elts=elts):
+            if not elts:
+                return "make_seq()"
+            items = ", ".join(_ast_to_dsl(e, source) for e in elts)
+            return f"make_seq({items})"
+
+        # -- List comprehension → seq_map(x -> body, s) --
+        case ast.ListComp(elt=body, generators=[gen]) if not gen.ifs:
+            target = gen.target
+            if not isinstance(target, ast.Name):
+                return ast.get_source_segment(source, node) or ast.unparse(node)
+            var = target.id
+            iter_s = _ast_to_dsl(gen.iter, source)
+            body_s = _ast_to_dsl(body, source)
+            return f"seq_map({var} -> {body_s}, {iter_s})"
+
+        # -- Ternary: a if c else b → ite(c, a, b) --
+        case ast.IfExp(test=test, body=body, orelse=orelse):
+            c = _ast_to_dsl(test, source)
+            a = _ast_to_dsl(body, source)
+            b = _ast_to_dsl(orelse, source)
+            return f"ite({c}, {a}, {b})"
+
+        # -- Attribute access: x.field --
+        case ast.Attribute(value=obj, attr=field):
+            return f"{_ast_to_dsl(obj, source)}.{field}"
+
+        # -- Subscript: x[i] or x['key'] --
+        case ast.Subscript(value=obj, slice=sl):
+            # s[-1] → seq_last(s)
+            if isinstance(sl, ast.UnaryOp) and isinstance(sl.op, ast.USub):
+                if isinstance(sl.operand, ast.Constant) and sl.operand.value == 1:
+                    return f"seq_last({_ast_to_dsl(obj, source)})"
+            obj_s = _ast_to_dsl(obj, source)
+            idx_s = _ast_to_dsl(sl, source)
+            return f"{obj_s}[{idx_s}]"
+
+        # -- Literals --
+        case ast.Constant(value=v):
+            if isinstance(v, bool):
+                return "true" if v else "false"
+            if isinstance(v, str):
+                return f"'{v}'"
+            if isinstance(v, (int, float)):
+                return str(v)
+            return ast.get_source_segment(source, node) or ast.unparse(node)
+
+        # -- Variable reference --
+        case ast.Name(id=name):
+            return name
+
+        # -- Parenthesized expressions are transparent in AST --
+
+        # -- Fallback: source text or unparse --
+        case _:
+            text = ast.get_source_segment(source, node)
+            if text is not None:
+                return text.strip()
+            return ast.unparse(node)
+
+
+def _convert_compare(
+    left: ast.expr,
+    ops: list[ast.cmpop],
+    comps: list[ast.expr],
+    source: str,
+) -> str:
+    """Convert an ast.Compare node to DSL string.
+
+    Handles standard comparisons and ``in`` / ``not in``.
+    Python chained comparisons (``a < b < c``) are expanded to
+    ``a < b AND b < c``.
+    """
+    parts: list[str] = []
+    prev = left
+    for op, comp in zip(ops, comps):
+        left_s = _ast_to_dsl(prev, source)
+        right_s = _ast_to_dsl(comp, source)
+
+        if isinstance(op, ast.In):
+            # e in s → seq_contains(s, e)
+            parts.append(f"seq_contains({right_s}, {left_s})")
+        elif isinstance(op, ast.NotIn):
+            # e not in s → NOT seq_contains(s, e)
+            parts.append(f"NOT seq_contains({right_s}, {left_s})")
+        else:
+            op_str = _CMP_OPS.get(type(op))
+            if op_str is None:
+                return ast.unparse(ast.Compare(left=left, ops=ops, comparators=comps))
+            parts.append(f"{left_s} {op_str} {right_s}")
+        prev = comp
+
+    if len(parts) == 1:
+        return parts[0]
+    return " AND ".join(parts)
+
+
+def _convert_generator_builtin(
+    dsl_name: str,
+    gen: ast.GeneratorExp,
+    source: str,
+) -> str:
+    """Convert ``all(pred for x in s)`` / ``any(...)`` to DSL."""
+    if len(gen.generators) != 1:
+        raise ValueError(
+            f"{dsl_name}: only single-variable generator expressions are supported"
+        )
+    comp = gen.generators[0]
+    if not isinstance(comp.target, ast.Name):
+        raise ValueError(f"{dsl_name}: generator target must be a simple variable")
+    var = comp.target.id
+    iter_s = _ast_to_dsl(comp.iter, source)
+    pred_s = _ast_to_dsl(gen.elt, source)
+    return f"{dsl_name}({var} -> {pred_s}, {iter_s})"
+
+
+def _convert_lambda_call(
+    fname: str,
+    args: list[ast.expr],
+    node: ast.Call,
+    source: str,
+) -> str:
+    """Convert ``fold(lambda acc, x: body, init, s)`` etc. to DSL.
+
+    The first argument must be a lambda whose parameters become DSL binders.
+    """
+    dsl_name = _FUNC_RENAMES[fname]
+    if not args or not isinstance(args[0], ast.Lambda):
+        raise _error(
+            f"'{fname}()' expects a lambda as the first argument, e.g. "
+            f"{fname}(lambda x: expr, ...)",
+            node, source,
+        )
+    lam: ast.Lambda = args[0]
+    param_names = [a.arg for a in lam.args.args]
+    body_s = _ast_to_dsl(lam.body, source)
+    rest_args = ", ".join(_ast_to_dsl(a, source) for a in args[1:])
+    binder = ", ".join(param_names) + " -> " + body_s
+    return f"{dsl_name}({binder}, {rest_args})"
+
+
+def _convert_generic_call(
+    func_node: ast.expr,
+    args: list[ast.expr],
+    kwargs: list[ast.keyword],
+    source: str,
+) -> str:
+    """Convert a generic function call, passing through DSL-native names."""
+    # Build function name string
+    if isinstance(func_node, ast.Name):
+        func_s = func_node.id
+    elif isinstance(func_node, ast.Attribute):
+        func_s = f"{_ast_to_dsl(func_node.value, source)}.{func_node.attr}"
+    else:
+        func_s = _ast_to_dsl(func_node, source)
+
+    parts = [_ast_to_dsl(a, source) for a in args]
+    # kwargs are not standard in DSL — pass through as-is for DSL-native calls
+    for kw in kwargs:
+        parts.append(f"{kw.arg}={_ast_to_dsl(kw.value, source)}")
+    return f"{func_s}({', '.join(parts)})"
+
+
+# ---------------------------------------------------------------------------
+# Type annotation conversion
+# ---------------------------------------------------------------------------
+
+def _annotation_to_type_str(node: ast.expr) -> str:
+    """Convert a Python type annotation AST node to a DSL type string."""
+    match node:
+        case ast.Name(id="int"):
+            return "int"
+        case ast.Name(id="str"):
+            return "str"
+        case ast.Name(id="string"):
+            return "string"
+        case ast.Name(id="bool"):
+            return "bool"
+        case ast.Name(id="float"):
+            return "real"
+        case ast.Name(id="real"):
+            return "real"
+        case ast.Subscript(value=ast.Name(id="list"), slice=elem):
+            return f"list[{_annotation_to_type_str(elem)}]"
+        case ast.Subscript(value=ast.Name(id="dict"), slice=ast.Tuple(elts=[k, v])):
+            return f"dict[{_annotation_to_type_str(k)}, {_annotation_to_type_str(v)}]"
+        case ast.Name(id=name):
+            return name  # custom datatype — pass through
+        case _:
+            return ast.unparse(node)
+
+
+# ---------------------------------------------------------------------------
+# Call argument extraction
+# ---------------------------------------------------------------------------
+
+def _parse_arg(node: ast.expr, source: str) -> dict[str, Any]:
+    """Convert a call argument to ``{"var": name}`` or ``{"literal": expr}``."""
+    if isinstance(node, ast.Name):
+        return {"var": node.id}
+    return {"literal": _ast_to_dsl(node, source)}
+
+
+# ---------------------------------------------------------------------------
+# Helpers to detect domain-specific calls
+# ---------------------------------------------------------------------------
+
+def _is_call_to(node: ast.AST, name: str) -> bool:
+    """Check if *node* is a Call to a function named *name*."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == name
+    )
+
+
+def _is_call_to_any(node: ast.AST, names: set[str]) -> bool:
+    """Check if *node* is a Call to any function in *names*."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in names
+    )
+
+
+def _get_call_name(node: ast.Call) -> str | None:
+    """Extract the function name from a Call node, or None."""
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    return None
+
+
+_ACTION_CALLS = {"call", "invoke", "llm_eval", "for_each"}
+
+
+def _is_action_stmt(stmt: ast.stmt) -> bool:
+    """Return True if *stmt* is or contains an action (call/invoke/llm_eval/for_each/match-invoke)."""
+    # Bare expression: call(...), invoke(...)
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+        return _is_call_to_any(stmt.value, _ACTION_CALLS)
+    # Assignment: var = call(...), var = invoke(...), var = for_each(...)
+    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call):
+        return _is_call_to_any(stmt.value, _ACTION_CALLS)
+    # Annotated assignment: var: type = llm_eval(...)
+    if isinstance(stmt, ast.AnnAssign) and stmt.value and isinstance(stmt.value, ast.Call):
+        return _is_call_to_any(stmt.value, _ACTION_CALLS)
+    # Match statement: match invoke(...)
+    if isinstance(stmt, ast.Match) and isinstance(stmt.subject, ast.Call):
+        return _is_call_to(stmt.subject, "invoke")
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Branch parsing
+# ---------------------------------------------------------------------------
+
+def _parse_branch(
+    source: str,
+    state_name: str,
+    guard: str | None,
+    stmts: list[ast.stmt],
+) -> TransitionDef | list[TransitionDef]:
+    """Parse a sequence of statements in one branch into TransitionDef(s).
+
+    Enforces: at most one action, ordering (action → updates → goto),
+    and goto must be the last statement.
+    """
+    if not stmts:
+        raise _error(
+            f"Empty branch in state '{state_name}'. Every branch must contain at least a goto().",
+            stmts[0] if stmts else ast.parse("pass").body[0], source,
+        )
+
+    # --- Classify statements ---
+    action_stmts: list[tuple[int, ast.stmt]] = []
+    update_stmts: list[tuple[int, ast.stmt]] = []
+    goto_stmt: ast.stmt | None = None
+    goto_idx: int = -1
+
+    for i, stmt in enumerate(stmts):
+        if isinstance(stmt, ast.Expr) and _is_call_to(stmt.value, "goto"):
+            goto_stmt = stmt
+            goto_idx = i
+        elif _is_action_stmt(stmt):
+            action_stmts.append((i, stmt))
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            update_stmts.append((i, stmt))
+        elif isinstance(stmt, ast.Match):
+            # match invoke(...) is an action
+            action_stmts.append((i, stmt))
+        elif isinstance(stmt, ast.If):
+            raise _error(
+                f"Nested if/elif/else inside a branch in state '{state_name}' is not allowed. "
+                f"The if/elif/else must be the top-level construct in the @state body.\n\n"
+                f"Fix: split the logic into a separate @state function. "
+                f"Move the if/elif/else into its own state, and goto() to it from here.",
+                stmt, source,
+            )
+        else:
+            raise _error(
+                f"Unsupported statement in state '{state_name}'. "
+                f"Only call(), invoke(), llm_eval(), for_each(), variable assignments, "
+                f"and goto() are allowed inside state branches.",
+                stmt, source,
+            )
+
+    # --- Validate goto ---
+    if goto_stmt is None:
+        raise _error(
+            f"Missing goto() in state '{state_name}'. Every branch must end with goto(state_name).",
+            stmts[-1], source,
+        )
+    if goto_idx != len(stmts) - 1:
+        raise _error(
+            f"goto() must be the last statement in state '{state_name}'. "
+            f"Move goto() to the end of the branch.",
+            stmts[goto_idx + 1], source,
+        )
+
+    # --- Validate one-action rule ---
+    if len(action_stmts) > 1:
+        action_lines = "\n".join(
+            f"  Line {s.lineno}: {ast.unparse(s)}" for _, s in action_stmts
+        )
+        # Generate fix suggestion with intermediate states
+        fix_parts = []
+        for j, (_, s) in enumerate(action_stmts):
+            sname = state_name if j == 0 else f"{state_name}_{j + 1}"
+            nxt = f"{state_name}_{j + 2}" if j < len(action_stmts) - 1 else _extract_goto_target(goto_stmt, source)
+            fix_parts.append(f"    @state\n    def {sname}():\n        {ast.unparse(s)}\n        goto({nxt})")
+        fix = "\n\n".join(fix_parts)
+        raise _error(
+            f"Multiple actions in state '{state_name}'. Each branch may contain "
+            f"at most one call/invoke/llm_eval/for_each.\n\n"
+            f"Found:\n{action_lines}\n\n"
+            f"Fix — split into separate states:\n\n{fix}",
+            action_stmts[1][1], source,
+        )
+
+    # --- Validate ordering: action before updates ---
+    if action_stmts and update_stmts:
+        action_idx = action_stmts[0][0]
+        first_update_idx = update_stmts[0][0]
+        if first_update_idx < action_idx:
+            raise _error(
+                f"Variable updates must come after the tool call in state '{state_name}'. "
+                f"Move the assignment after the call/invoke.",
+                update_stmts[0][1], source,
+            )
+
+    # --- Extract goto target ---
+    dst = _extract_goto_target(goto_stmt, source)
+
+    # --- Handle match invoke (returns list) ---
+    if action_stmts and isinstance(action_stmts[0][1], ast.Match):
+        return _parse_invoke_match(source, state_name, guard, action_stmts[0][1])
+
+    # --- Handle llm_eval ---
+    if action_stmts:
+        _, action_node = action_stmts[0]
+        if isinstance(action_node, ast.AnnAssign) and action_node.value and _is_call_to(action_node.value, "llm_eval"):
+            return _parse_llm_eval(source, state_name, guard, action_node, dst)
+        if isinstance(action_node, ast.Assign) and _is_call_to(action_node.value, "llm_eval"):
+            raise _error(
+                "llm_eval output must have a type annotation, e.g. "
+                "var: str = llm_eval(...)",
+                action_node, source,
+            )
+
+    # --- Handle for_each ---
+    if action_stmts:
+        _, action_node = action_stmts[0]
+        if isinstance(action_node, ast.Assign) and _is_call_to(action_node.value, "for_each"):
+            target = action_node.targets[0]
+            if not isinstance(target, ast.Name):
+                raise _error("for_each() must be assigned to a simple variable", action_node, source)
+            return _parse_foreach(source, state_name, guard, target.id, action_node.value, dst)
+        if isinstance(action_node, ast.Expr) and _is_call_to(action_node.value, "for_each"):
+            raise _error(
+                "for_each() must be assigned to a variable to capture results, e.g. "
+                "results = for_each(...)",
+                action_node, source,
+            )
+
+    # --- Standard transition: optional call/invoke + updates + goto ---
+    action: str = "noop"
+    args: list[dict[str, Any]] = []
+    update: dict[str, str] = {}
+    result_alias: str | None = None
+    sub_plan_call: SubPlanCallDef | None = None
+    invoke_outcome: str | None = None
+
+    if action_stmts:
+        _, action_node = action_stmts[0]
+        # Bare call/invoke (no assignment)
+        if isinstance(action_node, ast.Expr) and isinstance(action_node.value, ast.Call):
+            call_node = action_node.value
+            call_name = _get_call_name(call_node)
+            if call_name == "call":
+                action, args = _extract_call_args(call_node, source)
+            elif call_name == "invoke":
+                action, args, sub_plan_call = _extract_invoke_args(call_node, source)
+                invoke_outcome = "accepted"
+        # Assigned call/invoke: var = call(...)
+        elif isinstance(action_node, ast.Assign) and isinstance(action_node.value, ast.Call):
+            target = action_node.targets[0]
+            if not isinstance(target, ast.Name):
+                raise _error("call/invoke result must be assigned to a simple variable", action_node, source)
+            result_alias = target.id
+            call_node = action_node.value
+            call_name = _get_call_name(call_node)
+            if call_name == "call":
+                action, args = _extract_call_args(call_node, source)
+                update[result_alias] = "$__result__"
+            elif call_name == "invoke":
+                action, args, sub_plan_call = _extract_invoke_args(call_node, source)
+                update[result_alias] = "$__result__"
+                invoke_outcome = "accepted"
+
+    # --- Process update assignments ---
+    for _, stmt in update_stmts:
+        if isinstance(stmt, ast.Assign):
+            target = stmt.targets[0]
+            if not isinstance(target, ast.Name):
+                raise _error("Assignment target must be a simple variable", stmt, source)
+            var_name = target.id
+            expr_text = _ast_to_dsl(stmt.value, source)
+            # Rewrite result alias to $__result__
+            if result_alias and re.search(rf'\b{re.escape(result_alias)}\b', expr_text):
+                expr_text = re.sub(rf'\b{re.escape(result_alias)}\b', '$__result__', expr_text)
+            update[var_name] = expr_text
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value:
+            # var: type = expr (variable declaration with value — treated as update)
+            target = stmt.target
+            if not isinstance(target, ast.Name):
+                raise _error("Assignment target must be a simple variable", stmt, source)
+            var_name = target.id
+            expr_text = _ast_to_dsl(stmt.value, source)
+            if result_alias and re.search(rf'\b{re.escape(result_alias)}\b', expr_text):
+                expr_text = re.sub(rf'\b{re.escape(result_alias)}\b', '$__result__', expr_text)
+            update[var_name] = expr_text
+
+    return TransitionDef(
+        src=state_name,
+        dst=dst,
+        action=action,
+        args=args,
+        guard=guard,
+        update=update,
+        sub_plan_call=sub_plan_call,
+        invoke_outcome=invoke_outcome,
+    )
+
+
+def _extract_goto_target(stmt: ast.stmt, source: str) -> str:
+    """Extract the state name from ``goto(state_name)``."""
+    assert isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+    call = stmt.value
+    if not call.args or not isinstance(call.args[0], ast.Name):
+        raise _error(
+            "goto() argument must be a state name (bare identifier), e.g. goto(done)",
+            stmt, source,
+        )
+    return call.args[0].id
+
+
+def _extract_call_args(
+    call_node: ast.Call, source: str,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Extract ``(tool_name, args)`` from ``call(tool, arg1, arg2, ...)``."""
+    if not call_node.args:
+        raise _error("call() requires at least one argument: the tool name", call_node, source)
+    first = call_node.args[0]
+    if not isinstance(first, ast.Name):
+        raise _error(
+            "call() first argument must be a tool name (bare identifier), "
+            f"got: {ast.unparse(first)}",
+            first, source,
+        )
+    tool_name = first.id
+    args = [_parse_arg(a, source) for a in call_node.args[1:]]
+    return tool_name, args
+
+
+def _extract_invoke_args(
+    call_node: ast.Call, source: str,
+) -> tuple[str, list[dict[str, Any]], SubPlanCallDef]:
+    """Extract ``(action_name, args, sub_plan_call)`` from ``invoke(plan, arg1, ...)``."""
+    if not call_node.args:
+        raise _error("invoke() requires at least one argument: the plan name", call_node, source)
+    first = call_node.args[0]
+    if not isinstance(first, ast.Name):
+        raise _error(
+            "invoke() first argument must be a plan name (bare identifier)",
+            first, source,
+        )
+    plan_name = first.id
+    args = [_parse_arg(a, source) for a in call_node.args[1:]]
+    action_name = f"__invoke__{plan_name}"
+    sub_plan_call = SubPlanCallDef(plan_name=plan_name, args=args)
+    return action_name, args, sub_plan_call
+
+
+# ---------------------------------------------------------------------------
+# llm_eval
+# ---------------------------------------------------------------------------
+
+def _parse_llm_eval(
+    source: str,
+    state_name: str,
+    guard: str | None,
+    ann_assign: ast.AnnAssign,
+    dst: str,
+) -> TransitionDef:
+    """Parse ``var: type = llm_eval(infer(...), hint='...', ensures='...')``."""
+    call_node = ann_assign.value
+    assert isinstance(call_node, ast.Call)
+
+    # --- Extract outputs from annotation ---
+    outputs: list[LLMEvalOutputDef] = []
+    target = ann_assign.target
+    annotation = ann_assign.annotation
+
+    if isinstance(target, ast.Name):
+        # Single output: var: type = llm_eval(...)
+        oname = target.id
+        otype = _annotation_to_type_str(annotation)
+        outputs.append(LLMEvalOutputDef(name=oname, type=otype))
+    elif isinstance(target, ast.Tuple):
+        # Multi-output: (var1, var2): ... — not standard Python annotation syntax
+        # Handle via Tuple annotation if provided
+        raise _error(
+            "Multi-output llm_eval: annotate each variable separately, e.g.\n"
+            "  flight_number: str, passenger_name: str = llm_eval(...)\n"
+            "Note: this requires comma-separated annotated names before '='.",
+            ann_assign, source,
+        )
+    else:
+        raise _error("llm_eval output must be a simple variable with type annotation", ann_assign, source)
+
+    # --- Extract infer args ---
+    arg_names: list[str] = []
+    if call_node.args:
+        first_arg = call_node.args[0]
+        if _is_call_to(first_arg, "infer"):
+            for a in first_arg.args:
+                if isinstance(a, ast.Name):
+                    arg_names.append(a.id)
+                else:
+                    raise _error(
+                        "infer() arguments must be variable names",
+                        a, source,
+                    )
+        else:
+            raise _error(
+                "llm_eval() first argument must be infer(var1, var2, ...)",
+                first_arg, source,
+            )
+
+    # --- Extract kwargs ---
+    hint: str | None = None
+    ensures: str | None = None
+    retries: int = 3
+    model: str | None = None
+
+    for kw in call_node.keywords:
+        if kw.arg == "hint":
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                hint = kw.value.value
+            else:
+                raise _error("llm_eval hint must be a string literal", kw.value, source)
+        elif kw.arg == "ensures":
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                # Normalize Python expressions to DSL form (e.g. all(...) → seq_all(...))
+                ensures = normalize_expr_string(kw.value.value)
+            else:
+                raise _error("llm_eval ensures must be a string literal", kw.value, source)
+        elif kw.arg == "retries":
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
+                retries = kw.value.value
+            else:
+                raise _error("llm_eval retries must be an integer literal", kw.value, source)
+        elif kw.arg == "model":
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                model = kw.value.value
+            else:
+                raise _error("llm_eval model must be a string literal", kw.value, source)
+
+    if hint is None:
+        raise _error(
+            "llm_eval() missing required 'hint' keyword argument.\n"
+            "Fix: add hint='description of what to compute'",
+            call_node, source,
+        )
+    if ensures is None:
+        raise _error(
+            "llm_eval() missing required 'ensures' keyword argument.\n"
+            "Fix: add ensures='postcondition expression as string'",
+            call_node, source,
+        )
+
+    llm_eval_def = LLMEvalDef(
+        outputs=outputs,
+        args=arg_names,
+        ensures=ensures,
+        hint=hint,
+        retries=retries,
+        model=model,
+    )
+
+    # Build update map (same as existing dsl_parser)
+    update: dict[str, str] = {}
+    if len(outputs) == 1:
+        update[outputs[0].name] = "$__result__"
+    else:
+        for out in outputs:
+            update[out.name] = f"$__result__._f_{out.name}"
+
+    return TransitionDef(
+        src=state_name,
+        dst=dst,
+        action="$llm_eval",
+        args=[{"var": a} for a in arg_names],
+        guard=guard,
+        update=update,
+        llm_eval_def=llm_eval_def,
+    )
+
+
+# ---------------------------------------------------------------------------
+# foreach
+# ---------------------------------------------------------------------------
+
+def _parse_foreach(
+    source: str,
+    state_name: str,
+    guard: str | None,
+    result_var: str,
+    call_node: ast.Call,
+    dst: str,
+) -> TransitionDef:
+    """Parse ``var = for_each(elem, list_expr, when=..., do=tool(...))``."""
+    # --- Positional args ---
+    if len(call_node.args) < 2:
+        raise _error(
+            "for_each() requires at least 2 positional arguments: "
+            "for_each(elem_var, list_expr, when=..., do=tool(...))",
+            call_node, source,
+        )
+    elem_arg = call_node.args[0]
+    if not isinstance(elem_arg, ast.Name):
+        raise _error("for_each() first argument must be an element variable name", elem_arg, source)
+    elem_var = elem_arg.id
+    list_expr = _ast_to_dsl(call_node.args[1], source)
+
+    # --- Keyword args ---
+    elem_guard: str | None = None
+    action: str | None = None
+    action_args: list[dict[str, Any]] = []
+
+    for kw in call_node.keywords:
+        if kw.arg == "when":
+            elem_guard = _ast_to_dsl(kw.value, source)
+        elif kw.arg == "do":
+            if not isinstance(kw.value, ast.Call):
+                raise _error(
+                    "for_each(do=...) must be a tool call, e.g. do=get_status(f.id)",
+                    kw.value, source,
+                )
+            do_call = kw.value
+            if isinstance(do_call.func, ast.Name):
+                action = do_call.func.id
+            else:
+                raise _error(
+                    "for_each(do=...) tool name must be a bare identifier",
+                    do_call.func, source,
+                )
+            action_args = [_parse_arg(a, source) for a in do_call.args]
+
+    if action is None:
+        raise _error(
+            "for_each() missing required 'do' keyword argument.\n"
+            "Fix: add do=tool_name(args) to specify the tool to call per element",
+            call_node, source,
+        )
+
+    foreach_def = ForeachDef(
+        elem_var=elem_var,
+        list_expr=list_expr,
+        elem_guard=elem_guard,
+        action=action,
+        args=action_args,
+        result_var=result_var,
+    )
+
+    return TransitionDef(
+        src=state_name,
+        dst=dst,
+        action="$foreach",
+        args=action_args,
+        guard=guard,
+        update={},
+        foreach_def=foreach_def,
+    )
+
+
+# ---------------------------------------------------------------------------
+# invoke with match/case
+# ---------------------------------------------------------------------------
+
+def _parse_invoke_match(
+    source: str,
+    state_name: str,
+    guard: str | None,
+    match_node: ast.Match,
+) -> list[TransitionDef]:
+    """Parse ``match invoke(plan, args): case accepted(...): ... case halted(): ...``."""
+    subject = match_node.subject
+    if not _is_call_to(subject, "invoke"):
+        raise _error(
+            "match subject must be invoke(plan_name, args)",
+            subject, source,
+        )
+    _, args, sub_plan_call = _extract_invoke_args(subject, source)
+    action_name = f"__invoke__{sub_plan_call.plan_name}"
+
+    transitions: list[TransitionDef] = []
+
+    for case in match_node.cases:
+        pattern = case.pattern
+        # Expected: MatchCall(cls=Name('accepted'|'halted'), patterns=[...])
+        if not isinstance(pattern, ast.MatchClass):
+            raise _error(
+                "invoke match cases must be 'case accepted(...)' or 'case halted()'",
+                pattern, source,
+            )
+        if not isinstance(pattern.cls, ast.Name):
+            raise _error(
+                "invoke match case class must be 'accepted' or 'halted'",
+                pattern.cls, source,
+            )
+        outcome = pattern.cls.id
+        if outcome not in ("accepted", "halted"):
+            raise _error(
+                f"Unknown invoke outcome '{outcome}'. Use 'accepted' or 'halted'.",
+                pattern.cls, source,
+            )
+
+        # Extract output bindings from pattern
+        output_bindings: list[str] = []
+        if outcome == "accepted":
+            for p in pattern.patterns:
+                if isinstance(p, ast.MatchAs) and p.name:
+                    output_bindings.append(p.name)
+                elif isinstance(p, ast.MatchMapping):
+                    raise _error("Use positional patterns: case accepted(var1, var2)", p, source)
+                else:
+                    raise _error(
+                        "Each accepted() pattern must be a variable name",
+                        p, source,
+                    )
+
+        # Parse case body for updates and goto
+        update: dict[str, str] = {}
+        dst: str | None = None
+        for stmt in case.body:
+            if isinstance(stmt, ast.Expr) and _is_call_to(stmt.value, "goto"):
+                dst = _extract_goto_target(stmt, source)
+            elif isinstance(stmt, ast.Assign):
+                target = stmt.targets[0]
+                if not isinstance(target, ast.Name):
+                    raise _error("Assignment target must be a simple variable", stmt, source)
+                update[target.id] = _ast_to_dsl(stmt.value, source)
+            else:
+                raise _error(
+                    f"Only variable updates and goto() are allowed in invoke "
+                    f"'{outcome}' branches.",
+                    stmt, source,
+                )
+
+        if dst is None:
+            raise _error(
+                f"'{outcome}' branch in invoke at state '{state_name}' is missing a goto().",
+                case, source,
+            )
+
+        transitions.append(TransitionDef(
+            src=state_name,
+            dst=dst,
+            action=action_name,
+            args=args,
+            guard=guard,
+            update=update,
+            sub_plan_call=sub_plan_call,
+            invoke_outcome=outcome,
+            invoke_output_bindings=output_bindings if outcome == "accepted" else None,
+        ))
+
+    if not transitions:
+        raise _error(
+            "invoke match block has no cases. Add 'case accepted(...)' and/or 'case halted()'.",
+            match_node, source,
+        )
+
+    return transitions
+
+
+# ---------------------------------------------------------------------------
+# State body parsing
+# ---------------------------------------------------------------------------
+
+def _parse_state_body(
+    source: str,
+    state_name: str,
+    stmts: list[ast.stmt],
+) -> list[TransitionDef]:
+    """Parse a @state function body into TransitionDef(s)."""
+    if not stmts:
+        raise ValueError(f"State '{state_name}' has an empty body.")
+
+    transitions: list[TransitionDef] = []
+
+    # Find the structural construct (if/match) if any, and any preceding statements
+    struct_idx: int | None = None
+    for i, s in enumerate(stmts):
+        if isinstance(s, (ast.If, ast.Match)):
+            struct_idx = i
+            break
+
+    if struct_idx is not None:
+        struct_node = stmts[struct_idx]
+        prefix_stmts = stmts[:struct_idx]
+        suffix_stmts = stmts[struct_idx + 1:]
+
+        # Reject statements after the if/match
+        if suffix_stmts:
+            raise _error(
+                f"In state '{state_name}': no statements are allowed after "
+                f"if/elif/else or match. Move all logic inside the branches.",
+                suffix_stmts[0], source,
+            )
+
+        # Reject assignments before if/match with clear guidance
+        if prefix_stmts:
+            prefix_lines = "\n".join(
+                f"  Line {s.lineno}: {ast.unparse(s)}" for s in prefix_stmts
+            )
+            kind = "if/elif/else" if isinstance(struct_node, ast.If) else "match"
+            raise _error(
+                f"In state '{state_name}': statements before {kind} are not allowed. "
+                f"Each transition's updates are tied to a specific branch.\n\n"
+                f"Found before {kind}:\n{prefix_lines}\n\n"
+                f"Fix: move these assignments to a preceding state that goto()s to '{state_name}', "
+                f"or put them inside the branch where they're needed.",
+                prefix_stmts[0], source,
+            )
+
+        # Parse the structural construct
+        if isinstance(struct_node, ast.If):
+            _collect_if_branches(source, state_name, struct_node, transitions)
+        else:
+            transitions.extend(_parse_invoke_match(source, state_name, None, struct_node))
+    else:
+        # Unconditional — all statements form one branch
+        result = _parse_branch(source, state_name, None, stmts)
+        if isinstance(result, list):
+            transitions.extend(result)
+        else:
+            transitions.append(result)
+
+    return transitions
+
+
+def _collect_if_branches(
+    source: str,
+    state_name: str,
+    if_node: ast.If,
+    transitions: list[TransitionDef],
+) -> None:
+    """Recursively collect branches from an if/elif/else chain."""
+    # if branch
+    guard_text = _ast_to_dsl(if_node.test, source)
+    result = _parse_branch(source, state_name, guard_text, if_node.body)
+    if isinstance(result, list):
+        transitions.extend(result)
+    else:
+        transitions.append(result)
+
+    # elif / else
+    if if_node.orelse:
+        if len(if_node.orelse) == 1 and isinstance(if_node.orelse[0], ast.If):
+            # elif chain
+            _collect_if_branches(source, state_name, if_node.orelse[0], transitions)
+        else:
+            # else branch
+            result = _parse_branch(source, state_name, "otherwise", if_node.orelse)
+            if isinstance(result, list):
+                transitions.extend(result)
+            else:
+                transitions.append(result)
+
+
+# ---------------------------------------------------------------------------
+# Plan function parsing
+# ---------------------------------------------------------------------------
+
+def _parse_plan_function(source: str, func: ast.FunctionDef) -> PlanDef:
+    """Parse a top-level ``def plan_name(...):`` into a PlanDef."""
+    name = func.name
+    variables: dict[str, str] = {}
+    initial_ctx: dict[str, Any] = {}
+    input_names: list[str] = []
+    requires_list: list[str] = []
+    ensures_list: list[str] = []
+    accepting: list[str] = []
+    halting: list[str] = []
+    transitions: list[TransitionDef] = []
+    state_order: list[str] = []
+    uses: list[str] = []
+    outputs: dict[str, str] = {}
+
+    def _register_state(label: str) -> None:
+        if label not in state_order:
+            state_order.append(label)
+
+    # --- Function parameters (sub-plan inputs, type-only) ---
+    for arg in func.args.args:
+        vname = arg.arg
+        if arg.annotation:
+            vtype = _annotation_to_type_str(arg.annotation)
+        else:
+            raise _error(
+                f"Parameter '{vname}' must have a type annotation, e.g. {vname}: str",
+                arg, source,
+            )
+        variables[vname] = vtype
+        input_names.append(vname)
+
+    # --- Return annotation → outputs ---
+    if func.returns:
+        ret = func.returns
+        # Expect Outputs(name=type, ...)
+        if isinstance(ret, ast.Call) and isinstance(ret.func, ast.Name) and ret.func.id == "Outputs":
+            for kw in ret.keywords:
+                oname = kw.arg
+                otype = _annotation_to_type_str(kw.value)
+                outputs[oname] = otype
+                variables[oname] = otype
+        else:
+            raise _error(
+                "Return annotation must be Outputs(name=type, ...), e.g. "
+                "-> Outputs(refund_amount=int)",
+                ret, source,
+            )
+
+    # --- Walk function body ---
+    for stmt in func.body:
+        # Annotated assignment: var: type = value (inputs)
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            vname = stmt.target.id
+            vtype = _annotation_to_type_str(stmt.annotation)
+            variables[vname] = vtype
+            input_names.append(vname)
+            if stmt.value is not None:
+                initial_ctx[vname] = _ast_to_dsl(stmt.value, source)
+
+        # Expression statement: requires(), ensures(), uses(), accepting(), halting()
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            call = stmt.value
+            fname = _get_call_name(call)
+            if fname == "requires":
+                for arg in call.args:
+                    requires_list.append(_ast_to_dsl(arg, source))
+            elif fname == "ensures":
+                for arg in call.args:
+                    ensures_list.append(_ast_to_dsl(arg, source))
+            elif fname == "uses":
+                for arg in call.args:
+                    if isinstance(arg, ast.Name):
+                        uses.append(arg.id)
+                    else:
+                        raise _error("uses() arguments must be plan names (bare identifiers)", arg, source)
+            elif fname == "accepting":
+                for arg in call.args:
+                    if isinstance(arg, ast.Name):
+                        accepting.append(arg.id)
+                        _register_state(arg.id)
+                    else:
+                        raise _error("accepting() argument must be a state name", arg, source)
+            elif fname == "halting":
+                for arg in call.args:
+                    if isinstance(arg, ast.Name):
+                        halting.append(arg.id)
+                        _register_state(arg.id)
+                    else:
+                        raise _error("halting() argument must be a state name", arg, source)
+            else:
+                raise _error(
+                    f"Unknown top-level call '{fname}()'. "
+                    f"Expected: requires(), ensures(), uses(), accepting(), halting(), "
+                    f"or a @state function.",
+                    stmt, source,
+                )
+
+        # @state decorated function
+        elif isinstance(stmt, ast.FunctionDef) and any(
+            isinstance(d, ast.Name) and d.id == "state" for d in stmt.decorator_list
+        ):
+            sname = stmt.name
+            _register_state(sname)
+            if stmt.args.args:
+                raise _error(
+                    f"State function '{sname}' must not have parameters. "
+                    f"States access plan variables directly.",
+                    stmt, source,
+                )
+            try:
+                for tdef in _parse_state_body(source, sname, stmt.body):
+                    _register_state(tdef.dst)
+                    transitions.append(tdef)
+            except ValueError as exc:
+                raise ValueError(f"In state '{sname}': {exc}") from exc
+
+        # Pass statement (allowed at top level for empty plans)
+        elif isinstance(stmt, ast.Pass):
+            continue
+
+        else:
+            raise _error(
+                "Unexpected statement in plan body. Expected: variable declarations, "
+                "requires(), ensures(), uses(), @state functions, accepting(), halting().",
+                stmt, source,
+            )
+
+    initial_state = state_order[0] if state_order else ""
+
+    return PlanDef(
+        name=name,
+        states=state_order,
+        initial_state=initial_state,
+        accepting=accepting,
+        halting=halting,
+        variables=variables,
+        transitions=transitions,
+        initial_ctx=initial_ctx,
+        input_names=input_names,
+        requires=requires_list,
+        ensures=ensures_list,
+        uses=uses,
+        outputs=outputs,
+        source=source,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def parse_plans_py(source: str) -> dict[str, PlanDef]:
+    """Parse Python source containing plan definitions into PlanDef objects.
+
+    Each top-level ``def`` in the source is treated as a plan definition.
+    Returns a dict mapping plan names to their :class:`PlanDef`.
+
+    Parameters
+    ----------
+    source : str
+        Python source code containing one or more plan functions.
+
+    Raises
+    ------
+    ValueError
+        On syntax errors, structural violations, or unsupported constructs.
+    SyntaxError
+        If the source is not valid Python.
+    """
+    if not source.strip():
+        return {}
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise SyntaxError(
+            f"Plan source is not valid Python: {exc.msg}\n"
+            f"Line {exc.lineno}: {exc.text}"
+        ) from exc
+
+    plans: dict[str, PlanDef] = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            pdef = _parse_plan_function(source, node)
+            if pdef.name in plans:
+                raise ValueError(f"Duplicate plan name: '{pdef.name}'")
+            plans[pdef.name] = pdef
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue  # silently skip imports
+        elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            continue  # skip module docstrings
+        else:
+            raise _error(
+                "Only function definitions (plans) are allowed at the top level.",
+                node, source,
+            )
+
+    return plans

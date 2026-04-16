@@ -1,88 +1,80 @@
 # Expression Syntax Mistakes
 
-These errors occur when DSL expressions have syntax or type problems.
+These errors occur when expressions have syntax or type problems.
 
-## Boolean operators are UPPERCASE
-```
+## Boolean operators
+
+Use Python-style `and`, `or`, `not`:
+
+```python
 # WRONG
-x > 0 and y < 10
+if x > 0 && y > 0:      # && not supported
+if !active:              # ! not supported
 
 # RIGHT
-x > 0 AND y < 10
+if x > 0 and y > 0:
+if not active:
 ```
 
-## Equality uses `==`, not `=`
-```
-# WRONG (this is assignment)
-status = 'ok'
+## Single quotes for strings
 
-# RIGHT (this is comparison)
-status == 'ok'
-```
-
-## Strings use single quotes
-```
+```python
 # WRONG
-status == "active"
+name == "alice"          # double quotes work but single preferred for consistency
 
 # RIGHT
-status == 'active'
+name == 'alice'
 ```
 
 ## No chained comparisons
-```
+
+```python
 # WRONG
-0 < x < 10
+if 0 < x < 10:          # chained comparison
 
 # RIGHT
-x > 0 AND x < 10
+if x > 0 and x < 10:
 ```
 
-## Lists use make_seq, not brackets
-```
+## `==` for comparison, `=` for assignment
+
+```python
 # WRONG
-items = [1, 2, 3]
+if x = 5:               # assignment in guard
 
 # RIGHT
-items = make_seq(1, 2, 3)
+if x == 5:              # comparison
+    x = x + 1           # assignment in update
 ```
 
-## Field access uses bare identifiers
-```
-# WRONG
-obj.'field_name'
+## Field access requires correct type
 
-# RIGHT
-obj.field_name
-```
+```python
+# WRONG — accessing field on a list
+reservation.flights.flight_number   # flights is a list, not a struct
 
-## Constructor arguments are positional
-```
-# WRONG
-Point.make(x=1, y=2)
-
-# RIGHT
-Point.make(1, 2)
+# RIGHT — index first, then access field
+reservation.flights[0].flight_number
+# Or use comprehension:
+any(f.flight_number == target for f in reservation.flights)
 ```
 
-## Not all list[X] types are available
+## `in` operator for containment
 
-Only use `list[T]` types that are explicitly listed in the available types. The verifier doesn't auto-create list types:
-```
-# WRONG — if list[Reservation] is not in the types list
-reservations: list[Reservation]
-
-# RIGHT — use the singular type and work with it via tool calls
-reservation: Reservation
+```python
+# `in` works for both lists and dicts
+if item in items:           # list containment
+if 'key' in config:         # dict key check
 ```
 
-## Everything must be on a single line
+## List operations
 
-DSL guards, expressions, and call arguments must NOT span multiple lines with `\n` line breaks inside strings:
-```
-# WRONG — newline embedded in expression
-"guard": "x > 0\n  AND y > 0"
-
-# RIGHT — single line
-"guard": "x > 0 AND y > 0"
+```python
+len(flights)                              # length
+[f.price for f in flights]                # map
+all(f.status == 'ok' for f in flights)    # all
+any(f.cancelled for f in flights)         # any
+'economy' in cabins                       # contains
+fold(lambda acc, x: acc + x, 0, items)   # fold (sum)
+at_most(lambda x: x > 0, items, 3)       # at most 3 positive
 ```

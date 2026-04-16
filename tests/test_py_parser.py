@@ -1,0 +1,1119 @@
+"""Unit tests for the Python AST-based plan parser.
+
+Tests parse_plans_py() and the PlanDef it produces — mirrors
+test_dsl_parser.py structure for parity.
+"""
+
+import ast
+import pytest
+
+from soteria.utils.py_parser import parse_plans_py, _ast_to_dsl, normalize_expr_string
+
+
+# ---------------------------------------------------------------------------
+# Helper
+# ---------------------------------------------------------------------------
+
+def one_plan(text: str):
+    """Parse text containing exactly one plan and return its PlanDef."""
+    plans = parse_plans_py(text)
+    assert len(plans) == 1, f"Expected 1 plan, got {list(plans)}"
+    return list(plans.values())[0]
+
+
+# ===========================================================================
+# _ast_to_dsl expression conversion
+# ===========================================================================
+
+class TestAstToDsl:
+    """Test the Python AST → DSL string conversion."""
+
+    def _convert(self, expr_str: str) -> str:
+        """Parse a Python expression and convert to DSL string."""
+        tree = ast.parse(expr_str, mode="eval")
+        return _ast_to_dsl(tree.body, expr_str)
+
+    def test_integer(self):
+        assert self._convert("42") == "42"
+
+    def test_negative_integer(self):
+        assert self._convert("-1") == "-1"
+
+    def test_float(self):
+        assert self._convert("3.14") == "3.14"
+
+    def test_string(self):
+        assert self._convert("'hello'") == "'hello'"
+
+    def test_true(self):
+        assert self._convert("True") == "true"
+
+    def test_false(self):
+        assert self._convert("False") == "false"
+
+    def test_variable(self):
+        assert self._convert("x") == "x"
+
+    def test_attribute(self):
+        assert self._convert("x.field") == "x.field"
+
+    def test_nested_attribute(self):
+        assert self._convert("x.a.b") == "x.a.b"
+
+    def test_subscript_int(self):
+        assert self._convert("x[0]") == "x[0]"
+
+    def test_subscript_string(self):
+        assert self._convert("x['key']") == "x['key']"
+
+    def test_subscript_neg_one(self):
+        assert self._convert("s[-1]") == "seq_last(s)"
+
+    def test_arithmetic_add(self):
+        assert self._convert("x + 1") == "x + 1"
+
+    def test_arithmetic_sub(self):
+        assert self._convert("x - y") == "x - y"
+
+    def test_arithmetic_mul(self):
+        assert self._convert("x * 2") == "x * 2"
+
+    def test_arithmetic_div(self):
+        assert self._convert("x / y") == "x / y"
+
+    def test_arithmetic_mod(self):
+        assert self._convert("x % 3") == "x % 3"
+
+    def test_comparison_gt(self):
+        assert self._convert("x > 0") == "x > 0"
+
+    def test_comparison_eq(self):
+        assert self._convert("x == 'hello'") == "x == 'hello'"
+
+    def test_comparison_neq(self):
+        assert self._convert("x != y") == "x != y"
+
+    def test_bool_and(self):
+        assert self._convert("x > 0 and y < 10") == "x > 0 AND y < 10"
+
+    def test_bool_or(self):
+        assert self._convert("x > 0 or y > 0") == "x > 0 OR y > 0"
+
+    def test_bool_not(self):
+        assert self._convert("not x") == "NOT x"
+
+    def test_len_to_seq_len(self):
+        assert self._convert("len(flights)") == "seq_len(flights)"
+
+    def test_len_nested(self):
+        assert self._convert("len(r.flights)") == "seq_len(r.flights)"
+
+    def test_in_to_seq_contains(self):
+        result = self._convert("e in s")
+        assert result == "seq_contains(s, e)"
+
+    def test_not_in(self):
+        result = self._convert("e not in s")
+        assert result == "NOT seq_contains(s, e)"
+
+    def test_list_literal(self):
+        assert self._convert("[1, 2, 3]") == "make_seq(1, 2, 3)"
+
+    def test_empty_list(self):
+        assert self._convert("[]") == "make_seq()"
+
+    def test_ternary(self):
+        result = self._convert("'yes' if x > 0 else 'no'")
+        assert result == "ite(x > 0, 'yes', 'no')"
+
+    def test_list_comprehension(self):
+        result = self._convert("[f.price for f in flights]")
+        assert result == "seq_map(f -> f.price, flights)"
+
+    def test_all_generator(self):
+        result = self._convert("all(x > 0 for x in items)")
+        assert result == "seq_all(x -> x > 0, items)"
+
+    def test_any_generator(self):
+        result = self._convert("any(s == 'cancelled' for s in statuses)")
+        assert result == "seq_any(s -> s == 'cancelled', statuses)"
+
+    def test_dict_get(self):
+        result = self._convert("d.get('key', 0)")
+        assert result == "dict_get_or(d, 'key', 0)"
+
+    def test_fold_lambda(self):
+        result = self._convert("fold(lambda acc, x: acc + x, 0, items)")
+        assert result == "seq_fold_left(acc, x -> acc + x, 0, items)"
+
+    def test_at_most_lambda(self):
+        result = self._convert("at_most(lambda x: x > 0, items, 3)")
+        assert result == "count_at_most(x -> x > 0, items, 3)"
+
+    def test_at_least_lambda(self):
+        result = self._convert("at_least(lambda x: x > 0, items, 2)")
+        assert result == "count_at_least(x -> x > 0, items, 2)"
+
+    def test_exactly_lambda(self):
+        result = self._convert("exactly(lambda x: x == 0, items, 1)")
+        assert result == "count_equals(x -> x == 0, items, 1)"
+
+    def test_dsl_passthrough_seq_len(self):
+        """DSL-native calls pass through unchanged."""
+        assert self._convert("seq_len(x)") == "seq_len(x)"
+
+    def test_dsl_passthrough_has_key(self):
+        assert self._convert("has_key(d, 'k')") == "has_key(d, 'k')"
+
+    def test_dsl_passthrough_ite(self):
+        assert self._convert("ite(c, a, b)") == "ite(c, a, b)"
+
+    def test_dsl_passthrough_make_seq(self):
+        assert self._convert("make_seq(1, 2, 3)") == "make_seq(1, 2, 3)"
+
+    def test_dsl_passthrough_seq_map(self):
+        """seq_map with -> syntax can't be parsed as Python; test passthrough of call form."""
+        assert self._convert("seq_contains(s, e)") == "seq_contains(s, e)"
+
+    def test_custom_type_constructor(self):
+        assert self._convert("Type.ctor(a, b)") == "Type.ctor(a, b)"
+
+    def test_custom_type_recognizer(self):
+        assert self._convert("Type.is_ctor(v)") == "Type.is_ctor(v)"
+
+    def test_chained_comparison(self):
+        """Python chained comparison x < y < z → x < y AND y < z."""
+        result = self._convert("0 < x < 10")
+        assert "AND" in result
+        assert "0 < x" in result
+        assert "x < 10" in result
+
+
+# ===========================================================================
+# Basic structure
+# ===========================================================================
+
+class TestBasicStructure:
+
+    def test_plan_name_is_dict_key(self):
+        plans = parse_plans_py("""
+def my_plan():
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "my_plan" in plans
+
+    def test_initial_state_is_first_state(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.initial_state == "start"
+
+    def test_accepting_recorded(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "done" in pdef.accepting
+
+    def test_halting_recorded(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        goto(err)
+    halting(err)
+""")
+        assert "err" in pdef.halting
+
+    def test_multiple_accepting_halting(self):
+        pdef = one_plan("""
+def p():
+    x: int = 0
+    @state
+    def start():
+        if x > 0:
+            goto(pos)
+        elif x < 0:
+            goto(neg)
+        else:
+            goto(zero)
+    accepting(pos)
+    accepting(zero)
+    halting(neg)
+""")
+        assert "pos" in pdef.accepting
+        assert "zero" in pdef.accepting
+        assert "neg" in pdef.halting
+
+    def test_states_list(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        goto(mid)
+    @state
+    def mid():
+        goto(done)
+    accepting(done)
+""")
+        assert "start" in pdef.states
+        assert "mid" in pdef.states
+
+    def test_empty_string_returns_empty(self):
+        assert parse_plans_py("") == {}
+        assert parse_plans_py("   \n  ") == {}
+
+
+# ===========================================================================
+# Input / variable declarations
+# ===========================================================================
+
+class TestVariableDeclarations:
+
+    def test_int_input(self):
+        pdef = one_plan("""
+def p():
+    count: int = 5
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.variables["count"] == "int"
+        assert pdef.initial_ctx["count"] == "5"
+
+    def test_string_input(self):
+        pdef = one_plan("""
+def p():
+    name: str = 'alice'
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.variables["name"] == "str"
+        assert pdef.initial_ctx["name"] == "'alice'"
+
+    def test_bool_input(self):
+        pdef = one_plan("""
+def p():
+    flag: bool = True
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.variables["flag"] == "bool"
+        assert pdef.initial_ctx["flag"] == "true"
+
+    def test_list_input_type(self):
+        pdef = one_plan("""
+def p():
+    ids: list[str] = []
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "ids" in pdef.variables
+        assert pdef.variables["ids"] == "list[str]"
+
+    def test_input_names_recorded(self):
+        pdef = one_plan("""
+def p():
+    user_id: str = 'u1'
+    count: int = 3
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "user_id" in pdef.input_names
+        assert "count" in pdef.input_names
+
+    def test_subplan_params_as_inputs(self):
+        pdef = one_plan("""
+def sub(reservation_id: str, amount: int):
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "reservation_id" in pdef.variables
+        assert pdef.variables["reservation_id"] == "str"
+        assert "amount" in pdef.variables
+        assert pdef.variables["amount"] == "int"
+        assert "reservation_id" in pdef.input_names
+        # Sub-plan params have no initial_ctx
+        assert "reservation_id" not in pdef.initial_ctx
+
+    def test_outputs_block(self):
+        pdef = one_plan("""
+def p(x: int) -> Outputs(result=int):
+    @state
+    def start():
+        result = x
+        goto(done)
+    accepting(done)
+""")
+        assert "result" in pdef.outputs
+        assert pdef.outputs["result"] == "int"
+        # outputs are also plan variables
+        assert "result" in pdef.variables
+
+    def test_requires_parsed(self):
+        pdef = one_plan("""
+def p():
+    x: int = 5
+    requires(x > 0)
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert len(pdef.requires) == 1
+        assert "x > 0" in pdef.requires[0]
+
+    def test_ensures_parsed(self):
+        pdef = one_plan("""
+def p(x: int) -> Outputs(result=int):
+    ensures(result >= x)
+    @state
+    def start():
+        result = x
+        goto(done)
+    accepting(done)
+""")
+        assert len(pdef.ensures) == 1
+        assert "result >= x" in pdef.ensures[0]
+
+    def test_uses_parsed(self):
+        pdef = one_plan("""
+def p():
+    uses(helper)
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "helper" in pdef.uses
+
+    def test_uses_multiple(self):
+        pdef = one_plan("""
+def p():
+    uses(helper1, helper2)
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "helper1" in pdef.uses
+        assert "helper2" in pdef.uses
+
+
+# ===========================================================================
+# Transitions
+# ===========================================================================
+
+class TestTransitions:
+
+    def test_unconditional_call(self):
+        pdef = one_plan("""
+def p():
+    id: str = 'x'
+    @state
+    def start():
+        v = call(fetch, id)
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.action == "fetch"
+        assert t.src == "start"
+        assert t.dst == "done"
+        assert t.guard is None
+        assert t.update.get("v") == "$__result__"
+
+    def test_bare_call_no_result(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        call(notify, 'hello')
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.action == "notify"
+        assert "$__result__" not in t.update.values()
+
+    def test_guarded_transition(self):
+        pdef = one_plan("""
+def p():
+    x: int = 5
+    @state
+    def start():
+        if x > 0:
+            goto(yes)
+        else:
+            goto(no)
+    accepting(yes)
+    halting(no)
+""")
+        guarded = [t for t in pdef.transitions if t.dst == "yes"]
+        assert len(guarded) == 1
+        assert guarded[0].guard is not None
+        assert "x > 0" in guarded[0].guard
+
+    def test_otherwise_transition(self):
+        pdef = one_plan("""
+def p():
+    x: int = 0
+    @state
+    def start():
+        if x > 10:
+            goto(hi)
+        else:
+            goto(lo)
+    accepting(hi)
+    accepting(lo)
+""")
+        otherwise = [t for t in pdef.transitions if t.dst == "lo"]
+        assert len(otherwise) == 1
+        assert otherwise[0].guard == "otherwise"
+
+    def test_multiple_guards_from_same_state(self):
+        pdef = one_plan("""
+def p():
+    x: int = 0
+    @state
+    def start():
+        if x > 10:
+            goto(hi)
+        elif x > 5:
+            goto(mid)
+        else:
+            goto(lo)
+    accepting(hi)
+    accepting(mid)
+    halting(lo)
+""")
+        from_start = [t for t in pdef.transitions if t.src == "start"]
+        assert len(from_start) == 3
+
+    def test_update_with_expression(self):
+        pdef = one_plan("""
+def p():
+    x: int = 3
+    @state
+    def start():
+        y = x + 1
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert "y" in t.update
+        assert "x + 1" in t.update["y"]
+
+    def test_call_with_literal_args(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        result = call(fetch, 'hardcoded')
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.action == "fetch"
+        assert len(t.args) == 1
+
+    def test_noop_transition(self):
+        pdef = one_plan("""
+def p():
+    x: int = 5
+    @state
+    def start():
+        if x > 0:
+            goto(done)
+        else:
+            goto(err)
+    accepting(done)
+    halting(err)
+""")
+        t = [t for t in pdef.transitions if t.dst == "done"][0]
+        assert t.action == "noop"
+
+    def test_result_alias_rewriting(self):
+        """var = call(tool, args) followed by field access rewrites alias to $__result__."""
+        pdef = one_plan("""
+def p():
+    id: str = 'x'
+    @state
+    def start():
+        res = call(get_reservation, id)
+        x = res.field1
+        y = res.field2
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.update["res"] == "$__result__"
+        assert t.update["x"] == "$__result__.field1"
+        assert t.update["y"] == "$__result__.field2"
+
+
+# ===========================================================================
+# llm_eval
+# ===========================================================================
+
+class TestLLMEval:
+
+    def test_llm_eval_output_parsed(self):
+        pdef = one_plan("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def start():
+        choice: str = llm_eval(
+            infer(user_id),
+            hint='Pick a valid option',
+            ensures="choice != ''"
+        )
+        goto(done)
+    accepting(done)
+""")
+        llm_t = [t for t in pdef.transitions if t.llm_eval_def is not None]
+        assert len(llm_t) == 1
+        ldef = llm_t[0].llm_eval_def
+        assert ldef.outputs[0].name == "choice"
+        assert ldef.outputs[0].type == "str"
+        assert ldef.hint == "Pick a valid option"
+        assert "choice != ''" in ldef.ensures
+
+    def test_llm_eval_context_args(self):
+        pdef = one_plan("""
+def p():
+    a: int = 1
+    b: int = 2
+    @state
+    def start():
+        r: int = llm_eval(
+            infer(a, b),
+            hint='compute something',
+            ensures='r > 0'
+        )
+        goto(done)
+    accepting(done)
+""")
+        ldef = pdef.transitions[0].llm_eval_def
+        assert "a" in ldef.args
+        assert "b" in ldef.args
+
+    def test_llm_eval_goto_recorded(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        v: str = llm_eval(
+            infer(),
+            hint='compute',
+            ensures="v != ''"
+        )
+        goto(target)
+    accepting(target)
+""")
+        t = [t for t in pdef.transitions if t.llm_eval_def is not None][0]
+        assert t.dst == "target"
+
+    def test_llm_eval_update_map(self):
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        choice: str = llm_eval(
+            infer(),
+            hint='choose',
+            ensures="choice != ''"
+        )
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.update["choice"] == "$__result__"
+
+
+# ===========================================================================
+# foreach
+# ===========================================================================
+
+class TestForeach:
+
+    def test_foreach_basic(self):
+        pdef = one_plan("""
+def p():
+    ids: list[str] = []
+    @state
+    def start():
+        results = for_each(id, ids,
+            do=fetch(id))
+        goto(done)
+    accepting(done)
+""")
+        foreach_t = [t for t in pdef.transitions if t.foreach_def is not None]
+        assert len(foreach_t) == 1
+        fdef = foreach_t[0].foreach_def
+        assert fdef.elem_var == "id"
+        assert fdef.action == "fetch"
+        assert fdef.result_var == "results"
+        assert fdef.elem_guard is None
+
+    def test_foreach_with_elem_guard(self):
+        pdef = one_plan("""
+def p():
+    ids: list[str] = []
+    @state
+    def start():
+        results = for_each(id, ids,
+            when=id != '',
+            do=fetch(id))
+        goto(done)
+    accepting(done)
+""")
+        fdef = pdef.transitions[0].foreach_def
+        assert fdef.elem_guard is not None
+        assert "id != ''" in fdef.elem_guard
+
+    def test_foreach_list_expr(self):
+        pdef = one_plan("""
+def p():
+    items: list[str] = []
+    @state
+    def start():
+        results = for_each(x, items,
+            do=fetch(x))
+        goto(done)
+    accepting(done)
+""")
+        fdef = pdef.transitions[0].foreach_def
+        assert "items" in fdef.list_expr
+
+
+# ===========================================================================
+# invoke with match/case
+# ===========================================================================
+
+class TestInvoke:
+
+    def test_invoke_match_accepted_halted(self):
+        pdef = one_plan("""
+def p():
+    rid: str = 'r1'
+    uses(cancel_reservation)
+    @state
+    def try_cancel():
+        match invoke(cancel_reservation, rid):
+            case accepted(refund_amount):
+                amount = refund_amount
+                goto(refund)
+            case halted():
+                goto(manual_review)
+    accepting(refund)
+    halting(manual_review)
+""")
+        from_try = [t for t in pdef.transitions if t.src == "try_cancel"]
+        assert len(from_try) == 2
+
+        acc = [t for t in from_try if t.invoke_outcome == "accepted"]
+        assert len(acc) == 1
+        assert acc[0].dst == "refund"
+        assert acc[0].invoke_output_bindings == ["refund_amount"]
+        assert "amount" in acc[0].update
+
+        halt = [t for t in from_try if t.invoke_outcome == "halted"]
+        assert len(halt) == 1
+        assert halt[0].dst == "manual_review"
+
+    def test_invoke_shorthand(self):
+        pdef = one_plan("""
+def p():
+    aid: str = 'a1'
+    uses(validate)
+    @state
+    def start():
+        is_valid = invoke(validate, aid)
+        goto(next_state)
+    accepting(next_state)
+""")
+        t = pdef.transitions[0]
+        assert t.sub_plan_call is not None
+        assert t.sub_plan_call.plan_name == "validate"
+        assert t.update.get("is_valid") == "$__result__"
+        assert t.invoke_outcome == "accepted"
+
+    def test_invoke_bare(self):
+        pdef = one_plan("""
+def p():
+    uses(do_something)
+    @state
+    def start():
+        invoke(do_something)
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.sub_plan_call is not None
+        assert t.sub_plan_call.plan_name == "do_something"
+        assert t.invoke_outcome == "accepted"
+
+
+# ===========================================================================
+# Multiple plans
+# ===========================================================================
+
+class TestMultiplePlans:
+
+    def test_two_plans_parsed(self):
+        plans = parse_plans_py("""
+def alpha():
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+
+def beta():
+    x: int = 1
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert "alpha" in plans
+        assert "beta" in plans
+        assert plans["beta"].variables.get("x") == "int"
+
+    def test_duplicate_name_raises(self):
+        with pytest.raises(ValueError, match="[Dd]uplicate"):
+            parse_plans_py("""
+def dup():
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+
+def dup():
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+
+
+# ===========================================================================
+# Error cases
+# ===========================================================================
+
+class TestErrors:
+
+    def test_missing_goto_raises(self):
+        with pytest.raises(ValueError, match="goto"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        call(foo)
+""")
+
+    def test_statements_before_if_raises(self):
+        with pytest.raises(ValueError, match="before if"):
+            one_plan("""
+def p():
+    x: int = 5
+    @state
+    def start():
+        call(foo, x)
+        if x > 0:
+            goto(done)
+        else:
+            goto(err)
+    accepting(done)
+    halting(err)
+""")
+
+    def test_multiple_calls_raises(self):
+        with pytest.raises(ValueError, match="[Mm]ultiple"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        x = call(f, x)
+        y = call(g, y)
+        goto(done)
+    accepting(done)
+""")
+
+    def test_goto_not_last_raises(self):
+        with pytest.raises(ValueError, match="goto.*last|last.*goto"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        goto(done)
+        x = 5
+    accepting(done)
+""")
+
+    def test_assignments_before_if_raises(self):
+        with pytest.raises(ValueError, match="before if.*not allowed|statements before"):
+            one_plan("""
+def p():
+    x: int = 5
+    @state
+    def start():
+        total = 0
+        if x > 0:
+            total = x
+            goto(done)
+        else:
+            goto(err)
+    accepting(done)
+    halting(err)
+""")
+
+    def test_update_before_call_raises(self):
+        with pytest.raises(ValueError, match="[Uu]pdate.*after|after.*call"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        y = 5
+        call(foo, y)
+        goto(done)
+    accepting(done)
+""")
+
+    def test_llm_eval_missing_hint_raises(self):
+        with pytest.raises(ValueError, match="hint"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        v: str = llm_eval(
+            infer(),
+            ensures="v != ''"
+        )
+        goto(done)
+    accepting(done)
+""")
+
+    def test_llm_eval_missing_ensures_raises(self):
+        with pytest.raises(ValueError, match="ensures"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        v: str = llm_eval(
+            infer(),
+            hint='compute'
+        )
+        goto(done)
+    accepting(done)
+""")
+
+    def test_foreach_bare_raises(self):
+        with pytest.raises(ValueError, match="assign|variable"):
+            one_plan("""
+def p():
+    ids: list[str] = []
+    @state
+    def start():
+        for_each(id, ids, do=fetch(id))
+        goto(done)
+    accepting(done)
+""")
+
+    def test_state_with_params_raises(self):
+        with pytest.raises(ValueError, match="parameter"):
+            one_plan("""
+def p():
+    @state
+    def start(x):
+        goto(done)
+    accepting(done)
+""")
+
+    def test_invalid_python_raises(self):
+        with pytest.raises(SyntaxError):
+            parse_plans_py("def p(: invalid syntax")
+
+    def test_unsupported_statement_raises(self):
+        with pytest.raises(ValueError, match="[Uu]nsupported|[Uu]nexpected"):
+            one_plan("""
+def p():
+    @state
+    def start():
+        while True:
+            pass
+        goto(done)
+    accepting(done)
+""")
+
+
+# ===========================================================================
+# Pythonic expression integration (guards/updates use Python syntax)
+# ===========================================================================
+
+class TestPythonicExpressions:
+    """Test that Python expressions in guards and updates are correctly converted."""
+
+    def test_len_in_guard(self):
+        pdef = one_plan("""
+def p():
+    items: list[int] = [1, 2, 3]
+    @state
+    def start():
+        if len(items) >= 1:
+            goto(process)
+        else:
+            goto(empty)
+    accepting(process)
+    halting(empty)
+""")
+        t = [t for t in pdef.transitions if t.dst == "process"][0]
+        assert "seq_len(items) >= 1" in t.guard
+
+    def test_in_operator_in_guard(self):
+        pdef = one_plan("""
+def p():
+    valid: list[str] = ['a', 'b']
+    x: str = 'a'
+    @state
+    def start():
+        if x in valid:
+            goto(ok)
+        else:
+            goto(err)
+    accepting(ok)
+    halting(err)
+""")
+        t = [t for t in pdef.transitions if t.dst == "ok"][0]
+        assert "seq_contains(valid, x)" in t.guard
+
+    def test_ternary_in_update(self):
+        pdef = one_plan("""
+def p():
+    x: int = 5
+    @state
+    def start():
+        status = 'yes' if x > 0 else 'no'
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert "ite(x > 0, 'yes', 'no')" in t.update["status"]
+
+    def test_list_literal_in_initial_ctx(self):
+        pdef = one_plan("""
+def p():
+    items: list[int] = [1, 2, 3]
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.initial_ctx["items"] == "make_seq(1, 2, 3)"
+
+    def test_bool_true_in_initial_ctx(self):
+        pdef = one_plan("""
+def p():
+    flag: bool = True
+    @state
+    def start():
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.initial_ctx["flag"] == "true"
+
+    def test_list_comprehension_in_update(self):
+        pdef = one_plan("""
+def p():
+    items: list[int] = []
+    @state
+    def start():
+        doubled = [x * 2 for x in items]
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert "seq_map(x -> x * 2, items)" in t.update["doubled"]
+
+
+# ===========================================================================
+# normalize_expr_string (ensures string conversion)
+# ===========================================================================
+
+class TestNormalizeExprString:
+    """Test that Python expression strings are normalized to DSL form."""
+
+    def test_all_generator(self):
+        result = normalize_expr_string("all(price > 0 for price in economy_prices)")
+        assert "seq_all(price -> price > 0, economy_prices)" == result
+
+    def test_any_generator(self):
+        result = normalize_expr_string("any(s == 'cancelled' for s in statuses)")
+        assert "seq_any(s -> s == 'cancelled', statuses)" == result
+
+    def test_len_call(self):
+        result = normalize_expr_string("len(flight_number) > 0")
+        assert "seq_len(flight_number) > 0" == result
+
+    def test_compound_expression(self):
+        result = normalize_expr_string(
+            "len(economy_prices) == len(reservation.flights) and all(price > 0 for price in economy_prices)"
+        )
+        assert "seq_len(economy_prices) == seq_len(reservation.flights)" in result
+        assert "seq_all(price -> price > 0, economy_prices)" in result
+
+    def test_already_dsl_passthrough(self):
+        """DSL syntax with -> arrow can't be parsed as Python; returned as-is."""
+        dsl = "seq_all(x -> x > 0, items)"
+        assert normalize_expr_string(dsl) == dsl
+
+    def test_simple_comparison(self):
+        assert normalize_expr_string("x != ''") == "x != ''"
+
+    def test_in_operator(self):
+        result = normalize_expr_string("reservation_id in user.reservations")
+        assert "seq_contains(user.reservations, reservation_id)" == result
+
+    def test_empty_string(self):
+        assert normalize_expr_string("") == ""
+
+    def test_llm_eval_ensures_normalized(self):
+        """Ensures strings in llm_eval are auto-normalized during parsing."""
+        pdef = one_plan("""
+def p():
+    items: list[int] = [1, 2, 3]
+    @state
+    def start():
+        total: int = llm_eval(
+            infer(items),
+            hint='Sum the items',
+            ensures='all(x > 0 for x in items) and len(items) > 0'
+        )
+        goto(done)
+    accepting(done)
+""")
+        ldef = pdef.transitions[0].llm_eval_def
+        assert "seq_all" in ldef.ensures
+        assert "seq_len" in ldef.ensures

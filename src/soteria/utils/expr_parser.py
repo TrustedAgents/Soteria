@@ -598,8 +598,8 @@ class _Parser:
                 available = [k for k in self.env if not k.startswith("$")]
                 raise IncompleteContextError(
                     f"Unknown variable {name!r} — not declared in inputs or assigned in a prior state.{self._loc(tok)}\n"
-                    f"Fix: declare '{name}' in the inputs block with an initial value, "
-                    f"or assign it via an update expression (e.g., '{name} = $__result__') in a preceding state. "
+                    f"Fix: declare '{name}' as an input with an initial value, "
+                    f"or assign it via 'var = call(tool, ...)' or 'var = expr' in a preceding state. "
                     f"Available variables: {available}",
                     name
                 )
@@ -831,6 +831,10 @@ class _Parser:
         if fn == "seq_contains":
             s = self.parse_expr(); comma()
             sub = self.parse_expr(); close()
+            # Dict dispatch: seq_contains(dict, key) → has_key(dict, key)
+            if _is_dict(s.sort()):
+                from soteria.utils.compile import has_key as _has_key
+                return _has_key(s, sub)
             if _is_z3_seq(s):
                 return z3.Contains(s, sub)
             _check_seq_or_list(s, "seq_contains")

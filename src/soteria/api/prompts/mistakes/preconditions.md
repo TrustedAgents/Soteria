@@ -4,70 +4,69 @@ These errors occur when tool preconditions cannot be satisfied given the guard c
 
 ## llm_eval ensures must satisfy downstream preconditions
 
-Check what the next action requires and add ALL those constraints to ensures:
-```
-# WRONG — downstream invoke requires id != '', but ensures doesn't guarantee it
-llm_eval selected_id: str = infer(id_list) {
-    ensures { seq_contains(id_list, selected_id) }  # Missing: selected_id != ''
-    goto next
-}
+If a tool requires `x != ''`, add it to the llm_eval ensures:
 
-# RIGHT — ensures establishes all needed properties
-llm_eval selected_id: str = infer(id_list) {
-    ensures { selected_id != '' AND seq_contains(id_list, selected_id) }
-    goto next
-}
-```
+```python
+# WRONG — llm_eval ensures doesn't guarantee selected_id != ''
+@state
+def select():
+    selected_id: str = llm_eval(
+        infer(id_list),
+        hint='Pick an ID',
+        ensures='selected_id in id_list'  # Missing: selected_id != ''
+    )
+    goto(next)
 
-## seq_contains does NOT imply non-empty
-
-An empty string `''` can be in a list. Add explicit check if needed:
-```
-ensures { x != '' AND seq_contains(list, x) }
-```
-
-## Field values may be empty — check before using
-
-When calling tools that require non-empty fields, ensure the field is guaranteed non-empty:
-```
-# WRONG — reservation.created_at could be empty
-check_24hrs {
-    {
-        call hours_difference(reservation.created_at, '2024-05-15T15:00:00')
-        diff = $__result__
-        goto decide
-    }
-}
-
-# RIGHT — guard on non-empty field first
-check_24hrs {
-    reservation.created_at != '' => {
-        call hours_difference(reservation.created_at, '2024-05-15T15:00:00')
-        diff = $__result__
-        goto decide
-    }
-    otherwise => {
-        goto cannot_determine
-    }
-}
+# RIGHT — add the missing constraint
+@state
+def select():
+    selected_id: str = llm_eval(
+        infer(id_list),
+        hint='Pick an ID',
+        ensures="selected_id != '' and selected_id in id_list"
+    )
+    goto(next)
 ```
 
-## Check tool preconditions in ensures clauses
+## Guard on non-empty before using potentially empty fields
 
-If `llm_eval` output will be passed to a tool, ensure the output satisfies that tool's precondition:
+```python
+# WRONG — field might be empty
+@state
+def check_24hrs():
+    diff = call(hours_difference, reservation.created_at, now)  # created_at might be ''
+    goto(decide)
+
+# RIGHT — guard on non-empty first
+@state
+def check_24hrs():
+    if reservation.created_at != '':
+        diff = call(hours_difference, reservation.created_at, now)
+        goto(decide)
+    else:
+        goto(cannot_determine)
 ```
-# WRONG — get_reservation_details requires reservation_id != ''
-llm_eval selected_id: str = infer(reservations) {
-    hint 'Select the most recent reservation'
-    ensures { seq_contains(seq_map(r -> r.reservation_id, reservations), selected_id) }
-    # Missing: selected_id != ''
-    goto fetch
-}
 
-# RIGHT — ensures satisfies tool precondition
-llm_eval selected_id: str = infer(reservations) {
-    hint 'Select the most recent reservation'
-    ensures { selected_id != '' AND seq_contains(seq_map(r -> r.reservation_id, reservations), selected_id) }
-    goto fetch
-}
+## `in` does NOT imply non-empty
+
+```python
+# WRONG — `in` can match empty strings
+ensures='chosen in options'                    # chosen could be ''
+
+# RIGHT — add explicit non-empty check
+ensures="chosen != '' and chosen in options"
+```
+
+## Check counterexample for clues
+
+When you get a precondition error with a counterexample like `x=""`, it means the verifier found a case where x is empty. Add the corresponding `!= ''` constraint.
+
+## Numeric preconditions
+
+```python
+# WRONG — amount could be 0 or negative
+ensures='amount <= max_amount'
+
+# RIGHT — add lower bound
+ensures='amount > 0 and amount <= max_amount'
 ```
