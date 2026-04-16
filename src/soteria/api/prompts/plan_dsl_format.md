@@ -47,7 +47,7 @@ plan main {
 3. **`$__result__`** — captures tool return value, only valid in same transition
 4. **Guards** — `expr =>` for conditional, `otherwise =>` for default, omit for unconditional
 5. **String literals** — use single quotes: `'hello'`
-6. **Boolean operators** — uppercase: `AND`, `OR`, `NOT`
+6. **Boolean operators** — either uppercase or lowercase: `AND`, `OR`, `NOT` or `and`, `or`, `not`
 
 ## Types
 
@@ -202,6 +202,6 @@ plan cancel_flight {
 1. **Missing `uses`** — if you invoke a sub-plan, declare it: `uses cancel_flight`
 2. **Missing `goto`** — every transition body must end with `goto state`
 3. **Wrong quotes** — strings use single quotes `'text'`, not double quotes
-4. **Lowercase boolean ops** — use `AND`, `OR`, `NOT` (uppercase)
+4. **Inconsistent boolean op casing** — `and`/`or`/`not` and `AND`/`OR`/`NOT` are both valid; use one style consistently
 5. **Using $__result__ in guards** — only valid in update expressions after `call`
 6. **Forgetting halted branch** — if sub-plan has halting states, handle `halted =>`

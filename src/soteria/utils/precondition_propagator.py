@@ -8,6 +8,7 @@ actionable hints for the planner.
 
 from __future__ import annotations
 
+import re as _re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -64,13 +65,13 @@ def analyze_llm_eval_preconditions(
     requirements: list[PreconditionRequirement] = []
 
     # Step 1: Find all llm_eval transitions and their outputs
-    llm_eval_outputs: dict[str, tuple[str, "LLMEvalDef", "TransitionDef"]] = {}
-    # Maps output_var -> (state, llm_eval_def, transition_def)
+    llm_eval_outputs: dict[tuple[str, str], tuple[str, "LLMEvalDef", "TransitionDef"]] = {}
+    # Maps (llm_eval_state, output_var) -> (state, llm_eval_def, transition_def)
 
     for tdef in plan_def.transitions:
         if tdef.llm_eval_def is not None:
             for odef in tdef.llm_eval_def.outputs:
-                llm_eval_outputs[odef.name] = (tdef.src, tdef.llm_eval_def, tdef)
+                llm_eval_outputs[(tdef.src, odef.name)] = (tdef.src, tdef.llm_eval_def, tdef)
 
     if not llm_eval_outputs:
         return requirements
@@ -82,7 +83,7 @@ def analyze_llm_eval_preconditions(
         reachable_from[state] = _compute_reachable(state, plan_def)
 
     # Step 3: For each llm_eval output, find downstream uses as tool arguments
-    for out_var, (llm_eval_state, llm_eval_def, llm_tdef) in llm_eval_outputs.items():
+    for (_, out_var), (llm_eval_state, llm_eval_def, llm_tdef) in llm_eval_outputs.items():
         # Find the destination state of the llm_eval transition
         llm_dst = llm_tdef.dst
 
@@ -206,9 +207,9 @@ def _get_tool_preconditions(
     param_name = tool_def.parameters[arg_index].name
 
     # Check if the precondition references this parameter
-    if param_name in pre_str:
-        # Substitute parameter name with the variable name
-        adapted_pre = pre_str.replace(param_name, var_name)
+    if _re.search(rf'\b{_re.escape(param_name)}\b', pre_str):
+        # Substitute parameter name with the variable name (word-boundary aware)
+        adapted_pre = _re.sub(rf'\b{_re.escape(param_name)}\b', var_name, pre_str)
 
         # Common patterns to extract
         if f"{param_name} != ''" in pre_str:
@@ -250,8 +251,8 @@ def _get_subplan_preconditions(
         # For now, extract common patterns
         constraint_str = str(constraint)
 
-        # Substitute parameter name with variable name
-        adapted = constraint_str.replace(param_name, var_name)
+        # Substitute parameter name with variable name (word-boundary aware)
+        adapted = _re.sub(rf'\b{_re.escape(param_name)}\b', var_name, constraint_str)
 
         if f"!= \"\"" in constraint_str or f'!= ""' in constraint_str:
             results.append((f"{var_name} != ''", f"Sub-plan '{plan_name}' requires non-empty input"))

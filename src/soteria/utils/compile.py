@@ -243,8 +243,9 @@ def _extract_guard_variables(guard_str: str) -> set[str]:
     if not guard_str or guard_str == "otherwise":
         return set()
 
-    # Remove string literals (single-quoted)
+    # Remove string literals (single- and double-quoted)
     no_strings = _re.sub(r"'[^']*'", "", guard_str)
+    no_strings = _re.sub(r'"[^"]*"', "", no_strings)
 
     # Extract lambda parameters to exclude them later.
     # Lambda syntax: `identifier ->` (e.g., `s -> s == 'delayed'`)
@@ -377,10 +378,6 @@ def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
         defined = defined_at.get(state, set())
 
         undefined = guard_vars - defined - input_vars - initial_vars
-        # Filter out field accesses (e.g., "reservation" in "reservation.status")
-        # by only reporting the root variable
-        root_vars = {v.split('.')[0] for v in undefined}
-        undefined = {v for v in undefined if v in root_vars}
 
         if undefined:
             errors.append(

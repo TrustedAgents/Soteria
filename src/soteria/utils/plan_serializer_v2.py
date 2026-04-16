@@ -310,6 +310,15 @@ def _parse_foreach_v2(
     )
 
 
+def _is_float_literal(s: str) -> bool:
+    """Check if a string represents a float literal (e.g. '3.14', '-0.5')."""
+    try:
+        float(s)
+        return "." in s or "e" in s.lower()
+    except ValueError:
+        return False
+
+
 def _normalize_args(args: list) -> list[dict[str, Any]]:
     """Convert v2 args (DSL strings) to v1 arg format."""
     result = []
@@ -326,6 +335,9 @@ def _normalize_args(args: list) -> list[dict[str, Any]]:
             elif arg.isdigit() or (arg.startswith("-") and arg[1:].isdigit()):
                 # Integer literal
                 result.append({"literal": int(arg)})
+            elif _is_float_literal(arg):
+                # Float literal
+                result.append({"literal": float(arg)})
             elif arg in ("true", "false"):
                 # Boolean literal
                 result.append({"literal": arg == "true"})

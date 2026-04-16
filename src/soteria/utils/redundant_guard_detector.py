@@ -50,24 +50,25 @@ def detect_redundant_guards(plan_def: "PlanDef") -> list[RedundantGuardWarning]:
     warnings: list[RedundantGuardWarning] = []
 
     # Step 1: Collect llm_eval ensures clauses and their output variables
-    llm_eval_info: dict[str, tuple[str, list[str], "LLMEvalDef"]] = {}
-    # Maps llm_eval_dst_state -> (src_state, output_vars, llm_eval_def)
+    llm_eval_info: dict[tuple[str, str], tuple[str, list[str], "LLMEvalDef"]] = {}
+    # Maps (src_state, dst_state) -> (src_state, output_vars, llm_eval_def)
 
     for tdef in plan_def.transitions:
         if tdef.llm_eval_def is not None:
             output_vars = [o.name for o in tdef.llm_eval_def.outputs]
-            llm_eval_info[tdef.dst] = (tdef.src, output_vars, tdef.llm_eval_def)
+            llm_eval_info[(tdef.src, tdef.dst)] = (tdef.src, output_vars, tdef.llm_eval_def)
 
     if not llm_eval_info:
         return warnings
 
     # Step 2: Build reachability from each llm_eval destination
     reachable_from: dict[str, set[str]] = {}
-    for dst_state in llm_eval_info:
-        reachable_from[dst_state] = _compute_reachable(dst_state, plan_def)
+    for (_src, dst_state) in llm_eval_info:
+        if dst_state not in reachable_from:
+            reachable_from[dst_state] = _compute_reachable(dst_state, plan_def)
 
     # Step 3: Check guards at reachable states for contradictions
-    for llm_dst, (llm_src, output_vars, llm_def) in llm_eval_info.items():
+    for (_src_key, llm_dst), (llm_src, output_vars, llm_def) in llm_eval_info.items():
         ensures = llm_def.ensures or ""
         if not ensures:
             continue
