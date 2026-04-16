@@ -56,8 +56,6 @@ def reset_solver() -> None:
 #   DictMap_K_V = { mk_dict(dict_vals: Array(K, V), dict_keys: Array(K, Bool)) }
 # ---------------------------------------------------------------------------
 
-import re
-
 _list_arr_sorts: dict[str, z3.DatatypeSortRef] = {}
 _dict_map_sorts: dict[tuple, z3.DatatypeSortRef] = {}
 
@@ -357,6 +355,11 @@ def _get_list_uf(
 # that ``eval_z3`` can compute the map concretely at runtime.
 
 _map_counter = 0
+"""Module-level counter for generating unique seq_map UF names.
+
+**Thread safety**: Not thread-safe. Do not use from concurrent threads
+without external synchronization.  Single-threaded planning is assumed.
+"""
 
 # Maps function name → (lam, is_mapi)
 _map_registry: dict[str, tuple[z3.ExprRef, bool]] = {}

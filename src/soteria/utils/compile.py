@@ -24,7 +24,8 @@ _GUARD_KEYWORDS: frozenset[str] = frozenset({
     "AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False",
     "seq_len", "seq_map", "seq_fold_left", "seq_fold_lefti",
     "seq_contains", "seq_all", "seq_any", "seq_indexof",
-    "seq_filter", "seq_get", "seq_at", "seq_head", "seq_last",
+    "seq_at", "seq_head", "seq_last", "seq_set", "seq_reverse",
+    "seq_distinct", "seq_subset", "seq_mapi",
     "has_key", "dict_get", "dict_get_or", "dict_keys",
     "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
     "otherwise", "int", "str", "bool", "float",
@@ -50,7 +51,7 @@ from soteria.utils.z3_eval import (  # noqa: F401
     type_to_str, to_z3, from_z3, eval_z3, solve_for_value, check_tauto,
     make_value_for, eval_expr,
     _to_z3_option, _to_z3_tuple, _to_z3_either,
-    _collect_arr_consts, _is_dt_constructor, _extract_seq_elements,
+    _collect_arr_consts, _is_dt_constructor,
     _datatype_field_values,
 )
 
@@ -858,7 +859,6 @@ def compile_plan(
         visited: set[str] = set()
         while queue:
             s = queue.pop(0)
-            # print(f"Processing state {s} with typing context: {plan.typing_ctx.get(s)}")
             if s in visited:
                 continue
             visited.add(s)
@@ -873,7 +873,6 @@ def compile_plan(
                 for var, upd in t.update.items():
                     if isinstance(upd, z3.ExprRef):
                         if _update_ctx(s, var, upd.sort()):
-                            # print(f"Updated {s} ({t.src} -- {s}) ctx with {var}: {upd.sort()}")
                             changed = True
 
             if s not in plan.typing_ctx:
@@ -897,7 +896,6 @@ def compile_plan(
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
                         except IncompleteContextError as exc:
-                            # print(f"Cannot parse guard on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
                             pass  # retry on next iteration when more context is available
 
                     # Update and args
@@ -905,7 +903,6 @@ def compile_plan(
                     for var_name, expr_str in raw_updates[idx].items():
                         contract = contracts.get(t.action)
                         if expr_str == "$__result__" and contract is not None:
-                            # print(f"Using contract result sort for update of {var_name} on {t.src}->{t.dst}: {contract.result.sort()}")
                             t.update[var_name] = contract.result
                             changed = True
                         else:
@@ -914,7 +911,6 @@ def compile_plan(
                                 t.update[var_name] = _parse(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
                             except IncompleteContextError as exc:
-                                # print(f"Cannot parse update for variable '{var_name}' on {t.src}->{t.dst} yet due to incomplete context; need sorts for variables: {exc}")
                                 remaining[var_name] = expr_str
                     raw_updates[idx] = remaining
 

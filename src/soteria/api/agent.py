@@ -160,9 +160,7 @@ def create_lm(
     # Optional Snowflake LM support - only available if soteria.llm module is installed
     try:
         from soteria.llm import is_snowflake_model, create_snowflake_lm
-        _has_snowflake_lm = True
     except ImportError:
-        _has_snowflake_lm = False
         def is_snowflake_model(model: str) -> bool:
             return False
 
@@ -601,7 +599,6 @@ class AgentLoop:
         self._plan_cache: dict[str, list[dict[str, str]]] = None
         self._telemetry: Telemetry = Telemetry()
         self._planner_attempts = 0
-        self._executor_retries = 0
         # TimeTravel state
         self.enable_time_travel = enable_time_travel
         self.max_rewinds = max_rewinds
@@ -1412,7 +1409,7 @@ class AgentLoop:
             self.plan = None
             plans = self.make_plan(task=task + fix_feedback, num_retries=3)
             new_plan = plans.get("main") or next(iter(plans.values()))
-        except (VerificationError, Exception) as exc:
+        except Exception as exc:
             logger.warning(f"[TimeTravel] Plan fix failed: {exc}")
             return None
         finally:
@@ -1451,7 +1448,7 @@ class AgentLoop:
 
         return new_plan, new_pgas, new_config, new_agent
 
-    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str = None, kind: str = None) -> None:
+    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str | None = None, kind: str | None = None) -> None:
         """Append the generated json plan to the specified file path, if configured. The format is
         {
             "prompt": "<user prompt>",
@@ -1731,8 +1728,7 @@ class AgentLoop:
         vt0 = time.time()
         unrolled_plan = unroll_loops(plan, self.unrolling_bound)
         try:
-            logger.info("Unrolled Plan")
-            print(_plan_summary(unrolled_plan))
+            logger.info(f"Unrolled Plan\n{_plan_summary(unrolled_plan)}")
             from soteria.verify.progress import (
                 guard_feasible,
                 precondition_feasible,

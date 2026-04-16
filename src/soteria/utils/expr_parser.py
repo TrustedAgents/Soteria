@@ -32,7 +32,6 @@ Syntax:
                | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
                | "seq_all"        "(" IDENTIFIER "->" expr "," expr ")"
                | "seq_any"        "(" IDENTIFIER "->" expr "," expr ")"
-               | "seq_count"      "(" IDENTIFIER "->" expr "," expr ")"
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
     variable ::= "$__result__" | IDENTIFIER
 

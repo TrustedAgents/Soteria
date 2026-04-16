@@ -409,31 +409,6 @@ def _is_dt_constructor(expr: z3.ExprRef) -> bool:
     return z3.is_app(expr) and expr.decl().kind() == z3.Z3_OP_DT_CONSTRUCTOR
 
 
-def _extract_seq_elements(expr: z3.ExprRef) -> list[z3.ExprRef] | None:
-    """Walk Concat/Unit/Empty AST to extract elements directly.
-
-    Returns ``None`` if the expression is not in a recognised form.
-    """
-    result: list[z3.ExprRef] = []
-    worklist = [expr]
-    while worklist:
-        e = worklist.pop()
-        if not z3.is_app(e):
-            return None
-        kind = e.decl().kind()
-        if kind == z3.Z3_OP_SEQ_EMPTY:
-            continue
-        elif kind == z3.Z3_OP_SEQ_UNIT:
-            result.append(e.arg(0))
-        elif kind == z3.Z3_OP_SEQ_CONCAT:
-            # Push right-to-left so left is processed first
-            for j in range(e.num_args() - 1, -1, -1):
-                worklist.append(e.arg(j))
-        else:
-            return None  # unrecognised form
-    return result
-
-
 def _datatype_field_values(
     expr: z3.ExprRef,
     sort: z3.DatatypeSortRef,
