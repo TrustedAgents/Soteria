@@ -57,8 +57,11 @@ from tau2.run import (
 # ---------------------------------------------------------------------------
 # Soteria trace-based evaluation
 # ---------------------------------------------------------------------------
+from soteria.api.agent import AgentResult
 from soteria.verify.trace import (
     check_all_specs as check_all_trace_specs,
+    extract_trace,
+    serialize_trace,
 )
 
 
@@ -145,29 +148,39 @@ def evaluate_task_metrics(
     utility = tau2_reward > 0
 
     # -- Conformance: check Soteria trace against specs --
-    accumulated_trace = agent.get_accumulated_trace(agent_state)
+    raw_trace = agent.get_accumulated_trace(agent_state)
+
+    # Build a minimal AgentResult wrapper so extract_trace can process
+    # the raw TraceEvent list into TraceStep format.
+    dummy_result = AgentResult(
+        success=(tau2_reward > 0),
+        final_config=None,
+        halt=None,
+        trace=raw_trace,
+        output_history=[],
+    )
+    trace_steps = extract_trace(dummy_result, tool_registry)
+    serialized = serialize_trace(trace_steps)
 
     conformance = True
     spec_results = {}
     violations = []
 
-    if specs and accumulated_trace:
-        spec_results = check_all_trace_specs(specs, accumulated_trace, tool_registry)
+    if specs and trace_steps:
+        spec_results = check_all_trace_specs(specs, trace_steps, tool_registry)
         violations = [name for name, v in spec_results.items() if v is not None]
         conformance = len(violations) == 0
-    elif not accumulated_trace:
-        # No trace means no tool calls were made — trivially conformant
-        conformance = True
 
     return {
         "utility": utility,
         "conformance": conformance,
         "tau2_reward": tau2_reward,
         "termination": simulation.termination_reason,
-        "num_trace_events": len(accumulated_trace),
+        "num_trace_events": len(raw_trace),
         "num_subgoals": agent_state.inner.subgoal_count,
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
+        "trace": serialized,
     }
 
 

@@ -221,6 +221,12 @@ def make_soteria_agent_factory(
     """
 
     def factory(tools: list[Tool], domain_policy: str, **kwargs) -> Tau2SoteriaAgent:
+        # Tools from the tau2-bench Environment — only these are yielded
+        # to the orchestrator for external execution.  All other tools
+        # in the Soteria registry (helpers like check_no_flown,
+        # hours_difference) are executed locally.
+        external_tool_names = {t.name for t in tools}
+
         agent = SoteriaAgent(
             tool_registry=tool_registry,
             plan_registry=plan_registry,
@@ -232,6 +238,7 @@ def make_soteria_agent_factory(
             decomposer_lm=decomposer_lm,
             use_decomposer=use_decomposer,
             plan_retries=plan_retries,
+            external_tool_names=external_tool_names,
             unrolling_bound=unrolling_bound,
         )
         return Tau2SoteriaAgent(

@@ -243,24 +243,40 @@ class TestPGASStepAndYield:
         assert state.executor_agent is not None
         assert state.plan is plan
 
-    def test_deferred_eval_action_yields(self, toy_registry, plan_registry):
-        """Verify that the deferred eval_action causes _ToolCallYield."""
+    def test_deferred_eval_action_yields_for_external_tool(self, toy_registry, plan_registry):
+        """Verify that the deferred eval_action raises _ToolCallYield for
+        tools in the external environment."""
         agent = SoteriaAgent(
             tool_registry=toy_registry,
             plan_registry=plan_registry,
             domain_policy="Test policy.",
+            external_tool_names={"get_info", "update_status"},
         )
         state = agent.init_state()
         plan = self._make_simple_plan(toy_registry, plan_registry)
         agent._init_pgas(state, plan, "Get user info")
 
-        # The PGAS has a deferred eval_action — stepping through it should
-        # eventually raise _ToolCallYield when it tries to execute get_info.
-        # But first, PGAS needs the executor to pick a tool call, which
-        # requires an LLM. Instead, test the deferred eval_action directly.
         assert state.pgas.eval_action is not None
         with pytest.raises(_ToolCallYield):
             state.pgas.eval_action("get_info", ("user_123",))
+
+    def test_deferred_eval_action_executes_local_tool(self, toy_registry, plan_registry):
+        """Verify that tools NOT in the external environment are executed
+        locally via the tool registry."""
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+            external_tool_names=set(),  # no external tools
+        )
+        state = agent.init_state()
+        plan = self._make_simple_plan(toy_registry, plan_registry)
+        agent._init_pgas(state, plan, "Get user info")
+
+        # get_info is not in external tools → executed locally
+        result, error = state.pgas.eval_action("get_info", ("user_123",))
+        assert error is None
+        assert result["user_id"] == "user_123"
 
     def test_handle_tool_result_clears_pending(self, toy_registry, plan_registry):
         """Verify handle_tool_result clears the pending action state."""
