@@ -7,7 +7,6 @@ OpenAI-compatible API endpoint.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, List, Optional
 

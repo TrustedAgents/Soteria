@@ -93,10 +93,7 @@ def _parse_plan_v2(d: dict) -> PlanDef:
     vars_block: dict[str, str] = d.get("vars", {})
     outputs: dict[str, str] = d.get("outputs", {})
 
-    variables: dict[str, str] = {}
-    variables.update(inputs)
-    variables.update(vars_block)
-    variables.update(outputs)
+    variables: dict[str, str] = {**inputs, **vars_block, **outputs}
 
     # Initial values (for main plan)
     initial_values: dict[str, str] = d.get("initial_values", {})
@@ -237,7 +234,7 @@ def _parse_invoke_v2(src: str, t: dict, guard: str | None, plan_name: str) -> li
 
 def _parse_llm_eval_v2(
     src: str, dst: str, t: dict, guard: str | None,
-    extra_update: dict[str, str], plan_name: str
+    extra_update: dict[str, str], _plan_name: str,
 ) -> TransitionDef:
     """Parse an llm_eval transition."""
     le = t["llm_eval"]
@@ -285,7 +282,7 @@ def _parse_llm_eval_v2(
 
 def _parse_foreach_v2(
     src: str, dst: str, t: dict, guard: str | None,
-    extra_update: dict[str, str], plan_name: str
+    extra_update: dict[str, str], _plan_name: str,
 ) -> TransitionDef:
     """Parse a foreach transition."""
     fe = t["foreach"]
@@ -341,11 +338,8 @@ def _normalize_args(args: list) -> list[dict[str, Any]]:
             elif arg in ("true", "false"):
                 # Boolean literal
                 result.append({"literal": arg == "true"})
-            elif "." in arg and not any(c in arg for c in "()[]+-*/<>=!"):
-                # Could be field access like "user.id" - treat as expression
-                result.append({"var": arg})
             else:
-                # Variable reference or expression
+                # Variable reference, field access, or expression
                 result.append({"var": arg})
         else:
             # Literal value

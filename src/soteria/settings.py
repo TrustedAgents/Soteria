@@ -120,6 +120,13 @@ def load_settings(provider: str | None = None) -> dict[str, Any]:
     return settings
 
 
+def _provider_key_from_model(model: str | None) -> str | None:
+    """Extract a lowercase provider key from a ``provider/model`` string."""
+    if model and "/" in model:
+        return model.split("/")[0].lower()
+    return None
+
+
 def resolve_api_key(
     model: str | None = None,
     api_key: str | None = None,
@@ -135,13 +142,8 @@ def resolve_api_key(
     if api_key:
         return api_key
 
-    # Infer provider key from model string for settings lookup
-    if model and "/" in model:
-        provider_key = model.split("/")[0].lower()
-    else:
-        provider_key = None
+    provider_key = _provider_key_from_model(model)
 
-    # Try settings file
     settings = load_settings(provider=provider_key)
     if settings.get("api_key"):
         return settings["api_key"]
@@ -177,8 +179,6 @@ def resolve_base_url(
 ) -> str | None:
     """Resolve a base URL from explicit value or settings.
 
-    For Snowflake Cortex, the base_url is required and comes from settings.
-
     Resolution order:
     1. Explicit *base_url* argument (returned as-is if not None)
     2. ``base_url`` from settings file (matching provider inferred from *model*)
@@ -186,12 +186,5 @@ def resolve_base_url(
     if base_url:
         return base_url
 
-    # Infer provider key from model string for settings lookup
-    if model and "/" in model:
-        provider_key = model.split("/")[0].lower()
-    else:
-        provider_key = None
-
-    # Try settings file
-    settings = load_settings(provider=provider_key)
+    settings = load_settings(provider=_provider_key_from_model(model))
     return settings.get("base_url")

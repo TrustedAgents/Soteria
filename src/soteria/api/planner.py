@@ -92,7 +92,7 @@ class _PlanSignatureDSL(dspy.Signature):
     )
 
 
-def _format_parse_error(exc: Exception, raw_plan: str) -> str:
+def _format_parse_error(exc: Exception) -> str:
     """Format a plan DSL parsing error for LLM feedback."""
     error_str = str(exc)
 
@@ -126,7 +126,7 @@ def _format_parse_error(exc: Exception, raw_plan: str) -> str:
     return f"DSL parse error: {exc}"
 
 
-def _format_compile_error(exc: Exception, raw_plan: str, category: str = "Compilation error") -> str:
+def _format_compile_error(exc: Exception, category: str = "Compilation error") -> str:
     """Format a plan compilation error for LLM feedback."""
     error_str = str(exc)
 
@@ -555,7 +555,7 @@ When fixing a verifier error:
         except (SyntaxError, KeyError, TypeError, ValueError) as exc:
             return PlannerResult(
                 plan=None, plan_def=None, plan_str=raw_dsl,
-                error=_format_parse_error(exc, raw_dsl),
+                error=_format_parse_error(exc),
             )
 
         # Step 2: Pre-validate expression strings before compilation
@@ -583,17 +583,17 @@ When fixing a verifier error:
         except SyntaxError as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,
-                error=_format_compile_error(exc, raw_dsl, category="Expression syntax error"),
+                error=_format_compile_error(exc, category="Expression syntax error"),
             )
         except (TypeError, ValueError) as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,
-                error=_format_compile_error(exc, raw_dsl, category="Plan compilation error"),
+                error=_format_compile_error(exc, category="Plan compilation error"),
             )
         except Exception as exc:
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,
-                error=_format_compile_error(exc, raw_dsl, category="Unexpected build error"),
+                error=_format_compile_error(exc, category="Unexpected build error"),
             )
 
         return PlannerResult(plan=plans, plan_def=plan_defs, plan_str=raw_dsl, error=None)

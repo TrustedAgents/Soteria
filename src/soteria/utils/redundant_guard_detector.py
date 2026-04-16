@@ -8,23 +8,25 @@ actionable warnings before verification fails.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-import re
 
 if TYPE_CHECKING:
-    from soteria.utils.schemas import PlanDef, TransitionDef, LLMEvalDef
+    from soteria.utils.schemas import PlanDef, LLMEvalDef
+
+from soteria.utils.precondition_propagator import compute_reachable
 
 
 @dataclass
 class RedundantGuardWarning:
     """A warning about a guard that is made impossible by a prior ensures."""
 
-    llm_eval_state: str  # State where llm_eval is defined
-    ensures_clause: str  # The ensures expression
-    guard_state: str  # State where the redundant guard is
-    guard_expr: str  # The guard expression
-    reason: str  # Why the guard is redundant
+    llm_eval_state: str
+    ensures_clause: str
+    guard_state: str
+    guard_expr: str
+    reason: str
 
     def to_message(self) -> str:
         """Generate a warning message."""
@@ -47,65 +49,40 @@ def detect_redundant_guards(plan_def: "PlanDef") -> list[RedundantGuardWarning]:
 
     For full precision, use Z3 verification (progress.py).
     """
-    warnings: list[RedundantGuardWarning] = []
+    results: list[RedundantGuardWarning] = []
 
-    # Step 1: Collect llm_eval ensures clauses and their output variables
-    llm_eval_info: dict[tuple[str, str], tuple[str, list[str], "LLMEvalDef"]] = {}
-    # Maps (src_state, dst_state) -> (src_state, output_vars, llm_eval_def)
-
+    # Collect llm_eval ensures keyed by (src, dst) to avoid collisions.
+    llm_eval_info: dict[tuple[str, str], tuple[list[str], "LLMEvalDef"]] = {}
     for tdef in plan_def.transitions:
         if tdef.llm_eval_def is not None:
             output_vars = [o.name for o in tdef.llm_eval_def.outputs]
-            llm_eval_info[(tdef.src, tdef.dst)] = (tdef.src, output_vars, tdef.llm_eval_def)
+            llm_eval_info[(tdef.src, tdef.dst)] = (output_vars, tdef.llm_eval_def)
 
     if not llm_eval_info:
-        return warnings
+        return results
 
-    # Step 2: Build reachability from each llm_eval destination
-    reachable_from: dict[str, set[str]] = {}
-    for (_src, dst_state) in llm_eval_info:
-        if dst_state not in reachable_from:
-            reachable_from[dst_state] = _compute_reachable(dst_state, plan_def)
+    reachable_cache: dict[str, set[str]] = {}
+    for (_src, dst) in llm_eval_info:
+        if dst not in reachable_cache:
+            reachable_cache[dst] = compute_reachable(dst, plan_def)
 
-    # Step 3: Check guards at reachable states for contradictions
-    for (_src_key, llm_dst), (llm_src, output_vars, llm_def) in llm_eval_info.items():
+    for (llm_src, llm_dst), (output_vars, llm_def) in llm_eval_info.items():
         ensures = llm_def.ensures or ""
         if not ensures:
             continue
 
-        reachable = reachable_from.get(llm_dst, set())
-        reachable.add(llm_dst)
-
-        for state in reachable:
+        for state in reachable_cache.get(llm_dst, set()):
             for tdef in plan_def.transitions:
-                if tdef.src != state or not tdef.guard:
-                    continue
-                if tdef.guard == "otherwise":
+                if tdef.src != state or not tdef.guard or tdef.guard == "otherwise":
                     continue
 
-                # Check for common contradiction patterns
                 warning = _check_contradiction(
                     llm_src, ensures, output_vars, state, tdef.guard
                 )
                 if warning:
-                    warnings.append(warning)
+                    results.append(warning)
 
-    return warnings
-
-
-def _compute_reachable(start: str, plan_def: "PlanDef") -> set[str]:
-    """Compute all states reachable from a given state."""
-    reachable = set()
-    queue = [start]
-    while queue:
-        state = queue.pop(0)
-        if state in reachable:
-            continue
-        reachable.add(state)
-        for tdef in plan_def.transitions:
-            if tdef.src == state and tdef.dst not in reachable:
-                queue.append(tdef.dst)
-    return reachable
+    return results
 
 
 def _check_contradiction(
@@ -117,16 +94,13 @@ def _check_contradiction(
 ) -> RedundantGuardWarning | None:
     """Check if a guard is contradicted by an ensures clause.
 
-    Returns a warning if a contradiction is detected, None otherwise.
-    This uses pattern matching for common cases.
+    Uses pattern matching for common cases; full precision requires Z3.
     """
-    # Normalize whitespace
     ensures_norm = " ".join(ensures.split())
     guard_norm = " ".join(guard.split())
 
     # Pattern 1: ensures `x != ''` vs guard `x == ''`
     for var in output_vars:
-        # Check for non-empty string ensures
         if f"{var} != ''" in ensures_norm or f'{var} != ""' in ensures_norm:
             if f"{var} == ''" in guard_norm or f'{var} == ""' in guard_norm:
                 return RedundantGuardWarning(
@@ -142,8 +116,8 @@ def _check_contradiction(
     contains_match = re.search(r'seq_contains\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)', ensures_norm)
     if contains_match:
         list_var, elem_var = contains_match.groups()
-        neg_pattern = f"NOT seq_contains({list_var}, {elem_var})"
-        if neg_pattern.lower().replace(" ", "") in guard_norm.lower().replace(" ", ""):
+        neg_pattern = f"notseq_contains({list_var},{elem_var})"
+        if neg_pattern in guard_norm.lower().replace(" ", ""):
             return RedundantGuardWarning(
                 llm_eval_state=llm_src,
                 ensures_clause=ensures,
@@ -158,8 +132,8 @@ def _check_contradiction(
 
 def generate_redundant_guard_hints(plan_def: "PlanDef") -> str:
     """Generate hints about redundant guards for the planner prompt."""
-    warnings = detect_redundant_guards(plan_def)
-    if not warnings:
+    results = detect_redundant_guards(plan_def)
+    if not results:
         return ""
 
     lines = [
@@ -169,7 +143,7 @@ def generate_redundant_guard_hints(plan_def: "PlanDef") -> str:
         "",
     ]
 
-    for w in warnings:
+    for w in results:
         lines.append(f"- **State '{w.guard_state}':** `{w.guard_expr}`")
         lines.append(f"  - Contradicted by ensures: `{w.ensures_clause}`")
         lines.append(f"  - {w.reason}")

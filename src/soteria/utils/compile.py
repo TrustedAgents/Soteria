@@ -18,6 +18,17 @@ from types import UnionType
 
 from loguru import logger
 import z3
+
+# Keywords and built-in function names excluded from guard variable extraction.
+_GUARD_KEYWORDS: frozenset[str] = frozenset({
+    "AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False",
+    "seq_len", "seq_map", "seq_fold_left", "seq_fold_lefti",
+    "seq_contains", "seq_all", "seq_any", "seq_count", "seq_indexof",
+    "seq_filter", "seq_get", "seq_at", "seq_head", "seq_last",
+    "has_key", "dict_get", "dict_get_or", "dict_keys",
+    "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
+    "otherwise", "int", "str", "bool", "float",
+})
 import traceback
 
 # --- Re-exports from z3_types ------------------------------------------------
@@ -247,45 +258,27 @@ def _extract_guard_variables(guard_str: str) -> set[str]:
     no_strings = _re.sub(r"'[^']*'", "", guard_str)
     no_strings = _re.sub(r'"[^"]*"', "", no_strings)
 
-    # Extract lambda parameters to exclude them later.
-    # Lambda syntax: `identifier ->` (e.g., `s -> s == 'delayed'`)
+    # Lambda parameters (e.g., `s` in `s -> pred`) are locally bound.
     lambda_params = set(_re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*->', no_strings))
 
-    # Keywords and built-in functions to exclude
-    keywords = {
-        "AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False",
-        "seq_len", "seq_map", "seq_fold_left", "seq_fold_lefti",
-        "seq_contains", "seq_all", "seq_any", "seq_count", "seq_indexof",
-        "seq_filter", "seq_get", "seq_at", "seq_head", "seq_last",
-        "has_key", "dict_get", "dict_get_or", "dict_keys",
-        "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
-        "otherwise", "int", "str", "bool", "float",
-    }
-
-    # Find all base variables. A base variable is an identifier that:
-    # 1. Is NOT preceded by a dot (so `user` in `user.field` matches, but `field` doesn't)
-    # 2. Is a valid identifier (word chars starting with letter or underscore)
-    #
-    # We use negative lookbehind (?<!\.) to exclude identifiers preceded by a dot.
+    # Base identifiers not preceded by a dot (excludes field access suffixes).
     base_identifiers = set(_re.findall(r'(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)', no_strings))
 
-    # Remove keywords, built-in functions, and lambda parameters
-    return base_identifiers - keywords - lambda_params
+    return base_identifiers - _GUARD_KEYWORDS - lambda_params
 
 
 def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
     """Check that variables used in guards are defined on all paths reaching that state.
 
-    This performs a dataflow analysis to detect cases where:
-    1. A guard references a variable
-    2. That variable is only assigned on some paths to the state
+    Performs fixed-point dataflow analysis with "must-be-defined" semantics:
+    a variable is defined at a state only if ALL incoming paths assign it.
 
-    Returns a list of warning messages.
+    Returns a list of diagnostic messages.
     """
-    errors: list[str] = []
+    diagnostics: list[str] = []
 
     if not plan_def.transitions:
-        return errors
+        return diagnostics
 
     # Build state graph
     states = set(plan_def.states)
@@ -310,20 +303,13 @@ def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
     input_vars = set(plan_def.input_names)
     initial_vars = set(plan_def.initial_ctx.keys())
 
-    # Fixed-point iteration: compute defined_at[state] = intersection of
-    # (defined_at[pred] | assigned_by[pred->state]) over all predecessors
+    # Fixed-point: defined_at[s] = ∩ (defined_at[pred] ∪ assigned(pred→s))
     defined_at: dict[str, set[str]] = {}
-
-    # Initialize: initial state has inputs and initialized vars
-    # Other states start with all vars (we'll intersect down)
     all_vars = set(plan_def.variables.keys())
     for state in states:
-        if state == initial_state:
-            defined_at[state] = input_vars | initial_vars
-        else:
-            defined_at[state] = set(all_vars)  # Start optimistically
+        defined_at[state] = (input_vars | initial_vars) if state == initial_state else set(all_vars)
 
-    # Iterate to fixed point
+    # Upper bound: each iteration shrinks at least one set; bounded by |states| × |vars|.
     changed = True
     max_iterations = len(states) * 2 + 10
     iteration = 0
@@ -377,10 +363,11 @@ def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
         guard_vars = _extract_guard_variables(tdef.guard)
         defined = defined_at.get(state, set())
 
+        # input_vars and initial_vars are always available — exclude from check.
         undefined = guard_vars - defined - input_vars - initial_vars
 
         if undefined:
-            errors.append(
+            diagnostics.append(
                 f"In plan '{plan_def.name}', state '{state}': guard '{tdef.guard}' "
                 f"references variable(s) {sorted(undefined)} that may not be defined "
                 f"on all paths reaching this state. Either:\n"
@@ -389,7 +376,7 @@ def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
                 f"  3. Move the guard to a state that's only reachable after assignment."
             )
 
-    return errors
+    return diagnostics
 
 
 def _resolve_type(t: str | type, custom_sorts: dict[str | type, z3.SortRef]):
