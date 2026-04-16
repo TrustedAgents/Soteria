@@ -203,6 +203,9 @@ def _topological_order(plan: Plan) -> list[str]:
     return result
 
 
+# Module-level state for passing solver reason between functions.
+# NOT thread-safe: concurrent calls to guard_feasible/precondition_feasible
+# may see stale or incorrect reasons.
 _last_unknown_reason: str = ""
 
 

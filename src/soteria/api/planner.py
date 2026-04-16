@@ -12,7 +12,7 @@ from typing import Any, List
 import dspy
 import z3
 
-from soteria.utils.data_model_transformer import _extract_fields, _is_data_model, DatatypeTag
+from soteria.utils.data_model_transformer import _extract_fields, _is_data_model
 from soteria.utils.compile import ToolRegistry, PlanRegistry, compile_plans, parse_plans, type_to_str
 from soteria.utils.schemas import PlanDef, ToolDef
 from soteria.plan.plan import Plan

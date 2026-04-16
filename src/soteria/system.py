@@ -231,7 +231,7 @@ class PGAS:
 
     agent_output_hook: Callable[[Any], Any] = lambda x: None
 
-    plan_registry: Any = None  # Optional PlanRegistry for hierarchical plans
+    plan_registry: 'PlanRegistry | None' = None  # Optional PlanRegistry for hierarchical plans
 
     llm_eval_fn: Callable[[str, Any], str] | None = None
     """Optional raw-string LLM callable for llm_eval transitions.
@@ -324,9 +324,6 @@ class PGAS:
 
         Returns list of (transition, V̄) pairs.
         """
-        # if f not in self.plan.actions:
-        #     return f"Action {f!r} not in plan actions {self.plan.actions}"
-
         contract = self.plan.contracts.get(f)
         state = self.plan.states.get(label, {})
         result = []
@@ -346,7 +343,6 @@ class PGAS:
         if contract is not None and not _check_pre(contract, V_bar):
             return f"Precondition for action {f!r} not satisfied by arguments {V_bar}"
 
-        # print(label, f, v_bar)
         reasons = {}
         for t in self.plan.transitions_from(label):
             key = f"{t.src} → {t.dst} via {t.action}{t.raw_args}"
@@ -1022,7 +1018,12 @@ class PGAS:
             tool_result, error = self.eval_action(fs.action, tuple(resolved_args))
             if error is not None:
                 logger.warning(f"[Foreach] Error calling {fs.action} for element {elem}: {error}")
-                return Halt(label, f"foreach error: {error}")
+                return Halt(
+                    action=fs.action,
+                    args=tuple(resolved_args),
+                    result=None,
+                    trace=tr,
+                )
             results.append(tool_result)
             elem_events.append((tuple(resolved_args), tuple(per_arg_vars), tool_result))
 
@@ -1746,8 +1747,8 @@ def _check_post(
     V_bar: tuple[Val, ...],
     result: Val,
 ) -> bool:
-    from soteria.utils.compile import to_z3, check_tauto
     """Evaluate Post_f(V̄, r) concretely."""
+    from soteria.utils.compile import to_z3, check_tauto
     if z3.is_true(contract.post):
         return True
     subs = [
