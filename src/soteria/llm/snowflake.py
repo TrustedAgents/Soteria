@@ -107,8 +107,16 @@ class SnowflakeLM(dspy.LM):
 
         call_kwargs = {**self.kwargs, **kwargs}
         temperature = call_kwargs.pop("temperature", 0.7)
-        # Snowflake API uses max_completion_tokens (not max_tokens)
-        max_completion_tokens = call_kwargs.pop("max_tokens", None) or call_kwargs.pop("max_completion_tokens", 4096)
+        # Snowflake API uses max_completion_tokens (not max_tokens).
+        # Check both keys; prefer an explicit value over the default.
+        max_tokens_val = call_kwargs.pop("max_tokens", None)
+        max_comp_val = call_kwargs.pop("max_completion_tokens", None)
+        if max_tokens_val is not None:
+            max_completion_tokens = max_tokens_val
+        elif max_comp_val is not None:
+            max_completion_tokens = max_comp_val
+        else:
+            max_completion_tokens = 4096
         # Cap for Snowflake (some models have lower limits)
         max_completion_tokens = min(max_completion_tokens, 16000)
 
@@ -121,13 +129,24 @@ class SnowflakeLM(dspy.LM):
         )
 
         try:
-            response = client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                max_completion_tokens=max_completion_tokens,
-                temperature=temperature,
-                **call_kwargs,
-            )
+            # Prefer max_completion_tokens (OpenAI SDK >=1.0); fall back to
+            # max_tokens for older SDK versions that don't support it.
+            try:
+                response = client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    max_completion_tokens=max_completion_tokens,
+                    temperature=temperature,
+                    **call_kwargs,
+                )
+            except TypeError:
+                response = client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    max_tokens=max_completion_tokens,
+                    temperature=temperature,
+                    **call_kwargs,
+                )
 
             # Extract content
             content = response.choices[0].message.content or ""
