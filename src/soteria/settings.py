@@ -7,15 +7,15 @@ Settings file search order (walks up from cwd to repo root):
 Example .soteria/settings.json::
 
     {
-        "default": "anthropic",
+        "default": "snowflake",
         "providers": {
             "openai": {
                 "model": "openai/gpt-4o",
-                "api_key_env": "OPENAI_KEY"
+                "api_key": "<your-openai-api-key>"
             },
             "anthropic": {
                 "model": "anthropic/claude-sonnet-4-20250514",
-                "api_key_env": "ANTHROPIC_API_KEY"
+                "api_key": "<your-anthropic-api-key>"
             },
             "snowflake": {
                 "model": "snowflake/claude-opus-4-6",
@@ -25,12 +25,9 @@ Example .soteria/settings.json::
         }
     }
 
-The ``default`` field selects which provider to use.  Each provider entry
-has a ``model`` string and an ``api_key_env`` naming the environment variable
-that holds the API key (keeping secrets out of the JSON file).
-
-For Snowflake Cortex, use ``api_key`` directly (programmatic access token)
-and ``base_url`` for the Cortex endpoint.
+The ``default`` field selects which provider to use. Each provider entry
+must have a ``model`` string and an ``api_key``. Snowflake also requires
+``base_url`` for the Cortex endpoint.
 
 Override the default at runtime with ``--model`` on the CLI or by passing
 ``model=`` to ``configure_lm`` / ``create_lm``.
@@ -103,21 +100,7 @@ def load_settings(provider: str | None = None) -> dict[str, Any]:
     with open(path) as f:
         raw = json.load(f)
 
-    settings = _resolve_provider(raw, provider)
-
-    # Resolve api_key_env → api_key
-    if "api_key_env" in settings and "api_key" not in settings:
-        env_var = settings["api_key_env"]
-        api_key = os.environ.get(env_var)
-        if api_key:
-            settings["api_key"] = api_key
-        else:
-            logger.warning(
-                f"Settings reference env var '{env_var}' via api_key_env, "
-                f"but it is not set."
-            )
-
-    return settings
+    return _resolve_provider(raw, provider)
 
 
 def _provider_key_from_model(model: str | None) -> str | None:
@@ -131,46 +114,87 @@ def resolve_api_key(
     model: str | None = None,
     api_key: str | None = None,
 ) -> str | None:
-    """Resolve an API key from explicit value, settings, or environment.
+    """Resolve an API key from explicit value or settings.json.
 
     Resolution order:
     1. Explicit *api_key* argument (returned as-is if not None)
-    2. ``api_key`` from settings file (matching provider inferred from *model*)
-    3. Provider-specific environment variable inferred from *model*
-    4. Generic environment variable fallback
+    2. ``api_key`` from .soteria/settings.json (matching provider inferred from *model*)
+
+    if no API key is found, returns None. Callers should instruct users to
+    add the key to .soteria/settings.json.
     """
     if api_key:
         return api_key
 
     provider_key = _provider_key_from_model(model)
-
     settings = load_settings(provider=provider_key)
-    if settings.get("api_key"):
-        return settings["api_key"]
+    return settings.get("api_key")
 
-    # Fall back to environment variables
-    provider = provider_key or ""
-    if provider == "anthropic":
-        return os.environ.get("ANTHROPIC_API_KEY")
+
+def get_settings_error_message(provider: str | None = None) -> str:
+    """Generate a helpful error message with settings.json format example.
+
+    Parameters
+    ----------
+    provider : str | None
+        Provider name (e.g., "openai", "anthropic", "snowflake").
+
+    Returns
+    -------
+    str
+        Error message with example settings.json format.
+    """
+    provider = provider or "your-provider"
+
+    if provider == "snowflake":
+        example = '''{
+  "default": "snowflake",
+  "providers": {
+    "snowflake": {
+      "model": "snowflake/claude-opus-4-6",
+      "api_key": "<your-snowflake-jwt-token>",
+      "base_url": "https://<your-account>.snowflakecomputing.com/api/v2/cortex/v1"
+    }
+  }
+}'''
     elif provider == "openai":
-        return os.environ.get("OPENAI_KEY") or os.environ.get("OPENAI_API_KEY")
-    elif provider == "azure":
-        return (
-            os.environ.get("AZURE_API_KEY")
-            or os.environ.get("AZURE_OPENAI_API_KEY")
-            or os.environ.get("OPENAI_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-        )
-    elif provider == "snowflake":
-        return os.environ.get("SNOWFLAKE_API_KEY")
+        example = '''{
+  "default": "openai",
+  "providers": {
+    "openai": {
+      "model": "openai/gpt-4o",
+      "api_key": "<your-openai-api-key>"
+    }
+  }
+}'''
+    elif provider == "anthropic":
+        example = '''{
+  "default": "anthropic",
+  "providers": {
+    "anthropic": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "api_key": "<your-anthropic-api-key>"
+    }
+  }
+}'''
     else:
-        return (
-            os.environ.get("OPENAI_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or os.environ.get("ANTHROPIC_API_KEY")
-            or os.environ.get("AZURE_API_KEY")
-            or os.environ.get("AZURE_OPENAI_API_KEY")
-        )
+        example = '''{
+  "default": "<provider>",
+  "providers": {
+    "<provider>": {
+      "model": "<provider>/<model-name>",
+      "api_key": "<your-api-key>"
+    }
+  }
+}'''
+
+    return f"""No API key found for provider '{provider}'.
+
+Create or update .soteria/settings.json with:
+
+{example}
+
+Alternatively, pass --api_key on the command line."""
 
 
 def resolve_base_url(
@@ -188,3 +212,64 @@ def resolve_base_url(
 
     settings = load_settings(provider=_provider_key_from_model(model))
     return settings.get("base_url")
+
+
+def setup_litellm_env(model: str | None = None) -> None:
+    """Set environment variables for litellm based on settings.json.
+
+    This function reads credentials from .soteria/settings.json and sets
+    the appropriate environment variables that litellm expects. This ensures
+    that litellm (used by tau2-bench and other libraries) can find the correct
+    API credentials.
+
+    Call this early in your script to configure litellm before any API calls.
+
+    Parameters
+    ----------
+    model : str | None
+        Model string in ``provider/name`` format (e.g., ``snowflake/claude-opus-4-6``).
+        Provider is extracted from the prefix. If None, uses the default provider.
+    """
+    provider = _provider_key_from_model(model)
+    settings = load_settings(provider=provider)
+
+    api_key = settings.get("api_key")
+    base_url = settings.get("base_url")
+
+    if not provider:
+        provider = settings.get("model", "").split("/")[0].lower() if settings.get("model") else None
+
+    if provider == "openai":
+        if api_key:
+            os.environ["OPENAI_API_KEY"] = api_key
+        if base_url:
+            os.environ["OPENAI_API_BASE"] = base_url
+
+    elif provider == "anthropic":
+        if api_key:
+            os.environ["ANTHROPIC_API_KEY"] = api_key
+
+    elif provider == "snowflake":
+        # litellm expects SNOWFLAKE_JWT for the API key
+        if api_key:
+            os.environ["SNOWFLAKE_JWT"] = api_key
+        if base_url:
+            os.environ["SNOWFLAKE_API_BASE"] = base_url
+            # Extract account_id from base_url for litellm
+            import re
+            match = re.match(r"https://([^.]+)\.snowflakecomputing\.com", base_url)
+            if match:
+                os.environ["SNOWFLAKE_ACCOUNT_ID"] = match.group(1)
+
+    elif provider == "azure":
+        if api_key:
+            os.environ["AZURE_API_KEY"] = api_key
+        if base_url:
+            os.environ["AZURE_API_BASE"] = base_url
+
+    else:
+        # Generic fallback
+        if api_key:
+            os.environ["OPENAI_API_KEY"] = api_key
+        if base_url:
+            os.environ["OPENAI_API_BASE"] = base_url

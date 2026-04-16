@@ -1162,7 +1162,7 @@ def main():
     )
     parser.add_argument(
         "--api_key", default=None, type=str,
-        help="API key. Auto-detected from OPENAI_KEY or ANTHROPIC_API_KEY based on --model provider.",
+        help="API key. If not provided, loaded from .soteria/settings.json.",
     )
     parser.add_argument("--plan_retries", default=5, type=int,
                         help="Max rounds of plan revision (k)")
@@ -1187,16 +1187,11 @@ def main():
     args = parser.parse_args()
 
     # -- resolve API key: --api_key > .soteria/settings.json > env vars ------
-    from soteria.settings import resolve_api_key
+    from soteria.settings import resolve_api_key, get_settings_error_message
     args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
     if not args.api_key:
         provider = args.model.split('/')[0] if '/' in args.model else args.model
-        parser.error(
-            f"No API key found for provider '{provider}'. "
-            f"Set --api_key, configure .soteria/settings.json, or set the "
-            f"appropriate environment variable "
-            f"(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
-        )
+        parser.error(get_settings_error_message(provider))
 
     # -- configure LLMs ----------------------------------------------------
     lm_kwargs = dict(temperature=args.temperature, api_key=args.api_key)

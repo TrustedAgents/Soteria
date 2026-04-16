@@ -137,8 +137,7 @@ def create_lm(
         (e.g. ``"http://localhost:8000/v1"``).  Falls back to settings file
         when ``None``.  Omit for hosted providers (OpenAI, Anthropic).
     api_key : str | None
-        API key.  Falls back to settings file, then provider-specific
-        environment variables (``OPENAI_KEY``, ``ANTHROPIC_API_KEY``).
+        API key.  Falls back to .soteria/settings.json when ``None``.
     **kwargs
         Additional keyword arguments forwarded to ``dspy.LM``
         (e.g. ``temperature``, ``max_tokens``).
@@ -153,9 +152,9 @@ def create_lm(
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
     >>> local_lm = create_lm("openai/llama3", api_base="http://localhost:8000/v1")
-    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses ~/.peasyAI/settings.json
+    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses .soteria/settings.json
     """
-    from soteria.settings import load_settings, resolve_api_key
+    from soteria.settings import load_settings, resolve_api_key, get_settings_error_message
 
     # Optional Snowflake LM support - only available if soteria.llm module is installed
     try:
@@ -191,12 +190,7 @@ def create_lm(
         )
 
     if not api_key:
-        raise ValueError(
-            "No API key found. Provide 'api_key' as an argument, "
-            "set 'api_key_env' in .soteria/settings.json, "
-            "or set the appropriate environment variable "
-            "(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
-        )
+        raise ValueError(get_settings_error_message(provider_key))
 
     lm_kwargs: dict[str, Any] = {}
     if api_base is not None:

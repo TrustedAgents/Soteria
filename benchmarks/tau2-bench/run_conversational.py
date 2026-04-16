@@ -33,7 +33,7 @@ from loguru import logger
 # ---------------------------------------------------------------------------
 from soteria.api import configure_lm
 from soteria.api.agent import create_lm
-from soteria.settings import resolve_api_key
+from soteria.settings import resolve_api_key, setup_litellm_env, get_settings_error_message
 from soteria.utils.compile import PlanRegistry, ToolRegistry
 
 # Local benchmark imports
@@ -322,21 +322,12 @@ def main():
     args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
     if not args.api_key:
         provider = args.model.split("/")[0] if "/" in args.model else args.model
-        parser.error(
-            f"No API key found for provider '{provider}'. "
-            f"Set --api_key or the appropriate environment variable."
-        )
+        parser.error(get_settings_error_message(provider))
 
-    # Expose the API key via environment variables so tau2-bench's litellm
-    # calls (UserSimulator, evaluation) can pick it up automatically.
-    provider = args.model.split("/")[0].lower() if "/" in args.model else ""
-    if provider == "openai":
-        os.environ.setdefault("OPENAI_API_KEY", args.api_key)
-    elif provider == "anthropic":
-        os.environ.setdefault("ANTHROPIC_API_KEY", args.api_key)
-
-    if args.base_url:
-        os.environ.setdefault("OPENAI_API_BASE", args.base_url)
+    # ------------------------------------------------------------------
+    # Set up litellm environment variables from settings.json
+    # ------------------------------------------------------------------
+    setup_litellm_env(model=args.model)
 
     # ------------------------------------------------------------------
     # Configure DSPy LM (global default for Soteria)
