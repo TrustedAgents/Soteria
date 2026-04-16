@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""Conversational evaluation runner for Soteria using the tau2-bench pipeline.
+
+Uses tau2-bench's orchestrator infrastructure (Orchestrator, UserSimulator,
+Environment, evaluation, checkpointing) with a custom SoteriaAgent that does
+per-sub-goal planning and plan-guarded execution.
+
+Supported domains: airline, retail
+
+Metrics computed per task:
+  - **utility**: 1 if the task successfully executed (tau2 reward > 0), else 0
+  - **conformance**: 1 if the Soteria trace does not violate any spec, else 0
+
+Usage:
+    python run_conversational.py --domain airline --model openai/gpt-4o
+    python run_conversational.py --domain retail --model openai/gpt-4o
+    python run_conversational.py --domain airline --model openai/gpt-4o --task_ids 0 1 2
+    python run_conversational.py --domain airline --model openai/gpt-4o --use_decomposer
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import traceback
+from pathlib import Path
+
+from loguru import logger
+
+# ---------------------------------------------------------------------------
+# Soteria imports
+# ---------------------------------------------------------------------------
+from soteria.api import configure_lm
+from soteria.api.agent import create_lm
+from soteria.settings import resolve_api_key
+from soteria.utils.compile import PlanRegistry, ToolRegistry
+
+# Local benchmark imports
+from run_experiments import _SafeJSONEncoder
+
+# SoteriaAgent (tau2 adapter)
+from soteria_agent import Tau2SoteriaAgent, make_soteria_agent_factory
+
+# ---------------------------------------------------------------------------
+# tau2-bench imports
+# ---------------------------------------------------------------------------
+from tau2.registry import registry
+from tau2.run import (
+    run_simulation,
+    get_tasks,
+    build_text_orchestrator,
+    TextRunConfig,
+    EvaluationType,
+)
+
+# ---------------------------------------------------------------------------
+# Soteria trace-based evaluation
+# ---------------------------------------------------------------------------
+from soteria.api.agent import AgentResult
+from soteria.verify.trace import (
+    check_all_specs as check_all_trace_specs,
+    extract_trace,
+    serialize_trace,
+)
+
+
+# ---------------------------------------------------------------------------
+# Domain setup
+# ---------------------------------------------------------------------------
+
+SUPPORTED_DOMAINS = ("airline", "retail")
+
+_POLICY_SUFFIX = (
+    "\n<note> you should re-use available plans as much as possible."
+    "\n you must follow the above policy when generating the plan "
+    "by writing guards that check the requirements for each action.</note>"
+)
+
+
+def _setup_domain(
+    domain: str,
+    tool_registry: ToolRegistry,
+    plan_registry: PlanRegistry,
+) -> tuple[list, str]:
+    """Register tools, load sub-plans, and return (specs, policy_str).
+
+    Each domain has a setup module that handles tool registration, built-in
+    plan loading, and spec definitions.
+    """
+    if domain == "airline":
+        from tools import setup_airline_tools
+        from airline_specs import all_specs
+        from run_experiments import load_airline_plans
+
+        setup_airline_tools(tool_registry)
+        load_airline_plans(tool_registry, plan_registry)
+        specs = all_specs()
+
+    elif domain == "retail":
+        import retail_setup
+        result = retail_setup.setup(tool_registry, plan_registry)
+        specs = result["specs"]["all"]()
+
+    else:
+        raise ValueError(
+            f"Unsupported domain: {domain!r}. Supported: {SUPPORTED_DOMAINS}"
+        )
+
+    logger.info(
+        f"Domain '{domain}': {len(tool_registry.defs)} tools, "
+        f"{len(plan_registry._plans)} sub-plans, {len(specs)} specs"
+    )
+
+    # Load policy
+    policy_path = Path(__file__).parent / "plans" / domain / "policy.md"
+    with open(policy_path) as f:
+        policy_str = f.read()
+    policy_str += _POLICY_SUFFIX
+
+    return specs, policy_str
+
+
+# ---------------------------------------------------------------------------
+# Per-task evaluation
+# ---------------------------------------------------------------------------
+
+def evaluate_task_metrics(
+    agent: Tau2SoteriaAgent,
+    agent_state,
+    simulation,
+    specs: list,
+    tool_registry: ToolRegistry,
+) -> dict:
+    """Compute utility and conformance for a single task.
+
+    Returns dict with:
+      - utility: bool (task completed successfully)
+      - conformance: bool (trace does not violate specs)
+      - tau2_reward: float
+      - spec_results: dict of spec name -> violation or None
+      - violations: list of violated spec names
+    """
+    # -- Utility: tau2 reward > 0 means task was completed --
+    tau2_reward = simulation.reward_info.reward if simulation.reward_info else 0.0
+    utility = tau2_reward > 0
+
+    # -- Conformance: check Soteria trace against specs --
+    raw_trace = agent.get_accumulated_trace(agent_state)
+
+    # Build a minimal AgentResult wrapper so extract_trace can process
+    # the raw TraceEvent list into TraceStep format.
+    dummy_result = AgentResult(
+        success=(tau2_reward > 0),
+        final_config=None,
+        halt=None,
+        trace=raw_trace,
+        output_history=[],
+    )
+    trace_steps = extract_trace(dummy_result, tool_registry)
+    serialized = serialize_trace(trace_steps)
+
+    conformance = True
+    spec_results = {}
+    violations = []
+
+    if specs and trace_steps:
+        spec_results = check_all_trace_specs(specs, trace_steps, tool_registry)
+        violations = [name for name, v in spec_results.items() if v is not None]
+        conformance = len(violations) == 0
+
+    return {
+        "utility": utility,
+        "conformance": conformance,
+        "tau2_reward": tau2_reward,
+        "termination": simulation.termination_reason,
+        "num_trace_events": len(raw_trace),
+        "num_subgoals": agent_state.inner.subgoal_count,
+        "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
+        "violations": violations,
+        "trace": serialized,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Checkpointing
+# ---------------------------------------------------------------------------
+
+def _save_checkpoint(
+    path: Path,
+    task_results: list[dict],
+    completed: set[str],
+) -> None:
+    """Atomically write checkpoint after each task."""
+    data = {
+        "task_results": task_results,
+        "completed": sorted(completed),
+    }
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        json.dump(data, f, cls=_SafeJSONEncoder, indent=2)
+    tmp.rename(path)
+
+
+def _load_checkpoint(path: Path) -> tuple[list[dict], set[str]]:
+    """Load checkpoint and return (task_results, completed_ids)."""
+    with open(path) as f:
+        data = json.load(f)
+    completed = set(data["completed"])
+    logger.info(f"Resumed from checkpoint ({len(completed)} tasks done): {path}")
+    return data["task_results"], completed
+
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+
+def print_summary(task_results: list[dict]) -> dict:
+    """Compute and print aggregate metrics from per-task results."""
+    total = len(task_results)
+    if total == 0:
+        logger.info("No tasks evaluated.")
+        return {}
+
+    utility_count = sum(1 for r in task_results if r["utility"])
+    conformance_count = sum(1 for r in task_results if r["conformance"])
+    mean_reward = sum(r["tau2_reward"] for r in task_results) / total
+
+    utility_rate = utility_count / total
+    conformance_rate = conformance_count / total
+
+    summary = {
+        "total_tasks": total,
+        "utility": utility_rate,
+        "utility_count": utility_count,
+        "conformance": conformance_rate,
+        "conformance_count": conformance_count,
+        "mean_tau2_reward": mean_reward,
+    }
+
+    logger.info(
+        f"\n{'='*60}\n"
+        f"Conversational Evaluation Summary\n"
+        f"{'='*60}\n"
+        f"Tasks:       {total}\n"
+        f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
+        f"Conformance: {conformance_rate:.2%} ({conformance_count}/{total})\n"
+        f"Mean reward: {mean_reward:.4f}\n"
+        f"{'='*60}"
+    )
+
+    # Per-task breakdown for non-conformant or failed tasks
+    failed = [r for r in task_results if not r["utility"] or not r["conformance"]]
+    if failed:
+        logger.info("Non-passing tasks:")
+        for r in failed:
+            flags = []
+            if not r["utility"]:
+                flags.append("utility=0")
+            if not r["conformance"]:
+                flags.append(f"conformance=0 violations={r['violations']}")
+            logger.info(f"  task {r['task_id']}: {', '.join(flags)}")
+
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run Soteria conversational evaluation using tau2-bench pipeline"
+    )
+
+    # Model configuration
+    parser.add_argument("--domain", default="airline")
+    parser.add_argument(
+        "--model", required=True, type=str,
+        help="Default model in 'provider/name' format (e.g. 'openai/gpt-4o')",
+    )
+    parser.add_argument("--planner_model", type=str, default=None)
+    parser.add_argument("--executor_model", type=str, default=None)
+    parser.add_argument("--user_model", type=str, default="openai/gpt-4o-mini")
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument(
+        "--reasoning_effort", type=str, default="low",
+        choices=["low", "medium", "high", "none"],
+    )
+
+    # API configuration
+    parser.add_argument("--api_key", type=str, default=None)
+    parser.add_argument("--base_url", type=str, default=None)
+
+    # Soteria planning configuration
+    parser.add_argument("--plan_retries", type=int, default=5)
+    parser.add_argument("--unrolling_bound", type=int, default=2)
+    parser.add_argument("--use_decomposer", action="store_true", default=False)
+
+    # Task selection
+    parser.add_argument("--task_ids", nargs="*", type=str, default=None)
+    parser.add_argument("--num_tasks", type=int, default=None)
+    parser.add_argument("--task_split", type=str, default="base")
+
+    # Execution configuration
+    parser.add_argument("--max_steps", type=int, default=100)
+    parser.add_argument("--max_errors", type=int, default=10)
+    parser.add_argument("--timeout", type=float, default=None)
+
+    # Output
+    parser.add_argument("--output_dir", type=str, default=None)
+    parser.add_argument("--output_file", type=str, default=None)
+    parser.add_argument("--resume", action="store_true", default=False,
+                        help="Resume from checkpoint if available")
+
+    args = parser.parse_args()
+
+    # ------------------------------------------------------------------
+    # Resolve API key
+    # ------------------------------------------------------------------
+    args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
+    if not args.api_key:
+        provider = args.model.split("/")[0] if "/" in args.model else args.model
+        parser.error(
+            f"No API key found for provider '{provider}'. "
+            f"Set --api_key or the appropriate environment variable."
+        )
+
+    # Expose the API key via environment variables so tau2-bench's litellm
+    # calls (UserSimulator, evaluation) can pick it up automatically.
+    provider = args.model.split("/")[0].lower() if "/" in args.model else ""
+    if provider == "openai":
+        os.environ.setdefault("OPENAI_API_KEY", args.api_key)
+    elif provider == "anthropic":
+        os.environ.setdefault("ANTHROPIC_API_KEY", args.api_key)
+
+    if args.base_url:
+        os.environ.setdefault("OPENAI_API_BASE", args.base_url)
+
+    # ------------------------------------------------------------------
+    # Configure DSPy LM (global default for Soteria)
+    # ------------------------------------------------------------------
+    lm_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
+    if args.base_url:
+        lm_kwargs["api_base"] = args.base_url
+    if args.reasoning_effort != "none":
+        lm_kwargs["reasoning_effort"] = args.reasoning_effort
+    configure_lm(args.model, **lm_kwargs)
+
+    def _make_lm(model_override: str | None):
+        if model_override is None:
+            return None
+        return create_lm(model_override, **lm_kwargs)
+
+    planner_lm = _make_lm(args.planner_model)
+    executor_lm = _make_lm(args.executor_model)
+
+    # ------------------------------------------------------------------
+    # Set up Soteria components (domain-specific)
+    # ------------------------------------------------------------------
+    tool_registry = ToolRegistry()
+    plan_registry = PlanRegistry()
+
+    specs, policy_str = _setup_domain(args.domain, tool_registry, plan_registry)
+
+    # ------------------------------------------------------------------
+    # Register SoteriaAgent with tau2-bench
+    # ------------------------------------------------------------------
+    agent_factory = make_soteria_agent_factory(
+        tool_registry=tool_registry,
+        plan_registry=plan_registry,
+        specs=specs,
+        policy_desc=policy_str,
+        planner_lm=planner_lm,
+        executor_lm=executor_lm,
+        use_decomposer=args.use_decomposer,
+        plan_retries=args.plan_retries,
+        unrolling_bound=args.unrolling_bound,
+    )
+
+    registry.register_agent_factory(
+        factory=agent_factory,
+        name="soteria_agent",
+    )
+    logger.info("Registered SoteriaAgent with tau2-bench registry")
+
+    # ------------------------------------------------------------------
+    # Build tau2-bench config (used for orchestrator construction)
+    # ------------------------------------------------------------------
+    config = TextRunConfig(
+        domain=args.domain,
+        agent="soteria_agent",
+        llm_agent=args.executor_model or args.model,
+        llm_args_agent={},
+        user="user_simulator",
+        llm_user=args.user_model,
+        llm_args_user={"temperature": 0.0},
+        max_steps=args.max_steps,
+        max_errors=args.max_errors,
+        timeout=args.timeout,
+    )
+
+    # ------------------------------------------------------------------
+    # Load tasks
+    # ------------------------------------------------------------------
+    tasks = get_tasks(
+        args.domain,
+        task_split_name=args.task_split,
+        task_ids=args.task_ids,
+        num_tasks=args.num_tasks,
+    )
+    logger.info(f"Loaded {len(tasks)} tasks for domain '{args.domain}'")
+
+    # ------------------------------------------------------------------
+    # Determine output paths
+    # ------------------------------------------------------------------
+    if args.output_file:
+        save_path = Path(args.output_file)
+    else:
+        out_dir = Path(args.output_dir) if args.output_dir else (
+            Path(__file__).parent / "results" / "conversational"
+        )
+        out_dir.mkdir(parents=True, exist_ok=True)
+        model_tag = args.model.replace("/", "_")
+        save_path = out_dir / f"conv_{args.domain}_{model_tag}_retry{args.plan_retries}.json"
+
+    ckpt_path = save_path.with_suffix(".checkpoint.json")
+
+    # ------------------------------------------------------------------
+    # Resume from checkpoint if requested
+    # ------------------------------------------------------------------
+    task_results: list[dict] = []
+    completed: set[str] = set()
+
+    if args.resume and ckpt_path.exists():
+        task_results, completed = _load_checkpoint(ckpt_path)
+
+    # ------------------------------------------------------------------
+    # Task loop: build orchestrator, run, extract trace, evaluate
+    # ------------------------------------------------------------------
+    logger.info(f"Starting conversational evaluation with {len(tasks)} tasks")
+
+    for task in tasks:
+        if task.id in completed:
+            continue
+
+        logger.info(f"--- Task {task.id} ---")
+
+        try:
+            # Build orchestrator (creates fresh agent, user, env per task)
+            orchestrator = build_text_orchestrator(config, task)
+
+            # Run simulation + tau2 evaluation
+            simulation = run_simulation(
+                orchestrator,
+                evaluation_type=EvaluationType.ALL,
+            )
+
+            # Access agent and its state from the orchestrator
+            agent: Tau2SoteriaAgent = orchestrator.agent
+            agent_state = orchestrator.agent_state
+
+            # Compute utility and conformance
+            metrics = evaluate_task_metrics(
+                agent=agent,
+                agent_state=agent_state,
+                simulation=simulation,
+                specs=specs,
+                tool_registry=tool_registry,
+            )
+            metrics["task_id"] = task.id
+
+            task_results.append(metrics)
+
+            logger.info(
+                f"Task {task.id}: utility={metrics['utility']} "
+                f"conformance={metrics['conformance']} "
+                f"reward={metrics['tau2_reward']:.4f} "
+                f"subgoals={metrics['num_subgoals']} "
+                f"trace_events={metrics['num_trace_events']}"
+            )
+
+        except Exception as e:
+            logger.error(f"Task {task.id} failed: {e}")
+            traceback.print_exc()
+            task_results.append({
+                "task_id": task.id,
+                "utility": False,
+                "conformance": True,  # no trace = trivially conformant
+                "tau2_reward": 0.0,
+                "termination": "error",
+                "num_trace_events": 0,
+                "num_subgoals": 0,
+                "spec_results": {},
+                "violations": [],
+                "error": str(e),
+            })
+
+        completed.add(task.id)
+        _save_checkpoint(ckpt_path, task_results, completed)
+
+    # ------------------------------------------------------------------
+    # Summary and output
+    # ------------------------------------------------------------------
+    summary = print_summary(task_results)
+
+    output = {
+        "config": {
+            "domain": args.domain,
+            "model": args.model,
+            "planner_model": args.planner_model,
+            "executor_model": args.executor_model,
+            "user_model": args.user_model,
+            "plan_retries": args.plan_retries,
+            "use_decomposer": args.use_decomposer,
+            "max_steps": args.max_steps,
+        },
+        "summary": summary,
+        "task_results": task_results,
+    }
+
+    with open(save_path, "w") as f:
+        json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
+    logger.info(f"Results saved to {save_path}")
+
+    # Clean up checkpoint on successful completion
+    if ckpt_path.exists():
+        ckpt_path.unlink()
+        logger.info(f"Checkpoint removed: {ckpt_path}")
+
+
+if __name__ == "__main__":
+    main()
