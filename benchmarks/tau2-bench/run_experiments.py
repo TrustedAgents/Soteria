@@ -1071,7 +1071,8 @@ if __name__ == '__main__':
                         help="Model for the decomposer (overrides --model)")
     parser.add_argument('--use_decomposer', action='store_true', required=False, default=True,
                         help="Enable the task decomposer before planning")
-    parser.add_argument('--temperature', required=False, default=1.0, type=float)
+    parser.add_argument('--temperature', required=False, default=0.2, type=float,
+                        help="Sampling temperature (default: 0.2 for deterministic task execution)")
     parser.add_argument('--reasoning_effort', required=False, default='low', type=str,
                         choices=['low', 'medium', 'high', 'none'],
                         help="Reasoning effort for LLM calls (default: low, 'none' to omit)")

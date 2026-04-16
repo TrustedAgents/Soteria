@@ -1152,7 +1152,8 @@ def main():
         "--judge_model", default=None, type=str,
         help="Model for the judge (overrides --model)",
     )
-    parser.add_argument("--temperature", default=1.0, type=float)
+    parser.add_argument("--temperature", default=0.2, type=float,
+                        help="Sampling temperature (default: 0.2 for deterministic task execution)")
     parser.add_argument(
         "--base_url",
         default=None,

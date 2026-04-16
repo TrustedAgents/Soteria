@@ -177,7 +177,8 @@ def main():
                         help="Model in 'provider/name' format, e.g. 'openai/gpt-4o' or 'anthropic/claude-sonnet-4-20250514'")
     parser.add_argument("--executor_model", default=None, type=str,
                         help="Model for the executor (overrides --model)")
-    parser.add_argument("--temperature", default=1.0, type=float)
+    parser.add_argument("--temperature", default=0.2, type=float,
+                        help="Sampling temperature (default: 0.2 for deterministic task execution)")
     parser.add_argument("--base_url", default=None, type=str,
                         help="API base URL override. Defaults to the provider's standard endpoint inferred from --model.")
     parser.add_argument("--api_key", default=None, type=str,

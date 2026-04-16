@@ -282,7 +282,8 @@ def main():
     parser.add_argument("--planner_model", type=str, default=None)
     parser.add_argument("--executor_model", type=str, default=None)
     parser.add_argument("--user_model", type=str, default="openai/gpt-4o-mini")
-    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--temperature", type=float, default=0.2,
+                        help="Sampling temperature (default: 0.2 for deterministic task execution)")
     parser.add_argument(
         "--reasoning_effort", type=str, default="low",
         choices=["low", "medium", "high", "none"],
