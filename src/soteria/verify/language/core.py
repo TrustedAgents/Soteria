@@ -1301,11 +1301,20 @@ def _is_state_reachable(state: StateNode, pgraph: ProvGraph) -> bool:
 
 _Quantifiers = Quantifier | list[Quantifier]
 
-def _check_argument(*args: int | str, ty: tuple[type, ...] = (Quantifier,)):
+def _check_argument(*indices: int | str, ty: tuple[type, ...] = (Quantifier,)):
+    """Decorator factory that validates specific arguments match expected types.
+
+    Parameters
+    ----------
+    *indices : int | str
+        Positional indices or keyword names of arguments to validate.
+    ty : tuple[type, ...]
+        Allowed types for the specified arguments.
+    """
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            for idx in args:
+            for idx in indices:
                 if isinstance(idx, int) and idx < len(args) and not isinstance(args[idx], ty):
                     raise TypeError(f"Argument {idx} of {func.__name__} must be one of {ty}, got {type(args[idx]).__name__}")
                 if isinstance(idx, str) and idx in kwargs and not isinstance(kwargs[idx], ty):

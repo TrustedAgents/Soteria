@@ -220,7 +220,7 @@ class Context:
         self._cnodes: dict[int, z3.DatatypeSortRef] = {}
         self._vnodes: dict[int, z3.DatatypeSortRef] = {}
 
-        self.system_config: list[z3.BoolRef] = []
+        self._system_constraints: list[z3.BoolRef] = []
 
     def build(self) -> None:
         for t in self.plan.transitions:
@@ -266,7 +266,7 @@ class Context:
 
     
     def add_system_constraint(self, constraint: z3.BoolRef) -> None:
-        self.system_config.append(constraint)
+        self._system_constraints.append(constraint)
     
     def system_config(self) -> tuple[z3.ExprRef, ...]:
         # univserse
@@ -557,11 +557,12 @@ class ProvGraph:
         self._solver.push()
         return self
     
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool | None:
         self._solver.pop()
         self.scope.pop()
+        # Return None (falsy) to propagate exceptions, False on exception
         if exc_type is None:
-            return True
+            return None
         return False
     
 def provenance_graph_of(plan: Plan) -> ProvGraph:
