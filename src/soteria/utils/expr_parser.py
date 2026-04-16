@@ -98,7 +98,7 @@ _TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "True", "False"}
+_KEYWORDS = {"AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False"}
 
 _SEQ_BUILTINS = frozenset({
     "seq_len", "seq_at", "seq_extract", "seq_indexof",
@@ -167,7 +167,7 @@ def _tokenize(text: str) -> list[_Token]:
             elif char in ('&', '|', '!'):
                 fix = (
                     f"Character {char!r} is not a valid operator. "
-                    f"Boolean operators must be uppercase keywords: AND, OR, NOT."
+                    f"Boolean operators must be keywords: AND/and, OR/or, NOT/not."
                 )
             elif char == ';':
                 fix = (
@@ -179,7 +179,7 @@ def _tokenize(text: str) -> list[_Token]:
                     "Check for missing operators between terms, unmatched parentheses, "
                     "or misspelled variable/function names. "
                     "Strings must use single quotes ('hello'). "
-                    "Boolean operators must be uppercase (AND, OR, NOT)."
+                    "Boolean operators: AND/and, OR/or, NOT/not."
                 )
             raise TokenizationError(
                 f"Unexpected character {char!r} at col {pos} "
@@ -297,7 +297,7 @@ class _Parser:
 
     def parse_or(self) -> z3.ExprRef:
         left = self.parse_and()
-        while self.peek().kind == "KW" and self.peek().value == "OR":
+        while self.peek().kind == "KW" and self.peek().value.upper() == "OR":
             self.advance()
             right = self.parse_and()
             left = z3.Or(left, right)
@@ -305,14 +305,14 @@ class _Parser:
 
     def parse_and(self) -> z3.ExprRef:
         left = self.parse_not()
-        while self.peek().kind == "KW" and self.peek().value == "AND":
+        while self.peek().kind == "KW" and self.peek().value.upper() == "AND":
             self.advance()
             right = self.parse_not()
             left = z3.And(left, right)
         return left
 
     def parse_not(self) -> z3.ExprRef:
-        if self.peek().kind == "KW" and self.peek().value == "NOT":
+        if self.peek().kind == "KW" and self.peek().value.upper() == "NOT":
             not_tok = self.advance()
             operand = self.parse_not()
             try:

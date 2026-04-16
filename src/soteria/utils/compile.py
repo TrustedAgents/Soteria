@@ -18,7 +18,17 @@ from types import UnionType
 
 from loguru import logger
 import z3
-import traceback
+
+# Keywords and built-in function names excluded from guard variable extraction.
+_GUARD_KEYWORDS: frozenset[str] = frozenset({
+    "AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False",
+    "seq_len", "seq_map", "seq_fold_left", "seq_fold_lefti",
+    "seq_contains", "seq_all", "seq_any", "seq_indexof",
+    "seq_filter", "seq_get", "seq_at", "seq_head", "seq_last",
+    "has_key", "dict_get", "dict_get_or", "dict_keys",
+    "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
+    "otherwise", "int", "str", "bool", "float",
+})
 
 # --- Re-exports from z3_types ------------------------------------------------
 from soteria.utils.z3_types import (  # noqa: F401
@@ -60,7 +70,7 @@ from soteria.utils.dsl_parser import (  # noqa: F401
 
 # --- Direct imports for compile_plan ------------------------------------------
 from soteria.utils.data_model_transformer import _type_to_sort, to_z3_datatype, _extract_fields, _is_data_model
-from soteria.utils.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, ContractDef, TransitionDef
+from soteria.utils.schemas import ContractDef, ParamDef, PlanDef, SubPlanCallDef, ToolDef, TransitionDef
 from soteria.utils.expr_parser import parse_expr, parse_expr_with_axioms
 from soteria.utils.exceptions import IncompleteContextError
 from soteria.plan.transition import AbsState, ActionContract, Transition, Val, Var
@@ -221,7 +231,151 @@ def validate_plan_expressions(
             if fd.list_expr:
                 _try_parse(fd.list_expr, var_sorts, f"{loc} (foreach list_expr)")
 
+    # --- Path-sensitive variable analysis ---
+    # Detect variables used in guards but potentially undefined on some paths
+    path_errors = _check_path_variable_definitions(plan_def)
+    errors.extend(path_errors)
+
     return errors
+
+
+def _extract_guard_variables(guard_str: str) -> set[str]:
+    """Extract variable names referenced in a guard expression.
+
+    Returns a set of base variable names (the root of any dotted access).
+    For `user.reservations.field`, only `user` is returned since that's
+    the variable that must be defined — `reservations` and `field` are
+    just field accesses on the `user` object.
+
+    Lambda parameters (e.g., `s` in `seq_any(s -> s == 'x', list)`) are
+    excluded since they are locally bound, not external variables.
+    """
+    if not guard_str or guard_str == "otherwise":
+        return set()
+
+    # Remove string literals (single- and double-quoted)
+    no_strings = _re.sub(r"'[^']*'", "", guard_str)
+    no_strings = _re.sub(r'"[^"]*"', "", no_strings)
+
+    # Lambda parameters (e.g., `s` in `s -> pred`) are locally bound.
+    lambda_params = set(_re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*->', no_strings))
+
+    # Base identifiers not preceded by a dot (excludes field access suffixes).
+    base_identifiers = set(_re.findall(r'(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)', no_strings))
+
+    return base_identifiers - _GUARD_KEYWORDS - lambda_params
+
+
+def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
+    """Check that variables used in guards are defined on all paths reaching that state.
+
+    Performs fixed-point dataflow analysis with "must-be-defined" semantics:
+    a variable is defined at a state only if ALL incoming paths assign it.
+
+    Returns a list of diagnostic messages.
+    """
+    diagnostics: list[str] = []
+
+    if not plan_def.transitions:
+        return diagnostics
+
+    # Build state graph
+    states = set(plan_def.states)
+    initial_state = plan_def.initial_state
+
+    # Map: state -> list of incoming (src, transition) pairs
+    incoming: dict[str, list[tuple[str, TransitionDef]]] = {s: [] for s in states}
+    # Map: state -> list of outgoing transitions
+    outgoing: dict[str, list[TransitionDef]] = {s: [] for s in states}
+
+    for tdef in plan_def.transitions:
+        if tdef.src in states:
+            outgoing[tdef.src].append(tdef)
+        if tdef.dst in states:
+            incoming[tdef.dst].append((tdef.src, tdef))
+
+    # Track which variables are defined at each state
+    # Use "must be defined" semantics: a variable is defined only if ALL
+    # incoming paths assign it.
+
+    # Initial state: only input variables and vars with initial values
+    input_vars = set(plan_def.input_names)
+    initial_vars = set(plan_def.initial_ctx.keys())
+
+    # Fixed-point: defined_at[s] = ∩ (defined_at[pred] ∪ assigned(pred→s))
+    defined_at: dict[str, set[str]] = {}
+    all_vars = set(plan_def.variables.keys())
+    for state in states:
+        defined_at[state] = (input_vars | initial_vars) if state == initial_state else set(all_vars)
+
+    # Upper bound: each iteration shrinks at least one set; bounded by |states| × |vars|.
+    changed = True
+    max_iterations = len(states) * 2 + 10
+    iteration = 0
+
+    while changed and iteration < max_iterations:
+        changed = False
+        iteration += 1
+
+        for state in states:
+            if state == initial_state:
+                continue
+
+            preds = incoming.get(state, [])
+            if not preds:
+                defined_at[state] = set()
+                continue
+
+            # Compute intersection of (defined_at[pred] | vars_assigned_by_transition)
+            new_defined: set[str] | None = None
+            for pred_state, tdef in preds:
+                pred_defined = defined_at.get(pred_state, set())
+                # Add variables assigned by this transition
+                assigned = set(tdef.update.keys())
+                # Include foreach result variable (assigned via $__foreach_results__)
+                if tdef.foreach_def is not None and tdef.foreach_def.result_var:
+                    assigned.add(tdef.foreach_def.result_var)
+                # Include llm_eval output variables
+                if tdef.llm_eval_def is not None:
+                    for odef in tdef.llm_eval_def.outputs:
+                        assigned.add(odef.name)
+                incoming_defined = pred_defined | assigned
+
+                if new_defined is None:
+                    new_defined = incoming_defined.copy()
+                else:
+                    new_defined &= incoming_defined
+
+            if new_defined is None:
+                new_defined = set()
+
+            if new_defined != defined_at[state]:
+                defined_at[state] = new_defined
+                changed = True
+
+    # Now check each guard for undefined variables
+    for tdef in plan_def.transitions:
+        if not tdef.guard or tdef.guard == "otherwise":
+            continue
+
+        state = tdef.src
+        guard_vars = _extract_guard_variables(tdef.guard)
+        defined = defined_at.get(state, set())
+
+        # input_vars and initial_vars are always available — exclude from check.
+        undefined = guard_vars - defined - input_vars - initial_vars
+
+        if undefined:
+            diagnostics.append(
+                f"In plan '{plan_def.name}', state '{state}': guard '{tdef.guard}' "
+                f"references variable(s) {sorted(undefined)} that may not be defined "
+                f"on all paths reaching this state. Either:\n"
+                f"  1. Initialize the variable in the 'vars' block, or\n"
+                f"  2. Ensure all incoming transitions assign the variable, or\n"
+                f"  3. Move the guard to a state that's only reachable after assignment."
+            )
+
+    return diagnostics
 
 
 def _resolve_type(t: str | type, custom_sorts: dict[str | type, z3.SortRef]):

@@ -282,7 +282,7 @@ Precedence (high → low): postfix (`[]`, `.`) → unary/parens → `* / %` → 
 |------|---------|
 | `x + y`, `x - y`, `x * y`, `x / y`, `x % y` | Arithmetic |
 | `x > y`, `x < y`, `x >= y`, `x <= y`, `x == y`, `x != y` | Comparison / equality |
-| `NOT expr`, `expr AND expr`, `expr OR expr` | Boolean logic (uppercase required) |
+| `NOT expr`, `expr AND expr`, `expr OR expr` | Boolean logic (both `AND`/`and`, `OR`/`or`, `NOT`/`not` accepted) |
 | `ite(c, e1, e2)` | Conditional: `e1` if `c` else `e2`; `e1` and `e2` must have the same type |
 
 No chained comparisons — write `x > 0 AND x < 10`, not `0 < x < 10`.
