@@ -159,8 +159,8 @@ accepting done
 halting   aborted
 ```
 
-- **`accepting`**: the plan succeeded. Use only after **all** actions requested by the user have been performed.
-- **`halting`**: execution stopped without full completion — e.g., the task is impossible, a required condition could never be met, or control transfers to a human. If no tool can complete the task at all, make the **initial state** itself a halting state.
+- **`accepting`**: the plan **correctly completed the task per policy**. This includes: (1) fulfilling the user's request when permitted, OR (2) correctly rejecting/declining a request that violates policy (e.g., informing the user they cannot cancel because eligibility criteria are not met). Policy-compliant transfers to human agents for legitimate reasons (user requests transfer, policy requires escalation) are also accepting outcomes.
+- **`halting`**: execution stopped due to **errors or truly unrecoverable conditions** — e.g., required data cannot be obtained, the task is fundamentally impossible, or a critical system failure. Use halting sparingly; most policy-based rejections should be accepting states. If no tool can complete the task at all, make the **initial state** itself a halting state.
 
 ### Foreach (iterate tool calls over a list)
 
@@ -418,7 +418,7 @@ plan cancel_reservation {
 - **`requires`**: Preconditions on inputs — become the sub-plan contract's precondition.
 - **`ensures`**: Postconditions on inputs and outputs — verified at every accepting state, and become part of the sub-plan contract's postcondition when invoked by a parent plan.
 - Output variables must be assigned a value on every path to an accepting state.
-- Output variables are NOT required to have values at halting states (halting = failure).
+- Output variables are NOT required to have values at halting states (halting indicates the plan could not proceed).
 
 ### Declaring sub-plan dependencies
 

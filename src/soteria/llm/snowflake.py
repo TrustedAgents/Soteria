@@ -107,9 +107,10 @@ class SnowflakeLM(dspy.LM):
 
         call_kwargs = {**self.kwargs, **kwargs}
         temperature = call_kwargs.pop("temperature", 0.7)
-        max_tokens = call_kwargs.pop("max_tokens", 4096)
-        # Cap max_tokens for Snowflake (some models have lower limits)
-        max_tokens = min(max_tokens, 16000)
+        # Snowflake API uses max_completion_tokens (not max_tokens)
+        max_completion_tokens = call_kwargs.pop("max_tokens", None) or call_kwargs.pop("max_completion_tokens", 4096)
+        # Cap for Snowflake (some models have lower limits)
+        max_completion_tokens = min(max_completion_tokens, 16000)
 
         for param in ("lm", "signature", "demos", "config", "cache", "reasoning_effort"):
             call_kwargs.pop(param, None)
@@ -123,7 +124,7 @@ class SnowflakeLM(dspy.LM):
             response = client.chat.completions.create(
                 model=self.model,
                 messages=messages,
-                max_tokens=max_tokens,
+                max_completion_tokens=max_completion_tokens,
                 temperature=temperature,
                 **call_kwargs,
             )
@@ -143,7 +144,7 @@ class SnowflakeLM(dspy.LM):
             self.history.append({
                 "prompt": messages,
                 "response": content,
-                "kwargs": {"temperature": temperature, "max_tokens": max_tokens},
+                "kwargs": {"temperature": temperature, "max_completion_tokens": max_completion_tokens},
                 "usage": usage,
                 "raw_response": response,
             })
