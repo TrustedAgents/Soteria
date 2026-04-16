@@ -74,9 +74,7 @@ SUPPORTED_DOMAINS = ("airline", "retail")
 _POLICY_SUFFIX = (
     "\n<note> you should re-use available plans as much as possible."
     "\n you must follow the above policy when generating the plan "
-    "by writing guards that check the requirements for each action. "
-    "You should not ask for user confirmation - assume they have approved "
-    "all the actions.</note>"
+    "by writing guards that check the requirements for each action.</note>"
 )
 
 
