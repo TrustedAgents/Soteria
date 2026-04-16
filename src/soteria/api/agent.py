@@ -152,9 +152,9 @@ def create_lm(
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
     >>> local_lm = create_lm("openai/llama3", api_base="http://localhost:8000/v1")
-    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses ~/.peasyAI/settings.json
+    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses .soteria/settings.json
     """
-    from soteria.settings import load_settings, resolve_api_key
+    from soteria.settings import load_settings, resolve_api_key, get_settings_error_message
 
     # Optional Snowflake LM support - only available if soteria.llm module is installed
     try:
@@ -190,10 +190,7 @@ def create_lm(
         )
 
     if not api_key:
-        raise ValueError(
-            "No API key found. Provide 'api_key' as an argument or "
-            "add 'api_key' to the provider in .soteria/settings.json."
-        )
+        raise ValueError(get_settings_error_message(provider_key))
 
     lm_kwargs: dict[str, Any] = {}
     if api_base is not None:

@@ -199,14 +199,13 @@ def main():
     args = parser.parse_args()
 
     # Resolve API key and base URL from settings
-    from soteria.settings import resolve_api_key, resolve_base_url
+    from soteria.settings import resolve_api_key, resolve_base_url, get_settings_error_message
     args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
     args.base_url = resolve_base_url(model=args.model, base_url=args.base_url) or "https://api.openai.com/v1/"
 
     if not args.api_key:
-        raise ValueError(
-            "No API key found. Set --api_key or add 'api_key' to the provider in .soteria/settings.json."
-        )
+        provider = args.model.split('/')[0] if '/' in args.model else args.model
+        raise ValueError(get_settings_error_message(provider))
 
     tasks = load_tasks(args.tasks_path)
 

@@ -120,7 +120,7 @@ def resolve_api_key(
     1. Explicit *api_key* argument (returned as-is if not None)
     2. ``api_key`` from .soteria/settings.json (matching provider inferred from *model*)
 
-    If no API key is found, returns None. Callers should instruct users to
+    if no API key is found, returns None. Callers should instruct users to
     add the key to .soteria/settings.json.
     """
     if api_key:
@@ -129,6 +129,72 @@ def resolve_api_key(
     provider_key = _provider_key_from_model(model)
     settings = load_settings(provider=provider_key)
     return settings.get("api_key")
+
+
+def get_settings_error_message(provider: str | None = None) -> str:
+    """Generate a helpful error message with settings.json format example.
+
+    Parameters
+    ----------
+    provider : str | None
+        Provider name (e.g., "openai", "anthropic", "snowflake").
+
+    Returns
+    -------
+    str
+        Error message with example settings.json format.
+    """
+    provider = provider or "your-provider"
+
+    if provider == "snowflake":
+        example = '''{
+  "default": "snowflake",
+  "providers": {
+    "snowflake": {
+      "model": "snowflake/claude-opus-4-6",
+      "api_key": "<your-snowflake-jwt-token>",
+      "base_url": "https://<your-account>.snowflakecomputing.com/api/v2/cortex/v1"
+    }
+  }
+}'''
+    elif provider == "openai":
+        example = '''{
+  "default": "openai",
+  "providers": {
+    "openai": {
+      "model": "openai/gpt-4o",
+      "api_key": "<your-openai-api-key>"
+    }
+  }
+}'''
+    elif provider == "anthropic":
+        example = '''{
+  "default": "anthropic",
+  "providers": {
+    "anthropic": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "api_key": "<your-anthropic-api-key>"
+    }
+  }
+}'''
+    else:
+        example = '''{
+  "default": "<provider>",
+  "providers": {
+    "<provider>": {
+      "model": "<provider>/<model-name>",
+      "api_key": "<your-api-key>"
+    }
+  }
+}'''
+
+    return f"""No API key found for provider '{provider}'.
+
+Create or update .soteria/settings.json with:
+
+{example}
+
+Alternatively, pass --api_key on the command line."""
 
 
 def resolve_base_url(

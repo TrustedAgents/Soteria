@@ -151,6 +151,52 @@ source .venv/bin/activate
 pip install -e .
 ```
 
+## Configuration
+
+Soteria uses `.soteria/settings.json` for API credentials. Create this file in your project root:
+
+**For Snowflake Cortex:**
+```json
+{
+  "default": "snowflake",
+  "providers": {
+    "snowflake": {
+      "model": "snowflake/claude-opus-4-6",
+      "api_key": "<your-snowflake-jwt-token>",
+      "base_url": "https://<your-account>.snowflakecomputing.com/api/v2/cortex/v1"
+    }
+  }
+}
+```
+
+**For OpenAI:**
+```json
+{
+  "default": "openai",
+  "providers": {
+    "openai": {
+      "model": "openai/gpt-4o",
+      "api_key": "<your-openai-api-key>"
+    }
+  }
+}
+```
+
+**For Anthropic:**
+```json
+{
+  "default": "anthropic",
+  "providers": {
+    "anthropic": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "api_key": "<your-anthropic-api-key>"
+    }
+  }
+}
+```
+
+You can configure multiple providers and switch between them using `--model` on the command line. The `default` field specifies which provider to use when no model is specified.
+
 ## Usage
 
 ### Registering Tools

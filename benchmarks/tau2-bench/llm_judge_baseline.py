@@ -1187,14 +1187,11 @@ def main():
     args = parser.parse_args()
 
     # -- resolve API key: --api_key > .soteria/settings.json > env vars ------
-    from soteria.settings import resolve_api_key
+    from soteria.settings import resolve_api_key, get_settings_error_message
     args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
     if not args.api_key:
         provider = args.model.split('/')[0] if '/' in args.model else args.model
-        parser.error(
-            f"No API key found for provider '{provider}'. "
-            f"Set --api_key or add 'api_key' to the provider in .soteria/settings.json."
-        )
+        parser.error(get_settings_error_message(provider))
 
     # -- configure LLMs ----------------------------------------------------
     lm_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
