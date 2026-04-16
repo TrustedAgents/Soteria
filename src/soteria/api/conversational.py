@@ -15,7 +15,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from loguru import logger
 
@@ -64,16 +64,21 @@ def positional_to_named(
     args: tuple[Val, ...],
     tool_registry: ToolRegistry,
 ) -> dict[str, Any]:
-    """Convert PGAS positional args to a named-args dict."""
+    """Convert PGAS positional args to a named-args dict.
+
+    Raises :class:`ValueError` if the number of args doesn't match
+    the tool's parameter count.
+    """
     tool_def = tool_registry.defs.get(action)
     if tool_def is None:
         raise ValueError(f"Unknown tool: {action}")
     params = tool_def.parameters
-    result = {}
-    for i, param in enumerate(params):
-        if i < len(args):
-            result[param.name] = args[i]
-    return result
+    if len(args) != len(params):
+        raise ValueError(
+            f"Arity mismatch for {action}: expected {len(params)} args "
+            f"({', '.join(p.name for p in params)}), got {len(args)}"
+        )
+    return {param.name: args[i] for i, param in enumerate(params)}
 
 
 def named_to_positional(
@@ -81,12 +86,29 @@ def named_to_positional(
     kwargs: dict[str, Any],
     tool_registry: ToolRegistry,
 ) -> tuple[Val, ...]:
-    """Convert a named-args dict to PGAS positional args."""
+    """Convert a named-args dict to PGAS positional args.
+
+    Raises :class:`ValueError` if required parameters are missing or
+    unknown keys are present.
+    """
     tool_def = tool_registry.defs.get(action)
     if tool_def is None:
         raise ValueError(f"Unknown tool: {action}")
     params = tool_def.parameters
-    return tuple(kwargs.get(p.name) for p in params)
+    expected = {p.name for p in params}
+    provided = set(kwargs.keys())
+    missing = expected - provided
+    if missing:
+        raise ValueError(
+            f"Missing required args for {action}: {sorted(missing)}"
+        )
+    unknown = provided - expected
+    if unknown:
+        raise ValueError(
+            f"Unknown args for {action}: {sorted(unknown)}. "
+            f"Expected: {sorted(expected)}"
+        )
+    return tuple(kwargs[p.name] for p in params)
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +187,10 @@ class SoteriaAgentState:
     # Telemetry
     telemetry: Telemetry = field(default_factory=Telemetry)
 
+
+# Number of consecutive text-only (Rule.STEP) outputs before the agent
+# considers the executor stuck and surfaces the text to the caller.
+_TEXT_STEP_THRESHOLD = 5
 
 # ---------------------------------------------------------------------------
 # SoteriaAgent
@@ -254,6 +280,12 @@ class SoteriaAgent:
         # Tool calls for these are yielded to the orchestrator; all other
         # tools in the registry are executed locally.
         self._external_tool_names: set[str] = external_tool_names or set()
+
+        # Callback for executing external tools synchronously (used
+        # inside sub-plans where we can't yield).  Set by the adapter
+        # (e.g. Tau2SoteriaAgent) to route calls through the external
+        # Environment.  Falls back to tool_registry.eval_action if None.
+        self._env_eval: Callable | None = None
 
         self._system_prompt = _DEFAULT_SYSTEM_PROMPT.format(policy=self.policy_desc)
 
@@ -406,11 +438,11 @@ class SoteriaAgent:
         if not error and isinstance(result, (dict, list)):
             result = self._coerce_tool_result(state.pending_action, result)
 
+        sigma_types = {k: type(v).__name__ for k, v in state.pgas_config.plan_id.context.items()}
         logger.debug(
             f"[SoteriaAgent] handle_tool_result: action={state.pending_action} "
             f"result_type={type(result).__name__} error={error} "
-            f"sigma_keys={list(state.pgas_config.plan_id.context.keys())} "
-            f"sigma_types={{k: type(v).__name__ for k, v in state.pgas_config.plan_id.context.items()}}"
+            f"sigma_types={sigma_types}"
         )
 
         # Install eval_action that returns the cached result
@@ -447,7 +479,14 @@ class SoteriaAgent:
 
     def get_accumulated_trace(self, state: SoteriaAgentState) -> list[TraceEvent]:
         """Return the accumulated trace across all sub-goals."""
-        return list(state.accumulated_trace)
+        trace = list(state.accumulated_trace)
+        call_events = [e for e in trace if e.rule == Rule.CALL]
+        logger.debug(
+            f"[SoteriaAgent] get_accumulated_trace: "
+            f"{len(trace)} total events, {len(call_events)} CALL events, "
+            f"{state.subgoal_count} subgoals completed"
+        )
+        return trace
 
     def _coerce_tool_result(self, action: str, result: Any) -> Any:
         """Coerce a plain dict/list to the tool's expected return type.
@@ -505,32 +544,39 @@ class SoteriaAgent:
             dict(plan.concrete_initial_ctx),
         )
 
-        # The top-level PGAS uses a deferred eval_action that raises
-        # _ToolCallYield so tool calls yield back to the orchestrator.
-        # Only tools that exist in the external environment are yielded;
-        # Soteria-only helpers (check_no_flown, hours_difference, etc.)
-        # are executed locally via the tool registry.
-        #
-        # Sub-plans invoked via _execute_sub_plan run synchronously
-        # inside a single step() — we swap to the real eval_action
-        # before sub-plan execution by patching _execute_sub_plan.
+        # Build an eval_action that routes tool calls correctly:
+        # - noop: handled locally (returns 0)
+        # - Local-only tools (not in external Environment): executed
+        #   directly via the tool registry
+        # - External tools: at top level, raises _ToolCallYield to
+        #   yield to the orchestrator.  Inside sub-plans (which run
+        #   synchronously), external tools are executed via the
+        #   ``_env_eval`` callback — a hook that the adapter sets to
+        #   route calls through the orchestrator's Environment,
+        #   keeping state synchronized.
         real_eval = self.tool_registry.eval_action
 
-        def _deferred_or_real(action: str, args: tuple[Val, ...]):
+        def _smart_eval(action: str, args: tuple[Val, ...]):
             if action == "noop":
                 return (0, None)
-            # Tools not in the external environment are executed locally
             if action not in self._external_tool_names:
+                return real_eval(action, args)
+            # External tool — check if we're inside a sub-plan
+            # (indicated by _in_subplan flag on the eval function).
+            if getattr(_smart_eval, '_in_subplan', False):
+                # Inside a sub-plan: execute via Environment callback
+                if self._env_eval is not None:
+                    return self._env_eval(action, args)
                 return real_eval(action, args)
             raise _ToolCallYield(action, args)
 
-        state.deferred_eval_action = _deferred_or_real
+        state.deferred_eval_action = _smart_eval
 
         state.pgas = PGAS(
             plan=plan,
             policy=lambda _l, _f, _a: Auto(),
             parse_call=_var_aware_parse_call,
-            eval_action=_deferred_or_real,
+            eval_action=_smart_eval,
             err_tool_call=lambda f, args, reason: (
                 f"Error calling {f}({args}): {reason}."
             ),
@@ -547,17 +593,17 @@ class SoteriaAgent:
             plan_registry=self.plan_registry,
         )
 
-        # Monkey-patch _execute_sub_plan to use real eval_action for
-        # child PGAS (sub-plans run synchronously, can't yield).
+        # Set the _in_subplan flag during sub-plan execution so
+        # _smart_eval routes external tools through _env_eval instead
+        # of raising _ToolCallYield.
         original_execute_sub_plan = state.pgas._execute_sub_plan
 
         def _patched_execute_sub_plan(tau, V_bar, parent_config):
-            saved = state.pgas.eval_action
-            state.pgas.eval_action = real_eval
+            _smart_eval._in_subplan = True
             try:
                 return original_execute_sub_plan(tau, V_bar, parent_config)
             finally:
-                state.pgas.eval_action = saved
+                _smart_eval._in_subplan = False
 
         state.pgas._execute_sub_plan = _patched_execute_sub_plan
 
@@ -598,11 +644,12 @@ class SoteriaAgent:
             raise
         except Exception as e:
             import traceback
+            sigma_types = {k: type(v).__name__ for k, v in state.pgas_config.plan_id.context.items()}
             logger.error(
                 f"[SoteriaAgent] PGAS step error: {e}\n"
                 f"  state={state.pgas_config.plan_id.label} "
                 f"pending={state.pgas_config.plan_id.pending}\n"
-                f"  sigma_types={{k: type(v).__name__ for k, v in state.pgas_config.plan_id.context.items()}}\n"
+                f"  sigma_types={sigma_types}\n"
                 f"  traceback:\n{traceback.format_exc()}"
             )
             return None
@@ -621,6 +668,7 @@ class SoteriaAgent:
         - Terminal states (accepting / halting / Halt) end the sub-goal.
         """
         max_internal_steps = 50
+        consecutive_text_steps = 0
         pgas = state.pgas
         config = state.pgas_config
 
@@ -638,11 +686,12 @@ class SoteriaAgent:
                 )
             except Exception as e:
                 import traceback
+                sigma_types = {k: type(v).__name__ for k, v in config.plan_id.context.items()}
                 logger.error(
                     f"[SoteriaAgent] _step_until_yield error: {e}\n"
                     f"  state={config.plan_id.label} "
                     f"pending={config.plan_id.pending}\n"
-                    f"  sigma_types={{k: type(v).__name__ for k, v in config.plan_id.context.items()}}\n"
+                    f"  sigma_types={sigma_types}\n"
                     f"  traceback:\n{traceback.format_exc()}"
                 )
                 return self._abort_execution(state, str(e))
@@ -657,16 +706,23 @@ class SoteriaAgent:
                 state.executor_agent.current_label = config.plan_id.label
                 state.executor_agent.context = config.plan_id.context
 
-            # Detect text-only executor output (Rule 1: Step).
-            # The executor produced a response without a tool call — surface
-            # it so the conversational loop can relay it to the user.
+            # Track consecutive text-only steps.  A single Rule.STEP is
+            # normal (executor reasoning) — PGAS re-prompts via Rule 5.
+            # After multiple consecutive text steps the executor is stuck;
+            # clear PGAS and surface the text to the user.
             if config.trace and config.trace[-1].rule == Rule.STEP:
-                text = self._extract_last_output_text(config)
-                if text:
-                    logger.info(f"[SoteriaAgent] Text-only step: {text[:100]}")
-                    resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
-                    state.messages.append({"role": "assistant", "content": text})
-                    return resp, state
+                consecutive_text_steps += 1
+                if consecutive_text_steps >= _TEXT_STEP_THRESHOLD:
+                    text = self._extract_last_output_text(config)
+                    if text:
+                        if state.pgas_config is not None:
+                            self._merge_execution_context(state, state.pgas_config)
+                        self._clear_pgas(state)
+                        resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
+                        state.messages.append({"role": "assistant", "content": text})
+                        return resp, state
+            else:
+                consecutive_text_steps = 0
 
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
         return self._abort_execution(state, "Step limit exceeded")
@@ -714,12 +770,18 @@ class SoteriaAgent:
     def _handle_acceptance(
         self, state: SoteriaAgentState
     ) -> tuple[AgentResponse, SoteriaAgentState]:
-        logger.info(f"[SoteriaAgent] Sub-goal {state.subgoal_count} completed (accepted)")
+        trace_len = len(state.pgas_config.trace) if state.pgas_config else 0
+        call_events = [
+            e for e in (state.pgas_config.trace if state.pgas_config else [])
+            if e.rule == Rule.CALL
+        ]
+        logger.info(
+            f"[SoteriaAgent] Sub-goal {state.subgoal_count} completed (accepted) "
+            f"trace_events={trace_len} call_events={len(call_events)}"
+        )
         if state.pgas_config is not None:
-            state.accumulated_trace.extend(state.pgas_config.trace)
-            # Carry forward variable bindings from the completed plan
-            # so subsequent plans can reference them.
             self._merge_execution_context(state, state.pgas_config)
+        # _clear_pgas flushes the trace into accumulated_trace
         self._clear_pgas(state)
 
         resp = AgentResponse(
@@ -734,14 +796,20 @@ class SoteriaAgent:
         state: SoteriaAgentState,
         halt: Halt | None,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
-        logger.info(f"[SoteriaAgent] Sub-goal {state.subgoal_count} halted")
         trace = halt.trace if halt is not None else (
             state.pgas_config.trace if state.pgas_config else []
         )
-        state.accumulated_trace.extend(trace)
-        # Carry forward partial results even on halt
+        logger.info(
+            f"[SoteriaAgent] Sub-goal {state.subgoal_count} halted "
+            f"trace_events={len(trace)}"
+        )
+        # For Halt objects the trace is on the Halt, not the config —
+        # extend directly before _clear_pgas flushes the config trace.
+        if halt is not None:
+            state.accumulated_trace.extend(halt.trace)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config)
+        # _clear_pgas flushes any remaining config trace
         self._clear_pgas(state)
 
         resp = AgentResponse(
@@ -759,9 +827,12 @@ class SoteriaAgent:
         state: SoteriaAgentState,
         reason: str,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
-        logger.error(f"[SoteriaAgent] Aborting execution: {reason}")
-        if state.pgas_config is not None:
-            state.accumulated_trace.extend(state.pgas_config.trace)
+        trace_len = len(state.pgas_config.trace) if state.pgas_config else 0
+        logger.error(
+            f"[SoteriaAgent] Aborting execution: {reason} "
+            f"trace_events={trace_len}"
+        )
+        # _clear_pgas flushes the trace into accumulated_trace
         self._clear_pgas(state)
 
         resp = AgentResponse(
@@ -775,6 +846,10 @@ class SoteriaAgent:
         return resp, state
 
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
+        # Flush any unaccumulated trace events before clearing.
+        if state.pgas_config is not None and state.pgas_config.trace:
+            state.accumulated_trace.extend(state.pgas_config.trace)
+            state.pgas_config.trace.clear()
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None

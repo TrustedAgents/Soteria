@@ -27,6 +27,7 @@ from soteria.api.conversational import (
     AgentResponseKind,
     SoteriaAgent,
     SoteriaAgentState,
+    positional_to_named,
 )
 from soteria.utils.compile import PlanRegistry, ToolRegistry
 from soteria.verify.language.core import Spec
@@ -120,6 +121,27 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
         super().__init__(tools=tools, domain_policy=domain_policy)
         self._agent = agent
 
+        # Build a tool-name → tau2 Tool map so sub-plan execution can
+        # call external tools through the same Environment callables
+        # (keeping DB state synchronized).
+        tool_map = {t.name: t for t in tools}
+
+        def _env_eval(
+            action: str, args: tuple,
+        ) -> tuple[Any, None] | tuple[None, str]:
+            t = tool_map.get(action)
+            if t is None:
+                return None, f"Tool '{action}' not found in environment"
+            named = positional_to_named(action, args, agent.tool_registry)
+            try:
+                result = t(**named)
+                coerced = agent._coerce_tool_result(action, result)
+                return coerced, None
+            except Exception as exc:
+                return None, str(exc)
+
+        agent._env_eval = _env_eval
+
     # -- HalfDuplexAgent interface -----------------------------------------
 
     def get_init_state(
@@ -155,12 +177,14 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
                     result=result_val, error=is_error, state=inner,
                 )
             else:
-                # User replied during execution (e.g. after a text-only
-                # step).  Treat as a new user message — switch back to
-                # conversation mode so sub-goal re-evaluation can occur.
-                user_text = _extract_user_text(message) or ""
-                resp, inner = self._agent.handle_user_message(
-                    text=user_text, state=inner,
+                # User message during execution — this shouldn't happen
+                # in normal operation since _clear_pgas is called before
+                # surfacing text.  If it does, just acknowledge and
+                # continue stepping the current plan.
+                inner.messages.append({"role": "user", "content": _extract_user_text(message) or ""})
+                resp = AgentResponse(
+                    kind=AgentResponseKind.TEXT,
+                    text="I understand. Let me continue working on your request.",
                 )
         else:
             # Extract user text and forward to agent
