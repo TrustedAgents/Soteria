@@ -980,8 +980,18 @@ def summarize_saved_plans(file: str):
         k_values = [k for k in k_values if k <= max_attempts]
 
         for k in k_values:
-            pass_k = compute_pass_at_k(attempts_by_prompt, k)
-            logger.info(f"  pass@{k}: {pass_k:.1%} ({int(pass_k * len(attempts_by_prompt))}/{len(attempts_by_prompt)})")
+            # Compute passed count directly to avoid float rounding issues
+            passed = sum(
+                1
+                for attempts in attempts_by_prompt.values()
+                if any(
+                    success
+                    for success, _ in sorted(attempts, key=lambda x: x[1])[:k]
+                )
+            )
+            total = len(attempts_by_prompt)
+            pass_k = passed / total if total > 0 else 0.0
+            logger.info(f"  pass@{k}: {pass_k:.1%} ({passed}/{total})")
 
         # Failure breakdown
         failure_categories = defaultdict(int)

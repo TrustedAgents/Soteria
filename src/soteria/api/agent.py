@@ -1458,9 +1458,11 @@ class AgentLoop:
         Format:
         {
             "attempts": [
-                {"prompt": "...", "plan": "...", "attempt": 0, "success": true/false, "kind": "...", "verdict": "..."},
+                {"prompt": "...", "plan": "...", "attempt": 0, "success": true},
+                {"prompt": "...", "plan": "...", "attempt": 1, "success": false, "kind": "...", "verdict": "..."},
                 ...
             ],
+            # "kind" and "verdict" are only present for failed attempts.
             "successes": [...],  # legacy format
             "failures": [...]    # legacy format
         }
@@ -1490,7 +1492,9 @@ class AgentLoop:
 
         # Also save to legacy format for backward compatibility
         if is_success:
-            curr_hash = hash(plan_result.plan_str)
+            # Use SHA-256 for stable hashing across processes (Python's hash() is randomized)
+            import hashlib
+            curr_hash = hashlib.sha256(plan_result.plan_str.encode()).hexdigest()
             for entry in self._plan_cache["successes"]:
                 if entry.get("hash") == curr_hash:
                     logger.info("Plan JSON already exists in cache, skipping legacy save.")
