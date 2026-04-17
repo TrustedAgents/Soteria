@@ -100,6 +100,28 @@ class TestExtractGuardVariables:
         """Empty or None guard should return empty set."""
         assert _extract_guard_variables("") == set()
 
+    def test_escaped_apostrophe_in_literal(self):
+        """Strings with escaped apostrophes don't leak trailing chars as vars.
+
+        Regression: the naive ``'[^']*'`` regex closed on the escaped
+        apostrophe, leaving ``t fly'`` as the remainder — ``t`` then
+        looked like an identifier.  The escape-aware pattern matches
+        the full literal.
+        """
+        assert _extract_guard_variables(r"status == 'can\'t fly'") == {"status"}
+
+    def test_quotes_nested_in_other_style(self):
+        """Apostrophe inside double-quoted string doesn't leak."""
+        assert _extract_guard_variables('status == "can\'t fly"') == {"status"}
+
+    def test_double_quote_nested_in_single(self):
+        """Double-quote inside single-quoted string doesn't leak."""
+        assert _extract_guard_variables("msg == 'he said \"hi\"'") == {"msg"}
+
+    def test_escaped_double_quote_in_literal(self):
+        """Backslash-escaped double-quote doesn't close the literal early."""
+        assert _extract_guard_variables(r'msg == "he said \"hi\""') == {"msg"}
+
 
 # ===========================================================================
 # _check_path_variable_definitions tests

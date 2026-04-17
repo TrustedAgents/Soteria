@@ -55,6 +55,11 @@ class _BatchCollector:
     def __init__(self) -> None:
         self.errors: list[tuple[str, ValueError]] = []
         self._prefix: str = ""
+        # (label, stringified-exc) for dedup.  Prevents a structural
+        # error that fires both at branch-level and at state-level (e.g.
+        # if a future structural check is added after _collect_if_branches
+        # instead of before) from being reported twice.
+        self._seen: set[tuple[str, str]] = set()
 
     def record(self, context: str, exc: ValueError) -> None:
         if context:
@@ -64,6 +69,10 @@ class _BatchCollector:
             # separator.  Produces ``plan 'p'`` instead of ``plan 'p' > `` for
             # errors recorded directly at an enclosing scope.
             label = self._prefix.rstrip().rstrip(">").rstrip() or "<plan>"
+        key = (label, str(exc))
+        if key in self._seen:
+            return
+        self._seen.add(key)
         self.errors.append((label, exc))
 
     def scope(self, prefix: str) -> "_CollectorScope":
@@ -708,11 +717,17 @@ def _parse_branch(
     state_name: str,
     guard: str | None,
     stmts: list[ast.stmt],
+    collector: _BatchCollector | None = None,
 ) -> TransitionDef | list[TransitionDef]:
     """Parse a sequence of statements in one branch into TransitionDef(s).
 
     Enforces: at most one action, ordering (action → updates → goto),
     and goto must be the last statement.
+
+    When the branch body is an inline ``match invoke(...)``, *collector*
+    is forwarded so per-case errors surface individually (e.g. one entry
+    for a broken ``case accepted(...)`` and another for ``case halted()``)
+    rather than being collapsed into a single branch-level entry.
     """
     if not stmts:
         raise _error(
@@ -770,7 +785,9 @@ def _parse_branch(
             and isinstance(action_stmts[0][1], ast.Match)
             and goto_stmt is None):
         match_node = action_stmts[0][1]
-        return _parse_invoke_match(source, state_name, guard, match_node)
+        return _parse_invoke_match(
+            source, state_name, guard, match_node, collector,
+        )
 
     # --- Validate goto ---
     if goto_stmt is None:
@@ -841,7 +858,9 @@ def _parse_branch(
                 f"a new @state that the case goto()s to.",
                 offending, source,
             )
-        return _parse_invoke_match(source, state_name, guard, match_node)
+        return _parse_invoke_match(
+            source, state_name, guard, match_node, collector,
+        )
 
     # --- Handle llm_eval ---
     if action_stmts:
@@ -1474,7 +1493,9 @@ def _parse_state_body(
                 _parse_invoke_match(source, state_name, None, struct_node, collector)
             )
     else:
-        # Unconditional — all statements form one branch
+        # Unconditional — all statements form one branch.
+        # Collector forwarded so an inline ``match invoke(...)`` body
+        # records per-case errors rather than collapsing to one.
         if collector is None:
             result = _parse_branch(source, state_name, None, stmts)
             if isinstance(result, list):
@@ -1483,7 +1504,7 @@ def _parse_state_body(
                 transitions.append(result)
         else:
             try:
-                result = _parse_branch(source, state_name, None, stmts)
+                result = _parse_branch(source, state_name, None, stmts, collector)
             except ValueError as exc:
                 collector.record(f"state '{state_name}'", exc)
             else:
@@ -1511,11 +1532,14 @@ def _collect_if_branches(
     """
 
     def _run(guard: str | None, body: list[ast.stmt], label: str) -> None:
+        # Collector forwarded so per-case errors from an inline
+        # ``match invoke(...)`` inside this branch are recorded
+        # individually rather than collapsed to "branch failed".
         if collector is None:
             result = _parse_branch(source, state_name, guard, body)
         else:
             try:
-                result = _parse_branch(source, state_name, guard, body)
+                result = _parse_branch(source, state_name, guard, body, collector)
             except ValueError as exc:
                 collector.record(f"state '{state_name}' > {label}", exc)
                 return
@@ -1796,5 +1820,16 @@ def parse_plans_py(source: str) -> dict[str, PlanDef]:
             )
 
     collector.raise_if_any()
+    # Defensive: ``raise_if_any`` is expected to raise whenever errors
+    # were recorded.  If a future caller swaps in a non-raising variant
+    # (e.g. a "soft parse" mode), refuse to hand back half-built plans
+    # — ``_handle_stmt`` returns early on per-branch errors and the
+    # containing PlanDef may be missing transitions.
+    if collector.errors:  # pragma: no cover — defensive
+        raise ValueError(
+            f"parse_plans_py: {len(collector.errors)} error(s) recorded "
+            "but raise_if_any() did not raise; refusing to return a "
+            "partially-built plan dict."
+        )
     return plans
 

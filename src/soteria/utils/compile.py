@@ -280,9 +280,13 @@ def _extract_guard_variables(
     if not guard_str or guard_str == "otherwise":
         return set()
 
-    # Remove string literals (single- and double-quoted)
-    no_strings = _re.sub(r"'[^']*'", "", guard_str)
-    no_strings = _re.sub(r'"[^"]*"', "", no_strings)
+    # Remove string literals (single- and double-quoted, with backslash
+    # escapes).  Python ``repr`` can emit escaped quotes when a string
+    # contains both quote styles (e.g. ``'can\'t say "hi"'``); the naive
+    # ``'[^']*'`` pattern would close on the escaped apostrophe and
+    # leave trailing characters interpreted as identifiers.
+    no_strings = _re.sub(r"'(?:\\.|[^'\\])*'", "", guard_str)
+    no_strings = _re.sub(r'"(?:\\.|[^"\\])*"', "", no_strings)
 
     # Lambda parameters (e.g., `s` in `s -> pred`) are locally bound.
     lambda_params = set(_re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*->', no_strings))

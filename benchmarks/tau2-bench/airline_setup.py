@@ -18,6 +18,7 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
     returns a ``list[Spec]``.
     """
     from tools import setup_airline_tools
+    from soteria.utils.compile import protect_map_registry
     setup_airline_tools(tool_registry)
 
     # Load built-in sub-plans
@@ -33,6 +34,9 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
                         plan_registry.set_docstring(fname.stem, docstring_path.read_text())
                 except Exception:
                     pass  # non-critical
+    # Protect the __map_N UFs registered during built-in compilation so
+    # they survive reset_map_registry() between planner retries / tasks.
+    protect_map_registry()
 
     from airline_specs import (
         all_specs, cancellation_specs, modification_specs, booking_specs,

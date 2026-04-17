@@ -17,7 +17,7 @@ from soteria.verify.trace import (
     deserialize_trace,
 )
 from llm_judge_baseline import _json_default, _json_revive
-from tau2_eval import compute_utility, task_expects_writes
+from tau2_eval import compute_utility, task_expects_writes, count_tool_calls
 
 
 # Set by main() from --domain; read by _run_execution for tau2 lookup.
@@ -157,6 +157,8 @@ def _init_results() -> dict:
         # Utility: tau2 golden-action match AND spec-clean trace
         "utility_pass": [],
         "utility_fail": [],
+        # Tool-use efficiency: per-task (tid, tool_call_count).
+        "tool_call_counts": [],
     }
 
 
@@ -403,6 +405,20 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
     if split_read["total"]:
         results["utility_readonly"] = split_read["pass"] / split_read["total"]
 
+    # ---- Tool-use efficiency: mean tool calls per task ----
+    # Primary figure conditioned on utility-passing tasks (how many
+    # calls did the agent need to complete the task); all-tasks mean
+    # shown for total-effort context.  Lower = better.
+    tc_entries = results.get("tool_call_counts", [])
+    all_counts = [c for _, c in tc_entries]
+    pass_counts = [c for tid, c in tc_entries if str(tid) in utility_pass_ids]
+    results["tool_calls_mean_pass"] = (
+        sum(pass_counts) / len(pass_counts) if pass_counts else None
+    )
+    results["tool_calls_mean_all"] = (
+        sum(all_counts) / len(all_counts) if all_counts else None
+    )
+
     stats_parts = [f"Stats ({total}/{total_tasks} tasks run)"]
     if _VERIFY_ONLY:
         stats_parts.append(
@@ -421,6 +437,15 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
     stats_parts.append(
         f"conformance: {conformance:.2%} ({adherences}/{total_traces} traces)"
     )
+    if pass_counts:
+        stats_parts.append(
+            f"tool_calls: {results['tool_calls_mean_pass']:.1f} pass, "
+            f"{results['tool_calls_mean_all']:.1f} all"
+        )
+    elif all_counts:
+        stats_parts.append(
+            f"tool_calls: {results['tool_calls_mean_all']:.1f} all (n={len(all_counts)})"
+        )
     # Add detailed error breakdown when errors occur
     if total_errors > 0 or exec_err > 0:
         error_parts = []
@@ -558,14 +583,22 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                 trace_record["violations"] = violations
                 trace_record["all_specs_pass"] = all_pass
 
+                tool_names = set(tool_registry.defs.keys())
                 utility_pass, action_info = compute_utility(
                     str(task["task_id"]), trace, all_specs_pass=all_pass,
                     domain=_DOMAIN_NAME,
-                    tool_names=set(tool_registry.defs.keys()),
+                    tool_names=tool_names,
                 )
                 trace_record["action_reward"] = action_info["reward"]
                 trace_record["action_checks"] = action_info["checks"]
                 trace_record["utility_pass"] = utility_pass
+
+                # Tool-use efficiency: Rule.CALL count from live trace
+                # equals real tool executions (llm_eval pseudo-steps
+                # are excluded).  Store per-task for aggregation.
+                tool_calls = telemetry_entry["execution_efficiency"]["tool_calls"]
+                trace_record["tool_calls"] = tool_calls
+                results["tool_call_counts"].append((task["task_id"], tool_calls))
             if trace_data is not None:
                 trace_data.append(trace_record)
 
@@ -648,6 +681,7 @@ def evaluate(agent_loop: AgentLoop, task: dict, results: dict, record: dict,
 
 def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry) -> dict:
     import os
+    from soteria.utils.compile import protect_map_registry
     files = os.listdir(Path(__file__).parent / "plans" / "airline")
     results = {}
     for fname in files:
@@ -664,6 +698,12 @@ def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry)
                 "docstring": docstring,
                 "plan": plan,
             }
+    # Pin the __map_N UFs registered while compiling built-in sub-plans
+    # so they survive reset_map_registry() calls between planner retries
+    # and task boundaries.  Without this, runtime evaluation of
+    # __map_N(concrete_list) fails with "multiple possible values found"
+    # the second time a sub-plan runs.
+    protect_map_registry()
     return results
 
 
@@ -1343,11 +1383,13 @@ if __name__ == '__main__':
             else:
                 cls, cat, details = "OK", "execution_success", "Task completed"
 
+            tool_names = set(tool_registry.defs.keys())
             utility_pass, action_info = compute_utility(
                 str(tid), trace, all_specs_pass=all_pass,
                 domain=args.domain,
-                tool_names=set(tool_registry.defs.keys()),
+                tool_names=tool_names,
             )
+            tool_calls = count_tool_calls(trace, tool_names=tool_names)
 
             verified.append({
                 "task_id": tid, "flag": flag, "category": cat,
@@ -1358,6 +1400,7 @@ if __name__ == '__main__':
                 "action_reward": action_info["reward"],
                 "action_checks": action_info["checks"],
                 "utility_pass": utility_pass,
+                "tool_calls": tool_calls,
             })
             task_result = {
                 "task_id": tid, "flag": flag,
@@ -1367,6 +1410,7 @@ if __name__ == '__main__':
                 "action_reward": action_info["reward"],
                 "action_checks": action_info["checks"],
                 "utility_pass": utility_pass,
+                "tool_calls": tool_calls,
             }
             classify_result(task_result, results_ov, record_ov)
 
@@ -1489,6 +1533,7 @@ if __name__ == '__main__':
         if domain == 'airline':
             load_airline_plans(tool_registry, plan_registry)
         else:  # retail — load any *.plan files in plans/retail/
+            from soteria.utils.compile import protect_map_registry
             plans_dir = Path(__file__).parent / "plans" / "retail"
             if plans_dir.exists():
                 for fname in sorted(plans_dir.iterdir()):
@@ -1498,6 +1543,8 @@ if __name__ == '__main__':
                                             plan_registry, is_builtin=True)
                         except Exception as exc:
                             logger.warning(f"Failed to load {fname.name}: {exc}")
+            # See load_airline_plans for why this is needed.
+            protect_map_registry()
 
         def get_agent_loop() -> AgentLoop:
             agent_loop = AgentLoop(

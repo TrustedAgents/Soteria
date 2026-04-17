@@ -1788,6 +1788,39 @@ def p():
         assert "issue found" in msg
         assert "bogus" in msg
 
+    def test_inline_match_in_if_branch_both_cases_aggregated(self):
+        """Per-case errors inside a ``match invoke(...)`` nested in an
+        if-branch surface individually, not collapsed to one
+        'branch failed' entry.
+
+        Regression: `_parse_branch` used to call `_parse_invoke_match`
+        without the collector, so broken `case accepted(...)` and
+        broken `case halted()` in the same inline match showed up as
+        a single branch-level entry.
+        """
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    x: int = 0
+    @state
+    def s():
+        if x > 0:
+            match invoke(sub, x):
+                case bogus1():
+                    goto(done)
+                case bogus2():
+                    goto(done)
+        else:
+            goto(done)
+    accepting(done)
+""")
+        msg = str(exc_info.value)
+        # Both bogus outcomes should appear in the aggregated error.
+        assert "bogus1" in msg
+        assert "bogus2" in msg
+        # And the header count reflects two issues, not one.
+        assert "2 issues" in msg
+
     def test_plan_level_error_surfaces_via_aggregator(self):
         """Errors that escape the body-stmt wrapper still appear aggregated."""
         with pytest.raises(ValueError) as exc_info:

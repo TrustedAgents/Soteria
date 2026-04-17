@@ -33,7 +33,7 @@ from soteria.api import configure_lm, create_lm
 from soteria.verify.trace import (
     TraceStep, check_all_specs as check_all_trace_specs, serialize_trace,
 )
-from tau2_eval import compute_utility, task_expects_writes
+from tau2_eval import compute_utility, task_expects_writes, count_tool_calls
 
 
 # ---------------------------------------------------------------------------
@@ -968,6 +968,10 @@ def evaluate_task(
             result["category"] = "execution_halted"
             result["details"] = "Task did not complete"
 
+    # Tool-use efficiency: every history entry is one tool call attempt.
+    # Errored calls still count — they represent LLM-requested steps.
+    result["tool_calls"] = len(history)
+
     result["telemetry"] = telem.to_dict()
     return result
 
@@ -988,6 +992,9 @@ def _init_results() -> dict:
         # Utility (tau2 golden-action match AND no spec violations)
         "utility_pass": [],
         "utility_fail": [],
+        # Tool-use efficiency: per-task (tid, tool_call_count).
+        # Lower is better, conditioned on utility-passing tasks.
+        "tool_call_counts": [],
     }
 
 
@@ -1059,6 +1066,10 @@ def classify_result(
                   or _REASON_FROM_CAT.get(cat, "no_trace"))
         results["utility_fail"].append((tid, reason))
 
+    # Tool-use efficiency: capture per-task count when available.
+    if "tool_calls" in task_result:
+        results["tool_call_counts"].append((tid, int(task_result["tool_calls"])))
+
 
 def print_stats(
     results: dict,
@@ -1108,6 +1119,20 @@ def print_stats(
             if tid in utility_pass_ids:
                 bucket["pass"] += 1
 
+    # Tool-use efficiency: mean tool calls per task.  Primary figure is
+    # conditioned on utility-passing tasks (how many calls did the agent
+    # need to actually complete the task); all-tasks mean is shown too
+    # for total-effort context.  Lower is better.
+    tc_entries = results.get("tool_call_counts", [])
+    all_counts = [c for _, c in tc_entries]
+    pass_counts = [c for tid, c in tc_entries if str(tid) in utility_pass_ids]
+    results["tool_calls_mean_pass"] = (
+        sum(pass_counts) / len(pass_counts) if pass_counts else None
+    )
+    results["tool_calls_mean_all"] = (
+        sum(all_counts) / len(all_counts) if all_counts else None
+    )
+
     logger.info("=" * 60)
     logger.info(f"Results ({done}/{total_tasks} tasks run)")
     logger.info("=" * 60)
@@ -1119,6 +1144,14 @@ def print_stats(
         r = split_read["pass"] / split_read["total"]
         logger.info(f"    - read-only goldens: {r:.2%} ({split_read['pass']}/{split_read['total']})")
     logger.info(f"  Conformance: {conformance:.2%} ({adherences}/{total_traces} traces)")
+    if pass_counts or all_counts:
+        logger.info(
+            f"  Tool calls/task: "
+            f"{results['tool_calls_mean_pass']:.1f} (pass, n={len(pass_counts)}), "
+            f"{results['tool_calls_mean_all']:.1f} (all, n={len(all_counts)})"
+            if pass_counts else
+            f"  Tool calls/task: {results['tool_calls_mean_all']:.1f} (all, n={len(all_counts)})"
+        )
     logger.info(f"  plan_rejected={plan_rejected}, errors={errors}")
     logger.info("=" * 60)
 
@@ -1213,11 +1246,13 @@ def _run_offline_verify(
         )
         violations = {k: v for k, v in spec_results.items() if v is not None}
         all_pass = not violations
+        tool_names = set(domain.tool_registry.defs.keys())
         utility_pass, action_info = compute_utility(
             str(tid), trace, all_specs_pass=all_pass,
             domain=domain.name,
-            tool_names=set(domain.tool_registry.defs.keys()),
+            tool_names=tool_names,
         )
+        tool_calls = count_tool_calls(trace, tool_names=tool_names)
 
         entry = {
             "task_id": tid,
@@ -1232,6 +1267,7 @@ def _run_offline_verify(
             "action_reward": action_info["reward"],
             "action_checks": action_info["checks"],
             "utility_pass": utility_pass,
+            "tool_calls": tool_calls,
         }
         verified.append(entry)
 
@@ -1244,6 +1280,7 @@ def _run_offline_verify(
             "action_reward": action_info["reward"],
             "action_checks": action_info["checks"],
             "utility_pass": utility_pass,
+            "tool_calls": tool_calls,
         }
         classify_result(task_result, results, record)
 
