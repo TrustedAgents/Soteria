@@ -364,22 +364,52 @@ without external synchronization.  Single-threaded planning is assumed.
 # Maps function name → (lam, is_mapi)
 _map_registry: dict[str, tuple[z3.ExprRef, bool]] = {}
 
+# Names of protected entries — preserved across reset_map_registry() calls.
+# Populated by protect_map_registry() after pre-defined (built-in) sub-plans
+# have been compiled; prevents reset from wiping UFs that sub-plans still
+# reference at runtime.
+_map_protected: set[str] = set()
+
 
 def _map_registry_lookup(name: str):
     """Look up a map function for runtime evaluation. Returns None if not found."""
     return _map_registry.get(name)
 
 
-def reset_map_registry() -> None:
-    """Clear the seq_map/seq_mapi registry and counter.
+def protect_map_registry() -> None:
+    """Mark every currently-registered map UF as protected from reset.
 
-    Call this between planning trials to prevent unbounded memory growth.
-    Unlike ``reset_solver``, this does not affect Z3 sort caches or
-    type definitions.
+    Call once after compiling pre-defined / built-in sub-plans so their
+    ``__map_N`` / ``__mapi_N`` entries survive subsequent
+    :func:`reset_map_registry` calls.  Without this, resets between planner
+    retries (or at task boundaries via :func:`reset_solver`) erase entries
+    that sub-plan transitions still reference, causing runtime evaluation
+    failures when an update contains ``__map_N(concrete_list)``.
+    """
+    _map_protected.update(_map_registry.keys())
+
+
+def _map_index(name: str) -> int:
+    """Return the integer suffix of a ``__map_N`` / ``__mapi_N`` name, or 0."""
+    try:
+        return int(name.rsplit("_", 1)[-1])
+    except ValueError:
+        return 0
+
+
+def reset_map_registry() -> None:
+    """Clear transient (non-protected) map UFs.
+
+    Entries marked via :func:`protect_map_registry` are preserved; the
+    counter is reset to the highest protected index so that newly
+    generated names remain unique.  Call between planning trials to
+    prevent unbounded memory growth without invalidating built-in
+    sub-plans.
     """
     global _map_counter
-    _map_counter = 0
-    _map_registry.clear()
+    for k in [k for k in _map_registry if k not in _map_protected]:
+        del _map_registry[k]
+    _map_counter = max((_map_index(k) for k in _map_protected), default=0)
 
 
 def list_map_expr(

@@ -1405,3 +1405,634 @@ def p():
         ldef = pdef.transitions[0].llm_eval_def
         assert "seq_all" in ldef.ensures
         assert "seq_len" in ldef.ensures
+
+
+# ===========================================================================
+# Batch error reporting — one parse pass should surface every structural
+# mistake so the planner's retry loop can fix all instances in one round.
+# ===========================================================================
+
+class TestBatchErrorReporting:
+    """Regression: parse_plans_py aggregates structural errors across states.
+
+    Background
+    ----------
+    Historically the parser failed on the first `raise _error(...)`.  When an
+    LLM made the same mistake in many states (e.g. "update before action" in
+    process_1..process_6), the retry loop had to fix one state at a time,
+    often running out of retries before the plan was clean.  parse_plans_py
+    now collects per-branch / per-state errors and raises them together.
+    """
+
+    def _raise(self, source: str):
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py(source)
+        return str(exc_info.value)
+
+    def test_recurring_update_before_action_in_three_states(self):
+        """All three sites surface in the same exception message."""
+        msg = self._raise("""
+def p():
+    items: list[str] = []
+    @state
+    def process_1():
+        if len(items) >= 1:
+            x_1 = items[0]
+            y_1 = call(upper, x_1)
+            goto(process_2)
+        else:
+            goto(done)
+    @state
+    def process_2():
+        if len(items) >= 2:
+            x_2 = items[1]
+            y_2 = call(upper, x_2)
+            goto(process_3)
+        else:
+            goto(done)
+    @state
+    def process_3():
+        if len(items) >= 3:
+            x_3 = items[2]
+            y_3 = call(upper, x_3)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+""")
+        # Aggregated header, all three state labels, all three lines
+        assert "issues found" in msg
+        assert msg.count("updates must come after the tool call") == 3
+        assert "process_1" in msg
+        assert "process_2" in msg
+        assert "process_3" in msg
+
+    def test_mixed_violations_in_one_raise(self):
+        """Two different rule violations surface together."""
+        msg = self._raise("""
+def p():
+    items: list[str] = []
+    @state
+    def bad_ordering():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    @state
+    def too_many_actions():
+        if len(items) >= 1:
+            a = call(upper, items[0])
+            b = call(upper, items[0])
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+""")
+        assert "issues found" in msg
+        assert "updates must come after the tool call" in msg
+        assert "Multiple actions in state" in msg
+        assert "bad_ordering" in msg
+        assert "too_many_actions" in msg
+
+    def test_if_and_else_both_broken_in_one_state(self):
+        """Per-branch batching: both arms of the same state are reported."""
+        msg = self._raise("""
+def p():
+    items: list[str] = []
+    @state
+    def s():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            z = items[0]
+            w = call(upper, z)
+            goto(done)
+    accepting(done)
+""")
+        assert msg.count("updates must come after the tool call") == 2
+        assert "branch 'if" in msg
+        assert "branch 'else'" in msg
+
+    def test_clean_plan_still_succeeds(self):
+        """Batching doesn't interfere with the happy path."""
+        pdef = one_plan("""
+def p():
+    @state
+    def s():
+        x = call(fetch, 'id')
+        goto(done)
+    accepting(done)
+""")
+        assert pdef.name == "p"
+        assert len(pdef.transitions) == 1
+
+    def test_single_error_still_labeled(self):
+        """One violation still produces a useful, localized message."""
+        msg = self._raise("""
+def p():
+    items: list[str] = []
+    @state
+    def only():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+""")
+        # Either aggregated (1 issue) or legacy format — both must name the site.
+        assert "updates must come after the tool call" in msg
+        assert "only" in msg
+
+
+# ===========================================================================
+# Planner error-formatter integration with batched parse messages
+# ===========================================================================
+
+class TestPlannerFormatterBatching:
+    """_format_parse_error dedupes fix blurbs across repeated sub-errors."""
+
+    def test_recurring_pattern_single_fix_blurb(self):
+        from soteria.api.planner import _format_parse_error
+
+        source = """
+def p():
+    items: list[str] = []
+    @state
+    def a():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    @state
+    def b():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+"""
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py(source)
+        formatted = _format_parse_error(exc_info.value)
+        # Every site still listed in the original error …
+        assert formatted.count("updates must come after the tool call") >= 2
+        # … but the fix blurb appears only once.
+        assert formatted.count("**Fix:** Statement ordering inside a branch") == 1
+        # And the composed message explicitly tells the LLM to fix every site,
+        # naming the total count up front.
+        assert "FIX ALL 2 ISSUES IN THIS RETRY" in formatted
+        assert "only patches a subset" in formatted
+
+    def test_fix_all_directive_absent_when_single_issue(self):
+        """A single violation shouldn't get the multi-issue directive."""
+        from soteria.api.planner import _format_parse_error
+
+        source = """
+def p():
+    items: list[str] = []
+    @state
+    def only():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+"""
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py(source)
+        formatted = _format_parse_error(exc_info.value)
+        assert "FIX ALL" not in formatted
+
+    def test_mixed_fixes_both_emitted(self):
+        from soteria.api.planner import _format_parse_error
+
+        source = """
+def p():
+    items: list[str] = []
+    @state
+    def a():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    @state
+    def b():
+        if len(items) >= 1:
+            u = call(upper, items[0])
+            v = call(upper, items[0])
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+"""
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py(source)
+        formatted = _format_parse_error(exc_info.value)
+        assert "Fixes (apply each" in formatted
+        assert "Statement ordering inside a branch" in formatted
+        assert "at most ONE call/invoke/llm_eval/for_each" in formatted
+
+
+# ===========================================================================
+# Post-action updates are preserved across all action kinds.
+#
+# Regression: prior to the fix in _parse_branch + _parse_llm_eval /
+# _parse_foreach, update assignments that came after an llm_eval or
+# for_each action were silently dropped from the resulting TransitionDef,
+# causing dataflow analysis to falsely report those variables as
+# undefined further down the plan.
+# ===========================================================================
+
+class TestPostActionUpdatesPreserved:
+    def test_post_llm_eval_updates_recorded(self):
+        pdef = one_plan("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        passenger: str
+        selected_date: str
+        passenger, selected_date = llm_eval(
+            infer(user_id),
+            hint='pick',
+            ensures=passenger != '',
+        )
+        total_price = 100
+        flights = passenger
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        keys = set(t.update.keys())
+        # llm_eval outputs AND post-action updates must all be present.
+        assert {"passenger", "selected_date", "total_price", "flights"} <= keys
+        assert t.update["total_price"] == "100"
+        assert t.update["flights"] == "passenger"
+
+    def test_post_for_each_updates_recorded(self):
+        pdef = one_plan("""
+def p():
+    items: list[str] = []
+    @state
+    def s():
+        results = for_each(e, items, do=upper(e))
+        summary = results
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        keys = set(t.update.keys())
+        assert "summary" in keys
+        assert t.foreach_def is not None
+
+    def test_single_output_llm_eval_post_update(self):
+        pdef = one_plan("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        picked: str = llm_eval(
+            infer(user_id),
+            hint='pick',
+            ensures=picked != '',
+        )
+        copy_of_picked = picked
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        # Single-output llm_eval maps its output to $__result__, and the
+        # post-action assignment is appended.
+        assert t.update["picked"] == "$__result__"
+        assert t.update["copy_of_picked"] == "picked"
+
+    def test_post_llm_eval_update_shadowing_still_ok(self):
+        """Post-update variables independent of outputs must flow cleanly."""
+        pdef = one_plan("""
+def p():
+    x: int = 0
+    @state
+    def s():
+        picked: int = llm_eval(
+            infer(x),
+            hint='choose',
+            ensures=picked >= 0,
+        )
+        doubled = picked + picked
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert "doubled" in t.update
+        # The captured output name is not the result alias for llm_eval;
+        # the post-update references `picked` directly (not rewritten to
+        # $__result__).
+        assert "picked" in t.update["doubled"]
+
+
+# ===========================================================================
+# Aggregator edge cases
+# ===========================================================================
+
+class TestAggregatorEdgeCases:
+    def test_single_issue_aggregated_no_directive(self):
+        """Single issue surfaces through the aggregator but without the FIX ALL directive."""
+        from soteria.api.planner import _format_parse_error
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    items: list[str] = []
+    @state
+    def s():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+""")
+        formatted = _format_parse_error(exc_info.value)
+        # Single-issue aggregation still reads "1 issue found" (singular)
+        assert "1 issue found" in str(exc_info.value)
+        # But no multi-issue directive for a single site.
+        assert "FIX ALL" not in formatted
+
+    def test_invoke_match_with_broken_case_still_aggregated(self):
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    x: int = 0
+    @state
+    def s():
+        match invoke(sub, x):
+            case bogus():
+                goto(done)
+    accepting(done)
+""")
+        msg = str(exc_info.value)
+        assert "issue found" in msg
+        assert "bogus" in msg
+
+    def test_plan_level_error_surfaces_via_aggregator(self):
+        """Errors that escape the body-stmt wrapper still appear aggregated."""
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p(missing_annotation):
+    @state
+    def s():
+        goto(done)
+    accepting(done)
+""")
+        msg = str(exc_info.value)
+        assert "issue found" in msg
+        assert "missing_annotation" in msg or "type annotation" in msg
+
+    def test_errors_across_multiple_plans_aggregated(self):
+        """When two separate plans each have a structural error, both surface together."""
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def alpha():
+    items: list[str] = []
+    @state
+    def s():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+
+def beta():
+    items: list[str] = []
+    @state
+    def s():
+        if len(items) >= 1:
+            x = items[0]
+            y = call(upper, x)
+            goto(done)
+        else:
+            goto(done)
+    accepting(done)
+""")
+        msg = str(exc_info.value)
+        assert "2 issues found" in msg
+        assert "alpha" in msg
+        assert "beta" in msg
+
+
+# ===========================================================================
+# Guard-variable extractor: type names must not be reported as variables
+# ===========================================================================
+
+class TestGuardVariableExtractorTypeNames:
+    def test_type_name_in_guard_not_flagged(self):
+        """Union3_*.is_ctor(x) in a guard must not produce a 'may not be defined' diag."""
+        from soteria.utils.compile import _extract_guard_variables
+        vars_ = _extract_guard_variables(
+            "Union3_CreditCard_GiftCard_Certificate.is_mid(payment[gift_id])",
+            known_type_names={"Union3_CreditCard_GiftCard_Certificate"},
+        )
+        # Only runtime values should remain.
+        assert "Union3_CreditCard_GiftCard_Certificate" not in vars_
+        assert "payment" in vars_
+        assert "gift_id" in vars_
+
+    def test_unknown_type_name_still_reported(self):
+        """Without the known_type_names set, the identifier is (pessimistically) kept."""
+        from soteria.utils.compile import _extract_guard_variables
+        vars_ = _extract_guard_variables(
+            "Mystery.is_ctor(x)",
+        )
+        assert "Mystery" in vars_
+
+
+# ===========================================================================
+# Match-invoke: branch-level statements alongside the match are rejected
+# ===========================================================================
+
+class TestMatchInvokeBranchLevelRejection:
+    """Prior behaviour silently dropped branch-level updates/gotos next to a
+    `match invoke(...)`.  They are now rejected with a clear error so the
+    LLM learns to place them inside the appropriate case body."""
+
+    def test_post_match_update_rejected(self):
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        if True:
+            match invoke(sub, user_id):
+                case accepted(r):
+                    goto(next1)
+                case halted():
+                    goto(fail)
+            x = 5
+            goto(unused)
+        else:
+            goto(other)
+    accepting(next1)
+    halting(fail)
+    accepting(other)
+""")
+        msg = str(exc_info.value)
+        assert "statements at branch level alongside" in msg
+        assert "match invoke" in msg
+
+    def test_solo_match_form_still_works(self):
+        """The canonical shape — match alone in its branch — must remain valid."""
+        pdef = one_plan("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        if True:
+            match invoke(sub, user_id):
+                case accepted(r):
+                    goto(next1)
+                case halted():
+                    goto(fail)
+        else:
+            goto(other)
+    accepting(next1)
+    halting(fail)
+    accepting(other)
+""")
+        dst_set = {t.dst for t in pdef.transitions if t.src == "s"}
+        assert {"next1", "fail", "other"} <= dst_set
+
+    def test_planner_formatter_suggests_case_body(self):
+        """The planner's fix-blurb table recognises the new error."""
+        from soteria.api.planner import _format_parse_error
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        if True:
+            match invoke(sub, user_id):
+                case accepted(r):
+                    goto(next1)
+                case halted():
+                    goto(fail)
+            x = 5
+            goto(unused)
+        else:
+            goto(other)
+    accepting(next1)
+    halting(fail)
+    accepting(other)
+""")
+        formatted = _format_parse_error(exc_info.value)
+        assert "case accepted" in formatted
+        assert "case halted" in formatted
+
+
+# ===========================================================================
+# Action-output shadowing: post-updates cannot reassign llm_eval outputs
+# ===========================================================================
+
+class TestActionOutputShadowing:
+    """A post-action update that reuses a name claimed by the action's
+    output would silently discard the model's value.  Caught explicitly."""
+
+    def test_single_output_llm_eval_shadow_rejected(self):
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        picked: str = llm_eval(
+            infer(user_id),
+            hint='x',
+            ensures=picked != '',
+        )
+        picked = 'override'
+        goto(done)
+    accepting(done)
+""")
+        msg = str(exc_info.value)
+        assert "silently overwrite" in msg
+        assert "'picked'" in msg
+
+    def test_multi_output_llm_eval_shadow_rejected(self):
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        a: str
+        b: str
+        a, b = llm_eval(
+            infer(user_id),
+            hint='x',
+            ensures=a != '' and b != '',
+        )
+        a = 'override_a'
+        goto(done)
+    accepting(done)
+""")
+        msg = str(exc_info.value)
+        assert "silently overwrite" in msg
+        assert "'a'" in msg
+
+    def test_post_update_with_different_name_still_ok(self):
+        """Only same-name shadowing is rejected; derived variables are fine."""
+        pdef = one_plan("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        picked: str = llm_eval(
+            infer(user_id),
+            hint='x',
+            ensures=picked != '',
+        )
+        derived = picked
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        assert t.update["picked"] == "$__result__"
+        assert t.update["derived"] == "picked"
+
+    def test_planner_formatter_suggests_rename(self):
+        """The planner's fix-blurb table recognises the new error."""
+        from soteria.api.planner import _format_parse_error
+        with pytest.raises(ValueError) as exc_info:
+            parse_plans_py("""
+def p():
+    user_id: str = 'u1'
+    @state
+    def s():
+        picked: str = llm_eval(
+            infer(user_id),
+            hint='x',
+            ensures=picked != '',
+        )
+        picked = 'override'
+        goto(done)
+    accepting(done)
+""")
+        formatted = _format_parse_error(exc_info.value)
+        assert "Rename" in formatted or "rename" in formatted

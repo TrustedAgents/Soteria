@@ -5,6 +5,7 @@ from __future__ import annotations
 import soteria
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List
@@ -129,129 +130,203 @@ _INVOKE_MATCH_CALL_FIX = (
 )
 
 
+# (pattern_predicate, fix_body) — ordered; first match wins per sub-error.
+# Each fix_body is plain fix guidance; the header and the source error are
+# added by the caller, so the same blurb can be reused when the same category
+# fires multiple times in an aggregated error.
+_FIX_INVOKE_CASE_ACTION = f"## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_MATCH_CALL_FIX}"
+
+_FIX_MULTIPLE_ACTIONS = (
+    "**Fix:** Each @state branch can have at most ONE call/invoke/llm_eval/for_each. "
+    "Split into separate @state functions connected by goto(). The error message above "
+    "shows a concrete split — apply it."
+)
+
+_FIX_NESTED_IF = (
+    "**Fix:** if/elif/else must be the TOP-LEVEL construct of a @state body. "
+    "If you need a branch after an action, split into a new @state and goto() to it:\n"
+    "```python\n"
+    "@state\n"
+    "def first():\n"
+    "    x = call(fetch, id)\n"
+    "    goto(check_x)   # split here\n"
+    "\n"
+    "@state\n"
+    "def check_x():\n"
+    "    if x.ready:     # if/else at top level of its own state\n"
+    "        goto(done)\n"
+    "    else:\n"
+    "        goto(err)\n"
+    "```"
+)
+
+_FIX_STMTS_AROUND_IF = (
+    "**Fix:** Move those assignments into a preceding @state that goto()s here. "
+    "Each transition's updates belong to a specific branch — they can't be shared "
+    "across branches at the top of a state."
+)
+
+_FIX_GOTO = (
+    "**Fix:** Every branch (if body, elif body, else body, and each match case) must "
+    "end with exactly one `goto(state_name)` as its final statement. "
+    "Do not put any statements after the goto()."
+)
+
+_FIX_LLM_EVAL_KWARGS = (
+    "**Fix:** Add `hint=` and `ensures=` to the llm_eval call. Both are required: "
+    "`hint=` (natural-language description of what the LLM should compute) and "
+    "`ensures=` (Python expression the output must satisfy)."
+)
+
+_FIX_LLM_EVAL_MULTI_OUTPUT = (
+    "**Fix:** Declare each output's type as a bare annotation before the tuple "
+    "unpacking:\n"
+    "```python\n"
+    "item_ids: list[str]\n"
+    "product_ids: list[str]\n"
+    "item_ids, product_ids = llm_eval(\n"
+    "    infer(...), hint='...', ensures=...\n"
+    ")\n"
+    "```"
+)
+
+_FIX_ALIAS_SHADOW = (
+    "**Fix:** Pick a different variable name for the assignment so the captured "
+    "call/invoke result isn't overwritten. Example: rename the call capture "
+    "(`res = call(...)`, then read `res.field`) or the update target."
+)
+
+_FIX_ACTION_OUTPUT_SHADOW = (
+    "**Fix:** Rename the post-action update so it doesn't reuse a name already "
+    "claimed by the preceding action's output. The action's value would be "
+    "silently discarded otherwise. If you meant to derive a new variable "
+    "*from* the action's output, use a different name on the LHS (e.g. "
+    "`derived = picked + ...`)."
+)
+
+_FIX_MATCH_INVOKE_BRANCH_LEVEL = (
+    "**Fix:** Put each post-match update or goto inside the relevant "
+    "`case accepted(...)` or `case halted()` body — case transitions diverge "
+    "before branch-level statements run, so anything outside a case is either "
+    "ambiguous or dead code. If the same transition target applies to both "
+    "cases, split it into a new @state that each case goto()s to."
+)
+
+_FIX_UPDATES_BEFORE_ACTION = (
+    "**Fix:** Statement ordering inside a branch must be: optional action first, "
+    "then updates, then goto. Updates may reference the action's result. If the "
+    "assignment feeds the action's args, inline the RHS into the call or hoist "
+    "the binding to a preceding @state that goto()s here."
+)
+
+_FIX_FOR_EACH = (
+    "**Fix:** for_each must be assigned and provide a `do=` tool call:\n"
+    "```python\n"
+    "results = for_each(elem, list_expr, when=optional_guard, do=tool(elem))\n"
+    "```"
+)
+
+_FIX_UNSUPPORTED_EXPR = (
+    "**Fix:** Plan expressions are a subset of Python. Rewrite using only supported "
+    "constructs (see plan syntax reference). The error above names the specific "
+    "construct — replace just that expression, not the whole plan."
+)
+
+
+def _match_parse_fix(error_str: str) -> str | None:
+    """Return a fix-blurb for a single parse error message, or None."""
+    if "allowed in invoke" in error_str and "branches" in error_str:
+        return _FIX_INVOKE_CASE_ACTION
+    if "Multiple actions in state" in error_str:
+        return _FIX_MULTIPLE_ACTIONS
+    if "Nested if/elif/else inside a branch" in error_str:
+        return _FIX_NESTED_IF
+    if "statements before if" in error_str or "statements before match" in error_str:
+        return _FIX_STMTS_AROUND_IF
+    if "Missing goto()" in error_str or "goto() must be the last" in error_str:
+        return _FIX_GOTO
+    if "llm_eval()" in error_str and "missing required" in error_str:
+        return _FIX_LLM_EVAL_KWARGS
+    if "preceding type annotation" in error_str:
+        return _FIX_LLM_EVAL_MULTI_OUTPUT
+    if "shadows the result alias" in error_str:
+        return _FIX_ALIAS_SHADOW
+    if "would silently overwrite" in error_str and "output produced by the preceding action" in error_str:
+        return _FIX_ACTION_OUTPUT_SHADOW
+    if "statements at branch level alongside" in error_str and "match invoke" in error_str:
+        return _FIX_MATCH_INVOKE_BRANCH_LEVEL
+    if "updates must come after the tool call" in error_str:
+        return _FIX_UPDATES_BEFORE_ACTION
+    if "for_each()" in error_str and ("missing required" in error_str or "must be assigned" in error_str):
+        return _FIX_FOR_EACH
+    if "Unsupported expression construct" in error_str or "are not supported in plan expressions" in error_str:
+        return _FIX_UNSUPPORTED_EXPR
+    return None
+
+
+# Matches the aggregated header emitted by py_parser._BatchCollector:
+#   "Parse error: N issue(s) found\n\n"
+# followed by enumerated sub-errors "1. [ctx]\n<body>\n\n2. [ctx]\n<body>..."
+_AGG_HEADER_RE = re.compile(r"^Parse error: (\d+) issue(?:s)? found\n\n", re.DOTALL)
+_AGG_SUBERR_RE = re.compile(r"(?:^|\n\n)(\d+)\. (\[[^\n]+\]\n.*?)(?=\n\n\d+\. \[|\Z)", re.DOTALL)
+
+
 def _format_parse_error(exc: Exception) -> str:
     """Format a plan parsing error for LLM feedback.
 
     Produces localized, actionable guidance. The message tells the LLM
     exactly which state/line is wrong and what to change — without
     prompting a full rewrite.
+
+    Aggregated errors (multiple issues surfaced in one parse pass by
+    :class:`soteria.utils.py_parser._BatchCollector`) are split into their
+    sub-errors; each sub-error is matched against the fix table and the
+    distinct fix blurbs are emitted once under a shared header so the LLM
+    can repair every instance in a single retry.
     """
     error_str = str(exc)
+    agg_match = _AGG_HEADER_RE.match(error_str)
+    # The aggregated message already starts with "Parse error: N issue(s) found";
+    # avoid a redundant prefix in that case.
+    prefix = "" if agg_match else "Parse error: "
 
-    # Actions inside match case bodies — restricted in both accepted and halted
-    if "allowed in invoke" in error_str and "branches" in error_str:
-        return f"Parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_MATCH_CALL_FIX}"
+    if agg_match is None:
+        fix = _match_parse_fix(error_str)
+        if fix is None:
+            return f"{prefix}{exc}"
+        return f"{prefix}{exc}\n\n{fix}"
 
-    # Multiple actions per branch — only one call/invoke/llm_eval/for_each allowed
-    if "Multiple actions in state" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Each @state branch can have at most ONE call/invoke/llm_eval/for_each. "
-            "Split into separate @state functions connected by goto(). The error message above "
-            "shows a concrete split — apply it."
+    # Aggregated message — split and dedupe fix blurbs.
+    n_issues = int(agg_match.group(1))
+    subs = _AGG_SUBERR_RE.findall(error_str)
+    seen: list[str] = []  # preserve order
+    for _idx, body in subs:
+        fix = _match_parse_fix(body)
+        if fix and fix not in seen:
+            seen.append(fix)
+
+    # Explicit instruction so the LLM does not fix only the first listed site.
+    # Only emit when there are 2+ issues — a single issue doesn't need the alarm.
+    directive = (
+        (
+            f"**IMPORTANT — FIX ALL {n_issues} ISSUES IN THIS RETRY.** "
+            f"The enumerated list below shows every site (with state name and line number). "
+            f"Repair every one. Do NOT submit a plan that only patches a subset — "
+            f"the parser will re-surface any remaining instances and you will waste a retry.\n\n"
         )
+        if n_issues > 1
+        else ""
+    )
 
-    # Nested if/else inside a branch (rather than at the top of the @state body)
-    if "Nested if/elif/else inside a branch" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** if/elif/else must be the TOP-LEVEL construct of a @state body. "
-            "If you need a branch after an action, split into a new @state and goto() to it:\n"
-            "```python\n"
-            "@state\n"
-            "def first():\n"
-            "    x = call(fetch, id)\n"
-            "    goto(check_x)   # split here\n"
-            "\n"
-            "@state\n"
-            "def check_x():\n"
-            "    if x.ready:     # if/else at top level of its own state\n"
-            "        goto(done)\n"
-            "    else:\n"
-            "        goto(err)\n"
-            "```"
-        )
+    if not seen:
+        return f"{prefix}{directive}{exc}"
 
-    # Assignments before if/match — updates are per-transition, not shared
-    if "statements before if" in error_str or "statements before match" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Move those assignments into a preceding @state that goto()s here. "
-            "Each transition's updates belong to a specific branch — they can't be shared "
-            "across branches at the top of a state."
-        )
-
-    # goto() missing or misplaced
-    if "Missing goto()" in error_str or "goto() must be the last" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Every branch (if body, elif body, else body, and each match case) must "
-            "end with exactly one `goto(state_name)` as its final statement. "
-            "Do not put any statements after the goto()."
-        )
-
-    # llm_eval missing required kwargs
-    if "llm_eval()" in error_str and "missing required" in error_str:
-        missing = "hint" if "'hint'" in error_str else ("ensures" if "'ensures'" in error_str else "keyword argument")
-        return (
-            f"Parse error: {exc}\n\n"
-            f"**Fix:** Add `{missing}=` to the llm_eval call. Both `hint=` (natural-language "
-            f"description of what the LLM should compute) and `ensures=` (Python expression the "
-            f"output must satisfy) are required."
-        )
-
-    # Multi-output llm_eval needs preceding annotations
-    if "preceding type annotation" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Declare each output's type as a bare annotation before the tuple "
-            "unpacking:\n"
-            "```python\n"
-            "item_ids: list[str]\n"
-            "product_ids: list[str]\n"
-            "item_ids, product_ids = llm_eval(\n"
-            "    infer(...), hint='...', ensures=...\n"
-            ")\n"
-            "```"
-        )
-
-    # Alias shadowing: `v = call(foo); v = 5` would discard the call result
-    if "shadows the result alias" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Pick a different variable name for the assignment so the captured "
-            "call/invoke result isn't overwritten. Example: rename the call capture "
-            "(`res = call(...)`, then read `res.field`) or the update target."
-        )
-
-    # Updates before action
-    if "updates must come after the tool call" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Statement ordering inside a branch must be: optional action first, "
-            "then updates, then goto. Updates may reference the action's result."
-        )
-
-    # for_each missing do= or result capture
-    if "for_each()" in error_str and ("missing required" in error_str or "must be assigned" in error_str):
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** for_each must be assigned and provide a `do=` tool call:\n"
-            "```python\n"
-            "results = for_each(elem, list_expr, when=optional_guard, do=tool(elem))\n"
-            "```"
-        )
-
-    # Unsupported expression construct (from _ast_to_dsl explicit rejections)
-    if "Unsupported expression construct" in error_str or "are not supported in plan expressions" in error_str:
-        return (
-            f"Parse error: {exc}\n\n"
-            "**Fix:** Plan expressions are a subset of Python. Rewrite using only supported "
-            "constructs (see plan syntax reference). The error above names the specific "
-            "construct — replace just that expression, not the whole plan."
-        )
-
-    return f"Parse error: {exc}"
+    fix_header = (
+        "\n\nFixes (apply each to every listed instance):\n"
+        if len(seen) > 1
+        else "\n\n"
+    )
+    return f"{prefix}{directive}{exc}{fix_header}" + "\n\n".join(seen)
 
 
 def _format_compile_error(exc: Exception, category: str = "Compilation error") -> str:
@@ -643,9 +718,13 @@ When fixing a verifier error:
         """
         base = getattr(self, "_task_instructions", self._base_instructions)
         return (
-            "## YOUR ONLY JOB RIGHT NOW: FIX THE ERROR DESCRIBED BELOW\n\n"
+            "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
-            "Read it carefully. Apply the MINIMAL fix needed.\n\n"
+            "Read it carefully. Apply the minimal fix needed — but if the error lists "
+            "**multiple issues** (look for a header like `Parse error: N issues found` "
+            "followed by an enumerated list), you MUST repair **every listed site in "
+            "this retry**, not just the first one. Each entry names its state and line "
+            "number; visit every one.\n\n"
             "**Common fix patterns:**\n"
             "- **'call not allowed inside invoke'** → Move `call()` to a SEPARATE `@state` function\n"
             "- 'Precondition violation' with counterexample `x=\"\"` → Add `x != ''` to `llm_eval ensures`\n"
@@ -655,6 +734,7 @@ When fixing a verifier error:
             "**Do NOT:**\n"
             "- Restructure the entire plan\n"
             "- Add defensive guards for conditions already guaranteed by ensures\n"
+            "- Fix only some of the enumerated issues and leave the rest for later\n"
             "- Return an empty plan — always output a complete plan\n"
             "---\n\n"
         ) + base

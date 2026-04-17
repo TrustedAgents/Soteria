@@ -33,7 +33,7 @@ _GUARD_KEYWORDS: frozenset[str] = frozenset({
 
 # --- Re-exports from z3_types ------------------------------------------------
 from soteria.utils.z3_types import (  # noqa: F401
-    SolverWrapper, get_solver, reset_solver, reset_map_registry,
+    SolverWrapper, get_solver, reset_solver, reset_map_registry, protect_map_registry,
     _sanitize_sort_name,
     _list_arr_sort, list_sort, array_sort, is_list_sort, list_elem_sort,
     list_elems, list_len, list_get, list_append, list_concat,
@@ -238,14 +238,28 @@ def validate_plan_expressions(
                 _try_parse(fd.list_expr, var_sorts, f"{loc} (foreach list_expr)")
 
     # --- Path-sensitive variable analysis ---
-    # Detect variables used in guards but potentially undefined on some paths
-    path_errors = _check_path_variable_definitions(plan_def)
+    # Detect variables used in guards but potentially undefined on some paths.
+    # Pass the known type names so namespaced expressions like
+    # ``Type.is_ctor(x)`` or ``Type.make(...)`` don't register ``Type`` as a
+    # free variable and produce spurious "may not be defined" diagnostics.
+    known_type_names: set[str] = set()
+    for k in custom_sorts.keys():
+        if isinstance(k, str):
+            known_type_names.add(k)
+        else:
+            name = getattr(k, "__name__", None)
+            if name:
+                known_type_names.add(name)
+    path_errors = _check_path_variable_definitions(plan_def, known_type_names)
     errors.extend(path_errors)
 
     return errors
 
 
-def _extract_guard_variables(guard_str: str) -> set[str]:
+def _extract_guard_variables(
+    guard_str: str,
+    known_type_names: set[str] | None = None,
+) -> set[str]:
     """Extract variable names referenced in a guard expression.
 
     Returns a set of base variable names (the root of any dotted access).
@@ -255,6 +269,13 @@ def _extract_guard_variables(guard_str: str) -> set[str]:
 
     Lambda parameters (e.g., `s` in `seq_any(s -> s == 'x', list)`) are
     excluded since they are locally bound, not external variables.
+
+    Type-name references used for namespaced constructor / recognizer
+    access — ``Passenger.make(...)``, ``Union3_CreditCard_GiftCard.is_mid(...)``
+    — are *not* runtime variables; they're type constants resolved at
+    compile time.  Callers pass their set of known type names via
+    ``known_type_names`` so such identifiers are excluded and don't
+    produce spurious "variable may not be defined" diagnostics.
     """
     if not guard_str or guard_str == "otherwise":
         return set()
@@ -269,14 +290,24 @@ def _extract_guard_variables(guard_str: str) -> set[str]:
     # Base identifiers not preceded by a dot (excludes field access suffixes).
     base_identifiers = set(_re.findall(r'(?<![.\w])([A-Za-z_][A-Za-z0-9_]*)', no_strings))
 
-    return base_identifiers - _GUARD_KEYWORDS - lambda_params
+    excluded = _GUARD_KEYWORDS | lambda_params
+    if known_type_names:
+        excluded = excluded | known_type_names
+    return base_identifiers - excluded
 
 
-def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
+def _check_path_variable_definitions(
+    plan_def: PlanDef,
+    known_type_names: set[str] | None = None,
+) -> list[str]:
     """Check that variables used in guards are defined on all paths reaching that state.
 
     Performs fixed-point dataflow analysis with "must-be-defined" semantics:
     a variable is defined at a state only if ALL incoming paths assign it.
+
+    *known_type_names* is forwarded to :func:`_extract_guard_variables` so
+    type identifiers used in namespaced calls (``Type.is_ctor(x)``) are
+    not misreported as undefined variables.
 
     Returns a list of diagnostic messages.
     """
@@ -365,7 +396,7 @@ def _check_path_variable_definitions(plan_def: PlanDef) -> list[str]:
             continue
 
         state = tdef.src
-        guard_vars = _extract_guard_variables(tdef.guard)
+        guard_vars = _extract_guard_variables(tdef.guard, known_type_names)
         defined = defined_at.get(state, set())
 
         # input_vars and initial_vars are always available — exclude from check.

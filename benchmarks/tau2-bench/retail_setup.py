@@ -18,6 +18,7 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
     returns a ``list[Spec]``.
     """
     from retail_tools import setup_retail_tools
+    from soteria.utils.compile import protect_map_registry
     setup_retail_tools(tool_registry)
 
     # Load built-in sub-plans
@@ -33,6 +34,9 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
                         plan_registry.set_docstring(fname.stem, docstring_path.read_text())
                 except Exception:
                     pass  # non-critical
+    # Protect the map UFs registered while compiling built-in sub-plans so
+    # they survive reset_map_registry() between planner retries / tasks.
+    protect_map_registry()
 
     from retail_specs import (
         all_specs, authentication_specs, order_check_specs,
