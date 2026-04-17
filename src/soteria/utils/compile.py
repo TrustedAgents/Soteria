@@ -510,13 +510,14 @@ def compile_plan(
     for vname, vtype in plan_def.variables.items():
         if isinstance(vtype, str):
             var_sorts[vname] = type_str_to_sort(vtype, custom_sorts)
-            if vtype not in py_custom_sorts:
-                raise ValueError(
-                    f"Unknown type '{vtype}' for variable '{vname}'.\n"
-                    f"Fix: use one of the available types: {', '.join(py_custom_sorts.keys())}. "
-                    f"Check spelling (types are case-sensitive for custom data models)."
-                )
-            var_py_types[vname] = py_custom_sorts[vtype]
+            if vtype in py_custom_sorts:
+                var_py_types[vname] = py_custom_sorts[vtype]
+            elif vtype in _BUILTIN_PYTYPE_MAP:
+                var_py_types[vname] = _BUILTIN_PYTYPE_MAP[vtype]
+            else:
+                # Compound types (e.g. list[Order]) — resolve via the sort
+                # that type_str_to_sort already produced successfully.
+                var_py_types[vname] = object
         elif vtype in custom_sorts:
             var_sorts[vname] = custom_sorts[vtype]
             var_py_types[vname] = vtype
@@ -584,6 +585,24 @@ def compile_plan(
         action_name = f"__invoke_{numbering}_{pname}"
         if action_name not in contracts:
             contracts[action_name] = plan_registry.get_contract(pname)
+
+        # Arity check: invoke arguments must match sub-plan input count
+        invoke_args = branches[0].args
+        expected_arity = len(contracts[action_name].params)
+        if len(invoke_args) != expected_arity:
+            sub_plan = plan_registry.get_plan(pname)
+            input_names = list(sub_plan.input_names) if sub_plan.input_names else list(sub_plan.concrete_initial_ctx.keys())
+            arg_strs = [a["name"] if isinstance(a, dict) and "name" in a else str(a) for a in invoke_args]
+            raise ValueError(
+                f"Arity mismatch in invoke {pname} at state '{src}': "
+                f"sub-plan expects {expected_arity} inputs "
+                f"({', '.join(input_names)}) but got {len(invoke_args)} "
+                f"arguments ({', '.join(arg_strs)}). "
+                f"Fix: the correct signature is "
+                f"invoke {pname}({', '.join(input_names)}). "
+                f"Pass exactly {expected_arity} arguments matching this signature."
+            )
+
         if len(branches) == 1 and branches[0].invoke_outcome == "accepted" and (
             plan_registry is None or not plan_registry.has_halting(pname)
         ):

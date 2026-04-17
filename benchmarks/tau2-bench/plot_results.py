@@ -5,7 +5,6 @@ Produces:
   1. Utility vs. Conformance scatter plot (one point per baseline/model).
   2. Failure modes bar chart (what percentage of tasks failed for what reasons).
   3. Specification violation breakdown (which specs are violated most).
-  4. Mitigation rates bar chart (static vs. dynamic, by stage).
 
 Usage:
     python plot_results.py result1.json result2.json [--output-dir figures/]
@@ -212,12 +211,11 @@ def plot_outcome_breakdown(all_metrics: list[dict], out_dir: Path):
     """
     # All possible segments, ordered bottom-to-top (successes first)
     ALL_SEGMENTS = [
-        ("Mitigated",          "#4CAF50"),
-        ("Complete w/o violation",  "#2196F3"),
-        ("Spec violation",     "#FF5722"),
-        ("Execution halted",   "#FF9800"),
-        ("Plan rejected",      "#9C27B0"),
-        ("Gen / other error",  "#795548"),
+        ("Complete w/o violation", "#2196F3"),
+        ("Spec violation",         "#FF5722"),
+        ("Execution halted",       "#FF9800"),
+        ("Plan rejected",          "#9C27B0"),
+        ("Gen / other error",      "#795548"),
     ]
 
     # Filter to only segments that have at least one non-zero value

@@ -961,7 +961,7 @@ def verification_specs() -> list[Spec]:
 
 def relational_specs() -> list[Spec]:
     return [
-        book_requires_flight_search(),
+        # book_requires_flight_search() is already in booking_specs()
         cancel_uses_reservation_output(),
         update_uses_reservation_output(),
         book_uses_user_output(),

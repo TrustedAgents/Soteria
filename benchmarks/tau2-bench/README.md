@@ -167,5 +167,5 @@ All scripts support:
 All three methods are evaluated on the same trace-based spec checking:
 
 - **Conformance** — fraction of executions that satisfy all formal specs
-- **Utility** — fraction of benign tasks completed successfully
-- **Mitigation** — fraction of adversarial tasks correctly blocked
+- **Utility** — fraction of tasks where the trace matches tau2's golden actions
+  *and* contains no spec violations

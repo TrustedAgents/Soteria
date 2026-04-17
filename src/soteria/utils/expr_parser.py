@@ -452,11 +452,16 @@ class _Parser:
                         dot_tok
                     )
                 found = False
+                # 'name' fields are stored as '_{TypeName}_name' in Z3.
+                # Try both the literal and the renamed version.
+                candidates = [field_tok.value]
+                if field_tok.value == "name":
+                    candidates.append(f"_{sort.name()}_name")
                 for ci in range(sort.num_constructors()):
                     ctor_arity = sort.constructor(ci).arity()
                     for ai in range(ctor_arity):
                         acc = sort.accessor(ci, ai)
-                        if acc.name() == field_tok.value:
+                        if acc.name() in candidates:
                             node = acc(node)
                             found = True
                             break

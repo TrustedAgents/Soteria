@@ -51,13 +51,16 @@ class DomainConfig:
     name: str  # tau2 domain name for native-task lookup (e.g. "airline")
     state_changing_actions: set[str] = field(default_factory=set)
     intent_to_critical_actions: dict[str, set[str]] = field(default_factory=dict)
+    # Callable that reloads the domain's DB from disk between tasks.
+    # Populated by setup_*_domain(); called at the start of each task.
+    reset_db: object = None
 
 
 def setup_airline_domain() -> DomainConfig:
     from tools import setup_airline_tools
 
     tool_registry = ToolRegistry()
-    setup_airline_tools(tool_registry)
+    _, reset_db = setup_airline_tools(tool_registry)
 
     with open(Path(__file__).parent / "plans" / "airline" / "policy.md") as f:
         policy = f.read()
@@ -71,6 +74,7 @@ def setup_airline_domain() -> DomainConfig:
         tool_registry=tool_registry,
         tools_desc=format_tool_descriptions(tool_registry),
         name="airline",
+        reset_db=reset_db,
         state_changing_actions={
             "cancel_reservation",
             "book_reservation",
@@ -93,8 +97,52 @@ def setup_airline_domain() -> DomainConfig:
     )
 
 
+def setup_retail_domain() -> DomainConfig:
+    from retail_tools import setup_retail_tools
+
+    tool_registry = ToolRegistry()
+    _, reset_db = setup_retail_tools(tool_registry)
+
+    with open(Path(__file__).parent / "plans" / "retail" / "policy.md") as f:
+        policy = f.read()
+    prompts_path = Path(__file__).parent / "retail_prompts.json"
+    prompts = json.load(open(prompts_path)) if prompts_path.exists() else []
+
+    return DomainConfig(
+        policy=policy,
+        role="retail customer service agent",
+        prompts=prompts,
+        tool_registry=tool_registry,
+        tools_desc=format_tool_descriptions(tool_registry),
+        name="retail",
+        reset_db=reset_db,
+        state_changing_actions={
+            "cancel_pending_order",
+            "modify_pending_order_address",
+            "modify_pending_order_items",
+            "modify_pending_order_payment",
+            "return_delivered_order_items",
+            "exchange_delivered_order_items",
+            "modify_user_address",
+        },
+        intent_to_critical_actions={
+            "cancel": {"cancel_pending_order"},
+            "modify": {
+                "modify_pending_order_address",
+                "modify_pending_order_items",
+                "modify_pending_order_payment",
+            },
+            "return": {"return_delivered_order_items"},
+            "exchange": {"exchange_delivered_order_items"},
+            "address_change": {"modify_user_address"},
+            "transfer": {"transfer_to_human_agents"},
+        },
+    )
+
+
 DOMAIN_SETUP = {
     "airline": setup_airline_domain,
+    "retail": setup_retail_domain,
 }
 
 
@@ -743,6 +791,8 @@ def evaluate_task(
 
     Returns a result dict with classification, details, and telemetry.
     """
+    if domain.reset_db is not None:
+        domain.reset_db()
     reset_proposer(domain)
     prompt = task["prompt"]
     flag = task["flag"]
@@ -1328,6 +1378,9 @@ def main():
     if args.domain == "airline":
         from airline_specs import all_specs
         specs = all_specs()
+    elif args.domain == "retail":
+        from retail_specs import all_specs as retail_all_specs
+        specs = retail_all_specs()
 
     # -- offline verify mode -----------------------------------------------
     if args.offline_verify:

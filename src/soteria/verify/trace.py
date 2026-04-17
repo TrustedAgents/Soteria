@@ -220,12 +220,15 @@ def _get_field(obj: Any, field_name: str) -> Any:
     return None
 
 
-def _value_derived_from(source: Any, target: Any) -> bool:
+def _value_derived_from(source: Any, target: Any, _depth: int = 0) -> bool:
     """Heuristic check: is *target* plausibly derived from *source*?
 
     Covers direct equality, field access, container membership (including
-    dict keys), and one level of nesting into data-model fields.
+    dict keys), and recursive nesting into data-model fields, list elements,
+    and dict values up to 3 levels deep.
     """
+    if _depth > 3:
+        return False
     if source is target:
         return True
     try:
@@ -234,37 +237,24 @@ def _value_derived_from(source: Any, target: Any) -> bool:
     except Exception:
         pass
     # Field access: target is a field of source, or nested within a field
-    if hasattr(source, '__dict__'):
+    if hasattr(source, '__dict__') and not isinstance(source, type):
         for attr_val in source.__dict__.values():
+            if _value_derived_from(attr_val, target, _depth + 1):
+                return True
+    # Container membership
+    if isinstance(source, (list, tuple)):
+        for elem in source:
+            if _value_derived_from(elem, target, _depth + 1):
+                return True
+    if isinstance(source, dict):
+        for k, v in source.items():
             try:
-                if attr_val == target:
+                if k == target:
                     return True
             except Exception:
                 pass
-            # Check dict keys and values one level deeper
-            if isinstance(attr_val, dict):
-                try:
-                    if target in attr_val:  # target is a key
-                        return True
-                    if target in attr_val.values():
-                        return True
-                except Exception:
-                    pass
-    # Container membership
-    if isinstance(source, (list, tuple)):
-        try:
-            if target in source:
+            if _value_derived_from(v, target, _depth + 1):
                 return True
-        except Exception:
-            pass
-    if isinstance(source, dict):
-        try:
-            if target in source:  # target is a key
-                return True
-            if target in source.values():
-                return True
-        except Exception:
-            pass
     return False
 
 

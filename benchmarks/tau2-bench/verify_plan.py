@@ -135,12 +135,11 @@ def main() -> None:
     )
 
     all_ok = True
-    from airline_specs import modify_flights_same_origin_dest, modify_payment_not_certificate, all_specs
     for plan_name, plan in plans.items():
         print(f"\nVerifying '{plan_name}' ...")
         t0 = time.time()
         try:
-            agent_loop._verify_plan(plan, all_specs())
+            agent_loop._verify_plan(plan, specs)
             print(f"  PASSED ({time.time() - t0:.2f}s)")
         except VerificationError as exc:
             print(f"  FAILED [{exc.spec}]: {exc.message}")

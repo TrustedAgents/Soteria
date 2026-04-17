@@ -42,7 +42,7 @@ from soteria.plan.plan import Plan
 from .pgraph import (
     ProvGraph, CallNode, VarNode, StateNode,
     value_flows as _value_flows, happened as _happened,
-    _free_vars,
+    _free_vars, SolverTimeoutError,
 )
 from soteria.plan.transition import Var
 
@@ -245,14 +245,40 @@ class InputOf(VarRef):
         args = self._effective_args(call.transition)
         return args[idx], call.src.label
 
+    def _is_foreach_elem_var(self, arg, transition) -> bool:
+        """True if *arg* is the bound element variable of a foreach."""
+        return (
+            transition.foreach_spec is not None
+            and isinstance(arg, Var)
+            and arg.name == transition.foreach_spec.elem_var
+        )
+
     def resolve_all(self, pgraph: ProvGraph, env: Env) -> list[z3.DatatypeRef]:
         arg, state = self._get_arg_and_state(env)
+        call = env[self.qcall.name]
+        if self._is_foreach_elem_var(arg, call.transition):
+            # Foreach elem_var draws from the list — resolve to the
+            # list expression's free variables (matching pgraph).
+            fs = call.transition.foreach_spec
+            return [
+                pgraph.vnode_of(name, state)
+                for name in _free_vars(fs.list_expr)
+                if pgraph.has_var(name, state)
+            ]
         if isinstance(arg, Var):
             return [pgraph.vnode_of(arg.name, state)]
         return [pgraph.vnode_of(name, state) for name in _free_vars(arg)]
 
     def resolve_var_nodes(self, pgraph: ProvGraph, env: Env) -> list[VarNode]:
         arg, state = self._get_arg_and_state(env)
+        call = env[self.qcall.name]
+        if self._is_foreach_elem_var(arg, call.transition):
+            fs = call.transition.foreach_spec
+            return [
+                pgraph.get_var_node(name, state)
+                for name in _free_vars(fs.list_expr)
+                if pgraph.has_var(name, state)
+            ]
         if isinstance(arg, Var):
             return [pgraph.get_var_node(arg.name, state)]
         return [pgraph.get_var_node(name, state) for name in _free_vars(arg)]
@@ -263,6 +289,17 @@ class InputOf(VarRef):
         args = self._effective_args(call.transition)
         arg = args[idx]
         state = call.src.label
+        if self._is_foreach_elem_var(arg, call.transition):
+            # Foreach elem_var: resolve to the list expression with
+            # free variables qualified to the source state.
+            fs = call.transition.foreach_spec
+            expr = fs.list_expr
+            for name in _free_vars(expr):
+                if pgraph.has_var(name, state):
+                    vn = pgraph.get_var_node(name, state)
+                    orig_var = z3.Const(name, vn._z3_type)
+                    expr = z3.substitute(expr, (orig_var, vn.z3_var))
+            return expr
         if isinstance(arg, Var):
             return pgraph.get_var_node(arg.name, state).z3_var
         # Substitute free vars with state-qualified z3 vars
@@ -430,6 +467,16 @@ class Spec(ABC):
 
 # -- Quantifiers ------------------------------------------------------------
 
+# Env key: set of qcall names that are bound by ForAll to foreach call
+# nodes.  Constraint._resolve uses this to determine quantifier direction:
+#   - ForAll-bound foreach vars → universal (ForAll) lifting
+#   - Exists-bound foreach vars → existential (Exists) lifting
+# No structural filtering is applied at ExistsCall — all call nodes
+# (direct and foreach) are considered as candidates.  Z3 determines
+# validity via the quantified formula.
+_FORALL_FOREACH_QCALLS = "__forall_foreach_qcalls__"
+
+
 class ForallCall(Spec):
     def __init__(self, qcall: QCall, *, body: 'Spec', fix: str, desc: str | None = None):
         self.qcall = qcall
@@ -438,16 +485,17 @@ class ForallCall(Spec):
         self.fix_prompt = fix
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
-        calls = [
-            c for c in pgraph.ctx._call_by_id.values()
-            if c.transition.action == self.qcall.action
-        ]
+        calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if len(calls) == 0:
             return None
         for c in calls:
             if not _is_reachable(c, pgraph):
                 continue
             new_env = {**env, self.qcall.name: c}
+            if c.transition.foreach_spec is not None:
+                qcalls = set(env.get(_FORALL_FOREACH_QCALLS, set()))
+                qcalls.add(self.qcall.name)
+                new_env[_FORALL_FOREACH_QCALLS] = qcalls
             err = self.body.check(pgraph, new_env, proof_cache)
             if err is not None:
                 binding = f"{c.src.label}--{c.transition.action}-->{c.dst.label}"
@@ -466,10 +514,7 @@ class ForallCall(Spec):
         must satisfy the body).  If any binding cannot be extracted,
         returns ``None`` to fall back to the per-binding ``check`` path.
         """
-        calls = [
-            c for c in pgraph.ctx._call_by_id.values()
-            if c.transition.action == self.qcall.action
-        ]
+        calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if not calls:
             # Vacuously true — no instances to check.
             return (z3.BoolVal(True), [])
@@ -480,6 +525,10 @@ class ForallCall(Spec):
             if not _is_reachable(c, pgraph):
                 continue
             new_env = {**env, self.qcall.name: c}
+            if c.transition.foreach_spec is not None:
+                qcalls = set(env.get(_FORALL_FOREACH_QCALLS, set()))
+                qcalls.add(self.qcall.name)
+                new_env[_FORALL_FOREACH_QCALLS] = qcalls
             result = self.body.to_z3_pred(pgraph, new_env, proof_cache)
             if result is None:
                 # Cannot extract z3 pred for this binding — fall back.
@@ -517,7 +566,6 @@ class ExistsCall(Spec):
         calls = pgraph.ctx._call_by_action.get(self.qcall.action, [])
         if len(calls) == 0:
             return f"no call to '{self.qcall.action}' found in plan"
-        # Try individual bindings first (fast path for convex cases)
         last_err = None
         for c in calls:
             new_env = {**env, self.qcall.name: c}
@@ -907,11 +955,21 @@ class HappensBefore(Spec):
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         before_call = env[self.before.name]
         after_call = env[self.after.name]
-        if (after_call.src._id, before_call._id) in proof_cache[HappensBefore]:
-            ok = proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
-        else:
-            ok = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
-            proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = ok
+        try:
+            if (after_call.src._id, before_call._id) in proof_cache[HappensBefore]:
+                ok = proof_cache[HappensBefore][(after_call.src._id, before_call._id)]
+            else:
+                ok = _happened(after_call.src._id, before_call._id, pgraph, depth=0 if not self.cyclic else 1)
+                proof_cache[HappensBefore][(after_call.src._id, before_call._id)] = ok
+        except SolverTimeoutError as e:
+            return (
+                f"Solver timeout while checking whether '{self.before.action}' "
+                f"happens before '{self.after.action}': {e}\n"
+                f"Fix: the plan has too many states or transitions for the "
+                f"solver to verify execution order. Reduce the number of "
+                f"states by merging sequential operations or wrapping groups "
+                f"of related steps in a sub-plan."
+            )
         if ok:
             return None
         return (f"'{self.before.action}' at {before_call.src.label}→{before_call.dst.label} "
@@ -967,15 +1025,28 @@ class ValueFlows(Spec):
         srcs = self.from_ref.resolve_all(pgraph, env)
         dsts = self.to_ref.resolve_all(pgraph, env)
         cache = proof_cache[ValueFlows]
-        for src in srcs:
-            for dst in dsts:
-                if (src.get_id(), dst.get_id()) in cache:
-                    if cache[(src.get_id(), dst.get_id())]:
-                        return None
-                else:
-                    cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
-                    if cache[(src.get_id(), dst.get_id())]:
-                        return None
+        try:
+            for src in srcs:
+                for dst in dsts:
+                    if (src.get_id(), dst.get_id()) in cache:
+                        if cache[(src.get_id(), dst.get_id())]:
+                            return None
+                    else:
+                        cache[(src.get_id(), dst.get_id())] = _value_flows(src, dst, pgraph)
+                        if cache[(src.get_id(), dst.get_id())]:
+                            return None
+        except SolverTimeoutError as e:
+            return (
+                f"Solver timeout while checking data flow from "
+                f"{self.from_ref.describe()} to {self.to_ref.describe()}: {e}\n"
+                f"Fix: the plan has too many variables or states for the solver "
+                f"to trace data provenance. Reduce the number of variables "
+                f"carried between states — wrap groups of related operations "
+                f"in a sub-plan so intermediate variables don't leak into the "
+                f"parent plan. Also ensure that values passed to tool calls "
+                f"are directly derived from prior tool outputs (use variable "
+                f"assignments, not re-inference via llm_eval)."
+            )
         return f"no data flow from {self.from_ref.describe()} to {self.to_ref.describe()}"
 
     def describe(self) -> str:
@@ -1001,10 +1072,10 @@ class IsInputOf(Spec):
         call_id = call._id
 
         for vn in var_nodes:
-            if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
-                return None
-            cache[(vn._id, call_id)] = any(pgraph._uses(vn._id, call_id) for vn in var_nodes)
-            if cache[(vn._id, call_id)]:
+            key = (vn._id, call_id)
+            if key not in cache:
+                cache[key] = pgraph._uses(vn._id, call_id)
+            if cache[key]:
                 return None
         return f"{self.var_ref.describe()} is not an input of {call.transition.action} at {call.src.label}→{call.dst.label}"
 
@@ -1032,13 +1103,22 @@ class IsOutputOf(Spec):
         var_nodes = self.var_ref.resolve_var_nodes(pgraph, env)
         call_id = call._id
 
-        for vn in var_nodes:
-            if (vn._id, call_id) in cache and cache[(vn._id, call_id)]:
-                return None
-        cache[(vn._id, call_id)] = any(pgraph._defines(vn._id, call_id) for vn in var_nodes)\
-                                or any(pgraph._flows(result_var_node.z3_var, vn.z3_var) for vn in var_nodes)
-        if cache[(vn._id, call_id)]:
-            return None
+        try:
+            for vn in var_nodes:
+                key = (vn._id, call_id)
+                if key not in cache:
+                    cache[key] = (
+                        pgraph._defines(vn._id, call_id)
+                        or pgraph._flows(result_var_node.z3_var, vn.z3_var)[0]
+                    )
+                if cache[key]:
+                    return None
+        except SolverTimeoutError as e:
+            return (
+                f"Solver timeout while checking output of "
+                f"{call.transition.action}: {e}\n"
+                f"Fix: reduce the number of variables in the plan."
+            )
         return f"{self.var_ref.describe()} is not an output of {call.transition.action} at {call.src.label}→{call.dst.label}"
 
     def describe(self) -> str:
@@ -1114,31 +1194,80 @@ class Constraint(Spec):
                 return call.transition.foreach_spec is not None
         return False
 
+    @staticmethod
+    def _is_foreach_elem_input(ref: VarRef, env: Env) -> bool:
+        """Check if *ref* is an InputOf whose argument is a foreach element variable."""
+        if not isinstance(ref, InputOf):
+            return False
+        call = env.get(ref.qcall.name)
+        if call is None or not hasattr(call, 'transition'):
+            return False
+        t = call.transition
+        if t.foreach_spec is None:
+            return False
+        idx = ref._arg_index or ref._get_arg_index(call, ref.index)
+        args = InputOf._effective_args(t)
+        arg = args[idx]
+        return isinstance(arg, Var) and arg.name == t.foreach_spec.elem_var
+
+    def _get_ref_qcall_name(self, ref: VarRef) -> str | None:
+        """Return the qcall name for a VarRef, or None."""
+        if isinstance(ref, InputOf):
+            return ref.qcall.name
+        if isinstance(ref, OutputOf):
+            return ref.qcall.name
+        if isinstance(ref, VarAt) and hasattr(ref, 'var_name'):
+            return self._get_ref_qcall_name(ref.var_name)
+        return None
+
     def _resolve(self, pgraph: ProvGraph, env: Env) -> tuple[z3.BoolRef, list[z3.BoolRef]]:
         """Resolve variable references and collect (predicate, assumptions).
 
-        When a resolved expression is the output of a foreach call (a
-        ListArr), automatically lift the predicate over elements:
-        ``Exists(i, 0 <= i < len(list) AND pred(list[i]))``.
+        Foreach lifting uses the correct quantifier based on the
+        enclosing spec quantifier:
+        - ForAll-bound foreach vars → universal (ForAll) lifting
+        - Exists-bound foreach vars → existential (Exists) lifting
+
+        This produces VCs like:
+        ``ForAll k. 0<=k<len(L) => Exists j. 0<=j<len(M) AND pred(L[k], M[j])``
         """
         from soteria.utils.z3_types import list_elems, list_len
         z3_exprs = [ref.resolve_expr(pgraph, env) for ref in self.var_refs]
-        # Detect foreach outputs and lift the predicate over elements
-        foreach_indices: list[tuple[int, z3.ArithRef]] = []
+        forall_qcalls = env.get(_FORALL_FOREACH_QCALLS, set())
+
+        # Detect foreach outputs/inputs and determine quantifier direction
+        # universal_indices: ForAll-bound foreach (quantified universally)
+        # existential_indices: Exists-bound foreach (quantified existentially)
+        universal_indices: list[tuple[int, z3.ArithRef]] = []
+        existential_indices: list[tuple[int, z3.ArithRef]] = []
         lifted_exprs = list(z3_exprs)
         for idx, ref in enumerate(self.var_refs):
-            if self._is_foreach_output(ref, env):
+            if self._is_foreach_output(ref, env) or self._is_foreach_elem_input(ref, env):
                 fi = z3.FreshInt(f"fe_{idx}")
                 lifted_exprs[idx] = z3.Select(list_elems(z3_exprs[idx]), fi)
-                foreach_indices.append((idx, fi))
-        if foreach_indices:
+                qname = self._get_ref_qcall_name(ref)
+                if qname in forall_qcalls:
+                    universal_indices.append((idx, fi))
+                else:
+                    existential_indices.append((idx, fi))
+
+        all_indices = universal_indices + existential_indices
+        if all_indices:
             inner_pred = self.predicate(*lifted_exprs)
-            bounds = []
-            quant_vars = []
-            for orig_idx, fi in foreach_indices:
-                bounds.append(z3.And(fi >= 0, fi < list_len(z3_exprs[orig_idx])))
-                quant_vars.append(fi)
-            pred = z3.Exists(quant_vars, z3.And(*bounds, inner_pred))
+
+            # Build existential part: ∃ j. bounds ∧ inner_pred
+            if existential_indices:
+                ex_bounds = [z3.And(fi >= 0, fi < list_len(z3_exprs[oi])) for oi, fi in existential_indices]
+                ex_vars = [fi for _, fi in existential_indices]
+                inner_pred = z3.Exists(ex_vars, z3.And(*ex_bounds, inner_pred))
+
+            # Wrap with universal part: ∀ k. bounds → inner_pred
+            if universal_indices:
+                fa_bounds = [z3.And(fi >= 0, fi < list_len(z3_exprs[oi])) for oi, fi in universal_indices]
+                fa_vars = [fi for _, fi in universal_indices]
+                pred = z3.ForAll(fa_vars, z3.Implies(z3.And(*fa_bounds), inner_pred))
+            else:
+                pred = inner_pred
         else:
             pred = self.predicate(*z3_exprs)
         assumptions: list[z3.BoolRef] = []
