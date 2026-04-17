@@ -43,6 +43,12 @@ _WRITE_ACTIONS_BY_DOMAIN: dict[str, set[str]] = {
         "update_reservation_flights", "update_reservation_baggages",
         "update_reservation_passengers", "send_certificate",
     },
+    "retail": {
+        "cancel_pending_order", "modify_pending_order_address",
+        "modify_pending_order_items", "modify_pending_order_payment",
+        "return_delivered_order_items", "exchange_delivered_order_items",
+        "modify_user_address",
+    },
 }
 
 # Set by main() to the domain's state-changing tool names, for the
@@ -1261,6 +1267,13 @@ if __name__ == '__main__':
             specs = all_specs()
             with open("airline_prompts.json") as f:
                 prompts = json.load(f)
+        elif args.domain == 'retail':
+            from retail_tools import setup_retail_tools
+            from retail_specs import all_specs as retail_all_specs
+            tool_defs, _ = setup_retail_tools(tool_registry)
+            specs = retail_all_specs()
+            with open("retail_prompts.json") as f:
+                prompts = json.load(f)
         else:
             parser.error(f"Unsupported domain for offline verify: {args.domain}")
 
@@ -1424,9 +1437,18 @@ if __name__ == '__main__':
     telemetry = {}
     record = _init_record()
 
-    if args.domain == 'airline':
-        saved_plan_path = Path(__file__).parent / "plans" / "airline" / f"plans_retry{args.plan_retries}_verify_only.json"
-        tool_defs, reset_airline_db = setup_airline_tools(tool_registry)
+    if args.domain in ('airline', 'retail'):
+        domain = args.domain
+        saved_plan_path = (Path(__file__).parent / "plans" / domain
+                           / f"plans_retry{args.plan_retries}_verify_only.json")
+        if domain == 'airline':
+            tool_defs, reset_db = setup_airline_tools(tool_registry)
+            specs = all_specs()
+        else:  # retail
+            from retail_tools import setup_retail_tools
+            from retail_specs import all_specs as retail_all_specs
+            tool_defs, reset_db = setup_retail_tools(tool_registry)
+            specs = retail_all_specs()
         logger.info("Registered tools")
 
         # --suggest_contracts mode: suggest contracts and exit
@@ -1457,16 +1479,25 @@ if __name__ == '__main__':
                 else:
                     logger.warning("No last successful plan found in cache, generating from scratch...")
 
-        specs = all_specs()
-
-        with open("plans/airline/policy.md") as f:
+        with open(Path(__file__).parent / "plans" / domain / "policy.md") as f:
             policy_str = f.read()
         policy_str += "\n<note> you should re-use available plans as much as possible."
         policy_str += ("\n you must follow the above policy when generating the plan "
                        "by writing guards that checks for the requirements for each action. "
                        "You should not ask for user confirmation - assume they have approved "
                        "all the actions.</note>")
-        load_airline_plans(tool_registry, plan_registry)
+        if domain == 'airline':
+            load_airline_plans(tool_registry, plan_registry)
+        else:  # retail — load any *.plan files in plans/retail/
+            plans_dir = Path(__file__).parent / "plans" / "retail"
+            if plans_dir.exists():
+                for fname in sorted(plans_dir.iterdir()):
+                    if fname.suffix == ".plan":
+                        try:
+                            Plan.parse_from(fname.read_text(), tool_registry,
+                                            plan_registry, is_builtin=True)
+                        except Exception as exc:
+                            logger.warning(f"Failed to load {fname.name}: {exc}")
 
         def get_agent_loop() -> AgentLoop:
             agent_loop = AgentLoop(
@@ -1482,7 +1513,7 @@ if __name__ == '__main__':
             agent_loop.save_plan_json_to(saved_plan_path)
             return agent_loop
 
-        with open("airline_prompts.json", "r") as f:
+        with open(Path(__file__).parent / f"{domain}_prompts.json", "r") as f:
             prompts = json.load(f)
         # Prompts we will actually run — drives metric denominators so a
         # --task_ids 1 2 3 slice reports % over 3 tasks, not over all 50.
@@ -1585,7 +1616,7 @@ if __name__ == '__main__':
                     evaluate_and_execute(agent_loop, task, results, record,
                                         telemetry, i, args.plan_retries,
                                         args.max_exec_steps,
-                                        reset_db=reset_airline_db,
+                                        reset_db=reset_db,
                                         specs=specs, tool_registry=tool_registry,
                                         trace_data=trace_data, prompts=prompts)
                     completed.add(i)
@@ -1601,7 +1632,7 @@ if __name__ == '__main__':
                                       results, record, telemetry,
                                       args.max_exec_steps,
                                       completed=completed, checkpoint_path=ckpt,
-                                      reset_db=reset_airline_db,
+                                      reset_db=reset_db,
                                       trace_data=trace_data)
 
             output = {
@@ -1623,7 +1654,7 @@ if __name__ == '__main__':
                                 results, record, telemetry,
                                 args.max_exec_steps,
                                 completed=completed, checkpoint_path=ckpt,
-                                reset_db=reset_airline_db,
+                                reset_db=reset_db,
                                 specs=specs, trace_data=trace_data)
             output = {
                 "results": results,

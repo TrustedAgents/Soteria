@@ -233,6 +233,9 @@ def main():
     if args.domain == "airline":
         from airline_specs import all_specs
         specs = all_specs()
+    elif args.domain == "retail":
+        from retail_specs import all_specs as retail_all_specs
+        specs = retail_all_specs()
 
     # -- offline verify mode -----------------------------------------------
     if args.offline_verify:

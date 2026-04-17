@@ -246,9 +246,15 @@ def to_z3_datatype(
 
     fields = _extract_fields(DataModelCls)
     dt = z3.Datatype(DataModelCls.__name__)
-    assert all(fname != 'name' for fname, _ in fields), f"Field name 'name' is reserved for Z3 datatype {DataModelCls.__name__}@{DataModelCls.__module__} and cannot be used in the data model definition."
+    # Z3 reserves 'name' on DatatypeSortRef (it returns the sort's name).
+    # Rename any field called 'name' to '_<TypeName>_name' in the Z3
+    # encoding.  The `proj` helper maps 'name' back transparently.
+    def _z3_field_name(fname: str) -> str:
+        if fname == "name":
+            return f"_{DataModelCls.__name__}_name"
+        return fname
     accessors = [
-        (fname, _type_to_sort(ftype, type_map))
+        (_z3_field_name(fname), _type_to_sort(ftype, type_map))
         for fname, ftype in fields
     ]
     dt.declare(f"make", *accessors)

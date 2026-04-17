@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from soteria.plan import Plan
 from soteria.verify.language.core import Spec, QCall
-from soteria.verify.language.pgraph import provenance_graph_of
+from soteria.verify.language.pgraph import provenance_graph_of, SolverTimeoutError
 from loguru import logger
 from collections import defaultdict
 
@@ -24,9 +24,17 @@ class Verifier:
         *fix_prompt* is ``None`` when the spec passes, otherwise a
         human-readable instruction describing how to fix the plan.
         """
+        # Reset solver to base assertions to prevent state accumulation
+        # across spec checks (Z3 internal state leaks through push/pop).
+        self.pgraph.reset_solver()
         desc = spec.describe()
         logger.info(f"[Verify] Checking: {desc}")
-        err = spec.check(self.pgraph, {}, self.proof_cache)
+        try:
+            err = spec.check(self.pgraph, {}, self.proof_cache)
+        except SolverTimeoutError as e:
+            # Safety net: catch any SolverTimeoutError not handled by
+            # individual spec check methods, and produce informative feedback.
+            err = str(e)
         ok = err is None
         if ok:
             msg = f"PASS: {desc}"
@@ -34,7 +42,22 @@ class Verifier:
             return ok, msg, None
         else:
             msg = f"FAIL: {desc} — {err}"
-            return ok, msg, spec.fix()
+            timeout_fix = ""
+            if "Solver timeout" in err or "timed out" in err:
+                timeout_fix = (
+                    "\n\nThe solver timed out during verification. This usually "
+                    "means the plan has too many variables or states. To fix:\n"
+                    "1. Wrap groups of related operations (especially foreach "
+                    "and llm_eval blocks) in a sub-plan to encapsulate "
+                    "intermediate variables.\n"
+                    "2. Reduce the number of variables carried between states — "
+                    "only keep what subsequent states actually need.\n"
+                    "3. Ensure values passed to tool calls are directly derived "
+                    "from prior tool outputs via variable assignment, not "
+                    "re-inferred via llm_eval."
+                )
+            fix = spec.fix() + timeout_fix
+            return ok, msg, fix
     
     def finish(self) -> None:
         self.pgraph.finish()

@@ -103,11 +103,34 @@ def eval_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Any:
 
     if name.startswith("fold_") or name == "seq_fold_left":
         # fold_<sort>(lam, init, elems_arr, n)
-        # Evaluate: iterate lam over elems[0..n-1] starting from init
+        # Evaluate: iterate lam over elems[0..n-1] starting from init.
+        # When the source list is a __map_ UF (composition like
+        # fold(f, init, map(g, s))), evaluate the map first to get
+        # a concrete Python list, then fold over it.
         lam_expr = expr.arg(0)
         init_expr = expr.arg(1)
         elems_expr = expr.arg(2)
         n_expr = expr.arg(3)
+        # Check if elems/n contain nested eval-UFs (e.g., __map_)
+        if _contains_eval_uf(elems_expr) or _contains_eval_uf(n_expr):
+            # elems_expr is list_elems(X), n_expr is list_len(X) where X
+            # is a __map_ UF.  Evaluate X to a Python list, then fold.
+            if (z3.is_app(elems_expr) and elems_expr.num_args() == 1
+                    and is_list_sort(elems_expr.arg(0).sort())):
+                source_list = eval_z3(elems_expr.arg(0), nominal_pyty_ctx)
+            else:
+                source_list = eval_z3(elems_expr, nominal_pyty_ctx)
+                if not isinstance(source_list, list):
+                    source_list = [source_list]
+            acc = eval_z3(init_expr, nominal_pyty_ctx)
+            acc_sort = init_expr.sort()
+            elem_sort = elems_expr.sort().range() if hasattr(elems_expr.sort(), 'range') else z3.IntSort()
+            for i, elem in enumerate(source_list):
+                z3_acc = to_z3(acc, acc_sort)
+                z3_elem = to_z3(elem, elem_sort)
+                z3_result = z3.simplify(_apply_z3_lambda(lam_expr, z3_acc, z3_elem))
+                acc = eval_z3(z3_result, nominal_pyty_ctx)
+            return acc
         n = from_z3(z3.simplify(n_expr), nominal_pyty_ctx)
         acc = eval_z3(init_expr, nominal_pyty_ctx)
         acc_sort = init_expr.sort()
@@ -393,13 +416,17 @@ def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
         if len(field_names) != constructor.arity():
             raise ValueError(f"Expected {constructor.arity()} fields for datatype {sort.name()}, got {len(field_names)}")
         # Create a constant of the datatype by passing the field values in order
+        # Fields named 'name' are stored as '_{TypeName}_name' in Z3 to
+        # avoid collision with DatatypeSortRef.name().
+        _renamed_prefix = f"_{sort.name()}_name"
         field_values = []
         for i in range(constructor.arity()):
-            field_name = sort.accessor(0, i).name()
-            if field_name not in field_names:
-                raise ValueError(f"Missing field '{field_name}' for datatype {sort.name()}")
+            z3_fname = sort.accessor(0, i).name()
+            py_fname = "name" if z3_fname == _renamed_prefix else z3_fname
+            if py_fname not in field_names:
+                raise ValueError(f"Missing field '{z3_fname}' for datatype {sort.name()}")
             field_sort = constructor.domain(i)
-            field_values.append(to_z3(getattr(value, field_name), field_sort))
+            field_values.append(to_z3(getattr(value, py_fname), field_sort))
         return constructor(*field_values)
     else:
         raise TypeError(f"Unsupported sort for value {value} conversion to sort {sort}")
@@ -423,10 +450,14 @@ def _datatype_field_values(
     ctor = sort.constructor(ctor_idx)
     field_values: dict[str, Val] = {}
     use_ast = _is_dt_constructor(expr) and expr.decl() == ctor
+    # Fields named 'name' are stored as '_{TypeName}_name' in Z3.
+    # Map back to the Python field name for make_value_for.
+    _renamed_prefix = f"_{sort.name()}_name"
     for j in range(ctor.arity()):
-        field_name = sort.accessor(ctor_idx, j).name()
+        z3_fname = sort.accessor(ctor_idx, j).name()
+        py_fname = "name" if z3_fname == _renamed_prefix else z3_fname
         child = expr.arg(j) if use_ast else sort.accessor(ctor_idx, j)(expr)
-        field_values[field_name] = from_z3(child, nominal_pyty_ctx)
+        field_values[py_fname] = from_z3(child, nominal_pyty_ctx)
     return field_values
 
 

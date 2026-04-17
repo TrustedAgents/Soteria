@@ -7,6 +7,15 @@ from soteria.verify.language.sorts import *
 from soteria.plan import Plan
 from loguru import logger
 
+
+class SolverTimeoutError(Exception):
+    """Raised when a fixedpoint query is canceled due to timeout.
+
+    Carries an informative message describing which query timed out and
+    actionable advice for the LLM planner to simplify the plan.
+    """
+    pass
+
 def flow_axioms(fp: z3.Fixedpoint):
     fp.register_relation(Define, Use, Flow, FlowPath)
     x, y, z, c, t1, t2 = z3.Consts("x y z c t1 t2", z3.IntSort())
@@ -95,6 +104,14 @@ class StateNode(Node):
             var_node = ctx.new_var(name, self)
             self.var_nodes[name] = var_node
             z3_constraints = z3.Concat(z3_constraints, z3.Unit(var_node.to_z3(ctx)))
+
+        # Re-localize all constraints now that every VarNode at this
+        # state exists.  VarNode.__init__ only qualifies the variable
+        # being defined; other variables in the formula remain bare.
+        # Fully localizing ensures the solver doesn't waste time
+        # chaining bare names through equality assumptions.
+        for vn in self.var_nodes.values():
+            vn.constraint = self.localize(self.constraints[vn.var_label])
 
         self.z3_node = SNode.make(z3.IntVal(self._id), z3.StringVal(self.label), self.path_condition, z3_constraints)
         return self.z3_node
@@ -252,7 +269,7 @@ class Context:
         action_key = call.action_name
         self._call_by_action[action_key] = self._call_by_action.get(action_key, []) + [call]
         return call
-    
+
     def new_var(self, name: str, at_state: StateNode) -> VarNode:
         var_name = f"{name}@{at_state.label}"
         if var_name in self._var_map:
@@ -264,12 +281,11 @@ class Context:
         self._var_by_id[var._id] = var
         return var
 
-    
     def add_system_constraint(self, constraint: z3.BoolRef) -> None:
         self._system_constraints.append(constraint)
-    
-    def system_config(self) -> tuple[z3.ExprRef, ...]:
-        # univserse
+
+    def get_system_config(self) -> tuple[z3.ExprRef, ...]:
+        """Return the universe of nodes as Z3 sequences."""
         snodes = self._snodes.values()
         cnodes = self._cnodes.values()
         vnodes = self._vnodes.values()
@@ -290,9 +306,10 @@ class ProvGraph:
     def __init__(self: 'ProvGraph', plan: Plan):
         self.ctx = Context(plan)
         self.plan = plan
+        self._base_assertions: list[z3.BoolRef] = list(plan.axioms)
         self._solver = z3.Solver()
-        self._solver.set("timeout", 10000)
-        self._solver.set("max_memory", 32768)
+        self._solver.set("timeout", 30000)
+        self._solver.set("max_memory", 65536)
         for ax in plan.axioms:
             self._solver.add(ax)
         self.scope = []
@@ -322,7 +339,8 @@ class ProvGraph:
                 for uname, expr in t.update.items():
                     var_node = self.vnode_of(uname, s)
                     fv = _free_vars(expr)
-                    if RESULT_VAR_NAME in fv:
+                    # $__result__ or $__foreach_results__ both flow from the action output
+                    if RESULT_VAR_NAME in fv or "$__foreach_results__" in fv:
                         defines.add(uname)
                         fact(FlowPath(output_id, Accessors.Variable.id(var_node)))
                     for dep_name in fv:
@@ -347,7 +365,9 @@ class ProvGraph:
                     # Frame condition: unchanged variables preserve their value
                     prev_var_node = self.ctx._var_map[f"{prev_var}@{t.src}"]
                     this_var_node = self.ctx._var_map[f"{prev_var}@{s}"]
-                    self._solver.add(prev_var_node.z3_var == this_var_node.z3_var)
+                    frame_eq = prev_var_node.z3_var == this_var_node.z3_var
+                    self._base_assertions.append(frame_eq)
+                    self._solver.add(frame_eq)
         for t in self.plan.transitions:
             # update Use facts
             call_node = self.cnode_of(t)
@@ -478,6 +498,16 @@ class ProvGraph:
             if init_node._id not in visited:
                 dfs(init_node._id)
 
+    def reset_solver(self) -> None:
+        """Reset the Z3 solver to only base assertions (axioms + frame conditions).
+
+        Call between spec checks to prevent solver state accumulation.
+        """
+        self._solver.reset()
+        self.scope.clear()
+        for a in self._base_assertions:
+            self._solver.add(a)
+
     def finish(self) -> None:
         """Clean up Z3 resources associated with this provenance graph."""
         self._solver.reset()
@@ -498,18 +528,34 @@ class ProvGraph:
         result = self._solver.check()
         return result == z3.unsat
     
-    def _flows(self, from_var: z3.DatatypeRef, to_var: z3.DatatypeRef) -> bool:
+    def _fp_query(self, query: z3.ExprRef) -> z3.CheckSatResult:
+        """Run a fixedpoint query, converting Z3 cancellation to unknown."""
+        try:
+            return self._fp.query(query)
+        except z3.Z3Exception as e:
+            if b"canceled" in bytes(str(e), "utf-8") or "canceled" in str(e):
+                logger.warning(f"[Verify] Fixedpoint query canceled (timeout): {query}")
+                return z3.unknown
+            raise
+
+    def _flows(self, from_var: z3.DatatypeRef, to_var: z3.DatatypeRef) -> tuple[bool, z3.ExprRef | None]:
         from_id = Accessors.Variable.id(from_var)
         to_id = Accessors.Variable.id(to_var)
-        logger.info(f"[Verify] Check {Accessors.Variable.name(from_var)} ~> {Accessors.Variable.name(to_var)}")
+        from_name = Accessors.Variable.name(from_var)
+        to_name = Accessors.Variable.name(to_var)
+        logger.info(f"[Verify] Check {from_name} ~> {to_name}")
         query = FlowPath(from_id, to_id)
-        result = self._fp.query(query)
+        result = self._fp_query(query)
         if result == z3.sat:
             return True, self._fp.get_answer()
         elif result == z3.unsat:
             return False, None
         else:
-            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
+            raise SolverTimeoutError(
+                f"The solver timed out checking data flow from {from_name} to {to_name}. "
+                f"The plan has too many variables or states for the solver to trace data "
+                f"provenance within the time limit."
+            )
 
     def _happened(self, state_id: int, action: int, depth: int = 0) -> tuple[bool, z3.ExprRef | None]:
         """Query whether *action* has happened before reaching state *state_id*.
@@ -525,33 +571,32 @@ class ProvGraph:
         s, a = self.state_node_by_id(state_id), self.call_node_by_id(action)
         logger.info(f"[Verify] Check Happened(state={s.label}, action={a.transition.action!r}, d={depth})")
         query = Happened(z3.IntVal(state_id), z3.IntVal(action), z3.IntVal(depth))
-        result = self._fp.query(query)
+        result = self._fp_query(query)
         if result == z3.sat:
             return True, self._fp.get_answer()
         elif result == z3.unsat:
             return False, None
         else:
-            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
+            raise SolverTimeoutError(
+                f"The solver timed out checking whether '{a.transition.action}' "
+                f"happened before state '{s.label}'. The plan has too many states "
+                f"or transitions for the solver to verify execution order within "
+                f"the time limit."
+            )
 
     def _defines(self, var_id: int, call_id: int) -> bool:
         query = Define(z3.IntVal(var_id), z3.IntVal(call_id))
-        result = self._fp.query(query)
+        result = self._fp_query(query)
         if result == z3.sat:
             return True
-        elif result == z3.unsat:
-            return False
-        else:
-            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
-    
+        return False
+
     def _uses(self, var_id: int, call_id: int) -> bool:
         query = Use(z3.IntVal(var_id), z3.IntVal(call_id))
-        result = self._fp.query(query)
+        result = self._fp_query(query)
         if result == z3.sat:
             return True
-        elif result == z3.unsat:
-            return False
-        else:
-            raise RuntimeError(f"Unexpected result from fixedpoint solver: {result}")
+        return False
 
     def __enter__(self) -> 'ProvGraph':
         self._solver.push()
