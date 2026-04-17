@@ -69,6 +69,12 @@ class TestAstToDsl:
     def test_subscript_neg_one(self):
         assert self._convert("s[-1]") == "seq_last(s)"
 
+    def test_subscript_neg_two(self):
+        assert self._convert("s[-2]") == "s[seq_len(s) - 2]"
+
+    def test_subscript_neg_three(self):
+        assert self._convert("items[-3]") == "items[seq_len(items) - 3]"
+
     def test_arithmetic_add(self):
         assert self._convert("x + 1") == "x + 1"
 
@@ -187,6 +193,48 @@ class TestAstToDsl:
         assert "AND" in result
         assert "0 < x" in result
         assert "x < 10" in result
+
+    # ----- Explicit rejections for unsupported Python constructs -----
+
+    def test_none_literal_rejected(self):
+        with pytest.raises(ValueError, match="None is not supported"):
+            self._convert("x == None")
+
+    def test_set_literal_rejected(self):
+        with pytest.raises(ValueError, match="[Ss]et literals"):
+            self._convert("x in {1, 2, 3}")
+
+    def test_dict_literal_rejected(self):
+        with pytest.raises(ValueError, match="[Dd]ict literals"):
+            self._convert("{'a': 1}")
+
+    def test_fstring_rejected(self):
+        with pytest.raises(ValueError, match="f-strings"):
+            self._convert("f'hello {name}'")
+
+    def test_walrus_rejected(self):
+        with pytest.raises(ValueError, match="walrus"):
+            self._convert("(y := x + 1) > 0")
+
+    def test_slice_rejected(self):
+        with pytest.raises(ValueError, match="[Ss]lice"):
+            self._convert("s[1:3]")
+
+    def test_filtered_comprehension_rejected(self):
+        with pytest.raises(ValueError, match="[Ff]iltered"):
+            self._convert("[x for x in s if x > 0]")
+
+    def test_kwargs_in_expression_rejected(self):
+        with pytest.raises(ValueError, match="[Kk]eyword arguments"):
+            self._convert("foo(x=1)")
+
+    def test_set_comprehension_rejected(self):
+        with pytest.raises(ValueError, match="comprehension"):
+            self._convert("{x for x in s}")
+
+    def test_starred_rejected(self):
+        with pytest.raises(ValueError, match="[Ss]tarred|unpack"):
+            self._convert("foo(*xs)")
 
 
 # ===========================================================================
@@ -538,6 +586,32 @@ def p():
         assert t.action == "fetch"
         assert len(t.args) == 1
 
+    def test_call_with_kwargs_raises(self):
+        """call() does not accept keyword arguments (would silently drop them before)."""
+        with pytest.raises(ValueError, match="call.*keyword arguments"):
+            one_plan("""
+def p():
+    amount: int = 50
+    @state
+    def start():
+        result = call(charge, amount=amount)
+        goto(done)
+    accepting(done)
+""")
+
+    def test_invoke_with_kwargs_raises(self):
+        with pytest.raises(ValueError, match="invoke.*keyword arguments"):
+            one_plan("""
+def p():
+    rid: str = 'r1'
+    uses(sub)
+    @state
+    def start():
+        result = invoke(sub, reservation_id=rid)
+        goto(done)
+    accepting(done)
+""")
+
     def test_noop_transition(self):
         pdef = one_plan("""
 def p():
@@ -553,6 +627,20 @@ def p():
 """)
         t = [t for t in pdef.transitions if t.dst == "done"][0]
         assert t.action == "noop"
+
+    def test_alias_shadowing_raises(self):
+        """Rebinding the call result alias in the same branch is rejected."""
+        with pytest.raises(ValueError, match="shadow"):
+            one_plan("""
+def p():
+    id: str = 'x'
+    @state
+    def start():
+        v = call(fetch, id)
+        v = 5
+        goto(done)
+    accepting(done)
+""")
 
     def test_result_alias_rewriting(self):
         """var = call(tool, args) followed by field access rewrites alias to $__result__."""
@@ -652,6 +740,71 @@ def p():
         t = pdef.transitions[0]
         assert t.update["choice"] == "$__result__"
 
+    def test_llm_eval_ensures_as_expression(self):
+        """ensures= can be a raw Python expression (not just a string)."""
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        flight: str = llm_eval(
+            infer(),
+            hint='Pick a flight',
+            ensures=len(flight) > 0 and flight != 'cancelled',
+        )
+        goto(done)
+    accepting(done)
+""")
+        ldef = pdef.transitions[0].llm_eval_def
+        # Should have been converted from Python AST to DSL string
+        assert "seq_len(flight) > 0" in ldef.ensures
+        assert "flight != 'cancelled'" in ldef.ensures
+        assert " AND " in ldef.ensures or " and " in ldef.ensures
+
+    def test_llm_eval_multi_output(self):
+        """Multi-output llm_eval via bare annotations + tuple unpacking."""
+        pdef = one_plan("""
+def p():
+    order: str = 'o1'
+    @state
+    def extract():
+        item_ids: list[str]
+        product_ids: list[str]
+        item_ids, product_ids = llm_eval(
+            infer(order),
+            hint='Extract IDs',
+            ensures='len(item_ids) > 0'
+        )
+        goto(done)
+    accepting(done)
+""")
+        t = [t for t in pdef.transitions if t.llm_eval_def is not None][0]
+        ldef = t.llm_eval_def
+        assert len(ldef.outputs) == 2
+        assert ldef.outputs[0].name == "item_ids"
+        assert ldef.outputs[0].type == "list[str]"
+        assert ldef.outputs[1].name == "product_ids"
+        assert ldef.outputs[1].type == "list[str]"
+        # Update map uses $__result__._f_<name> for multi-output
+        assert t.update["item_ids"] == "$__result__._f_item_ids"
+        assert t.update["product_ids"] == "$__result__._f_product_ids"
+
+    def test_llm_eval_multi_output_missing_annotation_raises(self):
+        """Tuple unpacking without preceding type annotations is rejected."""
+        with pytest.raises(ValueError, match="preceding type annotation"):
+            one_plan("""
+def p():
+    order: str = 'o1'
+    @state
+    def extract():
+        item_ids, product_ids = llm_eval(
+            infer(order),
+            hint='Extract IDs',
+            ensures='len(item_ids) > 0'
+        )
+        goto(done)
+    accepting(done)
+""")
+
 
 # ===========================================================================
 # foreach
@@ -743,6 +896,42 @@ def p():
         halt = [t for t in from_try if t.invoke_outcome == "halted"]
         assert len(halt) == 1
         assert halt[0].dst == "manual_review"
+
+    def test_invoke_match_inside_if_branch(self):
+        """match invoke(...) inside an if/else branch — gotos live in case bodies."""
+        pdef = one_plan("""
+def p():
+    rid: str = 'r1'
+    ready: bool = True
+    uses(cancel_reservation)
+    @state
+    def try_cancel():
+        if ready:
+            match invoke(cancel_reservation, rid):
+                case accepted(refund_amount):
+                    amount = refund_amount
+                    goto(refund)
+                case halted():
+                    goto(manual_review)
+        else:
+            goto(skip)
+    accepting(refund)
+    accepting(skip)
+    halting(manual_review)
+""")
+        from_try = [t for t in pdef.transitions if t.src == "try_cancel"]
+        # Three transitions: accepted, halted, else(skip)
+        assert len(from_try) == 3
+        outcomes = {t.invoke_outcome for t in from_try if t.sub_plan_call is not None}
+        assert outcomes == {"accepted", "halted"}
+        # The outer guard 'ready' should be preserved on the invoke transitions
+        invoke_ts = [t for t in from_try if t.sub_plan_call is not None]
+        assert all("ready" in (t.guard or "") for t in invoke_ts)
+        # else branch
+        else_ts = [t for t in from_try if t.sub_plan_call is None]
+        assert len(else_ts) == 1
+        assert else_ts[0].dst == "skip"
+        assert else_ts[0].guard == "otherwise"
 
     def test_invoke_shorthand(self):
         pdef = one_plan("""

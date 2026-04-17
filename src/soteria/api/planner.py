@@ -93,29 +93,37 @@ class _PlanSignatureDSL(dspy.Signature):
     )
 
 
-_INVOKE_HALTED_CALL_FIX = (
-    "Match case bodies (`case accepted(...):` / `case halted():`) can ONLY contain "
-    "variable updates and `goto()`. You CANNOT put `call()` inside them.\n\n"
+_INVOKE_MATCH_CALL_FIX = (
+    "Match case bodies — both `case accepted(...):` and `case halted():` — can "
+    "ONLY contain variable updates and `goto()`. You CANNOT put `call()`, "
+    "`invoke()`, `llm_eval()`, or `for_each()` inside any case branch.\n\n"
     "**WRONG:**\n"
     "```python\n"
     "match invoke(sub_plan, args):\n"
     "    case accepted(r):\n"
+    "        x = call(process, r)   # ERROR: call inside case body\n"
     "        goto(done)\n"
     "    case halted():\n"
-    "        call(transfer_to_human_agents, 'msg')  # ERROR!\n"
+    "        call(transfer_to_human_agents, 'msg')  # ERROR: same\n"
     "        goto(error)\n"
     "```\n\n"
-    "**RIGHT — move the call to a separate @state function:**\n"
+    "**RIGHT — move the action to a separate @state function that the case goto()s to:**\n"
     "```python\n"
     "match invoke(sub_plan, args):\n"
     "    case accepted(r):\n"
-    "        goto(done)\n"
+    "        result_in = r          # Only updates + goto\n"
+    "        goto(process_success)\n"
     "    case halted():\n"
-    "        goto(handle_failure)  # Only goto here!\n"
+    "        goto(handle_failure)\n"
+    "\n"
+    "@state\n"
+    "def process_success():\n"
+    "    x = call(process, result_in)   # Action lives here\n"
+    "    goto(done)\n"
     "\n"
     "@state\n"
     "def handle_failure():\n"
-    "    call(transfer_to_human_agents, 'msg')  # Call in separate state\n"
+    "    call(transfer_to_human_agents, 'msg')\n"
     "    goto(error)\n"
     "```"
 )
@@ -130,14 +138,117 @@ def _format_parse_error(exc: Exception) -> str:
     """
     error_str = str(exc)
 
-    if "call" in error_str and "not allowed inside invoke" in error_str:
-        return f"Parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_HALTED_CALL_FIX}"
+    # Actions inside match case bodies — restricted in both accepted and halted
+    if "allowed in invoke" in error_str and "branches" in error_str:
+        return f"Parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_MATCH_CALL_FIX}"
 
-    if "Multiple" in error_str and "action" in error_str:
+    # Multiple actions per branch — only one call/invoke/llm_eval/for_each allowed
+    if "Multiple actions in state" in error_str:
         return (
             f"Parse error: {exc}\n\n"
             "**Fix:** Each @state branch can have at most ONE call/invoke/llm_eval/for_each. "
-            "Split the actions into separate @state functions connected by goto()."
+            "Split into separate @state functions connected by goto(). The error message above "
+            "shows a concrete split — apply it."
+        )
+
+    # Nested if/else inside a branch (rather than at the top of the @state body)
+    if "Nested if/elif/else inside a branch" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** if/elif/else must be the TOP-LEVEL construct of a @state body. "
+            "If you need a branch after an action, split into a new @state and goto() to it:\n"
+            "```python\n"
+            "@state\n"
+            "def first():\n"
+            "    x = call(fetch, id)\n"
+            "    goto(check_x)   # split here\n"
+            "\n"
+            "@state\n"
+            "def check_x():\n"
+            "    if x.ready:     # if/else at top level of its own state\n"
+            "        goto(done)\n"
+            "    else:\n"
+            "        goto(err)\n"
+            "```"
+        )
+
+    # Assignments before if/match — updates are per-transition, not shared
+    if "statements before if" in error_str or "statements before match" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Move those assignments into a preceding @state that goto()s here. "
+            "Each transition's updates belong to a specific branch — they can't be shared "
+            "across branches at the top of a state."
+        )
+
+    # goto() missing or misplaced
+    if "Missing goto()" in error_str or "goto() must be the last" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Every branch (if body, elif body, else body, and each match case) must "
+            "end with exactly one `goto(state_name)` as its final statement. "
+            "Do not put any statements after the goto()."
+        )
+
+    # llm_eval missing required kwargs
+    if "llm_eval()" in error_str and "missing required" in error_str:
+        missing = "hint" if "'hint'" in error_str else ("ensures" if "'ensures'" in error_str else "keyword argument")
+        return (
+            f"Parse error: {exc}\n\n"
+            f"**Fix:** Add `{missing}=` to the llm_eval call. Both `hint=` (natural-language "
+            f"description of what the LLM should compute) and `ensures=` (Python expression the "
+            f"output must satisfy) are required."
+        )
+
+    # Multi-output llm_eval needs preceding annotations
+    if "preceding type annotation" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Declare each output's type as a bare annotation before the tuple "
+            "unpacking:\n"
+            "```python\n"
+            "item_ids: list[str]\n"
+            "product_ids: list[str]\n"
+            "item_ids, product_ids = llm_eval(\n"
+            "    infer(...), hint='...', ensures=...\n"
+            ")\n"
+            "```"
+        )
+
+    # Alias shadowing: `v = call(foo); v = 5` would discard the call result
+    if "shadows the result alias" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Pick a different variable name for the assignment so the captured "
+            "call/invoke result isn't overwritten. Example: rename the call capture "
+            "(`res = call(...)`, then read `res.field`) or the update target."
+        )
+
+    # Updates before action
+    if "updates must come after the tool call" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Statement ordering inside a branch must be: optional action first, "
+            "then updates, then goto. Updates may reference the action's result."
+        )
+
+    # for_each missing do= or result capture
+    if "for_each()" in error_str and ("missing required" in error_str or "must be assigned" in error_str):
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** for_each must be assigned and provide a `do=` tool call:\n"
+            "```python\n"
+            "results = for_each(elem, list_expr, when=optional_guard, do=tool(elem))\n"
+            "```"
+        )
+
+    # Unsupported expression construct (from _ast_to_dsl explicit rejections)
+    if "Unsupported expression construct" in error_str or "are not supported in plan expressions" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Plan expressions are a subset of Python. Rewrite using only supported "
+            "constructs (see plan syntax reference). The error above names the specific "
+            "construct — replace just that expression, not the whole plan."
         )
 
     return f"Parse error: {exc}"
@@ -232,18 +343,26 @@ def _format_compile_error(exc: Exception, category: str = "Compilation error") -
                 guidance += f"## '{builtin}' is not recognized in this expression context.\n\n"
                 guidance += "This usually happens inside `ensures=` strings. Use Python syntax:\n"
                 if builtin == "all":
-                    guidance += "- Write: `ensures='all(pred for x in s)'`\n"
+                    guidance += "- Example: `ensures='all(pred for x in s)'`\n"
                 if builtin == "any":
-                    guidance += "- Write: `ensures='any(pred for x in s)'`\n"
+                    guidance += "- Example: `ensures='any(pred for x in s)'`\n"
                 if builtin == "len":
-                    guidance += "- Write: `ensures='len(x) > 0'`\n"
+                    guidance += "- Example: `ensures='len(x) > 0'`\n"
                 if builtin == "sum":
-                    guidance += "- Write: `ensures='fold(lambda acc, x: acc + x, 0, s) > 0'`\n"
+                    guidance += "- Example: `ensures='fold(lambda acc, x: acc + x, 0, s) > 0'`\n"
                 guidance += "\n**Fix the ensures string only** — do not change anything else in the plan."
                 return guidance
 
-    # Sort mismatch — make it more actionable
-    if "sort mismatch" in error_str.lower() or "type error" in error_str.lower():
+    # Sort / type mismatch — match the specific phrases we emit in compile.py
+    # (Type error — ..., Type error in transition ..., Type mismatch for argument ...)
+    # plus Z3's "sort mismatch" for completeness. Avoid matching the bare
+    # substring "type error" which would overtrigger on unrelated messages.
+    if (
+        "sort mismatch" in error_str.lower()
+        or "Type error —" in error_str
+        or "Type error in transition" in error_str
+        or "Type mismatch for argument" in error_str
+    ):
         return (
             f"{category}: {exc}\n\n"
             "**Fix:** Check that the expression uses compatible types. Common causes:\n"

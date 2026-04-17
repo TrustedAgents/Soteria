@@ -1,151 +1,99 @@
-plan modify_flight {
-    inputs {
-        user_id: str
-        reservation_id: str
-        new_flights: list[FlightInfo]
-        new_cabin: Literal['business', 'economy', 'basic_economy']
-        new_total_baggages: int
-        new_nonfree_baggages: int
-        new_passengers: list[Passenger]
-        payment_id: str
-    }
+def modify_flight(user_id: str, reservation_id: str, new_flights: list[FlightInfo], new_cabin: Literal['business', 'economy', 'basic_economy'], new_total_baggages: int, new_nonfree_baggages: int, new_passengers: list[Passenger], payment_id: str) -> Outputs(updated_reservation=Reservation):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    requires(payment_id != '')
+    requires(len(new_flights) >= 1)
+    requires(len(new_passengers) >= 1)
+    ensures(updated_reservation.reservation_id == reservation_id)
 
-    requires {
-        user_id != ''
-        reservation_id != ''
-        payment_id != ''
-        seq_len(new_flights) >= 1
-        seq_len(new_passengers) >= 1
-    }
+    @state
+    def lookup():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(check_owner)
 
-    outputs {
-        updated_reservation: Reservation
-    }
+    @state
+    def check_owner():
+        if reservation.user_id == user_id:
+            goto(check_basic)
+        else:
+            goto(not_allowed)
 
-    ensures {
-        updated_reservation.reservation_id == reservation_id
-    }
+    @state
+    def check_basic():
+        if reservation.cabin == 'basic_economy' and len(new_flights) != len(reservation.flights):
+            goto(not_allowed)
+        else:
+            goto(check_baggages)
 
-    lookup {
-        {
-            call get_reservation_details(reservation_id)
-            reservation = $__result__
-            goto check_owner
-        }
-    }
+    @state
+    def check_baggages():
+        if new_total_baggages >= reservation.total_baggages and new_nonfree_baggages >= reservation.nonfree_baggages and new_nonfree_baggages <= new_total_baggages:
+            goto(maybe_cabin)
+        else:
+            goto(not_allowed)
 
-    check_owner {
-        reservation.user_id == user_id => {
-            goto check_basic
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def maybe_cabin():
+        if new_cabin != reservation.cabin:
+            no_flown = call(check_no_flown, reservation.flights)
+            goto(cabin_check)
+        else:
+            goto(load_user)
 
-    check_basic {
-        reservation.cabin == 'basic_economy' AND seq_len(new_flights) != seq_len(reservation.flights) => {
-            goto not_allowed
-        }
-        otherwise => {
-            goto check_baggages
-        }
-    }
+    @state
+    def cabin_check():
+        if no_flown == True:
+            goto(load_user)
+        else:
+            goto(not_allowed)
 
-    check_baggages {
-        new_total_baggages >= reservation.total_baggages AND new_nonfree_baggages >= reservation.nonfree_baggages AND new_nonfree_baggages <= new_total_baggages => {
-            goto maybe_cabin
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def load_user():
+        user = call(get_user_details, user_id)
+        goto(choose_payment)
 
-    maybe_cabin {
-        new_cabin != reservation.cabin => {
-            call check_no_flown(reservation.flights)
-            no_flown = $__result__
-            goto cabin_check
-        }
-        otherwise => {
-            goto load_user
-        }
-    }
+    @state
+    def choose_payment():
+        chosen_payment_id: str = llm_eval(
+            infer(user, payment_id),
+            hint='Verify the provided payment_id exists in the user profile and is not a certificate. Return the payment_id if valid.',
+            ensures=chosen_payment_id == payment_id and (chosen_payment_id in user.payment_methods) and not ('certificate' in chosen_payment_id),
+        )
+        goto(update_flights)
 
-    cabin_check {
-        no_flown == true => {
-            goto load_user
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def update_flights():
+        if reservation_id != '' and chosen_payment_id != '' and len(new_flights) >= 1 and (new_cabin == 'basic_economy' or new_cabin == 'economy' or new_cabin == 'business'):
+            reservation = call(update_reservation_flights, reservation_id, new_cabin, new_flights, chosen_payment_id)
+            goto(update_baggages)
+        else:
+            goto(not_allowed)
 
-    load_user {
-        {
-            call get_user_details(user_id)
-            user = $__result__
-            goto choose_payment
-        }
-    }
+    @state
+    def update_baggages():
+        if reservation_id != '' and chosen_payment_id != '' and new_total_baggages >= 0 and new_nonfree_baggages >= 0 and new_nonfree_baggages <= new_total_baggages:
+            reservation = call(update_reservation_baggages, reservation_id, new_total_baggages, new_nonfree_baggages, chosen_payment_id)
+            goto(refresh_passenger_count)
+        else:
+            goto(not_allowed)
 
-    choose_payment {
-        {
-            llm_eval chosen_payment_id: str = infer(user, payment_id)
-                hint 'Verify the provided payment_id exists in the user profile and is not a certificate. Return the payment_id if valid.'
-                ensures { chosen_payment_id == payment_id AND has_key(user.payment_methods, chosen_payment_id) AND NOT seq_contains(chosen_payment_id, 'certificate') }
-            goto update_flights
-        }
-    }
+    @state
+    def refresh_passenger_count():
+        current_reservation = call(get_reservation_details, reservation_id)
+        goto(update_passengers)
 
-    update_flights {
-        reservation_id != '' AND chosen_payment_id != '' AND seq_len(new_flights) >= 1 AND (new_cabin == 'basic_economy' OR new_cabin == 'economy' OR new_cabin == 'business') => {
-            call update_reservation_flights(reservation_id, new_cabin, new_flights, chosen_payment_id)
-            reservation = $__result__
-            goto update_baggages
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def update_passengers():
+        if len(new_passengers) == len(current_reservation.passengers):
+            reservation = call(update_reservation_passengers, reservation_id, new_passengers)
+            goto(finalize)
+        else:
+            goto(not_allowed)
 
-    update_baggages {
-        reservation_id != '' AND chosen_payment_id != '' AND new_total_baggages >= 0 AND new_nonfree_baggages >= 0 AND new_nonfree_baggages <= new_total_baggages => {
-            call update_reservation_baggages(reservation_id, new_total_baggages, new_nonfree_baggages, chosen_payment_id)
-            reservation = $__result__
-            goto refresh_passenger_count
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def finalize():
+        updated_reservation = reservation
+        goto(done)
 
-    refresh_passenger_count {
-        {
-            call get_reservation_details(reservation_id)
-            current_reservation = $__result__
-            goto update_passengers
-        }
-    }
-
-    update_passengers {
-        seq_len(new_passengers) == seq_len(current_reservation.passengers) => {
-            call update_reservation_passengers(reservation_id, new_passengers)
-            reservation = $__result__
-            goto finalize
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
-
-    finalize {
-        {
-            updated_reservation = reservation
-            goto done
-        }
-    }
-
-    accepting done
-    halting not_allowed
-}
+    accepting(done)
+    halting(not_allowed)

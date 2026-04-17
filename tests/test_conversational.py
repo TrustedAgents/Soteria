@@ -225,7 +225,7 @@ class TestPGASStepAndYield:
             accepting done
         }
         """
-        plans = Plan.parse_from(plan_dsl, toy_registry, plan_registry)
+        plans = Plan._parse_legacy_dsl_for_tests(plan_dsl, toy_registry, plan_registry)
         return plans["main"]
 
     def test_init_pgas_sets_executing_mode(self, toy_registry, plan_registry):
@@ -401,7 +401,7 @@ class TestTextOnlyStepDetection:
 
         # Build a minimal plan and manually construct a config where
         # stepping would produce a Rule.STEP trace event.
-        plan = Plan.parse_from("""
+        plan = Plan._parse_legacy_dsl_for_tests("""
         plan main {
             inputs { user_id: string }
             start {
@@ -513,7 +513,7 @@ class TestTerminalHandlers:
         state = agent.init_state()
 
         # Simulate a PGAS config with a trace
-        plan = Plan.parse_from("""
+        plan = Plan._parse_legacy_dsl_for_tests("""
         plan main {
             inputs { }
             start { { goto done } }
@@ -541,7 +541,7 @@ class TestTerminalHandlers:
         )
         state = agent.init_state()
 
-        plan = Plan.parse_from("""
+        plan = Plan._parse_legacy_dsl_for_tests("""
         plan main {
             inputs { }
             start { { goto done } }
@@ -564,7 +564,7 @@ class TestTerminalHandlers:
         )
         state = agent.init_state()
 
-        plan = Plan.parse_from("""
+        plan = Plan._parse_legacy_dsl_for_tests("""
         plan main {
             inputs { }
             start { { goto done } }

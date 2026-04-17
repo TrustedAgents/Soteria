@@ -1,83 +1,52 @@
-plan return_order {
-    inputs {
-        email: str
-        first_name: str
-        last_name: str
-        zip: str
-        order_id: str
-    }
+def return_order(email: str, first_name: str, last_name: str, zip: str, order_id: str) -> Outputs(return_result=Order):
+    requires(order_id != '')
 
-    requires {
-        order_id != ''
-    }
+    @state
+    def authenticate():
+        if email != '':
+            user_id = call(find_user_id_by_email, email)
+            goto(lookup_order)
+        elif first_name != '' and last_name != '' and zip != '':
+            user_id = call(find_user_id_by_name_zip, first_name, last_name, zip)
+            goto(lookup_order)
+        else:
+            goto(not_allowed)
 
-    outputs {
-        return_result: Order
-    }
+    @state
+    def lookup_order():
+        order = call(get_order_details, order_id)
+        goto(check_status)
 
-    authenticate {
-        email != '' => {
-            call find_user_id_by_email(email)
-            user_id = $__result__
-            goto lookup_order
-        }
-        first_name != '' AND last_name != '' AND zip != '' => {
-            call find_user_id_by_name_zip(first_name, last_name, zip)
-            user_id = $__result__
-            goto lookup_order
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def check_status():
+        if order.status == 'delivered' and order.user_id == user_id:
+            user = call(get_user_details, user_id)
+            goto(select_items)
+        else:
+            goto(not_allowed)
 
-    lookup_order {
-        {
-            call get_order_details(order_id)
-            order = $__result__
-            goto check_status
-        }
-    }
+    @state
+    def select_items():
+        item_ids: list[str] = llm_eval(
+            infer(order),
+            hint='From the order items, select the item_ids the customer wants to return. Each item in the order has an item_id field. Return a list of item_id strings.',
+            ensures=len(item_ids) >= 1,
+        )
+        goto(select_payment)
 
-    check_status {
-        order.status == 'delivered' AND order.user_id == user_id => {
-            call get_user_details(user_id)
-            user = $__result__
-            goto select_items
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def select_payment():
+        payment_method_id: str = llm_eval(
+            infer(user, order),
+            hint='Select the refund payment method from user.payment_methods. The refund must go to the original payment method or an existing gift card. Return just the payment_method_id string.',
+            ensures=payment_method_id != '' and (payment_method_id in user.payment_methods),
+        )
+        goto(do_return)
 
-    select_items {
-        {
-            llm_eval item_ids: list[str] = infer(order) {
-                hint 'From the order items, select the item_ids the customer wants to return. Each item in the order has an item_id field. Return a list of item_id strings.'
-                ensures { seq_len(item_ids) >= 1 }
-                goto select_payment
-            }
-        }
-    }
+    @state
+    def do_return():
+        return_result = call(return_delivered_order_items, order_id, item_ids, payment_method_id)
+        goto(done)
 
-    select_payment {
-        {
-            llm_eval payment_method_id: str = infer(user, order) {
-                hint 'Select the refund payment method from user.payment_methods. The refund must go to the original payment method or an existing gift card. Return just the payment_method_id string.'
-                ensures { payment_method_id != '' AND has_key(user.payment_methods, payment_method_id) }
-                goto do_return
-            }
-        }
-    }
-
-    do_return {
-        {
-            call return_delivered_order_items(order_id, item_ids, payment_method_id)
-            return_result = $__result__
-            goto done
-        }
-    }
-
-    accepting done
-    halting not_allowed
-}
+    accepting(done)
+    halting(not_allowed)

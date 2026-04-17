@@ -161,10 +161,26 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
             return f"make_seq({items})"
 
         # -- List comprehension → seq_map(x -> body, s) --
-        case ast.ListComp(elt=body, generators=[gen]) if not gen.ifs:
+        case ast.ListComp(elt=body, generators=gens):
+            if len(gens) != 1:
+                raise _error(
+                    "Multi-generator list comprehensions are not supported. "
+                    "Use a single 'for ... in ...' clause.",
+                    node, source,
+                )
+            gen = gens[0]
+            if gen.ifs:
+                raise _error(
+                    "Filtered list comprehensions ([x for x in s if cond]) are not supported. "
+                    "Rewrite as:  [body if cond else default for x in s]",
+                    node, source,
+                )
             target = gen.target
             if not isinstance(target, ast.Name):
-                return ast.get_source_segment(source, node) or ast.unparse(node)
+                raise _error(
+                    "List comprehension target must be a simple variable name",
+                    target, source,
+                )
             var = target.id
             iter_s = _ast_to_dsl(gen.iter, source)
             body_s = _ast_to_dsl(body, source)
@@ -183,10 +199,15 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
 
         # -- Subscript: x[i] or x['key'] --
         case ast.Subscript(value=obj, slice=sl):
-            # s[-1] → seq_last(s)
-            if isinstance(sl, ast.UnaryOp) and isinstance(sl.op, ast.USub):
-                if isinstance(sl.operand, ast.Constant) and sl.operand.value == 1:
-                    return f"seq_last({_ast_to_dsl(obj, source)})"
+            # Negative integer literal: s[-n] → from-end indexing
+            if (isinstance(sl, ast.UnaryOp) and isinstance(sl.op, ast.USub)
+                    and isinstance(sl.operand, ast.Constant)
+                    and isinstance(sl.operand.value, int)):
+                obj_s = _ast_to_dsl(obj, source)
+                n = sl.operand.value
+                if n == 1:
+                    return f"seq_last({obj_s})"
+                return f"{obj_s}[seq_len({obj_s}) - {n}]"
             obj_s = _ast_to_dsl(obj, source)
             idx_s = _ast_to_dsl(sl, source)
             return f"{obj_s}[{idx_s}]"
@@ -199,6 +220,14 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
                 return f"'{v}'"
             if isinstance(v, (int, float)):
                 return str(v)
+            if v is None:
+                raise _error(
+                    "None is not supported in plan expressions. Use a typed "
+                    "default (e.g. '' for strings, 0 for integers) or split "
+                    "the logic across states so the variable is only referenced "
+                    "where it is defined.",
+                    node, source,
+                )
             return ast.get_source_segment(source, node) or ast.unparse(node)
 
         # -- Variable reference --
@@ -207,12 +236,76 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
 
         # -- Parenthesized expressions are transparent in AST --
 
-        # -- Fallback: source text or unparse --
+        # -- Explicit rejections for unsupported Python constructs --
+        case ast.Set():
+            raise _error(
+                "Set literals like {1, 2, 3} are not supported in plan expressions. "
+                "Use a list literal: [1, 2, 3].",
+                node, source,
+            )
+        case ast.Dict():
+            raise _error(
+                "Dict literals like {'a': 1} cannot be constructed in plan expressions. "
+                "Dicts are only available as tool return values or data model fields.",
+                node, source,
+            )
+        case ast.JoinedStr():
+            raise _error(
+                "f-strings are not supported in plan expressions. "
+                "Use plain string literals or pass structured arguments to the tool.",
+                node, source,
+            )
+        case ast.NamedExpr():
+            raise _error(
+                "The walrus operator (:=) is not supported in plan expressions. "
+                "Split it into a separate assignment.",
+                node, source,
+            )
+        case ast.Slice():
+            raise _error(
+                "Slice syntax (s[a:b]) is not supported. Use seq_extract(s, offset, length) "
+                "or a single-index access s[i].",
+                node, source,
+            )
+        case ast.Starred():
+            raise _error(
+                "Starred/unpacking syntax (*args) is not supported in plan expressions.",
+                node, source,
+            )
+        case ast.Lambda():
+            raise _error(
+                "Bare lambdas are only allowed as the first argument of fold(), "
+                "at_most(), at_least(), or exactly(). "
+                "For other filtering/mapping, use a list comprehension: [body for x in s].",
+                node, source,
+            )
+        case ast.GeneratorExp():
+            raise _error(
+                "Generator expressions are only allowed as the sole argument of "
+                "all(...) or any(...). For other cases use a list comprehension.",
+                node, source,
+            )
+        case ast.SetComp() | ast.DictComp():
+            raise _error(
+                "Set and dict comprehensions are not supported. "
+                "Use a list comprehension [body for x in s] instead.",
+                node, source,
+            )
+        case ast.Yield() | ast.YieldFrom() | ast.Await():
+            raise _error(
+                "yield/await are not supported in plan expressions.",
+                node, source,
+            )
+
+        # -- Fallback: unrecognized node — raise with details --
         case _:
-            text = ast.get_source_segment(source, node)
-            if text is not None:
-                return text.strip()
-            return ast.unparse(node)
+            node_kind = type(node).__name__
+            text = ast.get_source_segment(source, node) or ast.unparse(node)
+            raise _error(
+                f"Unsupported expression construct ({node_kind}): {text!r}. "
+                f"Plan expressions must use the subset documented in plan_syntax.md.",
+                node, source,
+            )
 
 
 def _convert_compare(
@@ -310,10 +403,18 @@ def _convert_generic_call(
     else:
         func_s = _ast_to_dsl(func_node, source)
 
+    # Keyword arguments are not supported inside plan expressions.
+    # (call/invoke/llm_eval/for_each kwargs are handled in their dedicated
+    # parsers, not via _ast_to_dsl.)
+    if kwargs:
+        kw = kwargs[0]
+        raise _error(
+            f"Keyword arguments (e.g. {kw.arg}=...) are not supported inside plan expressions. "
+            f"Use positional arguments only.",
+            kw.value, source,
+        )
+
     parts = [_ast_to_dsl(a, source) for a in args]
-    # kwargs are not standard in DSL — pass through as-is for DSL-native calls
-    for kw in kwargs:
-        parts.append(f"{kw.arg}={_ast_to_dsl(kw.value, source)}")
     return f"{func_s}({', '.join(parts)})"
 
 
@@ -410,6 +511,32 @@ def _is_action_stmt(stmt: ast.stmt) -> bool:
 # Branch parsing
 # ---------------------------------------------------------------------------
 
+def _check_alias_shadowing(
+    var_name: str,
+    result_alias: str | None,
+    state_name: str,
+    stmt: ast.stmt,
+    source: str,
+) -> None:
+    """Raise if an update tries to overwrite the call/invoke result alias.
+
+    When ``res = call(foo)`` captures a result, a later ``res = 5`` in the
+    same branch would silently discard the captured result. This is almost
+    certainly a bug; require the user to use a different variable name.
+    """
+    if result_alias is not None and var_name == result_alias:
+        raise _error(
+            f"In state '{state_name}': update '{var_name} = ...' shadows the "
+            f"result alias from the preceding call/invoke — the captured "
+            f"return value would be discarded.\n\n"
+            f"Fix: capture the call result under a distinct name, then assign "
+            f"the desired value to '{var_name}':\n"
+            f"    raw = call(foo)\n"
+            f"    {var_name} = raw.field   # or any expression using raw",
+            stmt, source,
+        )
+
+
 def _parse_branch(
     source: str,
     state_name: str,
@@ -430,6 +557,9 @@ def _parse_branch(
     # --- Classify statements ---
     action_stmts: list[tuple[int, ast.stmt]] = []
     update_stmts: list[tuple[int, ast.stmt]] = []
+    # Bare annotations (e.g. `x: int`) declare types without a value.
+    # Used for multi-output llm_eval: types are declared before tuple unpacking.
+    type_decls: dict[str, ast.expr] = {}
     goto_stmt: ast.stmt | None = None
     goto_idx: int = -1
 
@@ -439,6 +569,14 @@ def _parse_branch(
             goto_idx = i
         elif _is_action_stmt(stmt):
             action_stmts.append((i, stmt))
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+            # Bare annotation: `x: Type` — type declaration only (no assignment)
+            if not isinstance(stmt.target, ast.Name):
+                raise _error(
+                    f"Bare type annotation target must be a simple variable name",
+                    stmt, source,
+                )
+            type_decls[stmt.target.id] = stmt.annotation
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             update_stmts.append((i, stmt))
         elif isinstance(stmt, ast.Match):
@@ -459,6 +597,14 @@ def _parse_branch(
                 f"and goto() are allowed inside state branches.",
                 stmt, source,
             )
+
+    # --- Special case: branch is solely a `match invoke(...)` ---
+    # gotos live inside each case body, so skip the top-level goto check
+    if (len(action_stmts) == 1 and not update_stmts
+            and isinstance(action_stmts[0][1], ast.Match)
+            and goto_stmt is None):
+        match_node = action_stmts[0][1]
+        return _parse_invoke_match(source, state_name, guard, match_node)
 
     # --- Validate goto ---
     if goto_stmt is None:
@@ -514,12 +660,20 @@ def _parse_branch(
     # --- Handle llm_eval ---
     if action_stmts:
         _, action_node = action_stmts[0]
+        # Single-output: var: type = llm_eval(...)
         if isinstance(action_node, ast.AnnAssign) and action_node.value and _is_call_to(action_node.value, "llm_eval"):
-            return _parse_llm_eval(source, state_name, guard, action_node, dst)
+            return _parse_llm_eval(source, state_name, guard, action_node, dst, type_decls)
+        # Multi-output: var1, var2 = llm_eval(...) with preceding bare annotations
         if isinstance(action_node, ast.Assign) and _is_call_to(action_node.value, "llm_eval"):
+            target = action_node.targets[0]
+            if isinstance(target, ast.Tuple):
+                return _parse_llm_eval(source, state_name, guard, action_node, dst, type_decls)
             raise _error(
-                "llm_eval output must have a type annotation, e.g. "
-                "var: str = llm_eval(...)",
+                "llm_eval output must have a type annotation. Use either:\n"
+                "  (single) var: str = llm_eval(...)\n"
+                "  (multi)  var1: str\n"
+                "           var2: int\n"
+                "           var1, var2 = llm_eval(...)",
                 action_node, source,
             )
 
@@ -580,6 +734,7 @@ def _parse_branch(
             if not isinstance(target, ast.Name):
                 raise _error("Assignment target must be a simple variable", stmt, source)
             var_name = target.id
+            _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
             expr_text = _ast_to_dsl(stmt.value, source)
             # Rewrite result alias to $__result__
             if result_alias and re.search(rf'\b{re.escape(result_alias)}\b', expr_text):
@@ -591,6 +746,7 @@ def _parse_branch(
             if not isinstance(target, ast.Name):
                 raise _error("Assignment target must be a simple variable", stmt, source)
             var_name = target.id
+            _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
             expr_text = _ast_to_dsl(stmt.value, source)
             if result_alias and re.search(rf'\b{re.escape(result_alias)}\b', expr_text):
                 expr_text = re.sub(rf'\b{re.escape(result_alias)}\b', '$__result__', expr_text)
@@ -626,6 +782,13 @@ def _extract_call_args(
     """Extract ``(tool_name, args)`` from ``call(tool, arg1, arg2, ...)``."""
     if not call_node.args:
         raise _error("call() requires at least one argument: the tool name", call_node, source)
+    if call_node.keywords:
+        kw = call_node.keywords[0]
+        raise _error(
+            f"call() does not accept keyword arguments (e.g. {kw.arg}=...). "
+            f"Tool calls use positional arguments: call(tool_name, arg1, arg2, ...).",
+            kw.value, source,
+        )
     first = call_node.args[0]
     if not isinstance(first, ast.Name):
         raise _error(
@@ -644,6 +807,13 @@ def _extract_invoke_args(
     """Extract ``(action_name, args, sub_plan_call)`` from ``invoke(plan, arg1, ...)``."""
     if not call_node.args:
         raise _error("invoke() requires at least one argument: the plan name", call_node, source)
+    if call_node.keywords:
+        kw = call_node.keywords[0]
+        raise _error(
+            f"invoke() does not accept keyword arguments (e.g. {kw.arg}=...). "
+            f"Sub-plan invocations use positional arguments: invoke(plan_name, arg1, arg2, ...).",
+            kw.value, source,
+        )
     first = call_node.args[0]
     if not isinstance(first, ast.Name):
         raise _error(
@@ -665,34 +835,67 @@ def _parse_llm_eval(
     source: str,
     state_name: str,
     guard: str | None,
-    ann_assign: ast.AnnAssign,
+    assign: ast.AnnAssign | ast.Assign,
     dst: str,
+    type_decls: dict[str, ast.expr] | None = None,
 ) -> TransitionDef:
-    """Parse ``var: type = llm_eval(infer(...), hint='...', ensures='...')``."""
-    call_node = ann_assign.value
+    """Parse ``var: type = llm_eval(...)`` or multi-output ``v1, v2 = llm_eval(...)``.
+
+    Single output:
+        var: type = llm_eval(infer(...), hint='...', ensures='...')
+
+    Multi-output (tuple unpacking with preceding bare annotations):
+        item_ids: list[str]
+        product_ids: list[str]
+        item_ids, product_ids = llm_eval(infer(...), hint='...', ensures='...')
+    """
+    if isinstance(assign, ast.AnnAssign):
+        call_node = assign.value
+    else:
+        call_node = assign.value
     assert isinstance(call_node, ast.Call)
 
-    # --- Extract outputs from annotation ---
+    # --- Extract outputs ---
     outputs: list[LLMEvalOutputDef] = []
-    target = ann_assign.target
-    annotation = ann_assign.annotation
 
-    if isinstance(target, ast.Name):
+    if isinstance(assign, ast.AnnAssign):
         # Single output: var: type = llm_eval(...)
+        target = assign.target
+        if not isinstance(target, ast.Name):
+            raise _error(
+                "llm_eval output must be a simple variable with type annotation",
+                assign, source,
+            )
         oname = target.id
-        otype = _annotation_to_type_str(annotation)
+        otype = _annotation_to_type_str(assign.annotation)
         outputs.append(LLMEvalOutputDef(name=oname, type=otype))
-    elif isinstance(target, ast.Tuple):
-        # Multi-output: (var1, var2): ... — not standard Python annotation syntax
-        # Handle via Tuple annotation if provided
-        raise _error(
-            "Multi-output llm_eval: annotate each variable separately, e.g.\n"
-            "  flight_number: str, passenger_name: str = llm_eval(...)\n"
-            "Note: this requires comma-separated annotated names before '='.",
-            ann_assign, source,
-        )
     else:
-        raise _error("llm_eval output must be a simple variable with type annotation", ann_assign, source)
+        # Multi-output: a, b = llm_eval(...)
+        target = assign.targets[0]
+        if not isinstance(target, ast.Tuple):
+            raise _error(
+                "llm_eval output must be a type-annotated variable or a tuple",
+                assign, source,
+            )
+        decls = type_decls or {}
+        for elt in target.elts:
+            if not isinstance(elt, ast.Name):
+                raise _error(
+                    "Multi-output llm_eval targets must be simple variable names",
+                    elt, source,
+                )
+            if elt.id not in decls:
+                raise _error(
+                    f"Multi-output llm_eval: output '{elt.id}' needs a preceding type annotation.\n"
+                    f"Fix: declare types before the tuple unpacking, e.g.:\n"
+                    f"    {elt.id}: <type>\n"
+                    f"    ...",
+                    elt, source,
+                )
+            outputs.append(LLMEvalOutputDef(
+                name=elt.id,
+                type=_annotation_to_type_str(decls[elt.id]),
+            ))
 
     # --- Extract infer args ---
     arg_names: list[str] = []
@@ -726,11 +929,11 @@ def _parse_llm_eval(
             else:
                 raise _error("llm_eval hint must be a string literal", kw.value, source)
         elif kw.arg == "ensures":
+            # Accept either a raw Python expression (preferred) or a string literal (legacy)
             if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                # Normalize Python expressions to DSL form (e.g. all(...) → seq_all(...))
                 ensures = normalize_expr_string(kw.value.value)
             else:
-                raise _error("llm_eval ensures must be a string literal", kw.value, source)
+                ensures = _ast_to_dsl(kw.value, source)
         elif kw.arg == "retries":
             if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
                 retries = kw.value.value
@@ -1259,3 +1462,4 @@ def parse_plans_py(source: str) -> dict[str, PlanDef]:
             )
 
     return plans
+

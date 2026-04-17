@@ -153,6 +153,37 @@ def lookup():
 
 You **cannot** use an updated variable's new value in another assignment in the same branch (updates are parallel) — split into a separate state if needed.
 
+```python
+# WRONG — b sees the pre-update value of a
+@state
+def compute():
+    a = a + 1
+    b = a * 2          # b = (old_a) * 2, NOT (old_a + 1) * 2
+    goto(next)
+
+# RIGHT — split into two states so the second reads a's new value
+@state
+def compute():
+    a = a + 1
+    goto(compute_b)
+
+@state
+def compute_b():
+    b = a * 2          # a now has its post-update value
+    goto(next)
+```
+
+Reading a call result's field IS safe (the parser rewrites `res.field` so each update reads from the call's return value, not from `res`):
+
+```python
+@state
+def ok():
+    res = call(fetch, id)
+    x = res.field1     # fine — reads from the call result
+    y = res.field2     # fine — same
+    goto(next)
+```
+
 ### Noop transitions
 
 A branch with no action (only updates and `goto`) is valid:
@@ -226,10 +257,12 @@ Expressions appear in guards, update RHS, and `call` arguments. Write standard *
 |--------|---------|
 | `x + y`, `x - y`, `x * y`, `x / y`, `x % y` | Arithmetic |
 | `x > y`, `x < y`, `x >= y`, `x <= y`, `x == y`, `x != y` | Comparison |
-| `x and y`, `x or y`, `not x` | Boolean logic |
+| `x and y`, `x or y`, `not x` | Boolean logic (canonical — always write lowercase) |
 | `'yes' if cond else 'no'` | Conditional (ternary) |
 
 No chained comparisons — write `x > 0 and x < 10`, not `0 < x < 10`.
+
+Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — that's the same operator, just displayed differently. Always write `and`/`or`/`not` in plans.
 
 ### Postfix access
 
@@ -387,22 +420,41 @@ def extract():
     flight_number: str = llm_eval(
         infer(user_message),
         hint='Extract the airline flight number from the user message',
-        ensures='len(flight_number) > 0 and len(flight_number) <= 10'
+        ensures=len(flight_number) > 0 and len(flight_number) <= 10,
     )
     goto(lookup_flight)
 ```
 
 - `var: Type` — output variable with type annotation
 - `infer(arg1, arg2, ...)` — context arguments (existing plan variables) passed to the LLM
-- `hint='text'` — **required**. Natural-language instruction. Do not include format/type instructions.
-- `ensures='expr'` — **required**. Boolean expression the output must satisfy, as a **string**.
+- `hint='text'` — **required**. Natural-language instruction string. Do not include format/type instructions.
+- `ensures=<expr>` — **required**. A Python boolean expression the output must satisfy. Write it as a regular expression (no quotes) — it may reference the output variable and any `infer()` arguments.
+
+### Multiple outputs
+
+To return multiple values from a single LLM call, declare each output's type as a bare annotation, then use tuple unpacking:
+
+```python
+@state
+def extract():
+    item_ids: list[str]
+    product_ids: list[str]
+    item_ids, product_ids = llm_eval(
+        infer(order),
+        hint='Extract item IDs and product IDs from the order',
+        ensures=len(item_ids) > 0 and len(product_ids) == len(item_ids),
+    )
+    goto(next)
+```
+
+The bare annotations (`item_ids: list[str]` without a value) declare the types; the tuple assignment captures all outputs from a single LLM inference.
 
 ### Optional parameters
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `hint='text'` | **required** | Natural-language instruction for the LLM |
-| `ensures='expr'` | **required** | Postcondition expression (string) |
+| `ensures=<expr>` | **required** | Postcondition Python expression |
 | `retries=N` | `3` | Max retries when ensures check fails |
 | `model='name'` | system agent | Model identifier for this eval |
 
@@ -470,7 +522,7 @@ def main():
         flight_number: str = llm_eval(
             infer(user_message),
             hint='Extract the airline flight number from the message',
-            ensures='len(flight_number) > 0'
+            ensures=len(flight_number) > 0,
         )
         goto(lookup)
 
@@ -484,7 +536,7 @@ def main():
         refund_amount: int = llm_eval(
             infer(reservation, max_refund),
             hint='Determine the appropriate refund amount based on reservation details and policy',
-            ensures='refund_amount >= 0 and refund_amount <= max_refund'
+            ensures=refund_amount >= 0 and refund_amount <= max_refund,
         )
         goto(issue)
 
@@ -580,7 +632,7 @@ def pick():
     best: int = llm_eval(
         infer(flights),
         hint='Select the cheapest flight price',
-        ensures='best >= 0 and any(f.price == best for f in flights)'
+        ensures=best >= 0 and any(f.price == best for f in flights),
     )
     goto(book)
 ```

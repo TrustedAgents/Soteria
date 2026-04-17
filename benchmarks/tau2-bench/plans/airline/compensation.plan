@@ -1,74 +1,44 @@
-plan compensation {
-    inputs {
-        user_id: str
-        reservation_id: str
-        complaint_type: str
-    }
+def compensation(user_id: str, reservation_id: str, complaint_type: str) -> Outputs(certificate_amount=int):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    requires(complaint_type == 'cancelled_flight' or complaint_type == 'delayed_flight')
+    ensures(certificate_amount > 0)
 
-    requires {
-        user_id != ''
-        reservation_id != ''
-        complaint_type == 'cancelled_flight' OR complaint_type == 'delayed_flight'
-    }
+    @state
+    def lookup_user():
+        user = call(get_user_details, user_id)
+        goto(lookup_reservation)
 
-    outputs {
-        certificate_amount: int
-    }
+    @state
+    def lookup_reservation():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(collect_statuses)
 
-    ensures {
-        certificate_amount > 0
-    }
+    @state
+    def collect_statuses():
+        if reservation.user_id == user_id and len(reservation.passengers) >= 1 and len(reservation.flights) >= 1:
+            flight_statuses = for_each(f, reservation.flights,
+                when=f.flight_number != '' and f.date != '',
+                do=get_flight_status(f.flight_number, f.date))
+            goto(verify_and_compute)
+        else:
+            goto(not_eligible)
 
-    lookup_user {
-        {
-            call get_user_details(user_id)
-            user = $__result__
-            goto lookup_reservation
-        }
-    }
+    @state
+    def verify_and_compute():
+        if complaint_type == 'cancelled_flight' and any(s == 'cancelled' for s in flight_statuses) and (user.membership == 'silver' or user.membership == 'gold' or reservation.insurance == 'yes' or reservation.cabin == 'business'):
+            certificate_amount = 100 * len(reservation.passengers)
+            goto(send_certificate)
+        elif complaint_type == 'delayed_flight' and any(s == 'delayed' for s in flight_statuses) and (user.membership == 'silver' or user.membership == 'gold' or reservation.insurance == 'yes' or reservation.cabin == 'business'):
+            certificate_amount = 50 * len(reservation.passengers)
+            goto(send_certificate)
+        else:
+            goto(not_eligible)
 
-    lookup_reservation {
-        {
-            call get_reservation_details(reservation_id)
-            reservation = $__result__
-            goto collect_statuses
-        }
-    }
+    @state
+    def send_certificate():
+        call(send_certificate, user_id, certificate_amount)
+        goto(done)
 
-    collect_statuses {
-        reservation.user_id == user_id AND seq_len(reservation.passengers) >= 1 AND seq_len(reservation.flights) >= 1 => {
-            foreach f in reservation.flights when f.flight_number != '' AND f.date != '' {
-                call get_flight_status(f.flight_number, f.date)
-            }
-            flight_statuses = $__foreach_results__
-            goto verify_and_compute
-        }
-        otherwise => {
-            goto not_eligible
-        }
-    }
-
-    verify_and_compute {
-        complaint_type == 'cancelled_flight' AND seq_any(s -> s == 'cancelled', flight_statuses) AND (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') => {
-            certificate_amount = 100 * seq_len(reservation.passengers)
-            goto send_certificate
-        }
-        complaint_type == 'delayed_flight' AND seq_any(s -> s == 'delayed', flight_statuses) AND (user.membership == 'silver' OR user.membership == 'gold' OR reservation.insurance == 'yes' OR reservation.cabin == 'business') => {
-            certificate_amount = 50 * seq_len(reservation.passengers)
-            goto send_certificate
-        }
-        otherwise => {
-            goto not_eligible
-        }
-    }
-
-    send_certificate {
-        {
-            call send_certificate(user_id, certificate_amount)
-            goto done
-        }
-    }
-
-    accepting done
-    halting not_eligible
-}
+    accepting(done)
+    halting(not_eligible)

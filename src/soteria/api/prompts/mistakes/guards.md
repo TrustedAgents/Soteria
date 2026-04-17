@@ -37,7 +37,7 @@ def select():
     chosen: str = llm_eval(
         infer(items),
         hint='Pick an item',
-        ensures="chosen != ''"
+        ensures=chosen != '',
     )
     goto(use_chosen)
 

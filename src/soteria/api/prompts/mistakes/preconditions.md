@@ -13,7 +13,7 @@ def select():
     selected_id: str = llm_eval(
         infer(id_list),
         hint='Pick an ID',
-        ensures='selected_id in id_list'  # Missing: selected_id != ''
+        ensures=selected_id in id_list,  # Missing: selected_id != ''
     )
     goto(next)
 
@@ -23,7 +23,7 @@ def select():
     selected_id: str = llm_eval(
         infer(id_list),
         hint='Pick an ID',
-        ensures="selected_id != '' and selected_id in id_list"
+        ensures=selected_id != '' and selected_id in id_list,
     )
     goto(next)
 ```
@@ -51,10 +51,10 @@ def check_24hrs():
 
 ```python
 # WRONG — `in` can match empty strings
-ensures='chosen in options'                    # chosen could be ''
+ensures=chosen in options,                     # chosen could be ''
 
 # RIGHT — add explicit non-empty check
-ensures="chosen != '' and chosen in options"
+ensures=chosen != '' and chosen in options,
 ```
 
 ## Check counterexample for clues
@@ -65,8 +65,8 @@ When you get a precondition error with a counterexample like `x=""`, it means th
 
 ```python
 # WRONG — amount could be 0 or negative
-ensures='amount <= max_amount'
+ensures=amount <= max_amount,
 
 # RIGHT — add lower bound
-ensures='amount > 0 and amount <= max_amount'
+ensures=amount > 0 and amount <= max_amount,
 ```

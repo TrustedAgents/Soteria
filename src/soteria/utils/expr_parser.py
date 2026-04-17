@@ -831,7 +831,15 @@ class _Parser:
         if fn == "seq_contains":
             s = self.parse_expr(); comma()
             sub = self.parse_expr(); close()
-            # Dict dispatch: seq_contains(dict, key) → has_key(dict, key)
+            # Dispatch ``seq_contains`` by sort, so the `in` operator in the
+            # Python-facing syntax can be mapped uniformly:
+            #   py_parser emits `seq_contains(c, e)` for any `e in c` — we
+            #   don't know whether `c` is a list, string, or dict at parse
+            #   time, so this function is the single entry point that picks
+            #   the right backend once Z3 sorts are resolved.
+            #   - dict  → has_key(dict, key)
+            #   - str   → Z3 Contains on native sequence
+            #   - list  → existential over backing array
             if _is_dict(s.sort()):
                 from soteria.utils.compile import has_key as _has_key
                 return _has_key(s, sub)

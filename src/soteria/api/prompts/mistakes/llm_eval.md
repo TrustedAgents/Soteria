@@ -13,7 +13,7 @@ def select():
     chosen: str = llm_eval(
         infer(user_id),            # user_id alone has no reservation data
         hint='Select the best flight',
-        ensures="chosen != ''"
+        ensures=chosen != '',
     )
     goto(book)
 
@@ -28,7 +28,7 @@ def select():
     chosen: str = llm_eval(
         infer(reservation),        # now llm_eval has the data
         hint='Select the best flight from the reservation',
-        ensures="chosen != ''"
+        ensures=chosen != '',
     )
     goto(book)
 ```
@@ -44,7 +44,7 @@ def select():
     selected_id: str = llm_eval(
         infer(id_list),
         hint='Pick an ID',
-        ensures='selected_id in id_list'
+        ensures=selected_id in id_list,
     )
     goto(use)
 
@@ -54,7 +54,7 @@ def select():
     selected_id: str = llm_eval(
         infer(id_list),
         hint='Pick an ID',
-        ensures="selected_id != '' and selected_id in id_list"
+        ensures=selected_id != '' and selected_id in id_list,
     )
     goto(use)
 ```
@@ -65,23 +65,25 @@ def select():
 # WRONG — missing hint
 flight_number: str = llm_eval(
     infer(user_message),
-    ensures='len(flight_number) > 0'
+    ensures=len(flight_number) > 0,
 )
 
 # RIGHT
 flight_number: str = llm_eval(
     infer(user_message),
     hint='Extract the airline flight number from the user message',
-    ensures='len(flight_number) > 0'
+    ensures=len(flight_number) > 0,
 )
 ```
 
-## ensures is a string, not an expression
+## ensures is a Python expression, not a string
 
 ```python
-# WRONG — ensures is an expression (evaluated immediately, not stored)
-ensures=len(flight_number) > 0
-
-# RIGHT — ensures is a string
+# WRONG — quoting the expression as a string makes it harder to read
 ensures='len(flight_number) > 0'
+
+# RIGHT — write it as a plain Python expression
+ensures=len(flight_number) > 0
 ```
+
+The expression can reference the output variable (`flight_number` here) and any `infer()` arguments. Python doesn't evaluate it at parse time — it's captured as an AST and checked against LLM outputs at runtime.

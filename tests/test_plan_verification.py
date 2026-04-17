@@ -55,7 +55,8 @@ def env():
 
         @staticmethod
         def compile(plan_text: str) -> Plan:
-            plans = Plan.parse_from(plan_text, tr, pr)
+            # Legacy brace DSL — tests not yet migrated to Python syntax
+            plans = Plan._parse_legacy_dsl_for_tests(plan_text, tr, pr)
             return list(plans.values())[0]
 
         @staticmethod
