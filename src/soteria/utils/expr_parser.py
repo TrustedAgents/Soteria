@@ -598,8 +598,8 @@ class _Parser:
                 available = [k for k in self.env if not k.startswith("$")]
                 raise IncompleteContextError(
                     f"Unknown variable {name!r} — not declared in inputs or assigned in a prior state.{self._loc(tok)}\n"
-                    f"Fix: declare '{name}' in the inputs block with an initial value, "
-                    f"or assign it via an update expression (e.g., '{name} = $__result__') in a preceding state. "
+                    f"Fix: declare '{name}' as an input with an initial value, "
+                    f"or assign it via 'var = call(tool, ...)' or 'var = expr' in a preceding state. "
                     f"Available variables: {available}",
                     name
                 )
@@ -831,6 +831,18 @@ class _Parser:
         if fn == "seq_contains":
             s = self.parse_expr(); comma()
             sub = self.parse_expr(); close()
+            # Dispatch ``seq_contains`` by sort, so the `in` operator in the
+            # Python-facing syntax can be mapped uniformly:
+            #   py_parser emits `seq_contains(c, e)` for any `e in c` — we
+            #   don't know whether `c` is a list, string, or dict at parse
+            #   time, so this function is the single entry point that picks
+            #   the right backend once Z3 sorts are resolved.
+            #   - dict  → has_key(dict, key)
+            #   - str   → Z3 Contains on native sequence
+            #   - list  → existential over backing array
+            if _is_dict(s.sort()):
+                from soteria.utils.compile import has_key as _has_key
+                return _has_key(s, sub)
             if _is_z3_seq(s):
                 return z3.Contains(s, sub)
             _check_seq_or_list(s, "seq_contains")

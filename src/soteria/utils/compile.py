@@ -179,12 +179,17 @@ def validate_plan_expressions(
             return
         try:
             parse_expr_with_axioms(expr_str, ctx, custom_sorts)
-        except IncompleteContextError:
+        except IncompleteContextError as exc:
             pass  # variable not yet in scope — handled by the iterative compiler
         except SyntaxError as exc:
-            errors.append(f"{location}: '{expr_str}': {exc}")
+            errors.append(f"{location}: '{expr_str}': Syntax error — {exc}")
         except z3.Z3Exception as exc:
-            errors.append(f"{location}: '{expr_str}': Type error — {exc}")
+            # Enrich type errors with available context
+            avail = {k: str(v) for k, v in ctx.items() if not k.startswith("$")}
+            errors.append(
+                f"{location}: '{expr_str}': Type error — {exc}\n"
+                f"    Variables in scope: {avail}"
+            )
 
     # --- requires ---
     for i, req_str in enumerate(plan_def.requires):

@@ -407,7 +407,21 @@ class Plan:
 
     @staticmethod
     def parse_from(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False, dsl_source: str = "") -> dict[str, Plan]:
-        from soteria.utils.compile import parse_plans, compile_plans
+        """Parse Python-style plan source into compiled Plans."""
+        from soteria.utils.compile import compile_plans
+        from soteria.utils.py_parser import parse_plans_py
+        plan_def = parse_plans_py(plan_str)
+        return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin, dsl_source=dsl_source or plan_str)
+
+    @staticmethod
+    def _parse_legacy_dsl_for_tests(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False, dsl_source: str = "") -> dict[str, Plan]:
+        """Legacy brace-DSL parser. For internal test use only.
+
+        The brace-based DSL is deprecated in favor of Python syntax. This
+        method remains so legacy test fixtures can keep working during the
+        migration. New code must use :meth:`parse_from`.
+        """
+        from soteria.utils.compile import compile_plans, parse_plans
         plan_def = parse_plans(plan_str)
         return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin, dsl_source=dsl_source or plan_str)
 

@@ -13,14 +13,15 @@ import dspy
 import z3
 
 from soteria.utils.data_model_transformer import _extract_fields, _is_data_model
-from soteria.utils.compile import ToolRegistry, PlanRegistry, compile_plans, parse_plans, type_to_str
+from soteria.utils.compile import ToolRegistry, PlanRegistry, compile_plans, type_to_str
+from soteria.utils.py_parser import parse_plans_py
 from soteria.utils.schemas import PlanDef, ToolDef
 from soteria.plan.plan import Plan
 from loguru import logger
 
 DIR_PATH = Path(__file__).resolve().parent
 
-with open(os.path.join(DIR_PATH, "prompts", "plan_dsl_syntax.md")) as f:
+with open(os.path.join(DIR_PATH, "prompts", "plan_syntax.md")) as f:
     PLAN_DSL_FORMAT_PROMPT = f.read()
 
 # Load the minimal mistakes summary for base prompt (category-specific guidance loaded on-demand)
@@ -74,7 +75,7 @@ class PlannerResult:
 # ---------------------------------------------------------------------------
 
 class _PlanSignatureDSL(dspy.Signature):
-    """Generate a plan as DSL text from a task description and available tools."""
+    """Generate a plan as specially-formatted Python code from a task description and available tools."""
 
     verifier_msg: str = dspy.InputField(
         desc="Error message from the verifier regarding the previous attempt. Empty on the first attempt."
@@ -82,8 +83,8 @@ class _PlanSignatureDSL(dspy.Signature):
     history: dspy.History = dspy.InputField()
     plan_dsl: str = dspy.OutputField(
         desc=(
-            "The plan(s) as DSL text. Must follow the DSL syntax exactly as shown in the instructions. "
-            "The plan named 'main' is the entry point. "
+            "The plan(s) as Python code. Must follow the plan syntax exactly as shown in the instructions. "
+            "The plan named 'main' is the entry point (def main():). "
             "Do NOT wrap in markdown fences."
         )
     )
@@ -92,42 +93,173 @@ class _PlanSignatureDSL(dspy.Signature):
     )
 
 
-_INVOKE_HALTED_CALL_FIX = (
-    "The `halted` branch of an `invoke` can ONLY contain variable updates and `goto`.\n"
-    "You CANNOT put a `call` statement inside it.\n\n"
+_INVOKE_MATCH_CALL_FIX = (
+    "Match case bodies — both `case accepted(...):` and `case halted():` — can "
+    "ONLY contain variable updates and `goto()`. You CANNOT put `call()`, "
+    "`invoke()`, `llm_eval()`, or `for_each()` inside any case branch.\n\n"
     "**WRONG:**\n"
-    "```\n"
-    "invoke sub_plan(args) {\n"
-    "    accepted(r) => { goto done }\n"
-    "    halted => { call transfer_to_human_agents('msg') goto error }  # ERROR!\n"
-    "}\n"
+    "```python\n"
+    "match invoke(sub_plan, args):\n"
+    "    case accepted(r):\n"
+    "        x = call(process, r)   # ERROR: call inside case body\n"
+    "        goto(done)\n"
+    "    case halted():\n"
+    "        call(transfer_to_human_agents, 'msg')  # ERROR: same\n"
+    "        goto(error)\n"
     "```\n\n"
-    "**RIGHT:**\n"
-    "```\n"
-    "invoke sub_plan(args) {\n"
-    "    accepted(r) => { goto done }\n"
-    "    halted => { goto handle_failure }  # Only 'goto' here!\n"
-    "}\n"
-    "handle_failure {\n"
-    "    { call transfer_to_human_agents('msg') goto error }  # Call in separate state\n"
-    "}\n"
-    "```\n\n"
-    "Apply this pattern to EVERY invoke that has a `call` in its halted branch."
+    "**RIGHT — move the action to a separate @state function that the case goto()s to:**\n"
+    "```python\n"
+    "match invoke(sub_plan, args):\n"
+    "    case accepted(r):\n"
+    "        result_in = r          # Only updates + goto\n"
+    "        goto(process_success)\n"
+    "    case halted():\n"
+    "        goto(handle_failure)\n"
+    "\n"
+    "@state\n"
+    "def process_success():\n"
+    "    x = call(process, result_in)   # Action lives here\n"
+    "    goto(done)\n"
+    "\n"
+    "@state\n"
+    "def handle_failure():\n"
+    "    call(transfer_to_human_agents, 'msg')\n"
+    "    goto(error)\n"
+    "```"
 )
 
 
 def _format_parse_error(exc: Exception) -> str:
-    """Format a plan DSL parsing error for LLM feedback."""
+    """Format a plan parsing error for LLM feedback.
+
+    Produces localized, actionable guidance. The message tells the LLM
+    exactly which state/line is wrong and what to change — without
+    prompting a full rewrite.
+    """
     error_str = str(exc)
 
-    if "call" in error_str and "not allowed inside invoke" in error_str:
-        return f"DSL parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_HALTED_CALL_FIX}"
+    # Actions inside match case bodies — restricted in both accepted and halted
+    if "allowed in invoke" in error_str and "branches" in error_str:
+        return f"Parse error: {exc}\n\n## HOW TO FIX THIS SPECIFIC ERROR:\n\n{_INVOKE_MATCH_CALL_FIX}"
 
-    return f"DSL parse error: {exc}"
+    # Multiple actions per branch — only one call/invoke/llm_eval/for_each allowed
+    if "Multiple actions in state" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Each @state branch can have at most ONE call/invoke/llm_eval/for_each. "
+            "Split into separate @state functions connected by goto(). The error message above "
+            "shows a concrete split — apply it."
+        )
+
+    # Nested if/else inside a branch (rather than at the top of the @state body)
+    if "Nested if/elif/else inside a branch" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** if/elif/else must be the TOP-LEVEL construct of a @state body. "
+            "If you need a branch after an action, split into a new @state and goto() to it:\n"
+            "```python\n"
+            "@state\n"
+            "def first():\n"
+            "    x = call(fetch, id)\n"
+            "    goto(check_x)   # split here\n"
+            "\n"
+            "@state\n"
+            "def check_x():\n"
+            "    if x.ready:     # if/else at top level of its own state\n"
+            "        goto(done)\n"
+            "    else:\n"
+            "        goto(err)\n"
+            "```"
+        )
+
+    # Assignments before if/match — updates are per-transition, not shared
+    if "statements before if" in error_str or "statements before match" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Move those assignments into a preceding @state that goto()s here. "
+            "Each transition's updates belong to a specific branch — they can't be shared "
+            "across branches at the top of a state."
+        )
+
+    # goto() missing or misplaced
+    if "Missing goto()" in error_str or "goto() must be the last" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Every branch (if body, elif body, else body, and each match case) must "
+            "end with exactly one `goto(state_name)` as its final statement. "
+            "Do not put any statements after the goto()."
+        )
+
+    # llm_eval missing required kwargs
+    if "llm_eval()" in error_str and "missing required" in error_str:
+        missing = "hint" if "'hint'" in error_str else ("ensures" if "'ensures'" in error_str else "keyword argument")
+        return (
+            f"Parse error: {exc}\n\n"
+            f"**Fix:** Add `{missing}=` to the llm_eval call. Both `hint=` (natural-language "
+            f"description of what the LLM should compute) and `ensures=` (Python expression the "
+            f"output must satisfy) are required."
+        )
+
+    # Multi-output llm_eval needs preceding annotations
+    if "preceding type annotation" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Declare each output's type as a bare annotation before the tuple "
+            "unpacking:\n"
+            "```python\n"
+            "item_ids: list[str]\n"
+            "product_ids: list[str]\n"
+            "item_ids, product_ids = llm_eval(\n"
+            "    infer(...), hint='...', ensures=...\n"
+            ")\n"
+            "```"
+        )
+
+    # Alias shadowing: `v = call(foo); v = 5` would discard the call result
+    if "shadows the result alias" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Pick a different variable name for the assignment so the captured "
+            "call/invoke result isn't overwritten. Example: rename the call capture "
+            "(`res = call(...)`, then read `res.field`) or the update target."
+        )
+
+    # Updates before action
+    if "updates must come after the tool call" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Statement ordering inside a branch must be: optional action first, "
+            "then updates, then goto. Updates may reference the action's result."
+        )
+
+    # for_each missing do= or result capture
+    if "for_each()" in error_str and ("missing required" in error_str or "must be assigned" in error_str):
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** for_each must be assigned and provide a `do=` tool call:\n"
+            "```python\n"
+            "results = for_each(elem, list_expr, when=optional_guard, do=tool(elem))\n"
+            "```"
+        )
+
+    # Unsupported expression construct (from _ast_to_dsl explicit rejections)
+    if "Unsupported expression construct" in error_str or "are not supported in plan expressions" in error_str:
+        return (
+            f"Parse error: {exc}\n\n"
+            "**Fix:** Plan expressions are a subset of Python. Rewrite using only supported "
+            "constructs (see plan syntax reference). The error above names the specific "
+            "construct — replace just that expression, not the whole plan."
+        )
+
+    return f"Parse error: {exc}"
 
 
 def _format_compile_error(exc: Exception, category: str = "Compilation error") -> str:
-    """Format a plan compilation error for LLM feedback."""
+    """Format a plan compilation error for LLM feedback.
+
+    Produces localized, actionable guidance pointing to the specific
+    state/transition with the problem and showing a minimal fix.
+    """
     error_str = str(exc)
 
     # Provide extra guidance for "only halting states" error
@@ -135,30 +267,36 @@ def _format_compile_error(exc: Exception, category: str = "Compilation error") -
         return (
             f"{category}: {exc}\n\n"
             "## HOW TO FIX 'only halting states':\n\n"
-            "Your plan has NO path to an `accepting` state. Every path leads to `halting`.\n"
+            "Your plan has NO path to an `accepting()` state. Every path leads to `halting()`.\n"
             "This means you're treating the task as impossible when it may not be.\n\n"
             "**Check these things:**\n"
             "1. Is there a path where the user's request CAN be fulfilled?\n"
             "2. Can you complete PART of the task even if not all of it?\n"
             "3. Are you halting too early based on assumptions?\n\n"
             "**Solutions:**\n"
-            "- Add at least ONE path to an `accepting` state for the success case\n"
-            "- Use `accepting partial_success` if only some actions complete\n"
-            "- Only use `halting` for genuinely impossible cases\n\n"
+            "- Add at least ONE path to an `accepting()` state for the success case\n"
+            "- Use `accepting(partial_success)` if only some actions complete\n"
+            "- Only use `halting()` for genuinely impossible cases\n\n"
             "**Example:**\n"
-            "```\n"
+            "```python\n"
             "# If task A succeeds, accept. If it fails, try task B.\n"
-            "try_a {\n"
-            "    success => { goto done }\n"
-            "    otherwise => { goto try_b }\n"
-            "}\n"
-            "try_b {\n"
-            "    success => { goto partial_done }\n"
-            "    otherwise => { goto cannot_help }\n"
-            "}\n"
-            "accepting done\n"
-            "accepting partial_done  # Partial success is still accepting!\n"
-            "halting cannot_help     # Only if NOTHING can be done\n"
+            "@state\n"
+            "def try_a():\n"
+            "    if success:\n"
+            "        goto(done)\n"
+            "    else:\n"
+            "        goto(try_b)\n"
+            "\n"
+            "@state\n"
+            "def try_b():\n"
+            "    if success:\n"
+            "        goto(partial_done)\n"
+            "    else:\n"
+            "        goto(cannot_help)\n"
+            "\n"
+            "accepting(done)\n"
+            "accepting(partial_done)  # Partial success is still accepting!\n"
+            "halting(cannot_help)     # Only if NOTHING can be done\n"
             "```"
         )
 
@@ -171,18 +309,67 @@ def _format_compile_error(exc: Exception, category: str = "Compilation error") -
             "The verifier can't merge them because they're incompatible.\n\n"
             "**Solutions:**\n"
             "1. Use SEPARATE destination states for different paths\n"
-            "2. Don't merge paths that have different `$__result__` types\n"
+            "2. Don't merge paths that have different result types\n"
             "3. Ensure variables have consistent types on all incoming edges\n\n"
             "**Example:**\n"
-            "```\n"
-            "# WRONG — both paths go to 'next' but have different result types\n"
-            "path_a { { call get_user() x = $__result__ goto next } }  # x is User\n"
-            "path_b { { call get_count() x = $__result__ goto next } } # x is int — CONFLICT!\n"
+            "```python\n"
+            "# WRONG — both paths go to 'next' but x has different types\n"
+            "@state\n"
+            "def path_a():\n"
+            "    x = call(get_user, id)     # x is User\n"
+            "    goto(next)\n"
+            "@state\n"
+            "def path_b():\n"
+            "    x = call(get_count, id)    # x is int — CONFLICT!\n"
+            "    goto(next)\n"
             "\n"
-            "# RIGHT — use separate states\n"
-            "path_a { { call get_user() user = $__result__ goto process_user } }\n"
-            "path_b { { call get_count() count = $__result__ goto process_count } }\n"
+            "# RIGHT — use separate destination states\n"
+            "@state\n"
+            "def path_a():\n"
+            "    user = call(get_user, id)\n"
+            "    goto(process_user)\n"
+            "@state\n"
+            "def path_b():\n"
+            "    count = call(get_count, id)\n"
+            "    goto(process_count)\n"
             "```"
+        )
+
+    # Unknown variable — check if it's a Python builtin used in an expression context
+    if "Unknown variable" in error_str:
+        for builtin in ("all", "any", "len", "range", "sum", "min", "max", "map", "filter"):
+            if f"'{builtin}'" in error_str:
+                guidance = f"{category}: {exc}\n\n"
+                guidance += f"## '{builtin}' is not recognized in this expression context.\n\n"
+                guidance += "This usually happens inside `ensures=` strings. Use Python syntax:\n"
+                if builtin == "all":
+                    guidance += "- Example: `ensures='all(pred for x in s)'`\n"
+                if builtin == "any":
+                    guidance += "- Example: `ensures='any(pred for x in s)'`\n"
+                if builtin == "len":
+                    guidance += "- Example: `ensures='len(x) > 0'`\n"
+                if builtin == "sum":
+                    guidance += "- Example: `ensures='fold(lambda acc, x: acc + x, 0, s) > 0'`\n"
+                guidance += "\n**Fix the ensures string only** — do not change anything else in the plan."
+                return guidance
+
+    # Sort / type mismatch — match the specific phrases we emit in compile.py
+    # (Type error — ..., Type error in transition ..., Type mismatch for argument ...)
+    # plus Z3's "sort mismatch" for completeness. Avoid matching the bare
+    # substring "type error" which would overtrigger on unrelated messages.
+    if (
+        "sort mismatch" in error_str.lower()
+        or "Type error —" in error_str
+        or "Type error in transition" in error_str
+        or "Type mismatch for argument" in error_str
+    ):
+        return (
+            f"{category}: {exc}\n\n"
+            "**Fix:** Check that the expression uses compatible types. Common causes:\n"
+            "- Comparing a string with a non-string field\n"
+            "- Using `in` on a value that isn't a list or dict\n"
+            "- Passing wrong argument types to a tool call\n\n"
+            "**Fix the specific expression mentioned above** — do not rewrite the whole plan."
         )
 
     return f"{category}: {exc}"
@@ -250,7 +437,7 @@ def _generate_field_access_cheatsheet(custom_data_models: dict[str, type]) -> st
 
                 # Add examples for list operations
                 field_examples.append(f"  - `{access_expr}` → {type_desc}")
-                field_examples.append(f"  - `seq_len({access_expr})` → list length")
+                field_examples.append(f"  - `len({access_expr})` → list length")
                 field_examples.append(f"  - `{access_expr}[0]` → first {elem_type_name}")
 
                 # If element is a data model, show nested access
@@ -265,7 +452,7 @@ def _generate_field_access_cheatsheet(custom_data_models: dict[str, type]) -> st
                 type_desc = f"dict[{getattr(key_type, '__name__', str(key_type))}, {getattr(val_type, '__name__', str(val_type))}]"
                 field_examples.append(f"  - `{access_expr}` → {type_desc}")
                 field_examples.append(f"  - `{access_expr}['key']` → value at key")
-                field_examples.append(f"  - `has_key({access_expr}, 'key')` → check key exists")
+                field_examples.append(f"  - `'key' in {access_expr}` → check key exists")
             elif _is_data_model(ftype):
                 type_desc = ftype.__name__
                 field_examples.append(f"  - `{access_expr}` → {type_desc}")
@@ -362,7 +549,7 @@ class Planner(dspy.Module):
             examples_section = (
                 "## Verified Plan Examples\n\n"
                 "These are verified sub-plans from this domain. Study them to understand "
-                "the correct DSL patterns, guard structure, and tool call conventions. "
+                "the correct patterns, guard structure, and tool call conventions. "
                 "Follow the same style.\n\n"
                 + "\n\n".join(examples_parts)
             )
@@ -371,9 +558,9 @@ class Planner(dspy.Module):
         data_models_str = data_models or "(none)"
 
         self._base_instructions = f"""\
-You are a plan generator. Given a task description, produce a plan as DSL text following the syntax below exactly.
+You are a plan generator. Given a task description, produce a plan as Python code following the syntax below exactly.
 
-# Plan DSL Format
+# Plan Syntax (Python)
 
 {PLAN_DSL_FORMAT_PROMPT}
 
@@ -401,13 +588,13 @@ Format: <name>: <JSON schema>
 
 ## Data Model Constructors
 
-Use these constructor names when calling `Type.ctor(...)`:
+Use these constructor names with `Type.ctor(...)`:
 
 {z3_types_str}
 
 ## Reusable Sub-plans
 
-These pre-defined plans can be invoked via `invoke`.
+These pre-defined plans can be invoked via `invoke()`.
 When verifier struggles to verify or you struggle to get a plan verified, consider invoking these sub-plans to accomplish common tasks.
 You MUST use them as much as possible to avoid repetition:
 
@@ -460,11 +647,11 @@ When fixing a verifier error:
             "The error message in the input describes exactly what went wrong.\n"
             "Read it carefully. Apply the MINIMAL fix needed.\n\n"
             "**Common fix patterns:**\n"
-            "- **'call not allowed inside invoke halted'** → Move the `call` to a SEPARATE STATE\n"
+            "- **'call not allowed inside invoke'** → Move `call()` to a SEPARATE `@state` function\n"
             "- 'Precondition violation' with counterexample `x=\"\"` → Add `x != ''` to `llm_eval ensures`\n"
-            "- 'Path condition infeasible' / 'unreachable state' → Remove the redundant `otherwise` branch; the llm_eval ensures already prevents that case\n"
-            "- 'Sub-plan not in uses' → Add the sub-plan name to `uses`\n"
-            "- 'only halting states' → Add a path to an `accepting` state for achievable tasks\n\n"
+            "- 'Path condition infeasible' / 'unreachable state' → Remove the redundant `else` branch; the llm_eval ensures already prevents that case\n"
+            "- 'Sub-plan not in uses' → Add the sub-plan name to `uses()`\n"
+            "- 'only halting states' → Add a path to an `accepting()` state for achievable tasks\n\n"
             "**Do NOT:**\n"
             "- Restructure the entire plan\n"
             "- Add defensive guards for conditions already guaranteed by ensures\n"
@@ -528,7 +715,7 @@ When fixing a verifier error:
         return self._process_dsl_output(pred)
 
     def _process_dsl_output(self, pred) -> PlannerResult:
-        """Process DSL text output from the LM."""
+        """Process plan Python code output from the LM."""
         # Handle missing or None plan_dsl
         if pred.plan_dsl is None:
             return PlannerResult(
@@ -537,16 +724,16 @@ When fixing a verifier error:
             )
 
         raw_dsl = pred.plan_dsl.strip()
-        # Strip markdown fences the LLM may wrap around DSL
+        # Strip markdown fences the LLM may wrap around the code
         if raw_dsl.startswith("```"):
             raw_dsl = raw_dsl.split("\n", 1)[-1]
             raw_dsl = raw_dsl.rsplit("```", 1)[0].strip()
 
-        logger.info(f"[Planner] Raw DSL:\n{raw_dsl}")
+        logger.info(f"[Planner] Raw plan:\n{raw_dsl}")
 
-        # Step 1: Parse DSL text → dict[str, PlanDef]
+        # Step 1: Parse Python plan code → dict[str, PlanDef]
         try:
-            plan_defs = parse_plans(raw_dsl)
+            plan_defs = parse_plans_py(raw_dsl)
         except (SyntaxError, KeyError, TypeError, ValueError) as exc:
             return PlannerResult(
                 plan=None, plan_def=None, plan_str=raw_dsl,
@@ -562,6 +749,7 @@ When fixing a verifier error:
             error_msg = (
                 "Expression errors in plan:\n"
                 + "\n".join(f"  - {e}" for e in expr_errors)
+                + "\n\n**Fix only the specific expressions listed above.** Do not rewrite the entire plan."
             )
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,

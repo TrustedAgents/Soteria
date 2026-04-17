@@ -1,106 +1,72 @@
-plan modify_order_items {
-    inputs {
-        email: str
-        first_name: str
-        last_name: str
-        zip: str
-        order_id: str
-    }
+def modify_order_items(email: str, first_name: str, last_name: str, zip: str, order_id: str) -> Outputs(modify_result=Order):
+    requires(order_id != '')
 
-    requires {
-        order_id != ''
-    }
+    @state
+    def authenticate():
+        if email != '':
+            user_id = call(find_user_id_by_email, email)
+            goto(lookup_order)
+        elif first_name != '' and last_name != '' and zip != '':
+            user_id = call(find_user_id_by_name_zip, first_name, last_name, zip)
+            goto(lookup_order)
+        else:
+            goto(not_allowed)
 
-    outputs {
-        modify_result: Order
-    }
+    @state
+    def lookup_order():
+        order = call(get_order_details, order_id)
+        goto(check_status)
 
-    authenticate {
-        email != '' => {
-            call find_user_id_by_email(email)
-            user_id = $__result__
-            goto lookup_order
-        }
-        first_name != '' AND last_name != '' AND zip != '' => {
-            call find_user_id_by_name_zip(first_name, last_name, zip)
-            user_id = $__result__
-            goto lookup_order
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def check_status():
+        if order.status == 'pending' and order.user_id == user_id:
+            user = call(get_user_details, user_id)
+            goto(select_items)
+        else:
+            goto(not_allowed)
 
-    lookup_order {
-        {
-            call get_order_details(order_id)
-            order = $__result__
-            goto check_status
-        }
-    }
+    @state
+    def select_items():
+        item_ids: list[str]
+        product_ids: list[str]
+        item_ids, product_ids = llm_eval(
+            infer(order),
+            hint='From the order items, select the item_ids the customer wants to modify and their corresponding product_ids. Each item in the order has item_id and product_id fields. Return parallel lists of equal length.',
+            ensures=len(item_ids) >= 1 and len(item_ids) == len(product_ids),
+        )
+        goto(lookup_products)
 
-    check_status {
-        order.status == 'pending' AND order.user_id == user_id => {
-            call get_user_details(user_id)
-            user = $__result__
-            goto select_items
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def lookup_products():
+        if len(product_ids) >= 1:
+            products = for_each(pid, product_ids,
+                do=get_product_details(pid))
+            goto(select_new_items)
+        else:
+            goto(not_allowed)
 
-    select_items {
-        {
-            llm_eval (item_ids: list[str], product_ids: list[str]) = infer(order) {
-                hint 'From the order items, select the item_ids the customer wants to modify and their corresponding product_ids. Each item in the order has item_id and product_id fields. Return parallel lists of equal length.'
-                ensures { seq_len(item_ids) >= 1 AND seq_len(item_ids) == seq_len(product_ids) }
-                goto lookup_products
-            }
-        }
-    }
+    @state
+    def select_new_items():
+        new_item_ids: list[str] = llm_eval(
+            infer(order, products, item_ids, product_ids),
+            hint='For each item being modified, select the new replacement item_id from the corresponding product variants. The new item must be from the same product (same product_id), must be a different variant (different item_id), and must be available. Return a list of new_item_ids in the same order as item_ids.',
+            ensures=len(new_item_ids) >= 1 and len(new_item_ids) == len(item_ids),
+        )
+        goto(select_payment)
 
-    lookup_products {
-        seq_len(product_ids) >= 1 => {
-            foreach pid in product_ids {
-                call get_product_details(pid)
-            }
-            products = $__foreach_results__
-            goto select_new_items
-        }
-        otherwise => {
-            goto not_allowed
-        }
-    }
+    @state
+    def select_payment():
+        payment_method_id: str = llm_eval(
+            infer(user, order),
+            hint='Select a payment method from user.payment_methods to pay or receive refund for the item price difference. If using a gift card, it must have enough balance. Return just the payment_method_id string.',
+            ensures=payment_method_id != '' and (payment_method_id in user.payment_methods),
+        )
+        goto(do_modify)
 
-    select_new_items {
-        {
-            llm_eval new_item_ids: list[str] = infer(order, products, item_ids, product_ids) {
-                hint 'For each item being modified, select the new replacement item_id from the corresponding product variants. The new item must be from the same product (same product_id), must be a different variant (different item_id), and must be available. Return a list of new_item_ids in the same order as item_ids.'
-                ensures { seq_len(new_item_ids) >= 1 AND seq_len(new_item_ids) == seq_len(item_ids) }
-                goto select_payment
-            }
-        }
-    }
+    @state
+    def do_modify():
+        modify_result = call(modify_pending_order_items, order_id, item_ids, new_item_ids, payment_method_id)
+        goto(done)
 
-    select_payment {
-        {
-            llm_eval payment_method_id: str = infer(user, order) {
-                hint 'Select a payment method from user.payment_methods to pay or receive refund for the item price difference. If using a gift card, it must have enough balance. Return just the payment_method_id string.'
-                ensures { payment_method_id != '' AND has_key(user.payment_methods, payment_method_id) }
-                goto do_modify
-            }
-        }
-    }
-
-    do_modify {
-        {
-            call modify_pending_order_items(order_id, item_ids, new_item_ids, payment_method_id)
-            modify_result = $__result__
-            goto done
-        }
-    }
-
-    accepting done
-    halting not_allowed
-}
+    accepting(done)
+    halting(not_allowed)
