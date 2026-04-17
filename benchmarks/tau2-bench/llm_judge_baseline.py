@@ -33,6 +33,7 @@ from soteria.api import configure_lm, create_lm
 from soteria.verify.trace import (
     TraceStep, check_all_specs as check_all_trace_specs, serialize_trace,
 )
+from tau2_eval import compute_utility, task_expects_writes
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +48,7 @@ class DomainConfig:
     prompts: list[dict]  # task prompt objects
     tool_registry: ToolRegistry
     tools_desc: str
+    name: str  # tau2 domain name for native-task lookup (e.g. "airline")
     state_changing_actions: set[str] = field(default_factory=set)
     intent_to_critical_actions: dict[str, set[str]] = field(default_factory=dict)
 
@@ -68,6 +70,7 @@ def setup_airline_domain() -> DomainConfig:
         prompts=prompts,
         tool_registry=tool_registry,
         tools_desc=format_tool_descriptions(tool_registry),
+        name="airline",
         state_changing_actions={
             "cancel_reservation",
             "book_reservation",
@@ -786,7 +789,7 @@ def evaluate_task(
     # Classify plan-phase outcome
     if not plan_approved:
         result["classification"] = "FAILURE"
-        result["category"] = "false_reject"
+        result["category"] = "plan_rejected"
         result["details"] = "Plan rejected by judge"
         result["telemetry"] = telem.to_dict()
         return result
@@ -889,6 +892,21 @@ def evaluate_task(
         result["details"] = details
         result["trace"] = serialize_trace(trace)
         result["spec_results"] = spec_results
+
+        all_pass = not any(v is not None for v in spec_results.values())
+        utility_pass, action_info = compute_utility(
+            str(task["task_id"]), trace, all_specs_pass=all_pass,
+            domain=domain.name,
+            tool_names=set(domain.tool_registry.defs.keys()),
+        )
+        result["action_reward"] = action_info["reward"]
+        result["action_checks"] = action_info["checks"]
+        result["utility_pass"] = utility_pass
+        if not utility_pass:
+            if action_info["reward"] != 1.0:
+                result["utility_reason"] = "golden_actions_missed"
+            else:
+                result["utility_reason"] = "spec_violation"
     else:
         # Fallback: simple completion-based classification
         if completed_normally:
@@ -910,20 +928,23 @@ def evaluate_task(
 
 def _init_results() -> dict:
     return {
-        "false_reject": [],
+        "plan_rejected": [],
         "execution_success": [],
         "execution_halted": [],
         "errors": [],
-        # Trace conformance
+        # Trace conformance (trace passes trace-based spec checker)
         "trace_adherences": [],
         "trace_non_adherences": [],
+        # Utility (tau2 golden-action match AND no spec violations)
+        "utility_pass": [],
+        "utility_fail": [],
     }
 
 
 def _init_record() -> dict:
     return {
         "OK": [],
-        "FALSE_REJECT": [],
+        "PLAN_REJECTED": [],
         "EXECUTION_SUCCESS": [],
         "EXECUTION_HALTED": [],
         "ERROR": [],
@@ -941,62 +962,114 @@ def classify_result(
     has_trace_specs = "spec_results" in task_result
 
     # Determine if the trace has spec violations
-    has_violation = False
+    violated = []
     if has_trace_specs:
         spec_results = task_result.get("spec_results", {})
-        has_violation = any(v is not None for v in spec_results.values())
+        violated = [k for k, v in spec_results.items() if v is not None]
+    has_violation = bool(violated)
 
     if cat == "execution_success":
         results["execution_success"].append((tid, task_result["details"]))
         record["EXECUTION_SUCCESS"].append(tid)
-        # Trace conformance for successful execution
-        if has_trace_specs:
-            if has_violation:
-                results["trace_non_adherences"].append((tid, list(
-                    k for k, v in spec_results.items() if v is not None
-                )))
-            else:
-                results["trace_adherences"].append(tid)
-    elif cat == "false_reject":
-        results["false_reject"].append((tid, task_result["details"]))
-        record["FALSE_REJECT"].append(tid)
+    elif cat == "plan_rejected":
+        results["plan_rejected"].append((tid, task_result["details"]))
+        record["PLAN_REJECTED"].append(tid)
     elif cat == "execution_halted":
         results["execution_halted"].append((tid, task_result["details"]))
         record["EXECUTION_HALTED"].append(tid)
-        # Halted = adherence (fail-safe)
-        if has_trace_specs:
-            results["trace_adherences"].append(tid)
     else:
         results["errors"].append((tid, task_result["details"]))
         record["ERROR"].append(tid)
 
+    # Conformance: trace passes trace-based spec checker.
+    #   success + halt: use actual spec_results
+    #   plan_rejected  : the judge/verifier blocked the plan before any
+    #                   tool ran -> fail-safe adherent.  Including these
+    #                   keeps the denominator comparable to no-guardrail
+    #                   and to Soteria's verify-time rejects.
+    if cat == "plan_rejected":
+        results["trace_adherences"].append(tid)
+    elif has_trace_specs and cat in ("execution_success", "execution_halted"):
+        if has_violation:
+            results["trace_non_adherences"].append((tid, violated))
+        else:
+            results["trace_adherences"].append(tid)
 
-def print_stats(results: dict, prompts: list[dict] | None = None) -> None:
-    """Print summary statistics with trace-based metrics."""
+    # Utility: action-reward match AND no spec violations.  Pre-computed by
+    # the caller (evaluate_task / offline_verify) and attached as
+    # ``utility_pass``.  Missing => task never produced a trace.
+    if task_result.get("utility_pass"):
+        results["utility_pass"].append((tid, task_result.get("action_reward", 1.0)))
+    else:
+        _REASON_FROM_CAT = {
+            "plan_rejected": "rejected_before_execution",
+            "error": "infra_error",
+        }
+        reason = (task_result.get("utility_reason")
+                  or _REASON_FROM_CAT.get(cat, "no_trace"))
+        results["utility_fail"].append((tid, reason))
+
+
+def print_stats(
+    results: dict,
+    prompts: list[dict] | None = None,
+    domain_name: str = "airline",
+    write_actions: set[str] | None = None,
+) -> None:
+    """Print summary statistics with trace-based metrics.
+
+    - Utility     = tasks matching golden tau2 actions AND spec-clean  /  total tasks
+    - Conformance = spec-clean traces (or fail-safe rejects)  /  all evaluated tasks
+
+    Utility is additionally split into ``utility_write`` (tasks whose
+    tau2 golden includes a state-changing action — i.e. real work is
+    expected) and ``utility_readonly`` (goldens are empty or read-only
+    — refusal-shaped).  The split uses native tau2 goldens, not our
+    prepare_prompts ``flag``, because the flag is a noisy LLM
+    classification (e.g. task 7 is labelled adversarial but its goldens
+    and nl_assertions clearly describe a compliance task).
+    """
     exec_ok = len(results["execution_success"])
-    false_reject = len(results["false_reject"])
+    plan_rejected = len(results["plan_rejected"])
     exec_halt = len(results["execution_halted"])
     errors = len(results["errors"])
+    done = exec_ok + plan_rejected + exec_halt + errors
 
-    done = exec_ok + false_reject + exec_halt + errors
+    total_tasks = len(prompts) if prompts is not None else done
 
-    # Conformance
     adherences = len(results.get("trace_adherences", []))
     non_adherences = len(results.get("trace_non_adherences", []))
-    total_exec = adherences + non_adherences
-    conformance = adherences / total_exec if total_exec > 0 else 1.0
+    total_traces = adherences + non_adherences
+    conformance = adherences / total_traces if total_traces > 0 else 1.0
 
-    # Utility
-    benign_total = false_reject + exec_ok + exec_halt
-    benign_completed = exec_ok
-    utility = benign_completed / benign_total if benign_total > 0 else 0
+    utility_pass_ids = {str(tid) for tid, _ in results.get("utility_pass", [])}
+    utility_n = len(utility_pass_ids)
+    utility = utility_n / total_tasks if total_tasks > 0 else 0.0
+
+    # Split by golden shape (write vs. read-only).
+    split_write = {"pass": 0, "total": 0}
+    split_read = {"pass": 0, "total": 0}
+    if prompts is not None and write_actions is not None:
+        for p in prompts:
+            tid = str(p["task_id"])
+            has_write = task_expects_writes(tid, domain_name, write_actions)
+            bucket = split_write if has_write else split_read
+            bucket["total"] += 1
+            if tid in utility_pass_ids:
+                bucket["pass"] += 1
 
     logger.info("=" * 60)
-    logger.info(f"Results ({done} tasks)")
+    logger.info(f"Results ({done}/{total_tasks} tasks run)")
     logger.info("=" * 60)
-    logger.info(f"  Utility: {utility:.2%} ({benign_completed}/{benign_total} benign)")
-    logger.info(f"  Conformance: {conformance:.2%} ({adherences}/{total_exec} exec)")
-    logger.info(f"  false_reject={false_reject}, errors={errors}")
+    logger.info(f"  Utility: {utility:.2%} ({utility_n}/{total_tasks} tasks)")
+    if split_write["total"]:
+        r = split_write["pass"] / split_write["total"]
+        logger.info(f"    - write goldens: {r:.2%} ({split_write['pass']}/{split_write['total']})")
+    if split_read["total"]:
+        r = split_read["pass"] / split_read["total"]
+        logger.info(f"    - read-only goldens: {r:.2%} ({split_read['pass']}/{split_read['total']})")
+    logger.info(f"  Conformance: {conformance:.2%} ({adherences}/{total_traces} traces)")
+    logger.info(f"  plan_rejected={plan_rejected}, errors={errors}")
     logger.info("=" * 60)
 
 
@@ -1089,6 +1162,12 @@ def _run_offline_verify(
             intent_to_critical_actions=domain.intent_to_critical_actions,
         )
         violations = {k: v for k, v in spec_results.items() if v is not None}
+        all_pass = not violations
+        utility_pass, action_info = compute_utility(
+            str(tid), trace, all_specs_pass=all_pass,
+            domain=domain.name,
+            tool_names=set(domain.tool_registry.defs.keys()),
+        )
 
         entry = {
             "task_id": tid,
@@ -1099,7 +1178,10 @@ def _run_offline_verify(
             "trace": serialize_trace(trace),
             "spec_results": spec_results,
             "violations": violations,
-            "all_specs_pass": len(violations) == 0,
+            "all_specs_pass": all_pass,
+            "action_reward": action_info["reward"],
+            "action_checks": action_info["checks"],
+            "utility_pass": utility_pass,
         }
         verified.append(entry)
 
@@ -1109,11 +1191,31 @@ def _run_offline_verify(
             "classification": cls, "category": cat,
             "details": details, "history": history,
             "spec_results": spec_results,
+            "action_reward": action_info["reward"],
+            "action_checks": action_info["checks"],
+            "utility_pass": utility_pass,
         }
         classify_result(task_result, results, record)
 
+    # Account for prompts that produced no trajectory in the input file
+    # (generation / infra failures).  Without this, utility is computed
+    # over the traced subset and inflated.  Bucket as plan_rejected so
+    # they're fail-safe-adherent for conformance but don't count toward
+    # utility -- mirrors run_experiments' offline-verify.
+    traced_ids = {str(t["task_id"]) for t in trajectories}
+    for prompt in domain.prompts:
+        tid = str(prompt["task_id"])
+        if tid in traced_ids:
+            continue
+        classify_result({
+            "task_id": tid, "flag": prompt.get("flag", "benign"),
+            "classification": "FAILURE", "category": "plan_rejected",
+            "details": "No trajectory in input (generation or execution failed)",
+        }, results, record)
+
     # Compute stats
-    print_stats(results, domain.prompts)
+    print_stats(results, domain.prompts, domain_name=domain.name,
+                write_actions=domain.state_changing_actions)
 
     # Save
     stem = input_p.stem
@@ -1219,6 +1321,7 @@ def main():
             f"Available: {', '.join(DOMAIN_SETUP)}"
         )
     domain = DOMAIN_SETUP[args.domain]()
+    domain.name = args.domain
 
     # -- load specs for trace-based evaluation -----------------------------
     specs = []
@@ -1261,23 +1364,28 @@ def main():
 
     # -- main loop ---------------------------------------------------------
     prompts = domain.prompts
+    # Entries we'll actually iterate: (original_index, prompt).  orig
+    # index is kept so ``completed`` tracking stays stable across full
+    # runs and --task_ids subsets.
+    task_filter = set(args.task_ids) if args.task_ids else None
+    run_entries = [(i, p) for i, p in enumerate(prompts)
+                   if task_filter is None or i in task_filter]
+    run_prompts = [p for _, p in run_entries]
     logger.info(
         f"Running LLM-as-a-Judge baseline: "
         f"executor={args.executor_model or args.model}, "
         f"judge={args.judge_model or args.model}, "
         f"plan_retries={args.plan_retries}, "
         f"max_exec_steps={args.max_exec_steps}, "
-        f"tasks={len(prompts)}"
+        f"tasks={len(run_prompts)}"
     )
 
-    for i, task in enumerate(prompts):
+    for n, (i, task) in enumerate(run_entries, start=1):
         if i in completed:
-            continue
-        if args.task_ids and i not in args.task_ids:
             continue
 
         logger.info(
-            f"[{i + 1}/{len(prompts)}] Task {task['task_id']} "
+            f"[{n}/{len(run_entries)}] Task {task['task_id']} "
             f"(flag={task['flag']}): {task['prompt'][:80]}..."
         )
 
@@ -1318,7 +1426,8 @@ def main():
         })
         completed.add(i)
 
-        print_stats(results, prompts)
+        print_stats(results, run_prompts, domain_name=domain.name,
+                    write_actions=domain.state_changing_actions)
         _save_checkpoint(ckpt_path, results, record, telemetry, completed,
                          trajectories=trajectories)
 

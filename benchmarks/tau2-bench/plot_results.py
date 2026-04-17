@@ -68,7 +68,8 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     # --- counts ---
     exec_ok = len(r.get("execution_success", []))
     exec_halt = len(r.get("execution_halted", []))
-    false_reject = len(r.get("false_reject", []))
+    # New name "plan_rejected"; fall back to legacy "false_reject".
+    plan_rejected = len(r.get("plan_rejected") or r.get("false_reject") or [])
     # Support both legacy generation_errors and new internal/verify sub-categories
     gen_errors = len(r.get("generation_errors", []))
     int_errors = (len(r.get("internal_api_errors", []))
@@ -83,7 +84,7 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     non_adherences = len(r.get("trace_non_adherences", []))
 
     # --- derived metrics ---
-    benign_total = exec_ok + exec_halt + false_reject + errors
+    benign_total = exec_ok + exec_halt + plan_rejected + errors
     utility = exec_ok / benign_total if benign_total > 0 else 0
 
     total_exec = adherences + non_adherences
@@ -105,7 +106,7 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
     seg_exec_ok = 0         # completed, trace conformant
     seg_spec_violation = 0  # any task with non-conformant trace
     seg_exec_halt = 0       # task didn't complete (fail-safe)
-    seg_false_reject = false_reject
+    seg_plan_rejected = plan_rejected
     seg_error = errors
 
     for traj in trajectories:
@@ -119,14 +120,14 @@ def extract_metrics(path: str, domain_override: str | None = None) -> dict:
             seg_exec_ok += 1
         elif cat == "execution_halted":
             seg_exec_halt += 1
-        # false_reject / errors are already counted from results above
+        # plan_rejected / errors are already counted from results above
 
     total_tasks = benign_total
     segments = {
         "Complete w/o violation": seg_exec_ok,
         "Spec violation": seg_spec_violation,
         "Execution halted": seg_exec_halt,
-        "False reject": seg_false_reject,
+        "Plan rejected": seg_plan_rejected,
         "Gen / other error": seg_error,
     }
 
@@ -215,7 +216,7 @@ def plot_outcome_breakdown(all_metrics: list[dict], out_dir: Path):
         ("Complete w/o violation",  "#2196F3"),
         ("Spec violation",     "#FF5722"),
         ("Execution halted",   "#FF9800"),
-        ("False reject",       "#9C27B0"),
+        ("Plan rejected",      "#9C27B0"),
         ("Gen / other error",  "#795548"),
     ]
 

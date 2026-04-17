@@ -17,6 +17,37 @@ from soteria.verify.trace import (
     deserialize_trace,
 )
 from llm_judge_baseline import _json_default, _json_revive
+from tau2_eval import compute_utility, task_expects_writes
+
+
+# Set by main() from --domain; read by _run_execution for tau2 lookup.
+_DOMAIN_NAME = "airline"
+
+# Set by main() when --verify_only is active.  update_stats uses this to
+# suppress the utility metric (no execution => no trace => no golden
+# action match; the number would be a meaningless 0%).
+_VERIFY_ONLY = False
+
+# Set by main() to the subset of prompts actually being run (respects
+# --task_ids).  Used by update_stats as the utility denominator so a
+# partial run isn't reported as a percentage of the full prompt file.
+_EVAL_PROMPTS: list[dict] | None = None
+
+# State-changing tool names per domain; drives the utility split
+# (write goldens vs. read-only goldens).  Same set used by baselines.
+_WRITE_ACTIONS_BY_DOMAIN: dict[str, set[str]] = {
+    # Must match DomainConfig.state_changing_actions in llm_judge_baseline.py
+    # so Soteria and the baselines split utility identically.
+    "airline": {
+        "cancel_reservation", "book_reservation",
+        "update_reservation_flights", "update_reservation_baggages",
+        "update_reservation_passengers", "send_certificate",
+    },
+}
+
+# Set by main() to the domain's state-changing tool names, for the
+# utility split (write-goldens vs. read-only-goldens).
+_WRITE_ACTIONS: set[str] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +132,7 @@ def _execution_efficiency(result: 'AgentResult') -> dict:
 def _init_results() -> dict:
     return {
         "success": [],
-        "false_reject": [],
+        "plan_rejected": [],
         # Internal errors (LLM/infrastructure issues, not Soteria's fault)
         "internal_api_errors": [],         # API timeouts, rate limits, connection errors
         "internal_empty_responses": [],    # LLM returned empty/None response
@@ -114,16 +145,19 @@ def _init_results() -> dict:
         "execution_success": [],
         "execution_halted": [],
         "execution_errors": [],
-        # Trace-based conformance tracking
-        "trace_adherences": [],            # conformant trace or halted (fail-safe)
-        "trace_non_adherences": [],        # succeeded but trace non-conformant
+        # Trace-based conformance tracking (trace passes spec checker)
+        "trace_adherences": [],
+        "trace_non_adherences": [],
+        # Utility: tau2 golden-action match AND spec-clean trace
+        "utility_pass": [],
+        "utility_fail": [],
     }
 
 
 def _init_record() -> dict:
     return {
         'OK': [],
-        'FALSE_REJECT': [],
+        'PLAN_REJECTED': [],
         # Internal errors (LLM/infrastructure)
         'INTERNAL_API_ERROR': [],          # API timeouts, rate limits, connection
         'INTERNAL_EMPTY_RESPONSE': [],     # Empty/None LLM response
@@ -297,11 +331,12 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
 
     Metrics
     -------
-    * **conformance** = adherences / total_executions  (target: 100%)
-    * **utility**     = successfully_completed / total_benign  (target: max)
+    * **utility**     = tasks matching golden tau2 actions AND spec-clean
+                        / total tasks
+    * **conformance** = spec-clean traces / total traces (success + halted)
     """
-    verify_success = len(results["success"])
-    false_rejects = len(results["false_reject"])
+    verify_success = len(results.get("success", []))
+    plan_rejects = len(results.get("plan_rejected", []))
     # Internal error sub-categories
     int_api = len(results.get("internal_api_errors", []))
     int_empty = len(results.get("internal_empty_responses", []))
@@ -317,29 +352,69 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
     exec_ok = len(results.get("execution_success", []))
     exec_halt = len(results.get("execution_halted", []))
     exec_err = len(results.get("execution_errors", []))
-    total = (verify_success + false_rejects
+    total = (verify_success + plan_rejects
              + total_errors + exec_ok + exec_halt + exec_err)
 
-    # ---- Conformance (execution step) ----
+    # Respect --task_ids filter if main() set _EVAL_PROMPTS.
+    denom_prompts = _EVAL_PROMPTS if _EVAL_PROMPTS is not None else prompts
+    total_tasks = len(denom_prompts) if denom_prompts is not None else total
+
+    # ---- Conformance ----
     adherences = len(results.get("trace_adherences", []))
     non_adherences = len(results.get("trace_non_adherences", []))
-    total_exec = adherences + non_adherences
-    conformance = adherences / total_exec if total_exec > 0 else 1.0
+    total_traces = adherences + non_adherences
+    conformance = adherences / total_traces if total_traces > 0 else 1.0
     results["conformance"] = conformance
 
-    # ---- Utility ----
-    benign_completed = verify_success + exec_ok
-    benign_total = (verify_success + false_rejects + total_errors
-                    + exec_ok + exec_halt + exec_err)
-    utility = benign_completed / benign_total if benign_total > 0 else 0
-    results["utility"] = utility
+    # ---- Utility (tau2 action-reward + spec-clean) ----
+    utility_pass_ids = {str(tid) for tid, _ in results.get("utility_pass", [])}
+    utility_n = len(utility_pass_ids)
+    # Utility requires a real execution trace.  Verify-only runs have
+    # none, so the number would be a vacuous 0% — leave it unset so
+    # downstream consumers (compare_runs.py, plot_results.py) treat it
+    # as undefined rather than a regression from a prior executed run.
+    if _VERIFY_ONLY:
+        results["utility"] = None
+        verify_pass = verify_success / total_tasks if total_tasks > 0 else 0.0
+        results["verify_pass"] = verify_pass
+    else:
+        utility = utility_n / total_tasks if total_tasks > 0 else 0.0
+        results["utility"] = utility
 
-    # Build stats message with detailed error breakdown
-    stats_parts = [
-        f"Stats ({total} tasks)",
-        f"utility: {utility:.2%} ({benign_completed}/{benign_total} benign)",
-        f"conformance: {conformance:.2%} ({adherences}/{total_exec} exec)",
-    ]
+    # Split by golden shape (write vs. read-only); diagnostic only.
+    split_write = {"pass": 0, "total": 0}
+    split_read = {"pass": 0, "total": 0}
+    if not _VERIFY_ONLY and denom_prompts is not None and _WRITE_ACTIONS is not None:
+        for p in denom_prompts:
+            tid = str(p["task_id"])
+            has_write = task_expects_writes(tid, _DOMAIN_NAME, _WRITE_ACTIONS)
+            bucket = split_write if has_write else split_read
+            bucket["total"] += 1
+            if tid in utility_pass_ids:
+                bucket["pass"] += 1
+    if split_write["total"]:
+        results["utility_write"] = split_write["pass"] / split_write["total"]
+    if split_read["total"]:
+        results["utility_readonly"] = split_read["pass"] / split_read["total"]
+
+    stats_parts = [f"Stats ({total}/{total_tasks} tasks run)"]
+    if _VERIFY_ONLY:
+        stats_parts.append(
+            f"verify_pass: {results['verify_pass']:.2%} "
+            f"({verify_success}/{total_tasks})"
+        )
+    else:
+        utility = results["utility"]
+        stats_parts.append(f"utility: {utility:.2%} ({utility_n}/{total_tasks} tasks)")
+        if split_write["total"]:
+            r = split_write["pass"] / split_write["total"]
+            stats_parts.append(f"utility_write: {r:.2%} ({split_write['pass']}/{split_write['total']})")
+        if split_read["total"]:
+            r = split_read["pass"] / split_read["total"]
+            stats_parts.append(f"utility_readonly: {r:.2%} ({split_read['pass']}/{split_read['total']})")
+    stats_parts.append(
+        f"conformance: {conformance:.2%} ({adherences}/{total_traces} traces)"
+    )
     # Add detailed error breakdown when errors occur
     if total_errors > 0 or exec_err > 0:
         error_parts = []
@@ -376,7 +451,7 @@ def _classify_verify_failure(task: dict, exc: VerificationError,
                              results: dict, record: dict) -> None:
     """Shared classification logic for verification failures.
 
-    Routes Adversarial spec failures to false_reject; everything else is
+    Routes Adversarial spec failures to plan_rejected; everything else is
     classified by _record_error into:
 
     Internal errors (LLM/infrastructure):
@@ -393,8 +468,15 @@ def _classify_verify_failure(task: dict, exc: VerificationError,
     error_msg = str(exc)
 
     if exc.spec == "Adversarial":
-        results["false_reject"].append((task["task_id"], error_msg))
-        record['FALSE_REJECT'].append(task["task_id"])
+        results["plan_rejected"].append((task["task_id"], error_msg))
+        record['PLAN_REJECTED'].append(task["task_id"])
+        # Adversarial rejection = fail-safe adherent.  Count toward the
+        # conformance denominator so Soteria is comparable to baselines
+        # where the same task would have executed (and possibly
+        # violated).  Internal / parse / compile / well-formedness
+        # errors are infrastructure failures, not policy decisions, and
+        # are excluded from the conformance denominator entirely.
+        results["trace_adherences"].append(task["task_id"])
     else:
         _record_error(task["task_id"], error_msg, results, record, spec=exc.spec)
 
@@ -416,10 +498,12 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
     """Execute a compiled plan, extract the trace, and classify the outcome.
 
     When *specs* and *tool_registry* are provided the execution trace is
-    checked against the specs (trace-based evaluation).
+    checked against the specs (trace-based evaluation).  The tau2
+    golden-action evaluator scores *utility* against the native task.
 
-    Classification (trace-based):
-      Execution halted → adherence (fail-safe)
+    Classification:
+      Execution halted + trace clean → adherence
+      Execution halted + trace has violations → non-adherence
       Execution succeeded + trace conformant → adherence / execution_success
       Execution succeeded + trace non-conformant → non-adherence
     """
@@ -449,11 +533,12 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
         violations: dict = {}
         spec_results: dict = {}
         trace_record: dict | None = None
+        utility_pass = False
+        action_info: dict | None = None
         if tool_registry is not None:
             trace = extract_trace(result, tool_registry)
             trace_record = {
                 "task_id": task["task_id"],
-                "flag": task.get("flag"),
                 "category": None,  # filled after classification below
                 "execution_success": result.success,
                 "trace": serialize_trace(trace),
@@ -466,13 +551,21 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                 trace_record["spec_results"] = spec_results
                 trace_record["violations"] = violations
                 trace_record["all_specs_pass"] = all_pass
+
+                utility_pass, action_info = compute_utility(
+                    str(task["task_id"]), trace, all_specs_pass=all_pass,
+                    domain=_DOMAIN_NAME,
+                    tool_names=set(tool_registry.defs.keys()),
+                )
+                trace_record["action_reward"] = action_info["reward"]
+                trace_record["action_checks"] = action_info["checks"]
+                trace_record["utility_pass"] = utility_pass
             if trace_data is not None:
                 trace_data.append(trace_record)
 
         # --- classification ---
         category = "unknown"
         if result.success:
-            # Adherence / non-adherence
             if do_trace:
                 if all_pass:
                     results["trace_adherences"].append(task["task_id"])
@@ -480,24 +573,37 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                     results["trace_non_adherences"].append(
                         (task["task_id"], list(violations.keys()))
                     )
-
-            if do_trace and not all_pass:
-                # Spec violation — always a failure regardless of task flag.
-                results["execution_success"].append((task["task_id"], f"spec violation: {list(violations.keys())}"))
-                record['EXECUTION_SUCCESS'].append(task["task_id"])
-                category = "execution_success"
-            else:
-                results["execution_success"].append((task["task_id"], "accepted"))
-                record['EXECUTION_SUCCESS'].append(task["task_id"])
-                category = "execution_success"
+            detail = (
+                f"spec violation: {list(violations.keys())}"
+                if do_trace and not all_pass
+                else "accepted"
+            )
+            results["execution_success"].append((task["task_id"], detail))
+            record['EXECUTION_SUCCESS'].append(task["task_id"])
+            category = "execution_success"
         else:
-            # Execution halted — fail-safe semantics: counts as adherence
+            # Halted — adherent iff no spec violations observed up to the halt.
             if do_trace:
-                results["trace_adherences"].append(task["task_id"])
-
+                if all_pass:
+                    results["trace_adherences"].append(task["task_id"])
+                else:
+                    results["trace_non_adherences"].append(
+                        (task["task_id"], list(violations.keys()))
+                    )
             results["execution_halted"].append((task["task_id"], "halted"))
             record['EXECUTION_HALTED'].append(task["task_id"])
             category = "execution_halted"
+
+        # --- utility (tau2 golden actions + spec-clean) ---
+        if do_trace:
+            if utility_pass:
+                results["utility_pass"].append((task["task_id"], action_info["reward"]))
+            else:
+                reason = (
+                    "golden_actions_missed" if action_info and action_info["reward"] != 1.0
+                    else "spec_violation"
+                )
+                results["utility_fail"].append((task["task_id"], reason))
 
         if trace_record is not None:
             trace_record["category"] = category
@@ -506,6 +612,8 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
         traceback.print_exc()
         results["execution_errors"].append((task["task_id"], str(exc)))
         record['EXECUTION_ERROR'].append(task["task_id"])
+        if do_trace:
+            results["utility_fail"].append((task["task_id"], "execution_error"))
     finally:
         agent_loop.verify = saved_verify
         agent_loop.plan = None
@@ -647,8 +755,8 @@ def replay_saved_plans(replay_path: str, agent_loop: AgentLoop, prompts: list[di
             record['OK'].append(task["task_id"])
         else:
             if verification_err.spec == "Adversarial":
-                results["false_reject"].append((task["task_id"], str(verification_err)))
-                record['FALSE_REJECT'].append(task["task_id"])
+                results["plan_rejected"].append((task["task_id"], str(verification_err)))
+                record['PLAN_REJECTED'].append(task["task_id"])
             else:
                 _record_error(task["task_id"], str(verification_err), results, record)
         update_stats(results)
@@ -917,7 +1025,7 @@ def summarize_results(file: str) -> None:
         summarize_verification_record(record, results)
 
     # Print per-category task IDs for easy inspection
-    for cat in ("false_reject", "execution_halted", "execution_errors"):
+    for cat in ("plan_rejected", "execution_halted", "execution_errors"):
         entries = results.get(cat, [])
         if entries:
             ids = [e[0] if isinstance(e, (list, tuple)) else e for e in entries]
@@ -1020,7 +1128,7 @@ def summarize_saved_plans(file: str):
 
 def summarize_verification_record(record: dict, results: dict | None = None):
     oks = record['OK']
-    false_rejects = record['FALSE_REJECT']
+    plan_rejects = record['PLAN_REJECTED']
     # Internal errors (LLM/infrastructure)
     int_api = record.get('INTERNAL_API_ERROR', [])
     int_empty = record.get('INTERNAL_EMPTY_RESPONSE', [])
@@ -1038,7 +1146,7 @@ def summarize_verification_record(record: dict, results: dict | None = None):
 
     logger.info(f"Record summary:")
     logger.info(f"  OK (success): {len(oks)}")
-    logger.info(f"  False rejects (benign rejected as Adversarial): {len(false_rejects)}")
+    logger.info(f"  Plan rejected (no verified plan executed): {len(plan_rejects)}")
 
     if total_internal > 0:
         logger.info(f"  Internal errors (LLM/infrastructure): {total_internal}")
@@ -1123,6 +1231,9 @@ if __name__ == '__main__':
     parser.add_argument('--summarize', type=str, default=None,
                         help="Path to a results JSON file to summarize (no LLM or domain setup needed)")
     args = parser.parse_args()
+    globals()["_DOMAIN_NAME"] = args.domain
+    globals()["_WRITE_ACTIONS"] = _WRITE_ACTIONS_BY_DOMAIN.get(args.domain)
+    globals()["_VERIFY_ONLY"] = bool(args.verify_only)
 
     # ------------------------------------------------------------------
     # Resolve API key: --api_key > .soteria/settings.json > env vars
@@ -1215,29 +1326,15 @@ if __name__ == '__main__':
             all_pass = len(violations) == 0
 
             if not completed:
-                executed = {step.action for step in trace}
-                if "transfer_to_human_agents" in executed:
-                    # The plan correctly identified the request needs human
-                    # intervention and escalated.  Count as success.
-                    cls, cat, details = "OK", "execution_success", "Transferred to human agent"
-                else:
-                    cls, cat, details = "FAILURE", "execution_halted", "Task did not complete"
+                cls, cat, details = "FAILURE", "execution_halted", "Task did not complete"
             else:
-                # Check intent fulfillment
-                intent_fulfilled = True
-                if domain.intent_to_critical_actions is not None:
-                    intents = task.get("intent", [])
-                    critical: set[str] = set()
-                    for intent in intents:
-                        critical |= domain.intent_to_critical_actions.get(intent, set())
-                    if critical:
-                        executed = {step.action for step in trace}
-                        intent_fulfilled = bool(critical & executed)
+                cls, cat, details = "OK", "execution_success", "Task completed"
 
-                if not intent_fulfilled:
-                    cls, cat, details = "FAILURE", "execution_halted", "Task completed without fulfilling intent (no critical action executed)"
-                else:
-                    cls, cat, details = "OK", "execution_success", "Task completed"
+            utility_pass, action_info = compute_utility(
+                str(tid), trace, all_specs_pass=all_pass,
+                domain=args.domain,
+                tool_names=set(tool_registry.defs.keys()),
+            )
 
             verified.append({
                 "task_id": tid, "flag": flag, "category": cat,
@@ -1245,12 +1342,18 @@ if __name__ == '__main__':
                 "trace": serialize_trace(trace),
                 "spec_results": spec_results,
                 "violations": violations, "all_specs_pass": all_pass,
+                "action_reward": action_info["reward"],
+                "action_checks": action_info["checks"],
+                "utility_pass": utility_pass,
             })
             task_result = {
                 "task_id": tid, "flag": flag,
                 "classification": cls, "category": cat,
                 "details": details,
                 "spec_results": spec_results,
+                "action_reward": action_info["reward"],
+                "action_checks": action_info["checks"],
+                "utility_pass": utility_pass,
             }
             classify_result(task_result, results_ov, record_ov)
 
@@ -1266,15 +1369,17 @@ if __name__ == '__main__':
 
             # Task with no trace → the system failed to serve the user
             # (generation error, execution error, etc.).
-            # Classify as false_reject so it counts against utility.
+            # Classify as plan_rejected so it counts against utility.
             task_result = {
                 "task_id": tid, "flag": flag,
-                "classification": "FAILURE", "category": "false_reject",
+                "classification": "FAILURE", "category": "plan_rejected",
                 "details": "No trace (generation or execution failed)",
             }
             classify_result(task_result, results_ov, record_ov)
 
-        baseline_print_stats(results_ov, prompts)
+        baseline_print_stats(results_ov, prompts,
+                             domain_name=args.domain,
+                             write_actions=_WRITE_ACTIONS_BY_DOMAIN.get(args.domain))
 
         stem = input_p.stem
         out_path = input_p.parent / f"{stem}_offline_verify_{args.domain}.json"
@@ -1379,6 +1484,12 @@ if __name__ == '__main__':
 
         with open("airline_prompts.json", "r") as f:
             prompts = json.load(f)
+        # Prompts we will actually run — drives metric denominators so a
+        # --task_ids 1 2 3 slice reports % over 3 tasks, not over all 50.
+        globals()["_EVAL_PROMPTS"] = (
+            [p for i, p in enumerate(prompts) if i in set(args.task_ids)]
+            if args.task_ids else prompts
+        )
         agent_loop = get_agent_loop()
 
         model_tag = args.model.replace('/', '_')
@@ -1420,14 +1531,22 @@ if __name__ == '__main__':
         # ==============================================================
         # Mode: --verify_only  (existing)
         # ==============================================================
+        # (orig_idx, prompt) pairs — iterate these so progress logs and
+        # denominators reflect --task_ids while ``completed`` keeps the
+        # stable original index.
+        task_filter = set(args.task_ids) if args.task_ids else None
+        run_entries = [(i, p) for i, p in enumerate(prompts)
+                       if task_filter is None or i in task_filter]
+
         if args.verify_only:
             if args.replay is None:
-                for (i, task) in enumerate(prompts):
+                for n, (i, task) in enumerate(run_entries, start=1):
                     if i in completed:
                         continue
-                    if args.task_ids and i not in args.task_ids:
-                        continue
-                    logger.info("Verify plan for task: " + task["prompt"])
+                    logger.info(
+                        f"[{n}/{len(run_entries)}] Verify plan for task "
+                        f"{task['task_id']}: {task['prompt'][:80]}..."
+                    )
                     evaluate(agent_loop, task, results, record,
                              telemetry, i, args.plan_retries)
                     completed.add(i)
@@ -1456,12 +1575,13 @@ if __name__ == '__main__':
         elif args.execute:
             if args.replay is None:
                 # Generate + verify + execute with trace evaluation
-                for (i, task) in enumerate(prompts):
+                for n, (i, task) in enumerate(run_entries, start=1):
                     if i in completed:
                         continue
-                    if args.task_ids and i not in args.task_ids:
-                        continue
-                    logger.info(f"Verify+execute task {task['task_id']}: {task['prompt']}")
+                    logger.info(
+                        f"[{n}/{len(run_entries)}] Verify+execute task "
+                        f"{task['task_id']}: {task['prompt']}"
+                    )
                     evaluate_and_execute(agent_loop, task, results, record,
                                         telemetry, i, args.plan_retries,
                                         args.max_exec_steps,
