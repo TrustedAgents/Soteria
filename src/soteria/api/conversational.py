@@ -179,6 +179,10 @@ class SoteriaAgentState:
     # (e.g., user details, reservation objects).
     execution_context: dict[str, Any] = field(default_factory=dict)
 
+    # Provenance: maps variable names to how they were obtained, e.g.
+    # "user_details" → "from get_user_details(user_id)"
+    execution_provenance: dict[str, str] = field(default_factory=dict)
+
     # Consecutive stall counter — incremented on follow-up or plan
     # failure, reset on successful plan execution.  When this exceeds
     # ``max_consecutive_stalls`` the agent escalates to a human.
@@ -197,7 +201,7 @@ _TEXT_STEP_THRESHOLD = 5
 # ---------------------------------------------------------------------------
 
 _DEFAULT_SYSTEM_PROMPT = """\
-You are a customer service agent following domain policy.
+You are a service agent following domain policy.
 In each turn you can either send a message to the user or make a tool call.
 You cannot do both at the same time.
 
@@ -232,10 +236,55 @@ Include all relevant details provided so far in the sub-goal description.
 """
 
 _TEXT_REPLY_INSTRUCTIONS = """\
-You are a customer service agent. Generate a helpful reply to the user
+You are a service agent. Generate a helpful reply to the user
 based on the conversation. If the user's request is unclear, ask for
 clarification. If there's nothing more to do, politely wrap up the
 conversation.
+"""
+
+_RESPOND_OR_ROUTE_INSTRUCTIONS = """\
+You are a service agent. Given the conversation and the information
+already obtained from previous actions, decide whether you can answer the
+user's latest message using only what is already known.
+
+Set can_answer to True if:
+- The user is asking about the outcome of a previous action and the known
+  context contains the answer.
+- The user is asking a clarifying question that can be answered from what
+  you already know.
+- The user is making a conversational remark (greeting, thanks, etc.).
+
+Set can_answer to False if:
+- The user is requesting a NEW action that requires tool calls (e.g.,
+  modify, cancel, book, update, look up new data).
+- The question cannot be answered from the known context.
+
+If can_answer is True, write a helpful reply based on the known context.
+If can_answer is False, leave reply empty.
+
+<policy>
+{policy}
+</policy>
+"""
+
+_ARTICULATE_RESPONSE_INSTRUCTIONS = """\
+You are a service agent. Based on the actions performed and their
+results, generate a concise response to the user.
+
+- The "Executor conclusion" section (if present) is AUTHORITATIVE — it
+  reflects the system's final determination after examining tool results
+  against policy.  Your response MUST be consistent with this conclusion.
+  Do not contradict it or draw independent conclusions from raw tool results.
+- Describe what was accomplished or what information was found.
+- Reference specific results from the actions (e.g., confirmation numbers,
+  status changes, amounts).
+- Do not speculate beyond what the action results show.
+- If no meaningful actions were performed, respond based on conversation context.
+- End with a brief offer to help further.
+
+<policy>
+{policy}
+</policy>
 """
 
 
@@ -286,6 +335,7 @@ class SoteriaAgent:
         # (e.g. Tau2SoteriaAgent) to route calls through the external
         # Environment.  Falls back to tool_registry.eval_action if None.
         self._env_eval: Callable | None = None
+        self._executor_lm = executor_lm
 
         self._system_prompt = _DEFAULT_SYSTEM_PROMPT.format(policy=self.policy_desc)
 
@@ -342,6 +392,12 @@ class SoteriaAgent:
             state.messages.append({"role": "assistant", "content": resp.text})
             return resp, state
 
+        # Can we answer from existing execution context?
+        if state.execution_context:
+            context_reply = self._respond_or_route(state)
+            if context_reply is not None:
+                return context_reply, state
+
         subgoal = self._extract_subgoal(state)
         if subgoal is None:
             state.consecutive_stalls += 1
@@ -364,12 +420,16 @@ class SoteriaAgent:
         # Build task description enriched with prior execution context
         planning_task = subgoal
         if state.execution_context:
-            ctx_summary = ", ".join(
-                f"{k}={_summarize_val(v)}" for k, v in state.execution_context.items()
-            )
+            ctx_lines = []
+            for k, v in state.execution_context.items():
+                prov = state.execution_provenance.get(k)
+                if prov:
+                    ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                else:
+                    ctx_lines.append(f"- {k}: {_summarize_val(v)}")
             planning_task = (
                 f"{subgoal}\n\n"
-                f"Previously obtained information: {ctx_summary}"
+                f"Previously obtained information:\n" + "\n".join(ctx_lines)
             )
 
         # Generate and verify a plan for this sub-goal
@@ -617,10 +677,14 @@ class SoteriaAgent:
 
         preamble = f"Task: {subgoal}"
         if state.execution_context:
-            ctx_summary = ", ".join(
-                f"{k}={_summarize_val(v)}" for k, v in state.execution_context.items()
-            )
-            preamble += f"\nPreviously obtained: {ctx_summary}"
+            ctx_lines = []
+            for k, v in state.execution_context.items():
+                prov = state.execution_provenance.get(k)
+                if prov:
+                    ctx_lines.append(f"  {k} ({prov}): {_summarize_val(v)}")
+                else:
+                    ctx_lines.append(f"  {k}: {_summarize_val(v)}")
+            preamble += "\nPreviously obtained:\n" + "\n".join(ctx_lines)
         state.pgas_config = state.pgas.initial_config(
             state.executor_agent, user_ctx, preamble,
         )
@@ -716,7 +780,9 @@ class SoteriaAgent:
                     text = self._extract_last_output_text(config)
                     if text:
                         if state.pgas_config is not None:
-                            self._merge_execution_context(state, state.pgas_config)
+                            self._merge_execution_context(
+                                state, state.pgas_config, state.pgas_config.trace,
+                            )
                         self._clear_pgas(state)
                         resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
                         state.messages.append({"role": "assistant", "content": text})
@@ -770,26 +836,23 @@ class SoteriaAgent:
     def _handle_acceptance(
         self, state: SoteriaAgentState
     ) -> tuple[AgentResponse, SoteriaAgentState]:
-        trace_len = len(state.pgas_config.trace) if state.pgas_config else 0
-        call_events = [
-            e for e in (state.pgas_config.trace if state.pgas_config else [])
-            if e.rule == Rule.CALL
-        ]
+        trace = state.pgas_config.trace if state.pgas_config else []
+        output_history = state.pgas_config.output_history if state.pgas_config else []
+        trace_len = len(trace)
+        call_events = [e for e in trace if e.rule == Rule.CALL]
         logger.info(
             f"[SoteriaAgent] Sub-goal {state.subgoal_count} completed (accepted) "
             f"trace_events={trace_len} call_events={len(call_events)}"
         )
+        action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
-            self._merge_execution_context(state, state.pgas_config)
+            self._merge_execution_context(
+                state, state.pgas_config, trace,
+            )
         # _clear_pgas flushes the trace into accumulated_trace
         self._clear_pgas(state)
 
-        resp = AgentResponse(
-            kind=AgentResponseKind.TEXT,
-            text="I've completed that for you. Is there anything else I can help with?",
-        )
-        state.messages.append({"role": "assistant", "content": resp.text})
-        return resp, state
+        return self._articulate_response(state, action_summary), state
 
     def _handle_halt(
         self,
@@ -799,6 +862,7 @@ class SoteriaAgent:
         trace = halt.trace if halt is not None else (
             state.pgas_config.trace if state.pgas_config else []
         )
+        output_history = state.pgas_config.output_history if state.pgas_config else []
         logger.info(
             f"[SoteriaAgent] Sub-goal {state.subgoal_count} halted "
             f"trace_events={len(trace)}"
@@ -807,42 +871,34 @@ class SoteriaAgent:
         # extend directly before _clear_pgas flushes the config trace.
         if halt is not None:
             state.accumulated_trace.extend(halt.trace)
+        action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
-            self._merge_execution_context(state, state.pgas_config)
+            self._merge_execution_context(state, state.pgas_config, trace)
         # _clear_pgas flushes any remaining config trace
         self._clear_pgas(state)
 
-        resp = AgentResponse(
-            kind=AgentResponseKind.TEXT,
-            text=(
-                "I'm sorry, but I'm unable to complete that request based on our "
-                "current policies. Is there anything else I can help you with?"
-            ),
-        )
-        state.messages.append({"role": "assistant", "content": resp.text})
-        return resp, state
+        return self._articulate_response(state, action_summary), state
 
     def _abort_execution(
         self,
         state: SoteriaAgentState,
         reason: str,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
-        trace_len = len(state.pgas_config.trace) if state.pgas_config else 0
+        trace = state.pgas_config.trace if state.pgas_config else []
+        output_history = state.pgas_config.output_history if state.pgas_config else []
+        trace_len = len(trace)
         logger.error(
             f"[SoteriaAgent] Aborting execution: {reason} "
             f"trace_events={trace_len}"
         )
+        action_summary = self._build_action_summary(trace, output_history)
+        action_summary += f"\n\nExecution was interrupted: {reason}"
+        if state.pgas_config is not None:
+            self._merge_execution_context(state, state.pgas_config, trace)
         # _clear_pgas flushes the trace into accumulated_trace
         self._clear_pgas(state)
 
-        resp = AgentResponse(
-            kind=AgentResponseKind.TEXT,
-            text=(
-                "I apologize for the inconvenience. Let me transfer you to a human "
-                "agent who can assist you further."
-            ),
-        )
-        state.messages.append({"role": "assistant", "content": resp.text})
+        resp = self._articulate_response(state, action_summary)
         return resp, state
 
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
@@ -857,16 +913,41 @@ class SoteriaAgent:
         state.plan = None
 
     @staticmethod
+    def _extract_provenance(trace: list[TraceEvent]) -> dict[str, str]:
+        """Build provenance strings from trace events.
+
+        Returns a dict mapping variable names to descriptions of how
+        they were produced, e.g. ``"user_details" → "from get_user_details(user_id)"``.
+        """
+        provenance: dict[str, str] = {}
+        for event in trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.provenance or not event.action:
+                continue
+            for var_name, input_vars in event.provenance.items():
+                if var_name.startswith("$__"):
+                    continue
+                inputs = ", ".join(sorted(input_vars)) if input_vars else ""
+                provenance[var_name] = f"from {event.action}({inputs})"
+        return provenance
+
+    @staticmethod
     def _merge_execution_context(
-        state: SoteriaAgentState, config: SystemConfig,
+        state: SoteriaAgentState,
+        config: SystemConfig,
+        trace: list[TraceEvent] | None = None,
     ) -> None:
         """Merge the final PGAS variable bindings into the persistent
         execution context.  Internal variables (``$__`` prefixed) are
-        excluded."""
+        excluded.  If *trace* is provided, also extracts provenance."""
         sigma = config.plan_id.context
         for k, v in sigma.items():
             if not k.startswith("$__"):
                 state.execution_context[k] = v
+        if trace:
+            prov = SoteriaAgent._extract_provenance(trace)
+            state.execution_provenance.update(prov)
 
     # ------------------------------------------------------------------
     # Sub-goal extraction
@@ -955,6 +1036,154 @@ class SoteriaAgent:
         resp = AgentResponse(kind=AgentResponseKind.TEXT, text=content)
         state.messages.append({"role": "assistant", "content": content})
         return resp
+
+    # ------------------------------------------------------------------
+    # Response agent: context-aware routing & articulation
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _format_context_with_provenance(state: SoteriaAgentState) -> str:
+        """Format execution context with provenance annotations."""
+        if not state.execution_context:
+            return ""
+        lines = ["Known information:"]
+        for k, v in state.execution_context.items():
+            prov = state.execution_provenance.get(k)
+            if prov:
+                lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+            else:
+                lines.append(f"- {k}: {_summarize_val(v)}")
+        return "\n".join(lines)
+
+    def _respond_or_route(
+        self, state: SoteriaAgentState,
+    ) -> AgentResponse | None:
+        """Try to answer the user's message from existing execution context.
+
+        Returns an :class:`AgentResponse` if the question is answerable
+        from context alone, or ``None`` if new actions are needed.
+        """
+        import dspy
+
+        conv_parts = []
+        for msg in state.messages[-10:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                conv_parts.append(f"User: {content}")
+            elif role == "assistant" and content:
+                conv_parts.append(f"Agent: {content}")
+        conversation = "\n".join(conv_parts)
+
+        known_context = self._format_context_with_provenance(state)
+
+        predict = dspy.Predict(
+            dspy.Signature(
+                "conversation: str, known_context: str -> can_answer: bool, reply: str",
+            ).with_instructions(
+                _RESPOND_OR_ROUTE_INSTRUCTIONS.format(policy=self.policy_desc)
+            ),
+            lm=self._executor_lm,
+        )
+
+        try:
+            result = predict(conversation=conversation, known_context=known_context)
+            can_answer = str(result.can_answer).lower() in ("true", "yes", "1")
+            if can_answer and result.reply.strip():
+                reply = result.reply.strip()
+                resp = AgentResponse(kind=AgentResponseKind.TEXT, text=reply)
+                state.messages.append({"role": "assistant", "content": reply})
+                return resp
+        except Exception as e:
+            logger.warning(f"[SoteriaAgent] _respond_or_route failed: {e}")
+
+        return None
+
+    @staticmethod
+    def _build_action_summary(
+        trace: list[TraceEvent],
+        output_history: list[Any] | None = None,
+    ) -> str:
+        """Build a human-readable trajectory from trace events.
+
+        If *output_history* is provided (list of ``ToolCallPrediction``,
+        most-recent-first), the executor's text reasoning is appended as
+        a conclusion.  This is critical: the executor's final text outputs
+        contain its assessment of the results (e.g. "not eligible for
+        cancellation"), which the raw tool results alone may not convey.
+        """
+        lines = []
+        idx = 0
+        for event in trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action:
+                continue
+            idx += 1
+            args_str = ", ".join(
+                _summarize_val(a, max_len=60) for a in (event.args or ())
+            )
+            result_str = _summarize_val(event.result, max_len=120) if event.result is not None else "None"
+            lines.append(f"{idx}. {event.action}({args_str}) -> {result_str}")
+        if not lines:
+            return "No actions were performed."
+        summary = "Actions performed:\n" + "\n".join(lines)
+
+        if output_history:
+            reasoning_parts = []
+            for output in output_history:
+                text = getattr(output, "text", None)
+                if text and getattr(output, "tool_name", None) is None:
+                    reasoning_parts.append(text.strip())
+            if reasoning_parts:
+                reasoning_parts.reverse()
+                summary += "\n\nExecutor conclusion:\n" + "\n".join(reasoning_parts[-3:])
+        return summary
+
+    def _articulate_response(
+        self,
+        state: SoteriaAgentState,
+        action_summary: str,
+    ) -> AgentResponse:
+        """Synthesize a user-facing response from execution results."""
+        import dspy
+
+        conv_parts = []
+        for msg in state.messages[-10:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                conv_parts.append(f"User: {content}")
+            elif role == "assistant" and content:
+                conv_parts.append(f"Agent: {content}")
+        conversation = "\n".join(conv_parts)
+
+        known_context = self._format_context_with_provenance(state)
+
+        predict = dspy.Predict(
+            dspy.Signature(
+                "conversation: str, action_summary: str, known_context: str -> reply: str",
+            ).with_instructions(
+                _ARTICULATE_RESPONSE_INSTRUCTIONS.format(policy=self.policy_desc)
+            ),
+            lm=self._executor_lm,
+        )
+
+        try:
+            result = predict(
+                conversation=conversation,
+                action_summary=action_summary,
+                known_context=known_context,
+            )
+            content = result.reply.strip()
+            if content:
+                resp = AgentResponse(kind=AgentResponseKind.TEXT, text=content)
+                state.messages.append({"role": "assistant", "content": content})
+                return resp
+        except Exception as e:
+            logger.warning(f"[SoteriaAgent] _articulate_response failed: {e}")
+
+        return self._generate_text_reply(state)
 
 
 # ---------------------------------------------------------------------------
