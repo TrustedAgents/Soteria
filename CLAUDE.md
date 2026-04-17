@@ -33,29 +33,47 @@ git submodule update --init --recursive
 pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
 export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
 
-# Run benchmark experiments (from benchmarks/tau2-bench/)
+# Non-conversational eval (from benchmarks/tau2-bench/) — airline or retail
 python run_experiments.py --domain airline --model openai/gpt-4o --execute
 python run_experiments.py --domain airline --model openai/gpt-4o --verify_only
 python run_experiments.py --domain airline --model openai/gpt-4o --execute --replay plans/airline/plans.json
+python run_experiments.py --domain retail --model openai/gpt-4o --execute
+
+# Re-score an existing result file without re-running the LLM
+python run_experiments.py --domain airline --model openai/gpt-4o --offline_verify results/anchor/<file>.json
+
+# Baselines for comparison
+python llm_judge_baseline.py    --domain airline --model openai/gpt-4o
+python no_guardrail_baseline.py --domain airline --model openai/gpt-4o
+
+# Conversational eval (uses tau2-bench orchestrator end-to-end)
+python run_conversational.py --domain airline --model openai/gpt-4o
 ```
+
+API keys / model endpoints are loaded from `.soteria/settings.json` (see
+`src/soteria/settings.py`).  `--api_key` / `--base_url` override.
 
 ## Testing
 
 Two CI jobs with different dependency requirements:
 
 **Unit tests** — no submodule or LLM needed, should stay under 60s:
-- `test_list_dict_encoding.py` — Z3 list/dict encoding, all HOF tiers
+- `test_list_dict_encoding.py` — Z3 list/dict encoding, all HOF tiers, protected-map registry
 - `test_expr_parser.py` — DSL expression parser
-- `test_dsl_parser.py` — Plan DSL parser
+- `test_py_parser.py` — Python-AST plan parser (primary) + batch error reporting
+- `test_dsl_parser.py` — Legacy brace-DSL parser (compat for older fixtures)
 - `test_progress.py` — Well-formedness checks (toy tools, no tau2)
-- `test_plan_serializer.py` — Plan JSON serialization
-- `test_planner_retry.py` — Planner retry loop: error signatures, escalation guidance, history capping
+- `test_plan_serializer.py` / `test_plan_serializer_v2.py` — Plan JSON (de)serialization
+- `test_planner_retry.py` — Planner retry loop
+- `test_path_variable_analysis.py` — Path-sensitive guard variable analysis
+- `test_foreach_spec.py` — Foreach-aware spec verification
 - `test_time_travel.py` — partial (excludes `airline_tools`, `TestRewindSafety`, `TestTimeTravelIntegration`)
 
 **Integration tests** — require tau2-bench submodule + `TAU2_DATA_DIR`:
 - `test_plan_verification.py` — Full plan verification against airline domain
 - `test_trace_evaluator.py` — Runtime trace evaluation
 - `test_time_travel.py` — Full suite including rewind safety and airline tools
+- `test_conversational.py` — End-to-end conversational eval
 
 **Pytest markers**: `@pytest.mark.slow` for expensive tests, `@pytest.mark.requires_api` for live LLM tests (skipped by default, enable with `--run-api-tests`).
 
@@ -101,14 +119,16 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 ### `src/soteria/utils/` — Compiler, Z3 Encoding, Parsing
 
-- **`z3_types.py`** — Z3 type encodings (no soteria dependencies). Lists as `ListArr_T { mk_list(list_elems: Array(Int, T), list_len: Int) }`. Dicts as `DictMap_K_V { mk_dict(dict_vals: Array(K,V), dict_keys: Array(K,Bool)) }`. All list HOFs are axiomatized: `list_map_expr`/`list_mapi_expr` (unique UF per call site + axioms), `list_fold_uf`/`list_count_uf` (RecFunctions), `list_indexof_uf` (UF). All return `(expr, axioms: list[BoolRef])`.
+- **`z3_types.py`** — Z3 type encodings (no soteria dependencies). Lists as `ListArr_T { mk_list(list_elems: Array(Int, T), list_len: Int) }`. Dicts as `DictMap_K_V { mk_dict(dict_vals: Array(K,V), dict_keys: Array(K,Bool)) }`. All list HOFs are axiomatized: `list_map_expr`/`list_mapi_expr` (unique UF per call site + axioms), `list_fold_uf`/`list_count_uf` (RecFunctions), `list_indexof_uf` (UF). All return `(expr, axioms: list[BoolRef])`. `protect_map_registry()` pins built-in sub-plan entries across `reset_map_registry()` calls.
 - **`z3_eval.py`** — `to_z3`/`from_z3` for Python↔Z3 conversion. `eval_z3` is the runtime evaluator extending `from_z3` with concrete UF evaluation (walks AST via `_contains_eval_uf`). `eval_expr` evaluates DSL expression strings in concrete state.
 - **`expr_parser.py`** — Parses DSL expressions into Z3 ASTs. Grammar: `expr → or → and → not → cmp → add → mul → postfix → atom`. `seq_*` builtins dispatch to ListArr or native Z3 Seq ops based on sort. `parse_expr_with_axioms()` returns `(expr, axioms)`.
-- **`dsl_parser.py`** — Plan DSL text parsing. `parse_plan`/`parse_plans` → `PlanDef`. `_find_matching_brace` skips `hint` lines entirely (they may contain unescaped apostrophes).
-- **`compile.py`** — Plan compiler and **re-export hub**. Re-exports all public symbols from sibling modules for backward compatibility. New code should import from the specific module directly.
+- **`py_parser.py`** — Primary plan parser. Consumes Python source via `ast.parse` and returns `PlanDef`. `_BatchCollector` aggregates every structural error in one pass so one retry round fixes all sites (feedback formatted in `api/planner.py`). `parse_plans_py` is the entry point; `Plan.parse_from` wraps it.
+- **`dsl_parser.py`** — Legacy brace-DSL parser. Retained for older test fixtures via `Plan._parse_legacy_dsl_for_tests`; new code must use `py_parser.py`.
+- **`compile.py`** — Plan compiler and **re-export hub**. `validate_plan_expressions` / `_extract_guard_variables` take a `known_type_names` set so dotted type access like `Passenger.make(...)` is not flagged as a free variable. Re-exports public symbols from sibling modules for back-compat.
 - **`registry.py`** — `ToolRegistry` (maps action names to callables), `PlanRegistry` (sub-plans with derived contracts), `tool_def_from_callable`, `derive_plan_contract`.
 - **`data_model_transformer.py`** — Converts Python types (Pydantic/dataclass) to Z3 sorts.
-- **`plan_serializer.py`** — JSON serialization/deserialization of compiled plans.
+- **`plan_serializer.py` / `plan_serializer_v2.py`** — JSON (de)serialization of compiled plans (v2 is the current format; v1 is kept for replay compatibility).
+- **`precondition_propagator.py`**, **`redundant_guard_detector.py`**, **`unrolling.py`**, **`contract_suggester.py`** — static-analysis helpers the planner / verifier use for guard cleanup and diagnostic generation.
 
 ### `src/soteria/verify/` — Verification Pipeline
 - **`progress.py`**: Well-formedness checks — `guard_feasible()`, `precondition_feasible()`, `ensures_hold()`. Each creates a fresh Z3 Solver per state (prevents global state leakage). Skips `$__result__` vars from solver context (eliminates duplicate quantified postconditions). `guard_feasible` processes states in topological order with per-arm fallback for complex PCs. `_relevant_axioms()` filters axioms to those sharing free variables with the current state context.
@@ -119,9 +139,14 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 ### `src/soteria/api/` — Agent API
 - **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. Supports `Decomposer` (`use_decomposer=True`) and **TimeTravel** (`enable_time_travel=True`) with two-tier recovery (rewind + incremental replan).
-- **`planner.py`**: LLM-based plan generation with retry on verification failure.
+- **`planner.py`**: LLM-based plan generation with retry on verification failure. Error feedback is categorised (parse, compile, well-formedness, spec) and batched — one retry surfaces every site.
 - **`executor.py`**: Plan execution engine.
 - **`decomposer.py`**: Breaks tasks into sub-goals with `strategy="reuse"` or `"fresh"`.
+- **`error_handlers.py`**: Maps `VerificationError.spec` values to LLM-facing fix guidance and loads the relevant `prompts/mistakes/*.md` snippet.
+- **`conversational.py`**: `SoteriaAgent` — generic plan-guarded conversational agent. Per-sub-goal planning + PGAS execution in a step-and-yield loop. Framework-agnostic; `benchmarks/tau2-bench/soteria_agent.py` provides the tau2-bench adapter.
+
+### `src/soteria/settings.py` — Credential & endpoint resolution
+Reads `.soteria/settings.json` (walked up from cwd).  `resolve_api_key`, `resolve_base_url`, `get_settings_error_message` are the public helpers — the three eval scripts and `run_conversational.py` all route through them instead of reading env vars directly.
 
 ## Key Design Decisions
 
@@ -165,6 +190,32 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 20. **`_state_eq` uses batched solver calls** — mismatched variables are collected first, then checked in a single `check_tauto(z3.And(...))` call instead of one solver invocation per variable.
 
+## Benchmarks (`benchmarks/tau2-bench/`)
+
+Two domains supported: `airline` and `retail`.  Per-domain data lives
+alongside (`{domain}_specs.py`, `{domain}_tools.py` / `tools.py`,
+`{domain}_prompts.json`, `plans/{domain}/*.plan`).  `DomainConfig` in
+`llm_judge_baseline.py` and `_WRITE_ACTIONS_BY_DOMAIN` in
+`run_experiments.py` must stay in sync when adding tools.
+
+Three eval entry points, all sharing the same metric definitions:
+
+| Script | What it runs |
+|---|---|
+| `run_experiments.py` | Soteria (plan-guarded) |
+| `llm_judge_baseline.py` | LLM-judge baseline (planner + per-call judge) |
+| `no_guardrail_baseline.py` | Unguarded LLM baseline |
+
+**Metrics** (all via `tau2_eval.py`):
+- **Utility** = `tau2_action_reward == 1.0  AND  no spec violations`, denominated over all (filtered) prompts.  `tau2_action_reward` replays the trace's tool calls against tau2-bench's `ActionEvaluator` on the native `tasks.json` goldens.  Split diagnostics: `utility_write` (goldens include a state-changing tool) vs. `utility_readonly` (empty or read-only goldens).
+- **Conformance** = spec-clean traces (or fail-safe pre-execution rejects) / all evaluated tasks.  Soteria verify-time rejections and baseline judge rejections both count as adherent.
+- **`--verify_only`** runs write `results["utility"] = None` and a `verify_pass` rate instead — `compare_runs.py` skips `None` metrics.
+- **Bucket names**: `plan_rejected` (verify/judge stopped the plan), `execution_success`, `execution_halted`, `trace_adherences` / `trace_non_adherences`, plus internal / parse / compile / well-formedness / spec error sub-buckets.
+
+The conversational pipeline (`run_conversational.py` + `soteria_agent.py`)
+runs tau2-bench's own orchestrator with Soteria driving agent actions;
+outputs are tau2's native `SimulationRun` objects.
+
 ## Maintenance
 
 **Keep `src/soteria/api/prompts/plan_syntax.md` in sync** whenever the plan parser or compiler changes. This is the LLM-facing reference for plan syntax. Update on changes to: `py_parser.py` (plan structure), `expr_parser.py` (expression grammar), `z3_types.py`/`data_model_transformer.py` (types).
@@ -175,7 +226,7 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 **Solver limits**: `progress.py` sets Z3 solver timeout to 10s and memory to 64GB per state check. `pgraph.py` sets 30s timeout and 64GB for spec checking.
 
-**`reset_map_registry()`**: Clears the `seq_map` UF registry between planning trials (called in the planner retry loop). `reset_solver()` also calls it. Prevents unbounded memory growth from accumulated map entries.
+**`reset_map_registry()`**: Clears transient `seq_map` / `seq_mapi` UF entries between planning trials.  Call `protect_map_registry()` after compiling built-in sub-plans so their `__map_N` entries survive resets — otherwise runtime evaluation of `__map_N(concrete_list)` fails with "multiple possible values found" after the first reset.  The airline + retail setup functions both call it.
 
 **Backward compatibility**: `compile.py` re-exports all public symbols from `z3_types`, `z3_eval`, `registry`, and `dsl_parser`. `from soteria.utils.compile import X` works. New code should import from the specific module directly.
 
