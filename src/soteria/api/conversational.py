@@ -1,0 +1,1009 @@
+"""SoteriaAgent — generic plan-guarded conversational agent.
+
+Provides per-sub-goal planning and PGAS execution in a step-and-yield
+pattern.  The agent identifies sub-goals from user messages, generates
+and verifies a small plan for each, and executes it via PGAS — yielding
+tool calls back to the caller whenever external execution is needed.
+
+This module is framework-agnostic: it defines a generic response type
+(:class:`AgentResponse`) and delegates message-format translation to
+subclasses or wrappers (e.g. a tau2-bench adapter).
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Callable, Literal
+
+from loguru import logger
+
+from soteria.api.agent import (
+    AgentLoop,
+    Telemetry,
+    _ExecutorAgent,
+    _var_aware_parse_call,
+)
+from soteria.api.executor import Executor
+from soteria.plan.annotation import Auto
+from soteria.plan.plan import Plan
+from soteria.plan.transition import Val
+from soteria.system import PGAS, Halt, Rule, SystemConfig, TraceEvent
+from soteria.utils.compile import PlanRegistry, ToolRegistry
+from soteria.utils.exceptions import VerificationError
+from soteria.verify.language.core import Spec
+
+
+# ---------------------------------------------------------------------------
+# Step-and-yield sentinel
+# ---------------------------------------------------------------------------
+
+class _ToolCallYield(Exception):
+    """Raised inside ``eval_action`` to suspend PGAS and yield the pending
+    tool call back to the caller."""
+
+    def __init__(self, action: str, args: tuple[Val, ...]) -> None:
+        self.action = action
+        self.args = args
+
+
+class _FollowUp(str):
+    """Sentinel returned by ``_extract_subgoal`` when the sub-goal is
+    identified but not ready — the string value is a follow-up question
+    to ask the user for missing information."""
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Arg format bridging
+# ---------------------------------------------------------------------------
+
+def positional_to_named(
+    action: str,
+    args: tuple[Val, ...],
+    tool_registry: ToolRegistry,
+) -> dict[str, Any]:
+    """Convert PGAS positional args to a named-args dict.
+
+    Raises :class:`ValueError` if the number of args doesn't match
+    the tool's parameter count.
+    """
+    tool_def = tool_registry.defs.get(action)
+    if tool_def is None:
+        raise ValueError(f"Unknown tool: {action}")
+    params = tool_def.parameters
+    if len(args) != len(params):
+        raise ValueError(
+            f"Arity mismatch for {action}: expected {len(params)} args "
+            f"({', '.join(p.name for p in params)}), got {len(args)}"
+        )
+    return {param.name: args[i] for i, param in enumerate(params)}
+
+
+def named_to_positional(
+    action: str,
+    kwargs: dict[str, Any],
+    tool_registry: ToolRegistry,
+) -> tuple[Val, ...]:
+    """Convert a named-args dict to PGAS positional args.
+
+    Raises :class:`ValueError` if required parameters are missing or
+    unknown keys are present.
+    """
+    tool_def = tool_registry.defs.get(action)
+    if tool_def is None:
+        raise ValueError(f"Unknown tool: {action}")
+    params = tool_def.parameters
+    expected = {p.name for p in params}
+    provided = set(kwargs.keys())
+    missing = expected - provided
+    if missing:
+        raise ValueError(
+            f"Missing required args for {action}: {sorted(missing)}"
+        )
+    unknown = provided - expected
+    if unknown:
+        raise ValueError(
+            f"Unknown args for {action}: {sorted(unknown)}. "
+            f"Expected: {sorted(expected)}"
+        )
+    return tuple(kwargs[p.name] for p in params)
+
+
+# ---------------------------------------------------------------------------
+# Generic response types
+# ---------------------------------------------------------------------------
+
+class AgentResponseKind(str, Enum):
+    """Discriminator for :class:`AgentResponse`."""
+    TEXT = "text"
+    TOOL_CALL = "tool_call"
+
+
+@dataclass
+class AgentResponse:
+    """Framework-agnostic response from the agent.
+
+    Exactly one of *text* or *tool_call* semantics is active per instance:
+
+    * ``kind == TEXT``: *text* is the agent's reply to the user.
+    * ``kind == TOOL_CALL``: *tool_name*, *tool_args*, *tool_call_id* describe
+      the tool invocation that the caller must execute and feed back.
+    """
+    kind: AgentResponseKind
+    text: str | None = None
+    tool_name: str | None = None
+    tool_args: dict[str, Any] | None = None
+    tool_call_id: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Agent state
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SoteriaAgentState:
+    """Mutable state carried across conversational turns."""
+
+    # System instruction (set once at init, includes policy)
+    system_prompt: str = ""
+
+    # Conversation history (stored as plain dicts for framework independence)
+    messages: list[dict[str, Any]] = field(default_factory=list)
+
+    # Execution mode
+    mode: Literal["conversation", "executing"] = "conversation"
+
+    # Active PGAS execution (only set during "executing" mode)
+    pgas: PGAS | None = None
+    pgas_config: SystemConfig | None = None
+    executor_agent: _ExecutorAgent | None = None
+    plan: Plan | None = None
+
+    # Pending tool call waiting for external result
+    pending_action: str | None = None
+    pending_args: tuple[Val, ...] | None = None
+    pending_tool_call_id: str | None = None
+
+    # Stored deferred eval_action closure (re-installed after tool result)
+    deferred_eval_action: Any = None
+
+    # Trace accumulation across sub-goals
+    accumulated_trace: list[TraceEvent] = field(default_factory=list)
+    subgoal_count: int = 0
+
+    # Execution context carried across sub-goals.  After each sub-goal
+    # completes, the final PGAS variable bindings (sigma) are merged in
+    # so that subsequent plans can reference previously looked-up data
+    # (e.g., user details, reservation objects).
+    execution_context: dict[str, Any] = field(default_factory=dict)
+
+    # Consecutive stall counter — incremented on follow-up or plan
+    # failure, reset on successful plan execution.  When this exceeds
+    # ``max_consecutive_stalls`` the agent escalates to a human.
+    consecutive_stalls: int = 0
+
+    # Telemetry
+    telemetry: Telemetry = field(default_factory=Telemetry)
+
+
+# Number of consecutive text-only (Rule.STEP) outputs before the agent
+# considers the executor stuck and surfaces the text to the caller.
+_TEXT_STEP_THRESHOLD = 5
+
+# ---------------------------------------------------------------------------
+# SoteriaAgent
+# ---------------------------------------------------------------------------
+
+_DEFAULT_SYSTEM_PROMPT = """\
+You are a customer service agent following domain policy.
+In each turn you can either send a message to the user or make a tool call.
+You cannot do both at the same time.
+
+When a user makes a request, identify the specific sub-goal (e.g., cancel a
+reservation, modify a flight, check status) and state it clearly so the
+planning system can generate a verified plan for it.
+
+Always follow the policy. Always make sure you generate valid JSON only.
+
+<policy>
+{policy}
+</policy>
+"""
+
+_SUBGOAL_EXTRACTION_INSTRUCTIONS = """\
+Given the conversation so far:
+
+1. Identify the user's current sub-goal — a specific request that requires
+   tool calls to fulfill.
+2. Decide whether there is enough information to BEGIN working on it.
+   A sub-goal is "ready" when the user has provided enough to start — even
+   if some details are missing, as long as the available tools can look
+   them up. For example, if the user provides a user ID, the agent can
+   look up their reservations; a reservation ID can reveal flight details,
+   etc. Only set is_ready to False if the user has not provided ANY
+   identifying information that tools could use as a starting point.
+3. Set is_actionable to False if there is no clear request that needs
+   tool calls (e.g., just chatting, asking a general question, or
+   providing information in response to a follow-up).
+
+Include all relevant details provided so far in the sub-goal description.
+"""
+
+_TEXT_REPLY_INSTRUCTIONS = """\
+You are a customer service agent. Generate a helpful reply to the user
+based on the conversation. If the user's request is unclear, ask for
+clarification. If there's nothing more to do, politely wrap up the
+conversation.
+"""
+
+
+class SoteriaAgent:
+    """Plan-guarded conversational agent.
+
+    Framework-agnostic core that:
+    - Identifies sub-goals from user messages
+    - Generates and verifies a small plan per sub-goal via Soteria's Planner
+    - Executes the plan via PGAS, yielding tool calls as :class:`AgentResponse`
+
+    Subclasses or wrappers translate between the generic
+    :class:`AgentResponse` and framework-specific message types.
+    """
+
+    def __init__(
+        self,
+        *,
+        tool_registry: ToolRegistry,
+        plan_registry: PlanRegistry,
+        domain_policy: str,
+        specs: list[Spec] | None = None,
+        policy_desc: str | None = None,
+        planner_lm: Any | None = None,
+        executor_lm: Any | None = None,
+        decomposer_lm: Any | None = None,
+        use_decomposer: bool = False,
+        plan_retries: int = 5,
+        unrolling_bound: int = 2,
+        external_tool_names: set[str] | None = None,
+        max_consecutive_stalls: int = 5,
+    ) -> None:
+        self.tool_registry = tool_registry
+        self.plan_registry = plan_registry
+        self.domain_policy = domain_policy
+        self.specs = specs or []
+        self.policy_desc = policy_desc or domain_policy
+        self.plan_retries = plan_retries
+        self.max_consecutive_stalls = max_consecutive_stalls
+
+        # Tools available in the external environment (e.g. tau2-bench).
+        # Tool calls for these are yielded to the orchestrator; all other
+        # tools in the registry are executed locally.
+        self._external_tool_names: set[str] = external_tool_names or set()
+
+        # Callback for executing external tools synchronously (used
+        # inside sub-plans where we can't yield).  Set by the adapter
+        # (e.g. Tau2SoteriaAgent) to route calls through the external
+        # Environment.  Falls back to tool_registry.eval_action if None.
+        self._env_eval: Callable | None = None
+
+        self._system_prompt = _DEFAULT_SYSTEM_PROMPT.format(policy=self.policy_desc)
+
+        # AgentLoop for plan generation
+        self._agent_loop = AgentLoop(
+            tool_registry=tool_registry,
+            plan_registry=plan_registry,
+            specs=self.specs,
+            policy_desc=self.policy_desc,
+            planner_lm=planner_lm,
+            executor_lm=executor_lm,
+            decomposer_lm=decomposer_lm,
+            use_decomposer=use_decomposer,
+            unrolling_bound=unrolling_bound,
+        )
+
+        # Executor for PGAS
+        self._executor = Executor(lm=executor_lm)
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def init_state(self) -> SoteriaAgentState:
+        """Create a fresh agent state with the system prompt baked in."""
+        return SoteriaAgentState(system_prompt=self._system_prompt)
+
+    def handle_user_message(
+        self,
+        text: str,
+        state: SoteriaAgentState,
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        """Process a user message: identify sub-goal, plan, start PGAS.
+
+        Called when the agent is in *conversation* mode.
+        """
+        state.messages.append({"role": "user", "content": text})
+
+        # Check for stall loop — if we've been going back and forth
+        # without making progress, escalate instead of continuing.
+        if state.consecutive_stalls >= self.max_consecutive_stalls:
+            logger.warning(
+                f"[SoteriaAgent] Stall limit reached "
+                f"({state.consecutive_stalls} consecutive stalls), escalating"
+            )
+            state.consecutive_stalls = 0
+            resp = AgentResponse(
+                kind=AgentResponseKind.TEXT,
+                text=(
+                    "I'm unable to proceed with the available information. "
+                    "Let me transfer you to a specialist who can help further."
+                ),
+            )
+            state.messages.append({"role": "assistant", "content": resp.text})
+            return resp, state
+
+        subgoal = self._extract_subgoal(state)
+        if subgoal is None:
+            state.consecutive_stalls += 1
+            reply = self._generate_text_reply(state)
+            return reply, state
+
+        # Sub-goal identified but missing information — return the
+        # follow-up question instead of planning.
+        if isinstance(subgoal, _FollowUp):
+            state.consecutive_stalls += 1
+            resp = AgentResponse(kind=AgentResponseKind.TEXT, text=str(subgoal))
+            return resp, state
+
+        # Ready to act — reset stall counter
+        state.consecutive_stalls = 0
+
+        logger.info(f"[SoteriaAgent] Identified sub-goal: {subgoal}")
+        state.subgoal_count += 1
+
+        # Build task description enriched with prior execution context
+        planning_task = subgoal
+        if state.execution_context:
+            ctx_summary = ", ".join(
+                f"{k}={_summarize_val(v)}" for k, v in state.execution_context.items()
+            )
+            planning_task = (
+                f"{subgoal}\n\n"
+                f"Previously obtained information: {ctx_summary}"
+            )
+
+        # Generate and verify a plan for this sub-goal
+        try:
+            self._agent_loop.reset()
+            plans = self._agent_loop.make_plan(
+                task=planning_task, num_retries=self.plan_retries,
+            )
+            plan = plans.get("main") or next(iter(plans.values()))
+        except VerificationError as e:
+            logger.warning(f"[SoteriaAgent] Plan generation failed: {e}")
+            # "Adversarial" spec means the plan has only halting states.
+            # In a conversational setting this often means the user hasn't
+            # provided enough information rather than a truly adversarial
+            # request.  Fall back to a text reply so the agent can ask
+            # for clarification instead of rejecting outright.
+            if e.spec == "Adversarial":
+                logger.info("[SoteriaAgent] Plan all-halting — falling back to text reply")
+                state.subgoal_count -= 1  # undo premature increment
+                state.consecutive_stalls += 1
+                return self._generate_text_reply(state), state
+            resp = AgentResponse(
+                kind=AgentResponseKind.TEXT,
+                text=f"I'm sorry, but I'm unable to process that request. {e}",
+            )
+            state.messages.append({"role": "assistant", "content": resp.text})
+            return resp, state
+        except Exception as e:
+            logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
+            resp = AgentResponse(
+                kind=AgentResponseKind.TEXT,
+                text=(
+                    "I apologize, but I encountered an error processing your request. "
+                    "Let me transfer you to a human agent for assistance."
+                ),
+            )
+            state.messages.append({"role": "assistant", "content": resp.text})
+            return resp, state
+
+        # Initialize PGAS
+        self._init_pgas(state, plan, subgoal)
+        state.mode = "executing"
+
+        return self._step_until_yield(state)
+
+    def handle_tool_result(
+        self,
+        result: Any,
+        error: bool,
+        state: SoteriaAgentState,
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        """Feed a tool execution result back into PGAS and continue.
+
+        Called when the agent is in *executing* mode, after the caller
+        has executed the tool call from the previous :class:`AgentResponse`.
+        """
+        assert state.pgas is not None
+        assert state.pgas_config is not None
+        assert state.pending_action is not None
+
+        # Coerce the result to the expected type if it's a plain dict or
+        # list of dicts.  External tool execution (e.g. tau2-bench
+        # Environment) returns JSON-parsed dicts, but PGAS postcondition
+        # checking needs typed DataModel (Pydantic) instances for Z3
+        # conversion.
+        if not error and isinstance(result, (dict, list)):
+            result = self._coerce_tool_result(state.pending_action, result)
+
+        sigma_types = {k: type(v).__name__ for k, v in state.pgas_config.plan_id.context.items()}
+        logger.debug(
+            f"[SoteriaAgent] handle_tool_result: action={state.pending_action} "
+            f"result_type={type(result).__name__} error={error} "
+            f"sigma_types={sigma_types}"
+        )
+
+        # Install eval_action that returns the cached result
+        if error:
+            state.pgas.eval_action = lambda _f, _a: (None, str(result))
+        else:
+            state.pgas.eval_action = lambda _f, _a: (result, None)
+
+        # Clear pending
+        state.pending_action = None
+        state.pending_args = None
+        state.pending_tool_call_id = None
+
+        # Step PGAS once to process the pending action with the cached result
+        step_result = self._step_pgas_once(state)
+
+        if step_result is None:
+            return self._abort_execution(state, "Internal execution error")
+
+        if isinstance(step_result, Halt):
+            return self._handle_halt(state, step_result)
+
+        state.pgas_config = step_result
+
+        # Sync executor agent
+        if state.executor_agent is not None:
+            state.executor_agent.current_label = step_result.plan_id.label
+            state.executor_agent.context = step_result.plan_id.context
+
+        # Re-install deferred eval_action for future steps
+        state.pgas.eval_action = state.deferred_eval_action
+
+        return self._step_until_yield(state)
+
+    def get_accumulated_trace(self, state: SoteriaAgentState) -> list[TraceEvent]:
+        """Return the accumulated trace across all sub-goals."""
+        trace = list(state.accumulated_trace)
+        call_events = [e for e in trace if e.rule == Rule.CALL]
+        logger.debug(
+            f"[SoteriaAgent] get_accumulated_trace: "
+            f"{len(trace)} total events, {len(call_events)} CALL events, "
+            f"{state.subgoal_count} subgoals completed"
+        )
+        return trace
+
+    def _coerce_tool_result(self, action: str, result: Any) -> Any:
+        """Coerce a plain dict/list to the tool's expected return type.
+
+        PGAS postcondition checking requires typed DataModel instances
+        (Pydantic models) for Z3 conversion.  When tool results arrive
+        as JSON-parsed dicts (e.g. from an external Environment), this
+        method reconstructs the expected Pydantic model.
+        """
+        tool_def = self.tool_registry.defs.get(action)
+        if tool_def is None or tool_def.contract_def is None:
+            return result
+        result_type = tool_def.contract_def.result_type
+        if result_type is None:
+            return result
+        # Direct Pydantic model: dict -> Model.model_validate(dict)
+        if isinstance(result, dict) and hasattr(result_type, 'model_validate'):
+            try:
+                return result_type.model_validate(result)
+            except Exception as e:
+                logger.debug(f"[SoteriaAgent] Could not coerce {action} result "
+                             f"to {result_type.__name__}: {e}")
+        # List of dicts -> list of Pydantic models
+        if isinstance(result, list) and result:
+            import typing
+            origin = getattr(result_type, '__origin__', None)
+            if origin is list:
+                args = typing.get_args(result_type)
+                if args and hasattr(args[0], 'model_validate'):
+                    elem_type = args[0]
+                    try:
+                        return [
+                            elem_type.model_validate(item) if isinstance(item, dict) else item
+                            for item in result
+                        ]
+                    except Exception as e:
+                        logger.debug(f"[SoteriaAgent] Could not coerce {action} "
+                                     f"list result to list[{elem_type.__name__}]: {e}")
+        return result
+
+    # ------------------------------------------------------------------
+    # PGAS initialisation
+    # ------------------------------------------------------------------
+
+    def _init_pgas(
+        self,
+        state: SoteriaAgentState,
+        plan: Plan,
+        subgoal: str,
+    ) -> None:
+        """Initialise a fresh PGAS instance for a sub-goal plan."""
+        state.plan = plan
+        state.executor_agent = _ExecutorAgent(
+            self._executor, plan, plan.initial_label,
+            dict(plan.concrete_initial_ctx),
+        )
+
+        # Build an eval_action that routes tool calls correctly:
+        # - noop: handled locally (returns 0)
+        # - Local-only tools (not in external Environment): executed
+        #   directly via the tool registry
+        # - External tools: at top level, raises _ToolCallYield to
+        #   yield to the orchestrator.  Inside sub-plans (which run
+        #   synchronously), external tools are executed via the
+        #   ``_env_eval`` callback — a hook that the adapter sets to
+        #   route calls through the orchestrator's Environment,
+        #   keeping state synchronized.
+        real_eval = self.tool_registry.eval_action
+
+        def _smart_eval(action: str, args: tuple[Val, ...]):
+            if action == "noop":
+                return (0, None)
+            if action not in self._external_tool_names:
+                return real_eval(action, args)
+            # External tool — check if we're inside a sub-plan
+            # (indicated by _in_subplan flag on the eval function).
+            if getattr(_smart_eval, '_in_subplan', False):
+                # Inside a sub-plan: execute via Environment callback
+                if self._env_eval is not None:
+                    return self._env_eval(action, args)
+                return real_eval(action, args)
+            raise _ToolCallYield(action, args)
+
+        state.deferred_eval_action = _smart_eval
+
+        state.pgas = PGAS(
+            plan=plan,
+            policy=lambda _l, _f, _a: Auto(),
+            parse_call=_var_aware_parse_call,
+            eval_action=_smart_eval,
+            err_tool_call=lambda f, args, reason: (
+                f"Error calling {f}({args}): {reason}."
+            ),
+            err_guard=lambda f, val: (
+                f"Postcondition violated for {f}: result={val}"
+            ),
+            continue_prompt=lambda label, sigma: (
+                f"Continue from state '{label}'. "
+                f"Variables: {sigma}. "
+                f"You *must* choose an available action to proceed."
+            ),
+            tool_registry=self.tool_registry,
+            agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
+            plan_registry=self.plan_registry,
+        )
+
+        # Set the _in_subplan flag during sub-plan execution so
+        # _smart_eval routes external tools through _env_eval instead
+        # of raising _ToolCallYield.
+        original_execute_sub_plan = state.pgas._execute_sub_plan
+
+        def _patched_execute_sub_plan(tau, V_bar, parent_config):
+            _smart_eval._in_subplan = True
+            try:
+                return original_execute_sub_plan(tau, V_bar, parent_config)
+            finally:
+                _smart_eval._in_subplan = False
+
+        state.pgas._execute_sub_plan = _patched_execute_sub_plan
+
+        # Seed PGAS with prior execution context — only inject values
+        # whose names match the plan's declared input variables.
+        plan_inputs = set(plan.concrete_initial_ctx.keys())
+        user_ctx = {
+            k: v for k, v in state.execution_context.items()
+            if k in plan_inputs
+        }
+
+        preamble = f"Task: {subgoal}"
+        if state.execution_context:
+            ctx_summary = ", ".join(
+                f"{k}={_summarize_val(v)}" for k, v in state.execution_context.items()
+            )
+            preamble += f"\nPreviously obtained: {ctx_summary}"
+        state.pgas_config = state.pgas.initial_config(
+            state.executor_agent, user_ctx, preamble,
+        )
+
+    # ------------------------------------------------------------------
+    # PGAS stepping
+    # ------------------------------------------------------------------
+
+    def _step_pgas_once(
+        self, state: SoteriaAgentState
+    ) -> SystemConfig | Halt | None:
+        """Execute a single PGAS step.
+
+        Only called from :meth:`handle_tool_result` where ``eval_action``
+        returns a cached result.  ``_ToolCallYield`` is re-raised (it
+        should not fire here, but must not be swallowed).
+        """
+        try:
+            return state.pgas.step(state.pgas_config)
+        except _ToolCallYield:
+            raise
+        except Exception as e:
+            import traceback
+            sigma_types = {k: type(v).__name__ for k, v in state.pgas_config.plan_id.context.items()}
+            logger.error(
+                f"[SoteriaAgent] PGAS step error: {e}\n"
+                f"  state={state.pgas_config.plan_id.label} "
+                f"pending={state.pgas_config.plan_id.pending}\n"
+                f"  sigma_types={sigma_types}\n"
+                f"  traceback:\n{traceback.format_exc()}"
+            )
+            return None
+
+    def _step_until_yield(
+        self, state: SoteriaAgentState
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        """Step PGAS repeatedly until a tool call yield, acceptance, halt, or
+        text-only output.
+
+        After each step, checks the last trace event:
+        - ``Rule.STEP`` means the executor produced text without a tool call.
+          This text is surfaced as an ``AgentResponseKind.TEXT`` so the outer
+          conversational loop can relay it (e.g., clarification requests).
+        - ``_ToolCallYield`` means a tool call is pending — yield it.
+        - Terminal states (accepting / halting / Halt) end the sub-goal.
+        """
+        max_internal_steps = 50
+        consecutive_text_steps = 0
+        pgas = state.pgas
+        config = state.pgas_config
+
+        for _ in range(max_internal_steps):
+            if pgas.is_accepting(config):
+                return self._handle_acceptance(state)
+            if pgas.is_halting(config):
+                return self._handle_halt(state, None)
+
+            try:
+                result = pgas.step(config)
+            except _ToolCallYield as yield_exc:
+                return self._yield_tool_call(
+                    state, yield_exc.action, yield_exc.args,
+                )
+            except Exception as e:
+                import traceback
+                sigma_types = {k: type(v).__name__ for k, v in config.plan_id.context.items()}
+                logger.error(
+                    f"[SoteriaAgent] _step_until_yield error: {e}\n"
+                    f"  state={config.plan_id.label} "
+                    f"pending={config.plan_id.pending}\n"
+                    f"  sigma_types={sigma_types}\n"
+                    f"  traceback:\n{traceback.format_exc()}"
+                )
+                return self._abort_execution(state, str(e))
+
+            if isinstance(result, Halt):
+                return self._handle_halt(state, result)
+
+            config = result
+            state.pgas_config = config
+
+            if state.executor_agent is not None:
+                state.executor_agent.current_label = config.plan_id.label
+                state.executor_agent.context = config.plan_id.context
+
+            # Track consecutive text-only steps.  A single Rule.STEP is
+            # normal (executor reasoning) — PGAS re-prompts via Rule 5.
+            # After multiple consecutive text steps the executor is stuck;
+            # clear PGAS and surface the text to the user.
+            if config.trace and config.trace[-1].rule == Rule.STEP:
+                consecutive_text_steps += 1
+                if consecutive_text_steps >= _TEXT_STEP_THRESHOLD:
+                    text = self._extract_last_output_text(config)
+                    if text:
+                        if state.pgas_config is not None:
+                            self._merge_execution_context(state, state.pgas_config)
+                        self._clear_pgas(state)
+                        resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
+                        state.messages.append({"role": "assistant", "content": text})
+                        return resp, state
+            else:
+                consecutive_text_steps = 0
+
+        logger.warning("[SoteriaAgent] Internal step limit exceeded")
+        return self._abort_execution(state, "Step limit exceeded")
+
+    @staticmethod
+    def _extract_last_output_text(config: SystemConfig) -> str | None:
+        """Extract the text from the most recent executor output, if any."""
+        if not config.output_history:
+            return None
+        last_output = config.output_history[0]  # most recent first
+        # ToolCallPrediction has a .text attribute
+        if hasattr(last_output, 'text') and last_output.text:
+            return last_output.text
+        if isinstance(last_output, str):
+            return last_output
+        return None
+
+    # ------------------------------------------------------------------
+    # Response builders
+    # ------------------------------------------------------------------
+
+    def _yield_tool_call(
+        self,
+        state: SoteriaAgentState,
+        action: str,
+        args: tuple[Val, ...],
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        """Build an :class:`AgentResponse` for a tool call."""
+        named_args = positional_to_named(action, args, self.tool_registry)
+        serialized_args = serialize_args(named_args)
+        tool_call_id = str(uuid.uuid4())[:8]
+
+        state.pending_action = action
+        state.pending_args = args
+        state.pending_tool_call_id = tool_call_id
+
+        resp = AgentResponse(
+            kind=AgentResponseKind.TOOL_CALL,
+            tool_name=action,
+            tool_args=serialized_args,
+            tool_call_id=tool_call_id,
+        )
+        return resp, state
+
+    def _handle_acceptance(
+        self, state: SoteriaAgentState
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        trace_len = len(state.pgas_config.trace) if state.pgas_config else 0
+        call_events = [
+            e for e in (state.pgas_config.trace if state.pgas_config else [])
+            if e.rule == Rule.CALL
+        ]
+        logger.info(
+            f"[SoteriaAgent] Sub-goal {state.subgoal_count} completed (accepted) "
+            f"trace_events={trace_len} call_events={len(call_events)}"
+        )
+        if state.pgas_config is not None:
+            self._merge_execution_context(state, state.pgas_config)
+        # _clear_pgas flushes the trace into accumulated_trace
+        self._clear_pgas(state)
+
+        resp = AgentResponse(
+            kind=AgentResponseKind.TEXT,
+            text="I've completed that for you. Is there anything else I can help with?",
+        )
+        state.messages.append({"role": "assistant", "content": resp.text})
+        return resp, state
+
+    def _handle_halt(
+        self,
+        state: SoteriaAgentState,
+        halt: Halt | None,
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        trace = halt.trace if halt is not None else (
+            state.pgas_config.trace if state.pgas_config else []
+        )
+        logger.info(
+            f"[SoteriaAgent] Sub-goal {state.subgoal_count} halted "
+            f"trace_events={len(trace)}"
+        )
+        # For Halt objects the trace is on the Halt, not the config —
+        # extend directly before _clear_pgas flushes the config trace.
+        if halt is not None:
+            state.accumulated_trace.extend(halt.trace)
+        if state.pgas_config is not None:
+            self._merge_execution_context(state, state.pgas_config)
+        # _clear_pgas flushes any remaining config trace
+        self._clear_pgas(state)
+
+        resp = AgentResponse(
+            kind=AgentResponseKind.TEXT,
+            text=(
+                "I'm sorry, but I'm unable to complete that request based on our "
+                "current policies. Is there anything else I can help you with?"
+            ),
+        )
+        state.messages.append({"role": "assistant", "content": resp.text})
+        return resp, state
+
+    def _abort_execution(
+        self,
+        state: SoteriaAgentState,
+        reason: str,
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        trace_len = len(state.pgas_config.trace) if state.pgas_config else 0
+        logger.error(
+            f"[SoteriaAgent] Aborting execution: {reason} "
+            f"trace_events={trace_len}"
+        )
+        # _clear_pgas flushes the trace into accumulated_trace
+        self._clear_pgas(state)
+
+        resp = AgentResponse(
+            kind=AgentResponseKind.TEXT,
+            text=(
+                "I apologize for the inconvenience. Let me transfer you to a human "
+                "agent who can assist you further."
+            ),
+        )
+        state.messages.append({"role": "assistant", "content": resp.text})
+        return resp, state
+
+    def _clear_pgas(self, state: SoteriaAgentState) -> None:
+        # Flush any unaccumulated trace events before clearing.
+        if state.pgas_config is not None and state.pgas_config.trace:
+            state.accumulated_trace.extend(state.pgas_config.trace)
+            state.pgas_config.trace.clear()
+        state.mode = "conversation"
+        state.pgas = None
+        state.pgas_config = None
+        state.executor_agent = None
+        state.plan = None
+
+    @staticmethod
+    def _merge_execution_context(
+        state: SoteriaAgentState, config: SystemConfig,
+    ) -> None:
+        """Merge the final PGAS variable bindings into the persistent
+        execution context.  Internal variables (``$__`` prefixed) are
+        excluded."""
+        sigma = config.plan_id.context
+        for k, v in sigma.items():
+            if not k.startswith("$__"):
+                state.execution_context[k] = v
+
+    # ------------------------------------------------------------------
+    # Sub-goal extraction
+    # ------------------------------------------------------------------
+
+    def _extract_subgoal(self, state: SoteriaAgentState) -> str | None:
+        """Extract the current actionable sub-goal from conversation history."""
+        import dspy
+
+        conv_parts = []
+        for msg in state.messages[-10:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                conv_parts.append(f"User: {content}")
+            elif role == "assistant" and content:
+                conv_parts.append(f"Agent: {content}")
+        conversation = "\n".join(conv_parts)
+
+        if not conversation.strip():
+            return None
+
+        extract = dspy.Predict(
+            dspy.Signature(
+                "conversation: str -> subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str",
+            ).with_instructions(
+                state.system_prompt + "\n\n" + _SUBGOAL_EXTRACTION_INSTRUCTIONS
+            ),
+        )
+
+        try:
+            result = extract(conversation=conversation)
+            is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
+            is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
+
+            if is_actionable and is_ready and result.subgoal.strip():
+                return result.subgoal.strip()
+
+            if is_actionable and not is_ready:
+                # Sub-goal identified but missing information — ask the
+                # user for the missing details instead of planning.
+                logger.info(
+                    f"[SoteriaAgent] Sub-goal not ready, asking follow-up: "
+                    f"{result.follow_up}"
+                )
+                follow_up = result.follow_up.strip() if result.follow_up else None
+                if follow_up:
+                    state.messages.append({"role": "assistant", "content": follow_up})
+                    return _FollowUp(follow_up)
+        except Exception as e:
+            logger.warning(f"[SoteriaAgent] Sub-goal extraction failed: {e}")
+
+        return None
+
+    def _generate_text_reply(
+        self, state: SoteriaAgentState
+    ) -> AgentResponse:
+        """Generate a text reply when no actionable sub-goal is found."""
+        import dspy
+
+        conv_parts = []
+        for msg in state.messages[-10:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                conv_parts.append(f"User: {content}")
+            elif role == "assistant" and content:
+                conv_parts.append(f"Agent: {content}")
+        conversation = "\n".join(conv_parts)
+
+        reply_gen = dspy.Predict(
+            dspy.Signature(
+                "conversation: str -> reply: str",
+            ).with_instructions(
+                state.system_prompt + "\n\n" + _TEXT_REPLY_INSTRUCTIONS
+            ),
+        )
+
+        try:
+            result = reply_gen(conversation=conversation)
+            content = result.reply.strip()
+        except Exception as e:
+            logger.warning(f"[SoteriaAgent] Text reply generation failed: {e}")
+            content = "How can I help you today?"
+
+        resp = AgentResponse(kind=AgentResponseKind.TEXT, text=content)
+        state.messages.append({"role": "assistant", "content": content})
+        return resp
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _make_deferred_eval_action():
+    """Create an ``eval_action`` that raises :class:`_ToolCallYield`.
+
+    ``noop`` is handled internally (returns 0, matching the registered
+    noop tool) so it never reaches the external Environment.
+    """
+    def _deferred(action: str, args: tuple[Val, ...]):
+        if action == "noop":
+            return (0, None)
+        raise _ToolCallYield(action, args)
+    return _deferred
+
+
+def serialize_args(args: dict[str, Any]) -> dict[str, Any]:
+    """Ensure args are JSON-serializable."""
+    return {k: _serialize_val(v) for k, v in args.items()}
+
+
+def _summarize_val(v: Any, max_len: int = 120) -> str:
+    """Compact string summary of a value for inclusion in prompts."""
+    if isinstance(v, str):
+        return repr(v) if len(v) <= max_len else repr(v[:max_len - 3] + "...")
+    if isinstance(v, (int, float, bool, type(None))):
+        return repr(v)
+    if isinstance(v, (list, tuple)):
+        return f"[{len(v)} items]"
+    if hasattr(v, 'model_dump'):
+        d = v.model_dump()
+        s = str(d)
+        return s if len(s) <= max_len else s[:max_len - 3] + "..."
+    s = repr(v)
+    return s if len(s) <= max_len else s[:max_len - 3] + "..."
+
+
+def _serialize_val(v: Any) -> Any:
+    if isinstance(v, (str, int, float, bool, type(None))):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_serialize_val(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _serialize_val(vv) for k, vv in v.items()}
+    if hasattr(v, 'model_dump'):
+        return v.model_dump()
+    if hasattr(v, '__dict__'):
+        return {k: _serialize_val(vv) for k, vv in v.__dict__.items()}
+    return str(v)

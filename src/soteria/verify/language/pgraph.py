@@ -602,11 +602,12 @@ class ProvGraph:
         self._solver.push()
         return self
     
-    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool | None:
         self._solver.pop()
         self.scope.pop()
+        # Return None (falsy) to propagate exceptions, False on exception
         if exc_type is None:
-            return True
+            return None
         return False
     
 def provenance_graph_of(plan: Plan) -> ProvGraph:

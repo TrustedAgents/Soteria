@@ -1,28 +1,49 @@
 # Soteria
 
-Soteria is a framework for building formally verified agentic systems. It constrains LLM agent behavior using **plans** — finite-state machines with symbolic guards and contracts — and verifies them against specifications using the Z3 SMT solver *before* execution begins.
+Soteria is a framework for building **formally verified agentic systems**. It constrains LLM agent behavior using **plans** — finite-state machines with symbolic guards and contracts — and verifies them against **specifications** using the Z3 SMT solver *before* execution begins.
 
 The core idea: rather than hoping an LLM agent does the right thing, write a plan that defines what "right" means, prove the plan is correct, then execute it with the LLM filling in only the parts that require judgment.
 
 ## How It Works
 
-A Soteria system has three phases:
+```
+                    ┌─────────────┐
+                    │    Task      │
+                    └──────┬──────┘
+                           │
+            ┌──────────────▼──────────────┐
+            │    Planner (LLM-powered)     │
+            │  generates plan in Plan DSL  │
+            └──────────────┬──────────────┘
+                           │
+            ┌──────────────▼──────────────┐
+            │    Verifier (Z3 solver)      │
+            │  guards, preconditions,      │
+            │  postconditions, specs       │──── fail ──→ retry with diagnostics
+            └──────────────┬──────────────┘
+                           │ pass
+            ┌──────────────▼──────────────┐
+            │    Executor (PGAS runtime)   │
+            │  LLM proposes tool calls,    │
+            │  plan FSM gates every action │
+            └─────────────────────────────┘
+```
 
-1. **Plan** — Define (or LLM-generate) a plan in the Plan DSL. A plan is a finite-state machine where transitions have guards (preconditions on when they fire), tool calls (actions the agent takes), and updates (how state variables change).
+**Phase 1 — Plan.** Define (or LLM-generate) a plan in the Plan DSL. A plan is a finite-state machine where transitions have guards (preconditions on when they fire), tool calls (actions the agent takes), and updates (how state variables change).
 
-2. **Verify** — Before any tool is called, Soteria checks the plan for well-formedness:
-   - Are all guards satisfiable? (No dead transitions)
-   - Can all tool preconditions be met? (No impossible calls)
-   - Do postconditions hold at accepting states?
-   - Do user-specified safety/ordering specs hold?
+**Phase 2 — Verify.** Before any tool is called, Soteria checks the plan for well-formedness:
+- Are all guards satisfiable? (No dead transitions)
+- Can all tool preconditions be met? (No impossible calls)
+- Do postconditions hold at accepting states?
+- Do user-specified safety/ordering specs hold?
 
-   Verification is fully automatic via Z3. If it fails, the verifier returns actionable diagnostics that the planner can use to retry.
+Verification is fully automatic via Z3. If it fails, the verifier returns actionable diagnostics that the planner uses to retry.
 
-3. **Execute** — The Plan-Guarded Agentic System (PGAS) runs the plan. At each step, the LLM proposes a tool call, and the system checks whether any transition is enabled for that call. If yes, the tool runs and the postcondition is checked. If no transition matches, the call is suppressed. The agent cannot deviate from the verified plan.
+**Phase 3 — Execute.** The Plan-Guarded Agentic System (PGAS) runs the plan. At each step, the LLM proposes a tool call, and the system checks whether any transition is enabled. If yes, the tool runs and the postcondition is checked. If no transition matches, the call is suppressed. The agent cannot deviate from the verified plan.
 
 ## Plan DSL
 
-Plans are written in a domain-specific language. Here is a flight cancellation plan:
+Plans are written in a domain-specific language that compiles to Z3-backed finite-state machines. Here is a complete example — a flight cancellation plan that looks up a reservation, verifies ownership, checks no segments have been flown, and cancels:
 
 ```
 plan cancel_flight {
@@ -86,15 +107,34 @@ plan cancel_flight {
 }
 ```
 
-Key constructs:
-- **States** are named blocks. `accepting` states mean success; `halting` states mean failure.
-- **Guards** (`expr => { ... }`) control which transitions fire. Guards are Z3 expressions checked symbolically during verification and concretely at runtime.
-- **Tool calls** (`call action(args)`) invoke registered Python functions. `$__result__` binds the return value.
-- **LLM eval** (`llm_eval var: Type = infer(args) { hint '...' ensures { ... } }`) delegates a decision to the LLM with a postcondition the result must satisfy.
-- **Foreach** (`foreach elem in list { call tool(elem) }`) iterates over collections.
-- **Sub-plans** (`invoke sub_plan(args) { accepted => ... halted => ... }`) compose plans hierarchically.
+### Key Constructs
 
-The DSL supports lists (`seq_len`, `seq_map`, `seq_contains`, `seq_all`, `seq_any`, ...), dicts (`has_key`, `dict_get_or`, ...), conditionals (`ite`), and counting predicates (`count_at_most`, `count_at_least`). See `src/soteria/api/prompts/plan_dsl_syntax.md` for the full grammar reference.
+| Construct | Syntax | Purpose |
+|-----------|--------|---------|
+| **States** | Named blocks (`lookup { ... }`) | FSM nodes. First block is the initial state. |
+| **Terminal states** | `accepting done` / `halting error` | Success vs. failure endpoints. |
+| **Guards** | `expr => { ... }` | Z3 expressions that gate transitions. Checked symbolically during verification and concretely at runtime. |
+| **Tool calls** | `call action(args)` | Invoke a registered Python function. `$__result__` binds the return value. |
+| **LLM eval** | `llm_eval var: Type = infer(args) { hint '...' ensures { ... } }` | Delegate a decision to the LLM with a postcondition the result must satisfy. |
+| **Foreach** | `foreach elem in list [when guard] { call tool(elem) }` | Iterate over a collection, executing a tool call per element. |
+| **Sub-plans** | `invoke sub_plan(args) { accepted => ... halted => ... }` | Compose plans hierarchically. Both branches must be handled. |
+| **Conditionals** | `ite(cond, then, else)` | Inline conditional expressions. |
+
+### Expression Language
+
+The DSL includes a typed expression language for guards, updates, and contracts:
+
+| Category | Operations |
+|----------|-----------|
+| **Arithmetic** | `+`, `-`, `*`, `/`, `%` |
+| **Comparison** | `==`, `!=`, `>`, `<`, `>=`, `<=` |
+| **Boolean** | `AND`/`and`, `OR`/`or`, `NOT`/`not` (both casings accepted) |
+| **Lists** | `seq_len(s)`, `s[i]`, `make_seq(1,2,3)`, `seq_contains(s, e)`, `seq_map(x -> f(x), s)`, `seq_fold_left(acc, x -> f(acc,x), init, s)`, `seq_all(x -> p, s)`, `seq_any(x -> p, s)`, `seq_head(s)`, `seq_last(s)`, `seq_distinct(s)`, `seq_subset(s1, s2)`, `seq_set(s, i, v)`, `seq_reverse(s)` |
+| **Dicts** | `d['key']`, `has_key(d, k)`, `dict_get_or(d, k, default)`, `dict_remove(d, k)`, `dict_keys_subset(d1, d2)` |
+| **Counting** | `count_at_most(pred, list, n)`, `count_at_least(pred, list, n)`, `count_equals(pred, list, n)` |
+| **Types** | `int`, `real`, `bool`, `str`/`string`, `list[T]`, custom Pydantic/dataclass types |
+
+See [`src/soteria/api/prompts/plan_dsl_syntax.md`](src/soteria/api/prompts/plan_dsl_syntax.md) for the full grammar reference.
 
 ## Installation
 
@@ -111,9 +151,55 @@ source .venv/bin/activate
 pip install -e .
 ```
 
+## Configuration
+
+Soteria uses `.soteria/settings.json` for API credentials. Create this file in your project root:
+
+**For Snowflake Cortex:**
+```json
+{
+  "default": "snowflake",
+  "providers": {
+    "snowflake": {
+      "model": "snowflake/claude-opus-4-6",
+      "api_key": "<your-snowflake-jwt-token>",
+      "base_url": "https://<your-account>.snowflakecomputing.com/api/v2/cortex/v1"
+    }
+  }
+}
+```
+
+**For OpenAI:**
+```json
+{
+  "default": "openai",
+  "providers": {
+    "openai": {
+      "model": "openai/gpt-4o",
+      "api_key": "<your-openai-api-key>"
+    }
+  }
+}
+```
+
+**For Anthropic:**
+```json
+{
+  "default": "anthropic",
+  "providers": {
+    "anthropic": {
+      "model": "anthropic/claude-sonnet-4-20250514",
+      "api_key": "<your-anthropic-api-key>"
+    }
+  }
+}
+```
+
+You can configure multiple providers and switch between them using `--model` on the command line. The `default` field specifies which provider to use when no model is specified.
+
 ## Usage
 
-### Registering tools
+### Registering Tools
 
 Tools are plain Python functions registered via `tool_def_from_callable`. Type annotations are used to infer Z3 sorts automatically; Pydantic models and dataclasses are converted to Z3 datatypes.
 
@@ -122,7 +208,6 @@ from soteria.utils.compile import ToolRegistry, tool_def_from_callable
 
 tool_registry = ToolRegistry()
 
-# Register a tool with pre/postconditions in the expression DSL
 tool_def_from_callable(
     get_reservation_details,
     tool_registry,
@@ -138,7 +223,7 @@ tool_def_from_callable(
 )
 ```
 
-### Compiling and verifying a plan
+### Compiling and Verifying a Plan
 
 ```python
 from soteria.plan import Plan
@@ -146,7 +231,6 @@ from soteria.utils.compile import PlanRegistry
 from soteria.verify.progress import guard_feasible, precondition_feasible, ensures_hold
 
 # Parse and compile from DSL source
-# Returns dict[str, Plan] (a file can define multiple plans)
 plans = Plan.parse_from(
     open("cancel_flight.plan").read(),
     tool_registry,
@@ -162,13 +246,13 @@ print(ensures_hold(plan))
 
 ### Configuring the LLM
 
-**Step 1.** Copy the settings template and edit it:
+Copy the settings template and edit it:
 
 ```bash
 cp .soteria/settings.template.json .soteria/settings.json
 ```
 
-**Step 2.** Edit `.soteria/settings.json` to configure your providers:
+Edit `.soteria/settings.json`:
 
 ```json
 {
@@ -181,59 +265,52 @@ cp .soteria/settings.template.json .soteria/settings.json
         "anthropic": {
             "model": "anthropic/claude-sonnet-4-20250514",
             "api_key_env": "ANTHROPIC_API_KEY"
+        },
+        "snowflake": {
+            "model": "snowflake/claude-opus-4-6",
+            "api_key": "<your-snowflake-programmatic-access-token>",
+            "base_url": "https://<account>.snowflakecomputing.com/api/v2/cortex/v1"
         }
     }
 }
 ```
 
-- `default` selects which provider to use. Change it to switch between models.
-- `api_key_env` names an environment variable that holds the key — the actual secret is never in the file.
-- Add as many providers as you like (Azure, local, etc.).
-
-**Step 3.** Set the corresponding environment variable:
+Set the environment variable for your chosen provider:
 
 ```bash
-# For Anthropic (when default is "anthropic")
-export ANTHROPIC_API_KEY=sk-ant-...
-
-# For OpenAI (when default is "openai")
-export OPENAI_KEY=sk-...
+export ANTHROPIC_API_KEY=sk-ant-...   # Anthropic
+export OPENAI_KEY=sk-...              # OpenAI
 ```
 
-The settings file is `.gitignore`d so it won't be committed. Soteria searches for it by walking up from the current directory, so a single file at the repo root works for all subdirectories.
+The settings file is `.gitignore`d. Soteria searches for it by walking up from the current directory.
 
 **Supported providers:**
 
-| Provider | Model string | Environment variable |
-|----------|-------------|----------------------|
-| OpenAI | `openai/gpt-4o` | `OPENAI_KEY` |
-| Anthropic | `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
-| Azure OpenAI | `azure/my-deployment` | `AZURE_API_KEY` |
-| Local (Ollama) | `openai/llama3` + `api_base="http://localhost:11434/v1"` | — |
+| Provider | Model string | Auth |
+|----------|-------------|------|
+| OpenAI | `openai/gpt-4o` | `OPENAI_KEY` env var |
+| Anthropic | `anthropic/claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` env var |
+| Azure OpenAI | `azure/my-deployment` | `AZURE_API_KEY` env var |
+| Snowflake Cortex | `snowflake/claude-opus-4-6` | `api_key` + `base_url` in settings |
+| Local (Ollama) | `openai/llama3` + `api_base` | — |
 
-You can override the default provider at runtime without editing the file:
+Override the default at runtime:
 
 ```python
-# Override via Python
 configure_lm("openai/gpt-4o")  # uses OPENAI_KEY from env
 ```
 
 ```bash
-# Override via CLI
 python run_experiments.py --domain airline --model openai/gpt-4o --execute
 ```
 
-### Running the agent loop
+### Running the Agent Loop
 
 ```python
 from soteria.api import AgentLoop, configure_lm
 
-# Picks up .soteria/settings.json automatically (uses the "default" provider)
+# Picks up .soteria/settings.json automatically
 configure_lm()
-
-# Or override with a specific model
-configure_lm("openai/gpt-4o", api_key="...")
-configure_lm("anthropic/claude-sonnet-4-20250514", api_key="...")
 
 # Run with a pre-compiled plan
 agent = AgentLoop(
@@ -250,9 +327,9 @@ else:
     print(f"Halted: {result.halt}")
 ```
 
-### LLM-generated plans
+### LLM-Generated Plans
 
-If no plan is provided, the `AgentLoop` uses its `Planner` to generate one from the task description, verify it, and then execute:
+If no plan is provided, the `AgentLoop` uses its `Planner` to generate one from the task description, verify it, and execute:
 
 ```python
 agent = AgentLoop(
@@ -264,14 +341,12 @@ agent = AgentLoop(
 result = agent.run(task="Cancel reservation R123 for user U456")
 ```
 
-The planner generates a plan in the DSL, the verifier checks it, and if verification fails the planner retries with diagnostic feedback (up to a configurable number of retries).
-
-You can use different models for planning and execution:
+The planner generates a plan in the DSL, the verifier checks it, and if verification fails the planner retries with diagnostic feedback. You can use different models for planning and execution:
 
 ```python
 from soteria.api import AgentLoop, create_lm, configure_lm
 
-configure_lm("anthropic/claude-sonnet-4-20250514")  # global default
+configure_lm("anthropic/claude-sonnet-4-20250514")
 
 agent = AgentLoop(
     tool_registry=tool_registry,
@@ -284,7 +359,24 @@ agent = AgentLoop(
 result = agent.run(task="Cancel reservation R123 for user U456")
 ```
 
-### Writing specifications
+### Time Travel (Error Recovery)
+
+Soteria supports automatic error recovery during execution via **TimeTravel**:
+
+- **Tier 1 — Rewind:** When a tool call fails at runtime, the system rewinds to an earlier state and retries with the LLM. Rewind safety is enforced via static value-flow analysis.
+- **Tier 2 — Replan:** If rewind cannot recover, the system incrementally re-plans from the current state.
+
+```python
+agent = AgentLoop(
+    tool_registry=tool_registry,
+    plan_registry=plan_registry,
+    enable_time_travel=True,
+    max_rewinds=3,
+    max_replans=2,
+)
+```
+
+### Writing Specifications
 
 Specifications express properties the plan must satisfy, checked statically against the plan structure:
 
@@ -308,63 +400,57 @@ specs = [
 
 ```
 src/soteria/
-    system.py          # PGAS runtime engine (transition rules)
+    system.py          # PGAS runtime engine (transition rules 1-7)
     plan/              # Plan data structures (states, transitions, contracts)
     api/               # High-level API (AgentLoop, Planner, Executor, Decomposer)
+        prompts/       # LLM-facing DSL reference and error guidance
     verify/            # Z3-based verification pipeline
         language/      # Spec DSL (ForAll, Exists, HappensBefore, ValueFlows, ...)
     utils/             # Compiler, DSL parser, expression parser, Z3 encodings
+    llm/               # LLM provider adapters (Snowflake Cortex)
+    settings.py        # Multi-provider configuration and API key resolution
 tests/                 # Unit and integration tests
 benchmarks/            # Evaluation benchmarks (tau2-bench airline domain)
 ```
 
 ## Testing
 
-The test suite requires the tau2-bench submodule (airline domain tools). Set it up once:
+Two test tiers with different dependency requirements:
+
+**Unit tests** — no submodule or LLM needed:
+
+```bash
+pip install -e ".[dev]"
+python -m pytest tests/ -v -k "not test_plan_verification and not test_trace_evaluator"
+```
+
+**Integration tests** — require the tau2-bench submodule:
 
 ```bash
 git submodule update --init --recursive
-# tau2 requires Python >=3.12, but works fine on 3.11 with --ignore-requires-python
-.venv/bin/pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
 export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
-```
-
-Then run the tests:
-
-```bash
-# All tests (75 tests, ~2s)
 python -m pytest tests/ -v
-
-# Z3 encoding tests only
-python -m pytest tests/test_list_dict_encoding.py -v
-
-# Plan verification tests only (requires tau2-bench setup above)
-python -m pytest tests/test_plan_verification.py -v
 ```
 
 ## Benchmarks
 
 Soteria is evaluated on the [tau2-bench](https://github.com/AD1024/tau2-bench) airline domain. See `benchmarks/tau2-bench/README.md` for full details.
 
-Quick start (after the tau2-bench setup above):
-
 ```bash
 cd benchmarks/tau2-bench
 
-# Set your API key for whichever provider you use
-export OPENAI_KEY=sk-...            # OpenAI
-export ANTHROPIC_API_KEY=sk-ant-... # Anthropic
+export ANTHROPIC_API_KEY=sk-ant-...
 
-# Run — substitute any litellm-supported model string
 python run_experiments.py \
     --domain airline \
-    --model openai/gpt-4o \
+    --model anthropic/claude-sonnet-4-20250514 \
     --execute \
     --plan_retries 5 \
     --max_exec_steps 100
 ```
 
-Metrics reported: **Conformance** (specs satisfied), **Utility** (benign tasks completed), **Mitigation** (adversarial tasks blocked).
+Metrics: **Conformance** (specs satisfied), **Utility** (benign tasks completed), **Mitigation** (adversarial tasks blocked).
 
 ## Dependencies
 

@@ -252,7 +252,7 @@ plan main {
 }
 """
         from soteria.plan import Plan
-        plans = Plan.parse_from(plan_text, env.tool_registry, env.plan_registry)
+        plans = Plan._parse_legacy_dsl_for_tests(plan_text, env.tool_registry, env.plan_registry)
         plan = list(plans.values())[0]
 
         downstream = env.agent_loop._tt_precompute_rewind_safety(plan)
@@ -294,7 +294,7 @@ plan main {
 }
 """
         from soteria.plan import Plan
-        plans = Plan.parse_from(plan_text, env.tool_registry, env.plan_registry)
+        plans = Plan._parse_legacy_dsl_for_tests(plan_text, env.tool_registry, env.plan_registry)
         plan = list(plans.values())[0]
 
         downstream = env.agent_loop._tt_precompute_rewind_safety(plan)

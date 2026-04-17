@@ -137,8 +137,7 @@ def create_lm(
         (e.g. ``"http://localhost:8000/v1"``).  Falls back to settings file
         when ``None``.  Omit for hosted providers (OpenAI, Anthropic).
     api_key : str | None
-        API key.  Falls back to settings file, then provider-specific
-        environment variables (``OPENAI_KEY``, ``ANTHROPIC_API_KEY``).
+        API key.  Falls back to .soteria/settings.json when ``None``.
     **kwargs
         Additional keyword arguments forwarded to ``dspy.LM``
         (e.g. ``temperature``, ``max_tokens``).
@@ -153,16 +152,14 @@ def create_lm(
     >>> planner_lm = create_lm("openai/gpt-4o", api_key="sk-...")
     >>> executor_lm = create_lm("anthropic/claude-sonnet-4-20250514", api_key="sk-ant-...")
     >>> local_lm = create_lm("openai/llama3", api_base="http://localhost:8000/v1")
-    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses ~/.peasyAI/settings.json
+    >>> snowflake_lm = create_lm("snowflake/claude-opus-4-6")  # uses .soteria/settings.json
     """
-    from soteria.settings import load_settings, resolve_api_key
+    from soteria.settings import load_settings, resolve_api_key, get_settings_error_message
 
     # Optional Snowflake LM support - only available if soteria.llm module is installed
     try:
         from soteria.llm import is_snowflake_model, create_snowflake_lm
-        _has_snowflake_lm = True
     except ImportError:
-        _has_snowflake_lm = False
         def is_snowflake_model(model: str) -> bool:
             return False
 
@@ -193,12 +190,7 @@ def create_lm(
         )
 
     if not api_key:
-        raise ValueError(
-            "No API key found. Provide 'api_key' as an argument, "
-            "set 'api_key_env' in .soteria/settings.json, "
-            "or set the appropriate environment variable "
-            "(OPENAI_KEY for OpenAI, ANTHROPIC_API_KEY for Anthropic)."
-        )
+        raise ValueError(get_settings_error_message(provider_key))
 
     lm_kwargs: dict[str, Any] = {}
     if api_base is not None:
@@ -601,7 +593,6 @@ class AgentLoop:
         self._plan_cache: dict[str, list[dict[str, str]]] = None
         self._telemetry: Telemetry = Telemetry()
         self._planner_attempts = 0
-        self._executor_retries = 0
         # TimeTravel state
         self.enable_time_travel = enable_time_travel
         self.max_rewinds = max_rewinds
@@ -1412,7 +1403,7 @@ class AgentLoop:
             self.plan = None
             plans = self.make_plan(task=task + fix_feedback, num_retries=3)
             new_plan = plans.get("main") or next(iter(plans.values()))
-        except (VerificationError, Exception) as exc:
+        except Exception as exc:
             logger.warning(f"[TimeTravel] Plan fix failed: {exc}")
             return None
         finally:
@@ -1451,36 +1442,64 @@ class AgentLoop:
 
         return new_plan, new_pgas, new_config, new_agent
 
-    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str = None, kind: str = None) -> None:
-        """Append the generated json plan to the specified file path, if configured. The format is
+    def _save_plan_json(self, prompt: str, plan_result: PlannerResult, verifier_msg: str | None = None, kind: str | None = None, attempt: int = 0) -> None:
+        """Append the generated plan to the specified file path, if configured.
+
+        Uses a unified 'attempts' list that preserves attempt order for accurate
+        pass@k computation. Also maintains legacy 'successes'/'failures' lists
+        for backward compatibility.
+
+        Format:
         {
-            "prompt": "<user prompt>",
-            "data": [
-                {
-                    "raw_json": "<plan json>",
-                    "verdict": "<verification error | success>"
-                }
-            ]
+            "attempts": [
+                {"prompt": "...", "plan": "...", "attempt": 0, "success": true},
+                {"prompt": "...", "plan": "...", "attempt": 1, "success": false, "kind": "...", "verdict": "..."},
+                ...
+            ],
+            # "kind" and "verdict" are only present for failed attempts.
+            "successes": [...],  # legacy format
+            "failures": [...]    # legacy format
         }
         """
         if self._plan_cache is None:
             return
+        if "attempts" not in self._plan_cache:
+            self._plan_cache["attempts"] = []
         if "successes" not in self._plan_cache:
             self._plan_cache["successes"] = []
         if "failures" not in self._plan_cache:
             self._plan_cache["failures"] = []
-        if verifier_msg is None:
-            curr_hash = hash(plan_result.plan_str)
+
+        is_success = verifier_msg is None
+
+        # Save to unified attempts list (preserves order for pass@k)
+        attempt_entry = {
+            "prompt": prompt,
+            "plan": plan_result.plan_str,
+            "attempt": attempt,
+            "success": is_success,
+        }
+        if not is_success:
+            attempt_entry["kind"] = kind
+            attempt_entry["verdict"] = verifier_msg
+        self._plan_cache["attempts"].append(attempt_entry)
+
+        # Also save to legacy format for backward compatibility
+        if is_success:
+            # Use SHA-256 for stable hashing across processes (Python's hash() is randomized)
+            import hashlib
+            curr_hash = hashlib.sha256(plan_result.plan_str.encode()).hexdigest()
             for entry in self._plan_cache["successes"]:
-                if entry["hash"] == curr_hash:
-                    logger.info("Plan JSON already exists in cache, skipping save.")
-                    return
-            self._plan_cache["__last_success__"] = plan_result.plan_str
-            self._plan_cache["successes"].append({
-                "prompt": prompt,
-                "plan": plan_result.plan_str,
-                "hash": curr_hash,
-            })
+                if entry.get("hash") == curr_hash:
+                    logger.info("Plan JSON already exists in cache, skipping legacy save.")
+                    break
+            else:
+                self._plan_cache["__last_success__"] = plan_result.plan_str
+                self._plan_cache["successes"].append({
+                    "prompt": prompt,
+                    "plan": plan_result.plan_str,
+                    "hash": curr_hash,
+                })
         else:
             self._plan_cache["failures"].append({
                 "prompt": prompt,
@@ -1637,14 +1656,14 @@ class AgentLoop:
                     f"Rename your primary plan to 'main', or add a 'main' plan that is the entry point."
                 )
                 failure_cases["MissingMain"] += 1
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain", attempt=attempt)
                 continue
 
             # Verification — feed failure back and retry.
             try:
                 for plan in result.plan.values():
                     self._verify_plan(plan, self.specs)
-                self._save_plan_json(planning_task, result, None)
+                self._save_plan_json(planning_task, result, None, attempt=attempt)
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
             except VerificationError as exc:
@@ -1678,19 +1697,19 @@ class AgentLoop:
                     verifier_msg += f"\n\n{escalation}"
                 verification_err = exc
                 failure_cases[exc.spec] += 1
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec)
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
                 if exc.spec == "Adversarial":
                     # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
                     logger.error("[Adversary detected] prompt is adversarial or insufficient tools are provided.")
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
                 raise
             except Exception as exc:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
-                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}")
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
                 return None
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
@@ -1731,8 +1750,7 @@ class AgentLoop:
         vt0 = time.time()
         unrolled_plan = unroll_loops(plan, self.unrolling_bound)
         try:
-            logger.info("Unrolled Plan")
-            print(_plan_summary(unrolled_plan))
+            logger.info(f"Unrolled Plan\n{_plan_summary(unrolled_plan)}")
             from soteria.verify.progress import (
                 guard_feasible,
                 precondition_feasible,

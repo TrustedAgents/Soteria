@@ -4,56 +4,78 @@ These errors occur when guards are contradictory or redundant, making states unr
 
 ## Guards must be exhaustive
 
-If a state has multiple guarded arms, they must cover all cases:
-```
+Every state must handle all possible cases:
+
+```python
 # WRONG — what if x == 0?
-state {
-    x > 0 => { goto positive }
-    x < 0 => { goto negative }
-}
+@state
+def decide():
+    if x > 0:
+        goto(positive)
+    if x < 0:           # separate if, not elif!
+        goto(negative)
 
-# RIGHT — use otherwise for the remaining case
-state {
-    x > 0 => { goto positive }
-    x < 0 => { goto negative }
-    otherwise => { goto zero }
-}
+# RIGHT — use elif/else chain
+@state
+def decide():
+    if x > 0:
+        goto(positive)
+    elif x < 0:
+        goto(negative)
+    else:
+        goto(zero)
 ```
 
-## Don't add redundant guards after llm_eval ensures
+## Don't add guards that contradict llm_eval ensures
 
-If `llm_eval ensures { x != '' }`, then `x != ''` is GUARANTEED. Don't re-check it:
+If `llm_eval` ensures `x != ''`, downstream guards checking `x == ''` are unreachable:
+
+```python
+# WRONG — else branch is unreachable after ensures guarantees chosen != ''
+@state
+def select():
+    chosen: str = llm_eval(
+        infer(items),
+        hint='Pick an item',
+        ensures=chosen != '',
+    )
+    goto(use_chosen)
+
+@state
+def use_chosen():
+    if chosen != '':
+        result = call(do_something, chosen)
+        goto(done)
+    else:                        # UNREACHABLE
+        goto(error)
+
+# RIGHT — trust the ensures, use unconditional transition
+@state
+def use_chosen():
+    result = call(do_something, chosen)   # Unconditional
+    goto(done)
 ```
-# WRONG — otherwise branch is unreachable (verification fails)
-select {
-    llm_eval chosen: str = infer(items) {
-        ensures { chosen != '' AND seq_contains(items, chosen) }
-        goto use_chosen
-    }
-}
-use_chosen {
-    chosen != '' => { call do_something(chosen) goto done }
-    otherwise => { goto error }  # UNREACHABLE — llm_eval already ensures chosen != ''
-}
 
-# RIGHT — trust the ensures, no redundant guard needed
-select {
-    llm_eval chosen: str = infer(items) {
-        ensures { chosen != '' AND seq_contains(items, chosen) }
-        goto use_chosen
-    }
-}
-use_chosen {
-    { call do_something(chosen) goto done }  # Unconditional — ensures guarantees validity
-}
+## Don't duplicate guard logic across states
+
+```python
+# WRONG — checking same condition twice
+@state
+def check_a():
+    if eligible:
+        goto(check_b)
+    else:
+        goto(not_eligible)
+
+@state
+def check_b():
+    if eligible:          # redundant
+        result = call(process)
+        goto(done)
+
+# RIGHT — trust the path condition
+@state
+def check_b():
+    result = call(process)         # Only reachable if eligible was true
+    goto(done)
 ```
-
-## Path condition infeasibility
-
-**Symptom**: "Path condition is infeasible at state X"
-
-This means the guards along the path to state X contradict each other. The state can never be reached.
-
-**Common cause**: An llm_eval `ensures` clause makes a downstream branch impossible.
-
-**Fix**: Remove the impossible branch entirely, or rethink the guard logic.

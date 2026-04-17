@@ -4,7 +4,6 @@ Instead of showing the entire common_mistakes.md for every error,
 this module provides targeted guidance based on the specific error category.
 """
 
-import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -23,27 +22,25 @@ def _load_mistake_file(category: str) -> str | None:
     return None
 
 
+_SPEC_TO_MISTAKE_CATEGORIES: dict[str, list[str]] = {
+    "GuardFeasibility": ["guards", "llm_eval"],
+    "PreconditionFeasibility": ["preconditions", "llm_eval"],
+    "EnsuresPostcondition": ["llm_eval", "variables"],
+    "StructuralReach": ["structural"],
+    "Adversarial": ["structural", "policy"],
+    "NoAcceptingState": ["structural", "policy"],
+    "Safety": ["policy"],
+    "InvokeOutcome": ["invoke"],
+    "Well-formedness": ["structural", "expressions"],
+    "Generation": ["expressions", "variables"],
+    "UndefinedVariable": ["variables", "guards"],
+    "PaymentFailure": ["invoke", "policy"],
+}
+
+
 def get_relevant_mistakes(spec: str) -> str:
-    """Get relevant mistake guidance for an error category.
-
-    Maps error spec categories to relevant mistake files.
-    """
-    # Mapping from spec categories to relevant mistake files
-    category_mapping = {
-        "GuardFeasibility": ["guards", "llm_eval"],
-        "PreconditionFeasibility": ["preconditions", "llm_eval"],
-        "EnsuresPostcondition": ["llm_eval", "variables"],
-        "StructuralReach": ["structural"],
-        "Adversarial": ["structural", "policy"],
-        "NoAcceptingState": ["structural", "policy"],
-        "Safety": ["policy"],
-        "InvokeOutcome": ["invoke"],
-        "Well-formedness": ["structural", "expressions"],
-        "Generation": ["expressions", "variables"],
-    }
-
-    # Default categories for unknown specs
-    categories = category_mapping.get(spec, ["expressions", "guards"])
+    """Get relevant mistake guidance for an error category."""
+    categories = _SPEC_TO_MISTAKE_CATEGORIES.get(spec, ["expressions", "guards"])
 
     parts = []
     for cat in categories:
@@ -79,26 +76,29 @@ def _handle_guard_feasibility(message: str, fix: str | None) -> ErrorGuidance:
             "Check that guards across branches of a state are mutually exclusive but exhaustive",
         ],
         examples=[
-            """# WRONG — otherwise branch is unreachable after ensures
-select {
-    llm_eval chosen: str = infer(items) {
-        ensures { chosen != '' }
-        goto use_chosen
-    }
-}
-use_chosen {
-    chosen != '' => { call do_something(chosen) goto done }
-    otherwise => { goto error }  # UNREACHABLE
-}
+            """# WRONG — else branch is unreachable after ensures guarantees chosen != ''
+@state
+def select():
+    chosen: str = llm_eval(infer(items), hint='Pick', ensures="chosen != ''")
+    goto(use_chosen)
+
+@state
+def use_chosen():
+    if chosen != '':
+        result = call(do_something, chosen)
+        goto(done)
+    else:                        # UNREACHABLE
+        goto(error)
 
 # RIGHT — trust the ensures, no redundant guard
-use_chosen {
-    { call do_something(chosen) goto done }  # Unconditional
-}""",
+@state
+def use_chosen():
+    result = call(do_something, chosen)   # Unconditional
+    goto(done)""",
         ],
         common_causes=[
             "Adding defensive guards for conditions already guaranteed by llm_eval ensures",
-            "Redundant `otherwise` branches after llm_eval that ensures the condition",
+            "Redundant `else` branches after llm_eval that ensures the condition",
             "Guards that logically contradict each other",
         ],
     )
@@ -124,7 +124,7 @@ def _handle_precondition_feasibility(message: str, fix: str | None) -> ErrorGuid
     # Add specific pattern if counterexample shows empty string
     if '=""' in counterexample or "=''" in counterexample:
         fix_patterns.insert(0,
-            f"The counterexample shows an empty value. Add `!= ''` to your llm_eval ensures."
+            "The counterexample shows an empty value. Add `!= ''` to your llm_eval ensures."
         )
 
     return ErrorGuidance(
@@ -132,36 +132,42 @@ def _handle_precondition_feasibility(message: str, fix: str | None) -> ErrorGuid
         summary="A tool's precondition cannot be satisfied given the guard.",
         fix_patterns=fix_patterns,
         examples=[
-            """# WRONG — llm_eval ensures doesn't guarantee selected_id != ''
-llm_eval selected_id: str = infer(id_list) {
-    ensures { seq_contains(id_list, selected_id) }  # Missing: selected_id != ''
-    goto next
-}
+            """# WRONG — ensures doesn't guarantee selected_id != ''
+@state
+def select():
+    selected_id: str = llm_eval(
+        infer(id_list), hint='Pick an ID',
+        ensures='selected_id in id_list'  # Missing: selected_id != ''
+    )
+    goto(next)
 
 # RIGHT — add the missing constraint
-llm_eval selected_id: str = infer(id_list) {
-    ensures { selected_id != '' AND seq_contains(id_list, selected_id) }
-    goto next
-}""",
+@state
+def select():
+    selected_id: str = llm_eval(
+        infer(id_list), hint='Pick an ID',
+        ensures="selected_id != '' and selected_id in id_list"
+    )
+    goto(next)""",
             """# WRONG — field might be empty
-check_24hrs {
-    { call hours_difference(reservation.created_at, now)  # created_at might be ''
-      goto decide }
-}
+@state
+def check_24hrs():
+    diff = call(hours_difference, reservation.created_at, now)  # created_at might be ''
+    goto(decide)
 
 # RIGHT — guard on non-empty first
-check_24hrs {
-    reservation.created_at != '' => {
-        call hours_difference(reservation.created_at, now)
-        goto decide
-    }
-    otherwise => { goto cannot_determine }
-}""",
+@state
+def check_24hrs():
+    if reservation.created_at != '':
+        diff = call(hours_difference, reservation.created_at, now)
+        goto(decide)
+    else:
+        goto(cannot_determine)""",
         ],
         common_causes=[
             "llm_eval ensures missing `!= ''` for string values",
             "Using optional/nullable fields without checking they're non-empty",
-            "`seq_contains` does NOT imply non-empty — add explicit `!= ''` check",
+            "`x in list` does NOT imply `x != ''` — add explicit `!= ''` check",
         ],
     )
 
@@ -178,16 +184,22 @@ def _handle_ensures_postcondition(message: str, fix: str | None) -> ErrorGuidanc
         ],
         examples=[
             """# WRONG — refund_amount not assigned on all paths
-check {
-    eligible => { refund_amount = 100 goto done }
-    otherwise => { goto done }  # refund_amount is undefined!
-}
+@state
+def check():
+    if eligible:
+        refund_amount = 100
+        goto(done)
+    else:
+        goto(done)              # refund_amount is undefined!
 
 # RIGHT — assign on all paths or use different terminal states
-check {
-    eligible => { refund_amount = 100 goto done }
-    otherwise => { goto not_eligible }  # halting state instead
-}""",
+@state
+def check():
+    if eligible:
+        refund_amount = 100
+        goto(done)
+    else:
+        goto(not_eligible)      # halting state instead""",
         ],
         common_causes=[
             "Output variable not assigned on every path to accepting state",
@@ -209,14 +221,20 @@ def _handle_structural_reach(message: str, fix: str | None) -> ErrorGuidance:
         ],
         examples=[
             """# WRONG — orphan_state has no outgoing transitions
-main { { call foo() goto orphan_state } }
-orphan_state { }  # Dead end!
+@state
+def main():
+    result = call(foo)
+    goto(orphan_state)
 
-# RIGHT — add transition to terminal state
-orphan_state {
-    { goto done }
-}
-accepting done""",
+@state
+def orphan_state():
+    pass                      # Dead end!
+
+# RIGHT — add goto to terminal state
+@state
+def orphan_state():
+    goto(done)
+accepting(done)""",
         ],
         common_causes=[
             "Forgot to add goto to a terminal state",
@@ -239,26 +257,30 @@ def _handle_adversarial(message: str, fix: str | None) -> ErrorGuidance:
         ],
         examples=[
             """# WRONG — only halting states (no success path)
-plan main {
-    inputs { ... }
-    start { { goto cannot_do } }
-    halting cannot_do
-}
+def main():
+    @state
+    def start():
+        goto(cannot_do)
+    halting(cannot_do)
 
 # RIGHT — complete achievable parts, halt only for impossible
-plan main {
-    inputs { ... }
-    do_task_a {
-        { call perform_a(...) goto check_b }
-    }
-    check_b {
-        can_do_b => { call perform_b(...) goto done }
-        otherwise => { goto partial_success }
-    }
-    accepting done           # Full success
-    accepting partial_success # Partial success is still accepting!
-    halting impossible       # Only if NOTHING can be done
-}""",
+def main():
+    @state
+    def do_task_a():
+        result = call(perform_a, args)
+        goto(check_b)
+
+    @state
+    def check_b():
+        if can_do_b:
+            result = call(perform_b, args)
+            goto(done)
+        else:
+            goto(partial_success)
+
+    accepting(done)             # Full success
+    accepting(partial_success)  # Partial success is still accepting!
+    halting(impossible)         # Only if NOTHING can be done""",
         ],
         common_causes=[
             "Incorrectly deciding the entire task is impossible",
@@ -280,21 +302,28 @@ def _handle_safety(message: str, fix: str | None) -> ErrorGuidance:
         ],
         examples=[
             """# Policy: Compensation requires user to want change/cancel for delayed flights
-# WRONG — offering compensation without checking
-try_compensation {
-    invoke compensation(user_id, res_id, 'delayed_flight') { ... }
-}
+# WRONG — offering compensation without checking policy
+@state
+def try_compensation():
+    match invoke(compensation, user_id, res_id, 'delayed_flight'):
+        case accepted(amount):
+            goto(done)
+        case halted():
+            goto(error)         # Generic error, no recovery
 
-# RIGHT — check policy requirements or handle halted gracefully
-try_compensation {
-    invoke compensation(user_id, res_id, 'delayed_flight') {
-        accepted(amount) => { goto done }
-        halted => {
-            call transfer_to_human_agents('User not eligible per policy')
-            goto transferred
-        }
-    }
-}""",
+# RIGHT — handle halted gracefully
+@state
+def try_compensation():
+    match invoke(compensation, user_id, res_id, 'delayed_flight'):
+        case accepted(amount):
+            goto(done)
+        case halted():
+            goto(transfer)
+
+@state
+def transfer():
+    call(transfer_to_human_agents, 'User not eligible per policy')
+    goto(transferred)""",
         ],
         common_causes=[
             "Not reading sub-plan docstrings for policy requirements",
@@ -308,28 +337,25 @@ def _handle_expression_syntax(message: str, fix: str | None) -> ErrorGuidance:
     """Handle expression/syntax errors."""
     return ErrorGuidance(
         category="ExpressionSyntax",
-        summary="DSL expression has syntax or type errors.",
+        summary="Expression has syntax or type errors.",
         fix_patterns=[
-            "Use uppercase AND/OR/NOT (not lowercase)",
-            "Use single quotes for strings: 'value' not \"value\"",
-            "Use == for comparison, = for assignment",
-            "No chained comparisons: use `x > 0 AND x < 10` not `0 < x < 10`",
+            "Boolean operators: `and`, `or`, `not` (Python style)",
+            "Use single quotes for strings: `'value'`",
+            "Use `==` for comparison, `=` for assignment",
+            "No chained comparisons: use `x > 0 and x < 10` not `0 < x < 10`",
         ],
         examples=[
             """# WRONG
-x > 0 and y < 10        # lowercase 'and'
-status == "active"       # double quotes
 0 < x < 10              # chained comparison
 
 # RIGHT
-x > 0 AND y < 10        # uppercase AND
-status == 'active'      # single quotes
-x > 0 AND x < 10        # separate comparisons""",
+x > 0 and x < 10        # separate comparisons with 'and'
+status == 'active'      # single quotes""",
         ],
         common_causes=[
-            "Using Python syntax instead of DSL syntax",
-            "Lowercase boolean operators",
-            "Double quotes instead of single quotes",
+            "Chained comparisons instead of explicit `and`",
+            "Using `&&` or `||` instead of `and`/`or`",
+            "Missing quotes around string literals",
         ],
     )
 
@@ -345,15 +371,21 @@ def _handle_invoke_outcome(message: str, fix: str | None) -> ErrorGuidance:
         ],
         examples=[
             """# WRONG — missing halted branch
-invoke sub_plan(args) {
-    accepted(result) => { goto success }
-}
+@state
+def try_task():
+    match invoke(sub_plan, args):
+        case accepted(result):
+            goto(success)
+    # case halted() missing!
 
 # RIGHT — both branches required
-invoke sub_plan(args) {
-    accepted(result) => { goto success }
-    halted => { goto handle_failure }
-}""",
+@state
+def try_task():
+    match invoke(sub_plan, args):
+        case accepted(result):
+            goto(success)
+        case halted():
+            goto(handle_failure)""",
         ],
         common_causes=[
             "Forgetting that sub-plans can halt",
@@ -373,8 +405,8 @@ def _handle_unknown_type(message: str, fix: str | None) -> ErrorGuidance:
             "Use singular type and work with it via tool calls",
         ],
         examples=[
-            """# WRONG — if list[Reservation] is not in the types list
-reservations: list[Reservation]
+            """# WRONG — if list[Reservation] is not in the available types
+reservations: list[Reservation]   # type doesn't exist
 
 # RIGHT — use the singular type
 reservation: Reservation""",
@@ -386,6 +418,112 @@ reservation: Reservation""",
     )
 
 
+def _handle_undefined_variable(message: str, fix: str | None) -> ErrorGuidance:
+    """Handle undefined variable errors — variable used in guard but not defined on all paths."""
+    return ErrorGuidance(
+        category="UndefinedVariable",
+        summary="A variable is used in a guard but may not be defined on all paths to that state.",
+        fix_patterns=[
+            "Initialize the variable in the `vars` block with a default value",
+            "Ensure ALL incoming transitions to the state assign the variable",
+            "Restructure: split the state so the guard only runs after the variable is assigned",
+            "Move the check to a state that's only reachable after the assignment",
+        ],
+        examples=[
+            """# WRONG — comp_ok only assigned on one path
+@state
+def check_compensation():
+    if eligible:
+        match invoke(compensation, args):
+            case accepted(ok):
+                comp_ok = ok
+                goto(final_check)
+            case halted():
+                goto(final_check)    # comp_ok NOT assigned!
+
+@state
+def final_check():
+    if comp_ok == True:              # UNDEFINED on halted path!
+        goto(done)
+
+# RIGHT (Option 1) — assign on both paths
+@state
+def check_compensation():
+    if eligible:
+        match invoke(compensation, args):
+            case accepted(ok):
+                comp_ok = ok
+                goto(final_check)
+            case halted():
+                comp_ok = False      # Explicit assignment
+                goto(final_check)
+
+# RIGHT (Option 2) — use separate states per outcome
+@state
+def check_compensation():
+    if eligible:
+        match invoke(compensation, args):
+            case accepted(ok):
+                goto(comp_succeeded)
+            case halted():
+                goto(comp_failed)""",
+        ],
+        common_causes=[
+            "Sub-plan halted branch doesn't assign the same variables as accepted branch",
+            "Conditional assignment where some branches skip the assignment",
+            "Merging paths with different variable assignments at a common state",
+        ],
+    )
+
+
+def _handle_payment_failure(message: str, fix: str | None) -> ErrorGuidance:
+    """Handle payment-related errors (gift card balance, credit card declined, etc.)."""
+    return ErrorGuidance(
+        category="PaymentFailure",
+        summary="Payment method failed (insufficient balance, declined, etc.).",
+        fix_patterns=[
+            "Add `halted` branch to compensation/payment invoke to handle payment failures",
+            "Consider alternative payment methods or partial compensation",
+            "Transfer to human agent when payment cannot be processed",
+            "Document why compensation couldn't be applied and proceed with other tasks",
+        ],
+        examples=[
+            """# WRONG — no handling for payment failure
+@state
+def try_comp():
+    match invoke(compensation, user_id, res_id, reason):
+        case accepted(amount):
+            goto(done)
+        case halted():
+            goto(error)         # Generic error, no recovery
+
+# RIGHT — handle payment failure gracefully
+@state
+def try_comp():
+    match invoke(compensation, user_id, res_id, reason):
+        case accepted(amount):
+            comp_applied = True
+            goto(done)
+        case halted():
+            comp_applied = False
+            goto(try_alternative)
+
+@state
+def try_alternative():
+    call(send_message, 'Compensation could not be applied due to payment issue.')
+    goto(partial_success)
+
+accepting(partial_success)   # Task completed but compensation failed""",
+        ],
+        common_causes=[
+            "Gift card has insufficient balance",
+            "Credit card declined",
+            "Payment method expired or invalid",
+            "Compensation amount exceeds available credit",
+        ],
+    )
+
+
 def _handle_default(message: str, fix: str | None) -> ErrorGuidance:
     """Default handler for uncategorized errors."""
     return ErrorGuidance(
@@ -393,7 +531,7 @@ def _handle_default(message: str, fix: str | None) -> ErrorGuidance:
         summary="Verification failed.",
         fix_patterns=[
             "Read the error message carefully and fix the specific issue",
-            "Check the DSL syntax reference for correct patterns",
+            "Check the Plan Syntax reference for correct patterns",
         ],
         examples=[],
         common_causes=[
@@ -418,6 +556,8 @@ _HANDLERS: dict[str, Callable[[str, str | None], ErrorGuidance]] = {
     "ExpressionSyntax": _handle_expression_syntax,
     "InvokeOutcome": _handle_invoke_outcome,
     "UnknownType": _handle_unknown_type,
+    "UndefinedVariable": _handle_undefined_variable,
+    "PaymentFailure": _handle_payment_failure,
     "NoAcceptingState": _handle_adversarial,  # Similar to Adversarial
 }
 
@@ -500,13 +640,10 @@ def format_error_feedback(
         parts.append(f"{i}. {pattern}")
 
     if guidance.examples:
-        parts.extend([
-            "",
-            "### Example Fix",
-            "```",
-            guidance.examples[0],
-            "```",
-        ])
+        parts.append("")
+        parts.append("### Example Fix")
+        for example in guidance.examples:
+            parts.extend(["```", example, "```"])
 
     parts.extend([
         "",

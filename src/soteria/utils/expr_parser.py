@@ -32,7 +32,6 @@ Syntax:
                | "seq_fold_lefti" "(" IDENTIFIER "," IDENTIFIER "," IDENTIFIER "->" expr "," expr "," expr ")"
                | "seq_all"        "(" IDENTIFIER "->" expr "," expr ")"
                | "seq_any"        "(" IDENTIFIER "->" expr "," expr ")"
-               | "seq_count"      "(" IDENTIFIER "->" expr "," expr ")"
     literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
     variable ::= "$__result__" | IDENTIFIER
 
@@ -98,7 +97,7 @@ _TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-_KEYWORDS = {"AND", "OR", "NOT", "true", "false", "True", "False"}
+_KEYWORDS = {"AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False"}
 
 _SEQ_BUILTINS = frozenset({
     "seq_len", "seq_at", "seq_extract", "seq_indexof",
@@ -167,7 +166,7 @@ def _tokenize(text: str) -> list[_Token]:
             elif char in ('&', '|', '!'):
                 fix = (
                     f"Character {char!r} is not a valid operator. "
-                    f"Boolean operators must be uppercase keywords: AND, OR, NOT."
+                    f"Boolean operators must be keywords: AND/and, OR/or, NOT/not."
                 )
             elif char == ';':
                 fix = (
@@ -179,7 +178,7 @@ def _tokenize(text: str) -> list[_Token]:
                     "Check for missing operators between terms, unmatched parentheses, "
                     "or misspelled variable/function names. "
                     "Strings must use single quotes ('hello'). "
-                    "Boolean operators must be uppercase (AND, OR, NOT)."
+                    "Boolean operators: AND/and, OR/or, NOT/not."
                 )
             raise TokenizationError(
                 f"Unexpected character {char!r} at col {pos} "
@@ -297,7 +296,7 @@ class _Parser:
 
     def parse_or(self) -> z3.ExprRef:
         left = self.parse_and()
-        while self.peek().kind == "KW" and self.peek().value == "OR":
+        while self.peek().kind == "KW" and self.peek().value.upper() == "OR":
             self.advance()
             right = self.parse_and()
             left = z3.Or(left, right)
@@ -305,14 +304,14 @@ class _Parser:
 
     def parse_and(self) -> z3.ExprRef:
         left = self.parse_not()
-        while self.peek().kind == "KW" and self.peek().value == "AND":
+        while self.peek().kind == "KW" and self.peek().value.upper() == "AND":
             self.advance()
             right = self.parse_not()
             left = z3.And(left, right)
         return left
 
     def parse_not(self) -> z3.ExprRef:
-        if self.peek().kind == "KW" and self.peek().value == "NOT":
+        if self.peek().kind == "KW" and self.peek().value.upper() == "NOT":
             not_tok = self.advance()
             operand = self.parse_not()
             try:
@@ -604,8 +603,8 @@ class _Parser:
                 available = [k for k in self.env if not k.startswith("$")]
                 raise IncompleteContextError(
                     f"Unknown variable {name!r} — not declared in inputs or assigned in a prior state.{self._loc(tok)}\n"
-                    f"Fix: declare '{name}' in the inputs block with an initial value, "
-                    f"or assign it via an update expression (e.g., '{name} = $__result__') in a preceding state. "
+                    f"Fix: declare '{name}' as an input with an initial value, "
+                    f"or assign it via 'var = call(tool, ...)' or 'var = expr' in a preceding state. "
                     f"Available variables: {available}",
                     name
                 )
@@ -837,6 +836,18 @@ class _Parser:
         if fn == "seq_contains":
             s = self.parse_expr(); comma()
             sub = self.parse_expr(); close()
+            # Dispatch ``seq_contains`` by sort, so the `in` operator in the
+            # Python-facing syntax can be mapped uniformly:
+            #   py_parser emits `seq_contains(c, e)` for any `e in c` — we
+            #   don't know whether `c` is a list, string, or dict at parse
+            #   time, so this function is the single entry point that picks
+            #   the right backend once Z3 sorts are resolved.
+            #   - dict  → has_key(dict, key)
+            #   - str   → Z3 Contains on native sequence
+            #   - list  → existential over backing array
+            if _is_dict(s.sort()):
+                from soteria.utils.compile import has_key as _has_key
+                return _has_key(s, sub)
             if _is_z3_seq(s):
                 return z3.Contains(s, sub)
             _check_seq_or_list(s, "seq_contains")

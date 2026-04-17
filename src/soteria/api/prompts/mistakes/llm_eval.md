@@ -4,56 +4,86 @@ These guidelines help you use `llm_eval` correctly.
 
 ## llm_eval CANNOT call tools
 
-It only reasons over variables passed via `infer(...)`:
-```
+`llm_eval` only reasons over context variables passed via `infer(...)`. All data lookups must be done with `call()` before `llm_eval`:
+
+```python
 # WRONG — llm_eval can't fetch data
-llm_eval user_data: UserInfo = infer() { ... }
+@state
+def select():
+    chosen: str = llm_eval(
+        infer(user_id),            # user_id alone has no reservation data
+        hint='Select the best flight',
+        ensures=chosen != '',
+    )
+    goto(book)
 
-# RIGHT — call tool first, then use llm_eval to process
-get_data {
-    { call get_user(user_id)
-      user = $__result__
-      goto select }
-}
-select {
-    llm_eval chosen: str = infer(user) {
-        hint 'Select the best option from user data'
-        ensures { ... }
-        goto done
-    }
-}
+# RIGHT — fetch data first, then use llm_eval
+@state
+def lookup():
+    reservation = call(get_reservation, user_id)
+    goto(select)
+
+@state
+def select():
+    chosen: str = llm_eval(
+        infer(reservation),        # now llm_eval has the data
+        hint='Select the best flight from the reservation',
+        ensures=chosen != '',
+    )
+    goto(book)
 ```
 
-## Use guards/expressions when possible, llm_eval as escape hatch
+## ensures must satisfy downstream preconditions
 
+If a tool requires `x != ''`, add it to the `llm_eval` ensures:
+
+```python
+# WRONG — `in` doesn't imply non-empty
+@state
+def select():
+    selected_id: str = llm_eval(
+        infer(id_list),
+        hint='Pick an ID',
+        ensures=selected_id in id_list,
+    )
+    goto(use)
+
+# RIGHT — add the non-empty constraint
+@state
+def select():
+    selected_id: str = llm_eval(
+        infer(id_list),
+        hint='Pick an ID',
+        ensures=selected_id != '' and selected_id in id_list,
+    )
+    goto(use)
 ```
-# WRONG — llm_eval for simple comparison
-llm_eval is_premium: bool = infer(user) {
-    ensures { is_premium == (user.tier == 'gold') }
-}
 
-# RIGHT — just use a guard
-user.tier == 'gold' => { goto premium_path }
-otherwise => { goto standard_path }
+## hint is required
+
+```python
+# WRONG — missing hint
+flight_number: str = llm_eval(
+    infer(user_message),
+    ensures=len(flight_number) > 0,
+)
+
+# RIGHT
+flight_number: str = llm_eval(
+    infer(user_message),
+    hint='Extract the airline flight number from the user message',
+    ensures=len(flight_number) > 0,
+)
 ```
 
-## Keep ensures minimal and verifiable
+## ensures is a Python expression, not a string
 
-Only constrain properties you can check against `infer(...)` arguments.
+```python
+# WRONG — quoting the expression as a string makes it harder to read
+ensures='len(flight_number) > 0'
 
-## Ensure ensures satisfies ALL downstream needs
-
-If the llm_eval output will be used by a tool, ensure the ensures clause guarantees the tool's precondition:
+# RIGHT — write it as a plain Python expression
+ensures=len(flight_number) > 0
 ```
-# WRONG — selected_id could be empty
-llm_eval selected_id: str = infer(id_list) {
-    ensures { seq_contains(id_list, selected_id) }
-    goto fetch
-}
 
-# RIGHT — add ALL needed constraints
-llm_eval selected_id: str = infer(id_list) {
-    ensures { selected_id != '' AND seq_contains(id_list, selected_id) }
-    goto fetch
-}
-```
+The expression can reference the output variable (`flight_number` here) and any `infer()` arguments. Python doesn't evaluate it at parse time — it's captured as an AST and checked against LLM outputs at runtime.

@@ -4,41 +4,123 @@ These errors occur when invoking sub-plans incorrectly.
 
 ## Missing invoke outcome branches
 
-**Symptom**: Compilation error about missing `halted` branch
+When a sub-plan has halting states, you MUST handle both outcomes:
 
-Every `invoke` MUST handle both outcomes:
-```
-invoke sub_plan(args) {
-    accepted(result) => { goto success_state }
-    halted => { goto failure_state }  # REQUIRED if sub-plan can halt
-}
-```
+```python
+# WRONG — missing halted branch
+@state
+def try_cancel():
+    match invoke(cancel_reservation, rid):
+        case accepted(refund):
+            goto(success)
+    # halted case missing!
 
-## Both accepted and halted branches required (invoke_outcome)
-
-If the sub-plan has halting states, you MUST handle the halted case. Internally, invoke compiles to transitions with `__invoke__` prefix and an `invoke_outcome` field:
-```
-invoke process(id) {
-    accepted(result) => { x = result  goto success }
-    halted => { goto handle_failure }  # MANDATORY
-}
-```
-
-The compiler generates TWO transitions from the same source state with the same `__invoke__X` action — one with `invoke_outcome: "accepted"`, one with `invoke_outcome: "halted"`. Missing either branch causes verification failure.
-
-## No tool calls inside invoke branches
-
-```
-# WRONG
-halted => { call log_error()  goto error }
-
-# RIGHT — move call to separate state
-halted => { goto log_and_error }
-log_and_error {
-    { call log_error()  goto error }
-}
+# RIGHT — both branches required
+@state
+def try_cancel():
+    match invoke(cancel_reservation, rid):
+        case accepted(refund):
+            goto(success)
+        case halted():
+            goto(handle_failure)
 ```
 
-## Always check for reusable sub-plans
+## NO call/invoke inside match branches
 
-Before writing complex logic, check if a sub-plan exists for it. Sub-plans are pre-verified.
+Match case bodies can only contain variable updates and `goto()`:
+
+```python
+# WRONG — call inside halted branch
+@state
+def try_task():
+    match invoke(sub_plan, args):
+        case accepted(r):
+            goto(done)
+        case halted():
+            call(transfer_to_human_agents, 'msg')  # ERROR!
+            goto(error)
+
+# RIGHT — call in separate state
+@state
+def try_task():
+    match invoke(sub_plan, args):
+        case accepted(r):
+            goto(done)
+        case halted():
+            goto(handle_failure)
+
+@state
+def handle_failure():
+    call(transfer_to_human_agents, 'msg')
+    goto(error)
+```
+
+## Sub-plan must be listed in uses()
+
+```python
+# WRONG — forgot to declare dependency
+def main():
+    # missing: uses(cancel_reservation)
+
+    @state
+    def start():
+        match invoke(cancel_reservation, rid):  # ERROR: not in uses
+            ...
+
+# RIGHT
+def main():
+    uses(cancel_reservation)
+
+    @state
+    def start():
+        match invoke(cancel_reservation, rid):
+            ...
+```
+
+## Output bindings must match sub-plan outputs
+
+```python
+# If cancel_reservation has Outputs(refund_amount=int):
+
+# WRONG — too many bindings
+@state
+def try_cancel():
+    match invoke(cancel_reservation, rid):
+        case accepted(a, b):     # ERROR: sub-plan has 1 output, not 2
+            goto(done)
+
+# RIGHT — 1 binding for 1 output
+@state
+def try_cancel():
+    match invoke(cancel_reservation, rid):
+        case accepted(refund):
+            amount = refund
+            goto(done)
+        case halted():
+            goto(error)
+```
+
+## Halted branch variables
+
+Variables assigned only in `case accepted(...)` are NOT available in `case halted()`:
+
+```python
+# Ensure variables are assigned on BOTH paths if used downstream
+@state
+def try_cancel():
+    match invoke(cancel_reservation, rid):
+        case accepted(refund):
+            amount = refund
+            goto(final)
+        case halted():
+            amount = 0          # Assign explicitly
+            goto(final)
+
+@state
+def final():
+    if amount > 0:              # Safe — assigned on both paths
+        receipt = call(issue_refund, amount)
+        goto(done)
+    else:
+        goto(no_refund)
+```

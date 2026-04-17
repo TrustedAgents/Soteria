@@ -42,8 +42,8 @@ class Plan:
     transitions: list[Transition]
     accepting: set[str]
     halting: set[str] = field(default_factory=set)
-    tool_registry: Any = field(default=None)
-    plan_registry: Any = field(default=None)
+    tool_registry: 'ToolRegistry | None' = field(default=None)
+    plan_registry: 'PlanRegistry | None' = field(default=None)
     input_constraints: dict[Var, z3.BoolRef] = field(default_factory=dict)
     input_names: list[str] = field(default_factory=list)
     typing_ctx: dict[str, dict[str, z3.SortRef]] = field(default_factory=dict)
@@ -384,11 +384,7 @@ class Plan:
             else:
                 # All must be BoolRef for disjunction
                 new_state[var] = z3.simplify(z3.Or(*unique))
-        # if label in self.invariants:
-        #     inv = z3.And(*self.invariants[label])
-        #     for var in new_state:
-        #         new_state[var] = z3.simplify(z3.And(new_state[var], inv))
-            
+
         return new_state
 
     @staticmethod
@@ -410,14 +406,22 @@ class Plan:
         return check_tauto(z3.And(*(s1[v] == s2[v] for v in mismatches)))
 
     @staticmethod
-    def from_json(plan_json: dict, tool_registry) -> Plan:
-        from soteria.utils.compile import compile_plan
-        from soteria.api.planner import _plan_json_to_def
-        return compile_plan(_plan_json_to_def(plan_json), tool_registry)
-    
-    @staticmethod
     def parse_from(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False, dsl_source: str = "") -> dict[str, Plan]:
-        from soteria.utils.compile import parse_plans, compile_plans
+        """Parse Python-style plan source into compiled Plans."""
+        from soteria.utils.compile import compile_plans
+        from soteria.utils.py_parser import parse_plans_py
+        plan_def = parse_plans_py(plan_str)
+        return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin, dsl_source=dsl_source or plan_str)
+
+    @staticmethod
+    def _parse_legacy_dsl_for_tests(plan_str: str, tool_registry, plan_registry, is_builtin: bool = False, dsl_source: str = "") -> dict[str, Plan]:
+        """Legacy brace-DSL parser. For internal test use only.
+
+        The brace-based DSL is deprecated in favor of Python syntax. This
+        method remains so legacy test fixtures can keep working during the
+        migration. New code must use :meth:`parse_from`.
+        """
+        from soteria.utils.compile import compile_plans, parse_plans
         plan_def = parse_plans(plan_str)
         return compile_plans(plan_def, tool_registry, plan_registry, is_built_in=is_builtin, dsl_source=dsl_source or plan_str)
 

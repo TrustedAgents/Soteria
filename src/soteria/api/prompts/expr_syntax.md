@@ -33,8 +33,8 @@ literal  ::= INTEGER | FLOAT | STRING | "true" | "false"
 variable ::= "$__result__" | IDENTIFIER
 ```
 
-Keywords (`AND`, `OR`, `NOT`, `true`, `false`) are
-**case-sensitive** and must be written in the exact casing shown.
+Keywords (`AND`/`and`, `OR`/`or`, `NOT`/`not`, `true`, `false`) —
+boolean operators accept both uppercase and lowercase; other keywords are case-sensitive.
 
 ---
 
@@ -258,7 +258,6 @@ verification time, not at submission time.
 
 | Mistake | Fix |
 | ------- | --- |
-| `and` / `or` / `not` (lowercase) | Use uppercase: `AND`, `OR`, `NOT` |
 | `result` instead of `$__result__` | Use the reserved keyword `$__result__` in postconditions |
 | `$__result__` in a guard or precondition | `$__result__` is only available in `post` |
 | `arr["key"]` on an `array_int` | Arrays are int-indexed; use `arr[0]` |

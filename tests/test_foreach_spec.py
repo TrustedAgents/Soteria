@@ -53,7 +53,8 @@ def pr():
 
 
 def compile_one(text: str, tr: ToolRegistry, plan_registry: PlanRegistry) -> Plan:
-    plans = Plan.parse_from(text, tr, plan_registry)
+    # Legacy brace-DSL test fixtures — use the compat parser until migrated.
+    plans = Plan._parse_legacy_dsl_for_tests(text, tr, plan_registry)
     return list(plans.values())[0]
 
 

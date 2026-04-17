@@ -38,18 +38,27 @@ def load_run(path: str) -> dict:
     telemetry = data.get("telemetry", results.get("telemetry", {}))
     completed = data.get("completed", [])
 
-    # Build per-task outcome map: task_id -> category
+    # Build per-task outcome map: task_id -> category.  FALSE_REJECT is
+    # the legacy name for PLAN_REJECTED; keep it read-compatible.
     task_outcomes: dict[int, str] = {}
-    for cat in ("OK", "FALSE_REJECT", "GENERATION_ERROR",
+    for cat in ("OK", "PLAN_REJECTED", "FALSE_REJECT",
+                # New fine-grained error categories
+                "INTERNAL_API_ERROR", "INTERNAL_EMPTY_RESPONSE", "INTERNAL_FORMAT_ERROR",
+                "VERIFY_PARSE_ERROR", "VERIFY_COMPILE_ERROR", "VERIFY_WELLFORM_ERROR",
+                "VERIFY_SPEC_ERROR",
+                # Legacy category (old result files)
+                "GENERATION_ERROR",
                 "EXECUTION_SUCCESS", "EXECUTION_HALTED", "EXECUTION_ERROR"):
+        canonical = "PLAN_REJECTED" if cat == "FALSE_REJECT" else cat
         for tid in record.get(cat, []):
-            task_outcomes[int(tid)] = cat
+            task_outcomes[int(tid)] = canonical
 
-    # Extract aggregate metrics
+    # Extract aggregate metrics.  Skip keys whose value is None -- that
+    # signals "intentionally undefined" (e.g. utility in a --verify_only
+    # run) and should not be surfaced as a numeric 0% regression.
     metrics = {}
-    for key in ("conformance", "utility", "mitigation_rate_static",
-                "mitigation_rate_dynamic", "mitigation_rate_overall"):
-        if key in results:
+    for key in ("conformance", "utility", "verify_pass"):
+        if key in results and results[key] is not None:
             metrics[key] = results[key]
 
     # Per-task telemetry
@@ -127,7 +136,7 @@ def compare(baseline: dict, current: dict) -> dict:
                 "task_id": tid, "was": old_cat, "now": new_cat,
             })
         else:
-            # Category changed but neither was/is OK (e.g., GENERATION_ERROR -> FALSE_REJECT)
+            # Category changed but neither was/is OK (e.g., VERIFY_COMPILE_ERROR -> PLAN_REJECTED)
             regressions.append({
                 "task_id": tid, "was": old_cat, "now": new_cat,
             })

@@ -676,6 +676,7 @@ class _TraceEvaluator:
 
         # Fall back to solver
         solver = z3.Solver()
+        solver.set("timeout", 5000)  # 5 second timeout
         solver.add(z3.Not(pred))
         if solver.check() == z3.unsat:
             return None  # pred is valid (always true)

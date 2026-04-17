@@ -4,56 +4,91 @@ These errors cause plans to be structurally invalid — dead ends, unreachable s
 
 ## Only halting states — no accepting states
 
-**Symptom**: Verification fails with "no success path exists"
+Every plan must have at least one `accepting()` state reachable from the initial state:
 
-**Wrong pattern**: Deciding the entire task is impossible and only having halting states
-```
-plan main {
-    inputs { ... }
-    start { { goto cannot_do } }
-    halting cannot_do
-}
-```
+```python
+# WRONG — only halting states
+def main():
+    @state
+    def start():
+        goto(cannot_do)
+    halting(cannot_do)
 
-**Right pattern**: Complete achievable sub-tasks, halt only for genuinely impossible parts
-```
-plan main {
-    inputs { ... }
-
-    # Complete task A (achievable)
-    do_task_a {
-        { call perform_a(...) goto check_b }
-    }
-
-    # Attempt task B (may fail)
-    check_b {
-        can_do_b => { call perform_b(...) goto done }
-        otherwise => { goto partial_success }
-    }
-
-    accepting done           # Full success
-    accepting partial_success # Partial success is still accepting!
-    halting impossible       # Only if NOTHING can be done
-}
+# RIGHT — add accepting states for achievable outcomes
+def main():
+    @state
+    def do_task():
+        result = call(perform, args)
+        goto(done)
+    accepting(done)
+    halting(impossible)       # Only if nothing can be done
 ```
 
-**Key insight**: A plan that can only halt is rejected. Always look for SOME success path.
+## Dead-end states (no outgoing transitions)
+
+Every non-terminal state must have transitions leading to a terminal state:
+
+```python
+# WRONG — orphan_state has no transitions
+@state
+def start():
+    x = call(foo)
+    goto(orphan_state)
+
+@state
+def orphan_state():
+    pass                      # Dead end!
+
+# RIGHT — add goto to terminal state
+@state
+def orphan_state():
+    goto(done)
+accepting(done)
+```
+
+## State name typos
+
+Make sure `goto()` targets match actual state names:
+
+```python
+# WRONG — typo in goto target
+@state
+def start():
+    goto(proccess)           # typo! should be 'process'
+
+@state
+def process():
+    ...
+```
 
 ## Unreachable states
 
-**Symptom**: "state X is not reachable" or "dead end"
+States not reachable from the initial state are a waste and may indicate a bug:
 
-Every state must be:
-- Reachable FROM the initial state
-- Able to reach an accepting OR halting state
+```python
+# WRONG — 'backup' is never reached
+@state
+def start():
+    goto(done)
 
-## Undefined state references
+@state
+def backup():               # unreachable!
+    result = call(do_backup)
+    goto(done)
 
-**Symptom**: "state X used in goto but never declared"
-
-Every `goto X` must have a corresponding state block or terminal declaration:
+accepting(done)
 ```
-accepting X    # or
-halting X      # or
-X { ... }      # state block
+
+## All branches must lead to terminal states
+
+Every `if`/`elif`/`else` branch must eventually reach `accepting()` or `halting()`:
+
+```python
+# Check: can you trace a path from every branch to a terminal state?
+@state
+def decide():
+    if x > 0:
+        goto(process)        # process must eventually reach accepting/halting
+    else:
+        goto(handle_zero)    # handle_zero must too
 ```

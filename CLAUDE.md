@@ -167,11 +167,11 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 ## Maintenance
 
-**Keep `src/soteria/api/prompts/plan_dsl_syntax.md` in sync** whenever the DSL parser or compiler changes. This is the LLM-facing reference for plan syntax. Update on changes to: `expr_parser.py` (grammar), `z3_types.py`/`data_model_transformer.py` (types), `dsl_parser.py` (`llm_eval` parsing).
+**Keep `src/soteria/api/prompts/plan_syntax.md` in sync** whenever the plan parser or compiler changes. This is the LLM-facing reference for plan syntax. Update on changes to: `py_parser.py` (plan structure), `expr_parser.py` (expression grammar), `z3_types.py`/`data_model_transformer.py` (types).
 
 **Keep `airline_specs.py` in sync** when changing Z3 encodings. Use `proj(expr, field_name)` from `soteria.verify` for field access in specs.
 
-**Keep `common_mistakes.md` in sync** when adding new parser features or changing DSL semantics. Included in the planner prompt.
+**Keep `prompts/mistakes/*.md` in sync** when adding new parser features or changing plan semantics. Loaded dynamically by error handlers in the planner prompt.
 
 **Solver limits**: `progress.py` sets Z3 solver timeout to 10s and memory to 64GB per state check. `pgraph.py` sets 30s timeout and 64GB for spec checking.
 
@@ -179,17 +179,23 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 
 **Backward compatibility**: `compile.py` re-exports all public symbols from `z3_types`, `z3_eval`, `registry`, and `dsl_parser`. `from soteria.utils.compile import X` works. New code should import from the specific module directly.
 
-## Plan DSL Quick Reference
+## Plan Syntax Quick Reference
 
-See `src/soteria/api/prompts/plan_dsl_syntax.md` for the full grammar. Key constructs:
-- `plan main { inputs { ... } <states> accepting <s> halting <s> }`
-- Guards: `guard_expr => { ... goto state }`
-- Tool calls: `call tool(args)` / `invoke sub_plan(args) { accepted => ... halted => ... }`
-- Updates: `var = $__result__` / `var = expr`
-- List ops: `seq_len(s)`, `s[i]`, `make_seq(1,2,3)`, `seq_map(x -> f(x), s)`, `seq_fold_left(acc, x -> f(acc,x), init, s)`, `seq_contains(s, e)`, `seq_all(x -> pred(x), s)`, `seq_any(x -> pred(x), s)`, `seq_head(s)`, `seq_last(s)`, `seq_distinct(s)`, `seq_subset(s1, s2)`, `seq_set(s, i, v)`, `seq_reverse(s)`
-- Dict: `d['key']`, `has_key(d, k)`, `dict_get_or(d, k, default)`, `dict_remove(d, k)`, `dict_keys_subset(d1, d2)`
-- LLM eval: `llm_eval var: Type = infer(args) { hint 'instruction' ensures { ... } [var = expr] goto state }` — `hint` is **mandatory**
-- Foreach: `foreach elem in list [when guard] { call tool(args) } var = $__foreach_results__ goto state`
-- Counting: `count_at_most(pred, list, n)`, `count_at_least(pred, list, n)`, `count_equals(pred, list, n)`
-- Union recognizers: `Type.is_ctor(v)` — check which variant a Union value is
-- Conditionals: `ite(cond, then, else)`
+Plans are written as restricted Python. See `src/soteria/api/prompts/plan_syntax.md` for the full reference. Key constructs:
+- Plan definition: `def main():` / `def sub(param: type) -> Outputs(out=type):`
+- States: `@state` decorator on nested `def`
+- Guards: `if`/`elif`/`else` — each branch must end with `goto(state)`
+- Tool calls: `var = call(tool, args)` — returns result directly
+- Invoke: `match invoke(plan, args): case accepted(out): ... case halted(): ...`
+- Updates: `var = expr` (parallel — all RHS see pre-update values)
+- Result destructuring: `res = call(tool, args)` then `x = res.field` (alias rewritten to `$__result__`)
+- Terminal states: `accepting(done)` / `halting(error)`
+- Contracts: `requires(expr)` / `ensures(expr)` / `-> Outputs(name=type)`
+- Dependencies: `uses(sub_plan_name)`
+- LLM eval: `var: type = llm_eval(infer(args), hint='...', ensures='...')` — `hint` and `ensures` are **mandatory**
+- Foreach: `var = for_each(elem, list, when=guard, do=tool(args))`
+- Expressions: Python-style — `len(s)`, `e in s`, `[f(x) for x in s]`, `all(...)`, `any(...)`, `a if c else b`
+- Also accepted: DSL-native names — `seq_len`, `seq_map`, `seq_contains`, `make_seq`, `ite`, etc.
+- Counting: `at_most(lambda x: pred, list, n)`, `at_least(...)`, `exactly(...)`
+- Custom types: `Type.ctor(args)`, `Type.is_ctor(v)`, `v.field`
+- Dicts: `d['key']`, `has_key(d, k)`, `d.get(k, default)`, `dict_remove(d, k)`
