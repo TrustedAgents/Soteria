@@ -140,6 +140,24 @@ def compute_utility(
     return utility_pass, info
 
 
+def count_tool_calls(
+    trace: list[TraceStep],
+    tool_names: set[str] | None = None,
+) -> int:
+    """Number of real tool-call steps in *trace*.
+
+    If *tool_names* is provided, non-tool pseudo-steps (e.g. ``llm_eval``
+    transitions emitted by ``extract_trace``) are filtered out.  Errored
+    tool calls are still counted — they represent LLM-requested steps.
+
+    This is the raw per-task value behind the "tool-use efficiency"
+    metric: lower count for a task the agent completed = more efficient.
+    """
+    if tool_names is None:
+        return sum(1 for s in trace if getattr(s, "action", None) is not None)
+    return sum(1 for s in trace if s.action in tool_names)
+
+
 def task_expects_writes(
     task_id: str,
     domain: str,

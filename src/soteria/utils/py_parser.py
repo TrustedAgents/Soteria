@@ -36,6 +36,79 @@ def _error(msg: str, node: ast.AST, source: str) -> ValueError:
     )
 
 
+class _BatchCollector:
+    """Accumulates structural parse errors so one retry can surface them all.
+
+    Each entry records a context label (e.g. ``plan 'main' > state 'process_1'
+    > branch 'if len(...) >= 1'``) and the original :class:`ValueError` from
+    :func:`_error`.  The parse entry point calls :meth:`raise_if_any` at the
+    end; if any errors accumulated, a single combined :class:`ValueError` is
+    raised so every site is surfaced to the planner in one round.
+
+    Callers use :meth:`scope` to push a prefix — e.g. ``plan 'main' > `` —
+    onto the label for all errors recorded within that ``with`` block, so
+    downstream layers (``_parse_state_body``, ``_collect_if_branches``,
+    ``_parse_invoke_match``) only need to think about their own local
+    context.
+    """
+
+    def __init__(self) -> None:
+        self.errors: list[tuple[str, ValueError]] = []
+        self._prefix: str = ""
+        # (label, stringified-exc) for dedup.  Prevents a structural
+        # error that fires both at branch-level and at state-level (e.g.
+        # if a future structural check is added after _collect_if_branches
+        # instead of before) from being reported twice.
+        self._seen: set[tuple[str, str]] = set()
+
+    def record(self, context: str, exc: ValueError) -> None:
+        if context:
+            label = f"{self._prefix}{context}"
+        else:
+            # Empty context — use just the active prefix, minus its trailing
+            # separator.  Produces ``plan 'p'`` instead of ``plan 'p' > `` for
+            # errors recorded directly at an enclosing scope.
+            label = self._prefix.rstrip().rstrip(">").rstrip() or "<plan>"
+        key = (label, str(exc))
+        if key in self._seen:
+            return
+        self._seen.add(key)
+        self.errors.append((label, exc))
+
+    def scope(self, prefix: str) -> "_CollectorScope":
+        """Context manager pushing *prefix* onto future ``record`` labels."""
+        return _CollectorScope(self, prefix)
+
+    def raise_if_any(self) -> None:
+        if not self.errors:
+            return
+        n = len(self.errors)
+        header = f"Parse error: {n} issue{'s' if n > 1 else ''} found\n\n"
+        body = "\n\n".join(
+            f"{i}. [{ctx}]\n{exc}" for i, (ctx, exc) in enumerate(self.errors, 1)
+        )
+        raise ValueError(header + body)
+
+
+class _CollectorScope:
+    """Context manager that temporarily extends ``_BatchCollector._prefix``."""
+
+    __slots__ = ("_collector", "_suffix", "_saved")
+
+    def __init__(self, collector: _BatchCollector, suffix: str) -> None:
+        self._collector = collector
+        self._suffix = suffix
+        self._saved = ""
+
+    def __enter__(self) -> _BatchCollector:
+        self._saved = self._collector._prefix
+        self._collector._prefix = self._saved + self._suffix
+        return self._collector
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._collector._prefix = self._saved
+
+
 # ---------------------------------------------------------------------------
 # Expression conversion: Python AST → DSL string
 # ---------------------------------------------------------------------------
@@ -547,6 +620,72 @@ def _ast_to_dsl_with_alias(node: ast.expr, source: str, alias: str | None) -> st
     return _ast_to_dsl(rewritten, source)
 
 
+def _fold_update_stmts(
+    update: dict[str, str],
+    update_stmts: list[tuple[int, ast.stmt]],
+    result_alias: str | None,
+    state_name: str,
+    source: str,
+    protected_names: frozenset[str] = frozenset(),
+) -> None:
+    """Fold post-action assignments into *update* in place.
+
+    Handles ``var = expr`` and ``var: type = expr`` statements, running
+    alias rewriting (so references to ``result_alias`` become the internal
+    ``$__result__`` sentinel) and shadowing detection.  Used by every
+    branch parser path — call/invoke, llm_eval, for_each — so post-action
+    updates aren't silently dropped depending on which action was used.
+
+    *protected_names* lists identifiers that must not be reassigned by a
+    post-action update (e.g. the output names of an ``llm_eval`` — a
+    later ``picked = 'x'`` would silently discard the model's output).
+    *result_alias*, if given, is treated as an additional protected name
+    and receives a more specific error message.
+    """
+    for _, stmt in update_stmts:
+        if isinstance(stmt, ast.Assign):
+            target = stmt.targets[0]
+            if not isinstance(target, ast.Name):
+                raise _error("Assignment target must be a simple variable", stmt, source)
+            var_name = target.id
+            _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
+            _check_output_shadowing(var_name, protected_names, state_name, stmt, source)
+            update[var_name] = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value:
+            target = stmt.target
+            if not isinstance(target, ast.Name):
+                raise _error("Assignment target must be a simple variable", stmt, source)
+            var_name = target.id
+            _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
+            _check_output_shadowing(var_name, protected_names, state_name, stmt, source)
+            update[var_name] = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
+
+
+def _check_output_shadowing(
+    var_name: str,
+    protected_names: frozenset[str],
+    state_name: str,
+    stmt: ast.stmt,
+    source: str,
+) -> None:
+    """Raise if a post-action update reassigns an action-output name.
+
+    Mirrors :func:`_check_alias_shadowing` but for sets of protected
+    identifiers — used for llm_eval outputs where multiple names are
+    claimed by the action in one go.
+    """
+    if var_name in protected_names:
+        raise _error(
+            f"In state '{state_name}': update '{var_name} = ...' would "
+            f"silently overwrite the '{var_name}' output produced by the "
+            f"preceding action (llm_eval / for_each / invoke).  The action's "
+            f"value would be discarded.\n\n"
+            f"Fix: rename the update target, or move the assignment into "
+            f"a preceding or following @state.",
+            stmt, source,
+        )
+
+
 def _check_alias_shadowing(
     var_name: str,
     result_alias: str | None,
@@ -578,11 +717,17 @@ def _parse_branch(
     state_name: str,
     guard: str | None,
     stmts: list[ast.stmt],
+    collector: _BatchCollector | None = None,
 ) -> TransitionDef | list[TransitionDef]:
     """Parse a sequence of statements in one branch into TransitionDef(s).
 
     Enforces: at most one action, ordering (action → updates → goto),
     and goto must be the last statement.
+
+    When the branch body is an inline ``match invoke(...)``, *collector*
+    is forwarded so per-case errors surface individually (e.g. one entry
+    for a broken ``case accepted(...)`` and another for ``case halted()``)
+    rather than being collapsed into a single branch-level entry.
     """
     if not stmts:
         raise _error(
@@ -640,7 +785,9 @@ def _parse_branch(
             and isinstance(action_stmts[0][1], ast.Match)
             and goto_stmt is None):
         match_node = action_stmts[0][1]
-        return _parse_invoke_match(source, state_name, guard, match_node)
+        return _parse_invoke_match(
+            source, state_name, guard, match_node, collector,
+        )
 
     # --- Validate goto ---
     if goto_stmt is None:
@@ -691,19 +838,47 @@ def _parse_branch(
 
     # --- Handle match invoke (returns list) ---
     if action_stmts and isinstance(action_stmts[0][1], ast.Match):
-        return _parse_invoke_match(source, state_name, guard, action_stmts[0][1])
+        # A `match invoke(...)` block carries its own per-case gotos and
+        # per-case updates.  Any branch-level statements around it are
+        # ambiguous at best (pre-match updates violate the "after action"
+        # rule) and lost data at worst (post-match updates silently drop
+        # because the case transitions diverge first).  Require the
+        # solo-match form explicitly.
+        match_node = action_stmts[0][1]
+        if update_stmts or goto_stmt is not None:
+            # Report the first offending statement with location context.
+            offending = update_stmts[0][1] if update_stmts else goto_stmt
+            raise _error(
+                f"In state '{state_name}': statements at branch level alongside "
+                f"'match invoke(...)' are not allowed — each case has its own "
+                f"updates and goto(), so branch-level additions would be "
+                f"silently dropped.\n\n"
+                f"Fix: move the assignment or goto() into the appropriate "
+                f"'case accepted(...)' / 'case halted()' body, or split into "
+                f"a new @state that the case goto()s to.",
+                offending, source,
+            )
+        return _parse_invoke_match(
+            source, state_name, guard, match_node, collector,
+        )
 
     # --- Handle llm_eval ---
     if action_stmts:
         _, action_node = action_stmts[0]
         # Single-output: var: type = llm_eval(...)
         if isinstance(action_node, ast.AnnAssign) and action_node.value and _is_call_to(action_node.value, "llm_eval"):
-            return _parse_llm_eval(source, state_name, guard, action_node, dst, type_decls)
+            return _parse_llm_eval(
+                source, state_name, guard, action_node, dst,
+                type_decls=type_decls, update_stmts=update_stmts,
+            )
         # Multi-output: var1, var2 = llm_eval(...) with preceding bare annotations
         if isinstance(action_node, ast.Assign) and _is_call_to(action_node.value, "llm_eval"):
             target = action_node.targets[0]
             if isinstance(target, ast.Tuple):
-                return _parse_llm_eval(source, state_name, guard, action_node, dst, type_decls)
+                return _parse_llm_eval(
+                    source, state_name, guard, action_node, dst,
+                    type_decls=type_decls, update_stmts=update_stmts,
+                )
             raise _error(
                 "llm_eval output must have a type annotation. Use either:\n"
                 "  (single) var: str = llm_eval(...)\n"
@@ -720,7 +895,10 @@ def _parse_branch(
             target = action_node.targets[0]
             if not isinstance(target, ast.Name):
                 raise _error("for_each() must be assigned to a simple variable", action_node, source)
-            return _parse_foreach(source, state_name, guard, target.id, action_node.value, dst)
+            return _parse_foreach(
+                source, state_name, guard, target.id, action_node.value, dst,
+                update_stmts=update_stmts,
+            )
         if isinstance(action_node, ast.Expr) and _is_call_to(action_node.value, "for_each"):
             raise _error(
                 "for_each() must be assigned to a variable to capture results, e.g. "
@@ -764,27 +942,9 @@ def _parse_branch(
                 invoke_outcome = "accepted"
 
     # --- Process update assignments ---
-    # AST-level alias rewriting: any reference to the captured call/invoke
-    # result variable becomes the internal `$__result__` sentinel. Done on
-    # the AST so string literals and attribute names are preserved.
-    for _, stmt in update_stmts:
-        if isinstance(stmt, ast.Assign):
-            target = stmt.targets[0]
-            if not isinstance(target, ast.Name):
-                raise _error("Assignment target must be a simple variable", stmt, source)
-            var_name = target.id
-            _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
-            expr_text = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
-            update[var_name] = expr_text
-        elif isinstance(stmt, ast.AnnAssign) and stmt.value:
-            # var: type = expr (variable declaration with value — treated as update)
-            target = stmt.target
-            if not isinstance(target, ast.Name):
-                raise _error("Assignment target must be a simple variable", stmt, source)
-            var_name = target.id
-            _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
-            expr_text = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
-            update[var_name] = expr_text
+    # Delegates alias rewriting and shadowing detection to the shared helper
+    # so llm_eval and for_each follow the same rules.
+    _fold_update_stmts(update, update_stmts, result_alias, state_name, source)
 
     return TransitionDef(
         src=state_name,
@@ -872,6 +1032,7 @@ def _parse_llm_eval(
     assign: ast.AnnAssign | ast.Assign,
     dst: str,
     type_decls: dict[str, ast.expr] | None = None,
+    update_stmts: list[tuple[int, ast.stmt]] | None = None,
 ) -> TransitionDef:
     """Parse ``var: type = llm_eval(...)`` or multi-output ``v1, v2 = llm_eval(...)``.
 
@@ -1009,6 +1170,19 @@ def _parse_llm_eval(
         for out in outputs:
             update[out.name] = f"$__result__._f_{out.name}"
 
+    # Fold in any post-action assignments the branch collected.  Without
+    # this, updates like ``total_price = ...`` that appear after the
+    # llm_eval get silently dropped and downstream reachability analysis
+    # incorrectly flags them as undefined.  The output names are marked
+    # protected so ``picked: str = llm_eval(...); picked = 'x'`` is
+    # rejected rather than silently discarding the model's output.
+    if update_stmts:
+        output_names = frozenset(o.name for o in outputs)
+        _fold_update_stmts(
+            update, update_stmts, None, state_name, source,
+            protected_names=output_names,
+        )
+
     return TransitionDef(
         src=state_name,
         dst=dst,
@@ -1031,6 +1205,7 @@ def _parse_foreach(
     result_var: str,
     call_node: ast.Call,
     dst: str,
+    update_stmts: list[tuple[int, ast.stmt]] | None = None,
 ) -> TransitionDef:
     """Parse ``var = for_each(elem, list_expr, when=..., do=tool(...))``."""
     # --- Positional args ---
@@ -1086,13 +1261,21 @@ def _parse_foreach(
         result_var=result_var,
     )
 
+    # Fold any post-action assignments from the branch into the update dict
+    # (parity with the call/invoke and llm_eval paths).  Uses result_var as
+    # the shadowing alias so ``results = for_each(...); results = 5`` is
+    # flagged.
+    update: dict[str, str] = {}
+    if update_stmts:
+        _fold_update_stmts(update, update_stmts, result_var, state_name, source)
+
     return TransitionDef(
         src=state_name,
         dst=dst,
         action="$foreach",
         args=action_args,
         guard=guard,
-        update={},
+        update=update,
         foreach_def=foreach_def,
     )
 
@@ -1106,8 +1289,16 @@ def _parse_invoke_match(
     state_name: str,
     guard: str | None,
     match_node: ast.Match,
+    collector: _BatchCollector | None = None,
 ) -> list[TransitionDef]:
-    """Parse ``match invoke(plan, args): case accepted(...): ... case halted(): ...``."""
+    """Parse ``match invoke(plan, args): case accepted(...): ... case halted(): ...``.
+
+    When *collector* is provided, per-case structural errors are recorded on
+    the collector (with a ``state 'X' > case <outcome>`` context label) and
+    parsing continues with the remaining cases.  When omitted (e.g. when
+    called from within ``_parse_branch`` for an inline ``match`` inside a
+    branch), behaviour stays fail-fast.
+    """
     subject = match_node.subject
     if not _is_call_to(subject, "invoke"):
         raise _error(
@@ -1119,7 +1310,7 @@ def _parse_invoke_match(
 
     transitions: list[TransitionDef] = []
 
-    for case in match_node.cases:
+    def _parse_case(case: ast.match_case) -> TransitionDef:
         pattern = case.pattern
         # Expected: MatchCall(cls=Name('accepted'|'halted'), patterns=[...])
         if not isinstance(pattern, ast.MatchClass):
@@ -1197,7 +1388,7 @@ def _parse_invoke_match(
                 case, source,
             )
 
-        transitions.append(TransitionDef(
+        return TransitionDef(
             src=state_name,
             dst=dst,
             action=action_name,
@@ -1207,9 +1398,27 @@ def _parse_invoke_match(
             sub_plan_call=sub_plan_call,
             invoke_outcome=outcome,
             invoke_output_bindings=output_bindings if outcome == "accepted" else None,
-        ))
+        )
 
-    if not transitions:
+    for idx, case in enumerate(match_node.cases):
+        # Derive a case label for the batch context.  Fall back to index when
+        # we can't statically name the outcome (e.g. malformed pattern).
+        case_label = f"case #{idx + 1}"
+        if (isinstance(case.pattern, ast.MatchClass)
+                and isinstance(case.pattern.cls, ast.Name)):
+            case_label = f"case {case.pattern.cls.id}"
+
+        if collector is None:
+            transitions.append(_parse_case(case))
+        else:
+            try:
+                transitions.append(_parse_case(case))
+            except ValueError as exc:
+                collector.record(
+                    f"state '{state_name}' > {case_label}", exc,
+                )
+
+    if not transitions and collector is None:
         raise _error(
             "invoke match block has no cases. Add 'case accepted(...)' and/or 'case halted()'.",
             match_node, source,
@@ -1226,8 +1435,16 @@ def _parse_state_body(
     source: str,
     state_name: str,
     stmts: list[ast.stmt],
+    collector: _BatchCollector | None = None,
 ) -> list[TransitionDef]:
-    """Parse a @state function body into TransitionDef(s)."""
+    """Parse a @state function body into TransitionDef(s).
+
+    When *collector* is provided, per-branch / per-case errors are recorded
+    instead of aborting so sibling branches can still be parsed.  Structural
+    violations that apply to the whole state body (statements before/after
+    an if/match, empty body) continue to propagate — those are single-site
+    and batching them wouldn't reveal additional context.
+    """
     if not stmts:
         raise ValueError(f"State '{state_name}' has an empty body.")
 
@@ -1270,16 +1487,31 @@ def _parse_state_body(
 
         # Parse the structural construct
         if isinstance(struct_node, ast.If):
-            _collect_if_branches(source, state_name, struct_node, transitions)
+            _collect_if_branches(source, state_name, struct_node, transitions, collector)
         else:
-            transitions.extend(_parse_invoke_match(source, state_name, None, struct_node))
+            transitions.extend(
+                _parse_invoke_match(source, state_name, None, struct_node, collector)
+            )
     else:
-        # Unconditional — all statements form one branch
-        result = _parse_branch(source, state_name, None, stmts)
-        if isinstance(result, list):
-            transitions.extend(result)
+        # Unconditional — all statements form one branch.
+        # Collector forwarded so an inline ``match invoke(...)`` body
+        # records per-case errors rather than collapsing to one.
+        if collector is None:
+            result = _parse_branch(source, state_name, None, stmts)
+            if isinstance(result, list):
+                transitions.extend(result)
+            else:
+                transitions.append(result)
         else:
-            transitions.append(result)
+            try:
+                result = _parse_branch(source, state_name, None, stmts, collector)
+            except ValueError as exc:
+                collector.record(f"state '{state_name}'", exc)
+            else:
+                if isinstance(result, list):
+                    transitions.extend(result)
+                else:
+                    transitions.append(result)
 
     return transitions
 
@@ -1289,36 +1521,64 @@ def _collect_if_branches(
     state_name: str,
     if_node: ast.If,
     transitions: list[TransitionDef],
+    collector: _BatchCollector | None = None,
 ) -> None:
-    """Recursively collect branches from an if/elif/else chain."""
+    """Recursively collect branches from an if/elif/else chain.
+
+    When *collector* is provided, a structural error in one branch is
+    recorded (with a ``state 'X' > branch 'if ...'`` context label) and
+    parsing continues with sibling arms so the planner sees every broken
+    branch in a single retry round.
+    """
+
+    def _run(guard: str | None, body: list[ast.stmt], label: str) -> None:
+        # Collector forwarded so per-case errors from an inline
+        # ``match invoke(...)`` inside this branch are recorded
+        # individually rather than collapsed to "branch failed".
+        if collector is None:
+            result = _parse_branch(source, state_name, guard, body)
+        else:
+            try:
+                result = _parse_branch(source, state_name, guard, body, collector)
+            except ValueError as exc:
+                collector.record(f"state '{state_name}' > {label}", exc)
+                return
+        if isinstance(result, list):
+            transitions.extend(result)
+        else:
+            transitions.append(result)
+
     # if branch
     guard_text = _ast_to_dsl(if_node.test, source)
-    result = _parse_branch(source, state_name, guard_text, if_node.body)
-    if isinstance(result, list):
-        transitions.extend(result)
-    else:
-        transitions.append(result)
+    _run(guard_text, if_node.body, f"branch 'if {guard_text}'")
 
     # elif / else
     if if_node.orelse:
         if len(if_node.orelse) == 1 and isinstance(if_node.orelse[0], ast.If):
             # elif chain
-            _collect_if_branches(source, state_name, if_node.orelse[0], transitions)
+            _collect_if_branches(source, state_name, if_node.orelse[0], transitions, collector)
         else:
             # else branch
-            result = _parse_branch(source, state_name, "otherwise", if_node.orelse)
-            if isinstance(result, list):
-                transitions.extend(result)
-            else:
-                transitions.append(result)
+            _run("otherwise", if_node.orelse, "branch 'else'")
 
 
 # ---------------------------------------------------------------------------
 # Plan function parsing
 # ---------------------------------------------------------------------------
 
-def _parse_plan_function(source: str, func: ast.FunctionDef) -> PlanDef:
-    """Parse a top-level ``def plan_name(...):`` into a PlanDef."""
+def _parse_plan_function(
+    source: str,
+    func: ast.FunctionDef,
+    collector: _BatchCollector | None = None,
+) -> PlanDef:
+    """Parse a top-level ``def plan_name(...):`` into a PlanDef.
+
+    When *collector* is provided, per-state and per-body-statement errors are
+    recorded (with a ``plan 'X' > state 'Y' ...`` context label) and parsing
+    continues so the resulting PlanDef aggregates every valid state the
+    author managed to write.  Callers are expected to invoke
+    :meth:`_BatchCollector.raise_if_any` once parsing finishes.
+    """
     name = func.name
     variables: dict[str, str] = {}
     initial_ctx: dict[str, Any] = {}
@@ -1367,7 +1627,7 @@ def _parse_plan_function(source: str, func: ast.FunctionDef) -> PlanDef:
             )
 
     # --- Walk function body ---
-    for stmt in func.body:
+    def _handle_stmt(stmt: ast.stmt) -> None:
         # Annotated assignment: var: type = value (inputs)
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             vname = stmt.target.id
@@ -1427,16 +1687,30 @@ def _parse_plan_function(source: str, func: ast.FunctionDef) -> PlanDef:
                     f"States access plan variables directly.",
                     stmt, source,
                 )
-            try:
-                for tdef in _parse_state_body(source, sname, stmt.body):
+            if collector is None:
+                try:
+                    for tdef in _parse_state_body(source, sname, stmt.body):
+                        _register_state(tdef.dst)
+                        transitions.append(tdef)
+                except ValueError as exc:
+                    raise ValueError(f"In state '{sname}': {exc}") from exc
+            else:
+                # Catch body-level violations (e.g. empty body, prefix/suffix
+                # around if/match).  Per-branch errors are already routed
+                # through the collector by _parse_state_body / _collect_if_branches;
+                # the ``_parse_plan_function`` scope prepends the plan name.
+                try:
+                    collected_tdefs = _parse_state_body(source, sname, stmt.body, collector)
+                except ValueError as exc:
+                    collector.record(f"state '{sname}'", exc)
+                    return
+                for tdef in collected_tdefs:
                     _register_state(tdef.dst)
                     transitions.append(tdef)
-            except ValueError as exc:
-                raise ValueError(f"In state '{sname}': {exc}") from exc
 
         # Pass statement (allowed at top level for empty plans)
         elif isinstance(stmt, ast.Pass):
-            continue
+            return
 
         else:
             raise _error(
@@ -1444,6 +1718,24 @@ def _parse_plan_function(source: str, func: ast.FunctionDef) -> PlanDef:
                 "requires(), ensures(), uses(), @state functions, accepting(), halting().",
                 stmt, source,
             )
+
+    # Push a plan-name prefix onto the collector for the duration of this
+    # function's body so every nested ``record(...)`` call — state-level,
+    # branch-level, case-level — inherits the plan qualifier automatically.
+    if collector is None:
+        for stmt in func.body:
+            _handle_stmt(stmt)
+    else:
+        with collector.scope(f"plan '{name}' > "):
+            for stmt in func.body:
+                try:
+                    _handle_stmt(stmt)
+                except ValueError as exc:
+                    # Escaped from _handle_stmt (e.g. param/return annotation
+                    # checks that fire outside the body loop, or unknown
+                    # top-level constructs).  Label with just the scoped
+                    # prefix — no further qualifier.
+                    collector.record("", exc)
 
     initial_state = state_order[0] if state_order else ""
 
@@ -1499,21 +1791,45 @@ def parse_plans_py(source: str) -> dict[str, PlanDef]:
         ) from exc
 
     plans: dict[str, PlanDef] = {}
+    collector = _BatchCollector()
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
-            pdef = _parse_plan_function(source, node)
+            try:
+                pdef = _parse_plan_function(source, node, collector)
+            except ValueError as exc:
+                collector.record(f"plan '{node.name}'", exc)
+                continue
             if pdef.name in plans:
-                raise ValueError(f"Duplicate plan name: '{pdef.name}'")
+                collector.record(
+                    f"plan '{pdef.name}'",
+                    ValueError(f"Duplicate plan name: '{pdef.name}'"),
+                )
+                continue
             plans[pdef.name] = pdef
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             continue  # silently skip imports
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
             continue  # skip module docstrings
         else:
-            raise _error(
-                "Only function definitions (plans) are allowed at the top level.",
-                node, source,
+            collector.record(
+                "top level",
+                _error(
+                    "Only function definitions (plans) are allowed at the top level.",
+                    node, source,
+                ),
             )
 
+    collector.raise_if_any()
+    # Defensive: ``raise_if_any`` is expected to raise whenever errors
+    # were recorded.  If a future caller swaps in a non-raising variant
+    # (e.g. a "soft parse" mode), refuse to hand back half-built plans
+    # — ``_handle_stmt`` returns early on per-branch errors and the
+    # containing PlanDef may be missing transitions.
+    if collector.errors:  # pragma: no cover — defensive
+        raise ValueError(
+            f"parse_plans_py: {len(collector.errors)} error(s) recorded "
+            "but raise_if_any() did not raise; refusing to return a "
+            "partially-built plan dict."
+        )
     return plans
 

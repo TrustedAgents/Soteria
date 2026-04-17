@@ -295,6 +295,46 @@ class TestSeqMapAxiomatized:
         result = eval_z3(substituted, {})
         assert result == []
 
+    def test_protected_map_survives_reset(self):
+        """protect_map_registry preserves entries across reset_map_registry.
+
+        Regression: before the fix, reset_map_registry wiped all entries,
+        causing built-in sub-plan transitions that reference __map_N(...) at
+        runtime to fail with 'multiple possible values found' inside
+        solve_for_value(list_len(__map_N(concrete_list))).
+        """
+        from soteria.utils.z3_types import (
+            _map_registry, _map_protected, reset_map_registry, protect_map_registry,
+        )
+
+        saved_protected = set(_map_protected)
+        try:
+            # Register a "built-in" map and protect it.
+            e_builtin = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+            builtin_decl_name = e_builtin.decl().name()
+            assert builtin_decl_name in _map_registry
+            protect_map_registry()
+
+            # Register a "transient" map (e.g. from a planner attempt).
+            e_transient = parse_expr("seq_map(x -> x * 2, s)", {"s": LS_INT}, {})
+            transient_decl_name = e_transient.decl().name()
+            assert transient_decl_name in _map_registry
+            assert transient_decl_name != builtin_decl_name
+
+            # Reset clears only the transient entry.
+            reset_map_registry()
+            assert builtin_decl_name in _map_registry, "protected entry must survive"
+            assert transient_decl_name not in _map_registry, "transient entry must be cleared"
+
+            # The built-in UF still evaluates correctly on a concrete list.
+            concrete = to_z3([10, 20, 30], LS_INT)
+            substituted = z3.substitute(e_builtin, (z3.Const("s", LS_INT), concrete))
+            assert eval_z3(substituted, {}) == [11, 21, 31]
+        finally:
+            _map_protected.clear()
+            _map_protected.update(saved_protected)
+            reset_map_registry()
+
     def test_seq_mapi_sort(self):
         e = parse_expr("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
         assert is_list_sort(e.sort())

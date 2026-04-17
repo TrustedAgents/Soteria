@@ -169,6 +169,8 @@ def evaluate_task(
             result["category"] = "execution_halted"
             result["details"] = "Task did not complete"
 
+    # Tool-use efficiency: every history entry is one tool call attempt.
+    result["tool_calls"] = len(history)
     result["telemetry"] = telem.to_dict()
     return result
 
