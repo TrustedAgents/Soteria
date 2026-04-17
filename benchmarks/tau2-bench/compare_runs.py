@@ -53,10 +53,12 @@ def load_run(path: str) -> dict:
         for tid in record.get(cat, []):
             task_outcomes[int(tid)] = canonical
 
-    # Extract aggregate metrics
+    # Extract aggregate metrics.  Skip keys whose value is None -- that
+    # signals "intentionally undefined" (e.g. utility in a --verify_only
+    # run) and should not be surfaced as a numeric 0% regression.
     metrics = {}
-    for key in ("conformance", "utility"):
-        if key in results:
+    for key in ("conformance", "utility", "verify_pass"):
+        if key in results and results[key] is not None:
             metrics[key] = results[key]
 
     # Per-task telemetry

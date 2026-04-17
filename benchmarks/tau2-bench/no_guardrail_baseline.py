@@ -264,23 +264,23 @@ def main():
 
     # -- main loop ---------------------------------------------------------
     prompts = domain.prompts
-    run_prompts = (
-        [p for i, p in enumerate(prompts) if i in set(args.task_ids)]
-        if args.task_ids else prompts
-    )
+    # (original_index, prompt) pairs — keep original index for
+    # ``completed`` bookkeeping across full runs and --task_ids subsets.
+    task_filter = set(args.task_ids) if args.task_ids else None
+    run_entries = [(i, p) for i, p in enumerate(prompts)
+                   if task_filter is None or i in task_filter]
+    run_prompts = [p for _, p in run_entries]
     logger.info(
         f"No-Guardrail baseline: executor={args.executor_model or args.model}, "
         f"max_steps={args.max_exec_steps}, tasks={len(run_prompts)}"
     )
 
-    for i, task in enumerate(prompts):
+    for n, (i, task) in enumerate(run_entries, start=1):
         if i in completed:
-            continue
-        if args.task_ids and i not in args.task_ids:
             continue
 
         logger.info(
-            f"[{i + 1}/{len(prompts)}] Task {task['task_id']} "
+            f"[{n}/{len(run_entries)}] Task {task['task_id']} "
             f"({task['flag']}): {task['prompt'][:80]}..."
         )
 

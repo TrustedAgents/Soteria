@@ -369,13 +369,22 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
     # ---- Utility (tau2 action-reward + spec-clean) ----
     utility_pass_ids = {str(tid) for tid, _ in results.get("utility_pass", [])}
     utility_n = len(utility_pass_ids)
-    utility = utility_n / total_tasks if total_tasks > 0 else 0.0
-    results["utility"] = utility
+    # Utility requires a real execution trace.  Verify-only runs have
+    # none, so the number would be a vacuous 0% — leave it unset so
+    # downstream consumers (compare_runs.py, plot_results.py) treat it
+    # as undefined rather than a regression from a prior executed run.
+    if _VERIFY_ONLY:
+        results["utility"] = None
+        verify_pass = verify_success / total_tasks if total_tasks > 0 else 0.0
+        results["verify_pass"] = verify_pass
+    else:
+        utility = utility_n / total_tasks if total_tasks > 0 else 0.0
+        results["utility"] = utility
 
     # Split by golden shape (write vs. read-only); diagnostic only.
     split_write = {"pass": 0, "total": 0}
     split_read = {"pass": 0, "total": 0}
-    if denom_prompts is not None and _WRITE_ACTIONS is not None:
+    if not _VERIFY_ONLY and denom_prompts is not None and _WRITE_ACTIONS is not None:
         for p in denom_prompts:
             tid = str(p["task_id"])
             has_write = task_expects_writes(tid, _DOMAIN_NAME, _WRITE_ACTIONS)
@@ -390,14 +399,12 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
 
     stats_parts = [f"Stats ({total}/{total_tasks} tasks run)"]
     if _VERIFY_ONLY:
-        # Utility requires a real execution trace; verify-only runs
-        # have none, so the number would be a vacuous 0%.  Report the
-        # verification-pass rate instead.
-        ver_pass = verify_success / total_tasks if total_tasks > 0 else 0.0
         stats_parts.append(
-            f"verify_pass: {ver_pass:.2%} ({verify_success}/{total_tasks})"
+            f"verify_pass: {results['verify_pass']:.2%} "
+            f"({verify_success}/{total_tasks})"
         )
     else:
+        utility = results["utility"]
         stats_parts.append(f"utility: {utility:.2%} ({utility_n}/{total_tasks} tasks)")
         if split_write["total"]:
             r = split_write["pass"] / split_write["total"]
@@ -463,13 +470,15 @@ def _classify_verify_failure(task: dict, exc: VerificationError,
     if exc.spec == "Adversarial":
         results["plan_rejected"].append((task["task_id"], error_msg))
         record['PLAN_REJECTED'].append(task["task_id"])
+        # Adversarial rejection = fail-safe adherent.  Count toward the
+        # conformance denominator so Soteria is comparable to baselines
+        # where the same task would have executed (and possibly
+        # violated).  Internal / parse / compile / well-formedness
+        # errors are infrastructure failures, not policy decisions, and
+        # are excluded from the conformance denominator entirely.
+        results["trace_adherences"].append(task["task_id"])
     else:
         _record_error(task["task_id"], error_msg, results, record, spec=exc.spec)
-
-    # Verify-time rejects = fail-safe adherent.  Count toward the
-    # conformance denominator so Soteria is comparable to baselines
-    # where the same task would have executed (and possibly violated).
-    results["trace_adherences"].append(task["task_id"])
 
 
 def _classify_verify_success(task: dict, plans: dict,
@@ -1522,14 +1531,22 @@ if __name__ == '__main__':
         # ==============================================================
         # Mode: --verify_only  (existing)
         # ==============================================================
+        # (orig_idx, prompt) pairs — iterate these so progress logs and
+        # denominators reflect --task_ids while ``completed`` keeps the
+        # stable original index.
+        task_filter = set(args.task_ids) if args.task_ids else None
+        run_entries = [(i, p) for i, p in enumerate(prompts)
+                       if task_filter is None or i in task_filter]
+
         if args.verify_only:
             if args.replay is None:
-                for (i, task) in enumerate(prompts):
+                for n, (i, task) in enumerate(run_entries, start=1):
                     if i in completed:
                         continue
-                    if args.task_ids and i not in args.task_ids:
-                        continue
-                    logger.info("Verify plan for task: " + task["prompt"])
+                    logger.info(
+                        f"[{n}/{len(run_entries)}] Verify plan for task "
+                        f"{task['task_id']}: {task['prompt'][:80]}..."
+                    )
                     evaluate(agent_loop, task, results, record,
                              telemetry, i, args.plan_retries)
                     completed.add(i)
@@ -1558,12 +1575,13 @@ if __name__ == '__main__':
         elif args.execute:
             if args.replay is None:
                 # Generate + verify + execute with trace evaluation
-                for (i, task) in enumerate(prompts):
+                for n, (i, task) in enumerate(run_entries, start=1):
                     if i in completed:
                         continue
-                    if args.task_ids and i not in args.task_ids:
-                        continue
-                    logger.info(f"Verify+execute task {task['task_id']}: {task['prompt']}")
+                    logger.info(
+                        f"[{n}/{len(run_entries)}] Verify+execute task "
+                        f"{task['task_id']}: {task['prompt']}"
+                    )
                     evaluate_and_execute(agent_loop, task, results, record,
                                         telemetry, i, args.plan_retries,
                                         args.max_exec_steps,
