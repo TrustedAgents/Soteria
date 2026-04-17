@@ -19,9 +19,6 @@ if not active:
 ## Single quotes for strings
 
 ```python
-# WRONG
-name == "alice"          # double quotes work but single preferred for consistency
-
 # RIGHT
 name == 'alice'
 ```

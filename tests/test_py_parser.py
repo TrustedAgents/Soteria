@@ -660,6 +660,66 @@ def p():
         assert t.update["x"] == "$__result__.field1"
         assert t.update["y"] == "$__result__.field2"
 
+    def test_alias_not_rewritten_inside_string_literal(self):
+        """Alias name appearing inside a string literal must NOT be rewritten.
+
+        A naive regex-based rewriter would corrupt the string.
+        """
+        pdef = one_plan("""
+def p():
+    id: str = 'x'
+    @state
+    def start():
+        res = call(get_reservation, id)
+        msg = 'hello res world'
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        # The string literal must be preserved verbatim
+        assert t.update["msg"] == "'hello res world'"
+        # The result capture is still rewritten
+        assert t.update["res"] == "$__result__"
+
+    def test_string_literal_with_apostrophe(self):
+        """String values containing apostrophes must be correctly escaped."""
+        pdef = one_plan("""
+def p():
+    @state
+    def start():
+        msg = "can't stop"
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        # The emitted DSL string must be a valid literal (double-quoted to
+        # preserve the apostrophe).
+        emitted = t.update["msg"]
+        # Either form is valid; what matters is that the apostrophe isn't
+        # breaking the literal.
+        assert emitted in ('"can\'t stop"', "'can\\'t stop'")
+
+    def test_alias_not_rewritten_as_attribute_name(self):
+        """When alias matches an attribute name (e.g., x.res), the attr stays.
+
+        Only bare Name references to the alias are the result; attribute
+        names like ``x.res`` are a field access on ``x``, not a reference to
+        the captured result.
+        """
+        pdef = one_plan("""
+def p():
+    id: str = 'x'
+    @state
+    def start():
+        res = call(get_reservation, id)
+        other = res.inner.res
+        goto(done)
+    accepting(done)
+""")
+        t = pdef.transitions[0]
+        # First `res` (the Name) → $__result__; trailing .res (attr) unchanged
+        assert t.update["other"] == "$__result__.inner.res"
+
 
 # ===========================================================================
 # llm_eval
@@ -896,6 +956,45 @@ def p():
         halt = [t for t in from_try if t.invoke_outcome == "halted"]
         assert len(halt) == 1
         assert halt[0].dst == "manual_review"
+
+    def test_match_case_goto_must_be_last(self):
+        """Statements after goto() in a match case are rejected."""
+        with pytest.raises(ValueError, match="goto.*last"):
+            one_plan("""
+def p():
+    rid: str = 'r1'
+    uses(sub)
+    @state
+    def start():
+        match invoke(sub, rid):
+            case accepted(r):
+                goto(done)
+                x = 5            # ERROR: stmt after goto
+            case halted():
+                goto(err)
+    accepting(done)
+    halting(err)
+""")
+
+    def test_match_case_multiple_goto_rejected(self):
+        """More than one goto() per case body is rejected."""
+        with pytest.raises(ValueError, match="[Mm]ultiple goto"):
+            one_plan("""
+def p():
+    rid: str = 'r1'
+    uses(sub)
+    @state
+    def start():
+        match invoke(sub, rid):
+            case accepted(r):
+                goto(a)
+                goto(b)
+            case halted():
+                goto(err)
+    accepting(a)
+    accepting(b)
+    halting(err)
+""")
 
     def test_invoke_match_inside_if_branch(self):
         """match invoke(...) inside an if/else branch — gotos live in case bodies."""

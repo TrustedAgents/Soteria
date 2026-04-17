@@ -346,15 +346,13 @@ def _handle_expression_syntax(message: str, fix: str | None) -> ErrorGuidance:
         ],
         examples=[
             """# WRONG
-status == "active"       # double quotes not supported in expressions
 0 < x < 10              # chained comparison
 
 # RIGHT
-status == 'active'      # single quotes
-x > 0 and x < 10        # separate comparisons with 'and'""",
+x > 0 and x < 10        # separate comparisons with 'and'
+status == 'active'      # single quotes""",
         ],
         common_causes=[
-            "Double quotes instead of single quotes in expressions",
             "Chained comparisons instead of explicit `and`",
             "Using `&&` or `||` instead of `and`/`or`",
             "Missing quotes around string literals",

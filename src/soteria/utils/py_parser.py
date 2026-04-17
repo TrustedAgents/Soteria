@@ -11,7 +11,7 @@ parse_plans_py(source: str) -> dict[str, PlanDef]
 from __future__ import annotations
 
 import ast
-import re
+import copy
 from typing import Any
 
 from soteria.utils.schemas import (
@@ -217,7 +217,11 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
             if isinstance(v, bool):
                 return "true" if v else "false"
             if isinstance(v, str):
-                return f"'{v}'"
+                # Use Python's repr() to correctly handle embedded quotes,
+                # backslashes, and other escape sequences. repr picks
+                # single or double quotes based on the content — both are
+                # accepted by the expression parser.
+                return repr(v)
             if isinstance(v, (int, float)):
                 return str(v)
             if v is None:
@@ -511,6 +515,38 @@ def _is_action_stmt(stmt: ast.stmt) -> bool:
 # Branch parsing
 # ---------------------------------------------------------------------------
 
+class _AliasRewriter(ast.NodeTransformer):
+    """Rewrite every ``ast.Name(id=alias)`` to ``ast.Name(id='$__result__')``.
+
+    Walks only Name nodes — does NOT descend into string literals
+    (``ast.Constant(value=str)`` is not a Name) or attribute names
+    (``attr`` is a plain str field, not a Name node). This makes
+    alias rewriting lexically safe: an update like ``msg = 'res'``
+    or a field access ``x.res`` won't be touched when the alias is ``res``.
+    """
+
+    def __init__(self, alias: str) -> None:
+        self.alias = alias
+
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        if node.id == self.alias:
+            return ast.copy_location(ast.Name(id='$__result__', ctx=node.ctx), node)
+        return node
+
+
+def _ast_to_dsl_with_alias(node: ast.expr, source: str, alias: str | None) -> str:
+    """Convert *node* to a DSL string, rewriting any Name matching *alias*
+    to the internal ``$__result__`` sentinel at the AST level.
+
+    Using AST-level rewriting avoids a naive regex that would incorrectly
+    match inside string literals (``'res'``) or attribute suffixes (``x.res``).
+    """
+    if alias is None:
+        return _ast_to_dsl(node, source)
+    rewritten = _AliasRewriter(alias).visit(copy.deepcopy(node))
+    return _ast_to_dsl(rewritten, source)
+
+
 def _check_alias_shadowing(
     var_name: str,
     result_alias: str | None,
@@ -728,6 +764,9 @@ def _parse_branch(
                 invoke_outcome = "accepted"
 
     # --- Process update assignments ---
+    # AST-level alias rewriting: any reference to the captured call/invoke
+    # result variable becomes the internal `$__result__` sentinel. Done on
+    # the AST so string literals and attribute names are preserved.
     for _, stmt in update_stmts:
         if isinstance(stmt, ast.Assign):
             target = stmt.targets[0]
@@ -735,10 +774,7 @@ def _parse_branch(
                 raise _error("Assignment target must be a simple variable", stmt, source)
             var_name = target.id
             _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
-            expr_text = _ast_to_dsl(stmt.value, source)
-            # Rewrite result alias to $__result__
-            if result_alias and re.search(rf'\b{re.escape(result_alias)}\b', expr_text):
-                expr_text = re.sub(rf'\b{re.escape(result_alias)}\b', '$__result__', expr_text)
+            expr_text = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
             update[var_name] = expr_text
         elif isinstance(stmt, ast.AnnAssign) and stmt.value:
             # var: type = expr (variable declaration with value — treated as update)
@@ -747,9 +783,7 @@ def _parse_branch(
                 raise _error("Assignment target must be a simple variable", stmt, source)
             var_name = target.id
             _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
-            expr_text = _ast_to_dsl(stmt.value, source)
-            if result_alias and re.search(rf'\b{re.escape(result_alias)}\b', expr_text):
-                expr_text = re.sub(rf'\b{re.escape(result_alias)}\b', '$__result__', expr_text)
+            expr_text = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
             update[var_name] = expr_text
 
     return TransitionDef(
@@ -1119,12 +1153,24 @@ def _parse_invoke_match(
                         p, source,
                     )
 
-        # Parse case body for updates and goto
+        # Parse case body for updates and goto.
+        # Rules (mirror _parse_branch):
+        #   - at most one goto()
+        #   - goto() must be the last statement
+        #   - only updates + goto allowed
         update: dict[str, str] = {}
         dst: str | None = None
-        for stmt in case.body:
+        goto_idx: int = -1
+        for i, stmt in enumerate(case.body):
             if isinstance(stmt, ast.Expr) and _is_call_to(stmt.value, "goto"):
+                if dst is not None:
+                    raise _error(
+                        f"Multiple goto() in '{outcome}' case of invoke at state '{state_name}'. "
+                        f"Each case may have at most one goto(), as its last statement.",
+                        stmt, source,
+                    )
                 dst = _extract_goto_target(stmt, source)
+                goto_idx = i
             elif isinstance(stmt, ast.Assign):
                 target = stmt.targets[0]
                 if not isinstance(target, ast.Name):
@@ -1136,6 +1182,14 @@ def _parse_invoke_match(
                     f"'{outcome}' branches.",
                     stmt, source,
                 )
+
+        if dst is not None and goto_idx != len(case.body) - 1:
+            raise _error(
+                f"goto() must be the last statement in the '{outcome}' case of "
+                f"invoke at state '{state_name}'. "
+                f"Move goto() to the end; remove any statements after it.",
+                case.body[goto_idx + 1], source,
+            )
 
         if dst is None:
             raise _error(
