@@ -183,6 +183,11 @@ class SoteriaAgentState:
     # "user_details" → "from get_user_details(user_id)"
     execution_provenance: dict[str, str] = field(default_factory=dict)
 
+    # Tracks completed read-only lookups to avoid redundant calls.
+    # Each entry is (tool_name, arg_values...).  Reset after plan
+    # execution since writes may invalidate cached reads.
+    completed_lookups: set[tuple] = field(default_factory=set)
+
     # Consecutive stall counter — incremented on follow-up or plan
     # failure, reset on successful plan execution.  When this exceeds
     # ``max_consecutive_stalls`` the agent escalates to a human.
@@ -195,6 +200,10 @@ class SoteriaAgentState:
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
 # considers the executor stuck and surfaces the text to the caller.
 _TEXT_STEP_THRESHOLD = 5
+
+# Maximum number of read-only tool lookups the response agent can chain
+# in a single turn before falling through to the planner.
+_MAX_READ_ONLY_LOOKUPS = 5
 
 # ---------------------------------------------------------------------------
 # SoteriaAgent
@@ -281,6 +290,27 @@ results, generate a concise response to the user.
 - Do not speculate beyond what the action results show.
 - If no meaningful actions were performed, respond based on conversation context.
 - End with a brief offer to help further.
+
+<policy>
+{policy}
+</policy>
+"""
+
+_READ_ONLY_LOOKUP_INSTRUCTIONS = """\
+You are a service agent. Given the conversation and what you already know,
+determine if you can answer the user's latest message.
+
+If you CAN answer from the known context, set needs_lookup to False and
+write your reply.
+
+If you NEED additional data to answer, set needs_lookup to True and specify
+which read-only tool to call with what arguments.  You may ONLY call tools
+from the available_tools list — these are read-only lookup tools that do not
+modify any data.
+
+If the user is requesting an ACTION that modifies data (modify, cancel,
+book, update, send), set needs_lookup to False and leave reply empty —
+actions that change state require planning and cannot be done here.
 
 <policy>
 {policy}
@@ -399,17 +429,43 @@ class SoteriaAgent:
                 return context_reply, state
 
         subgoal = self._extract_subgoal(state)
-        if subgoal is None:
-            state.consecutive_stalls += 1
-            reply = self._generate_text_reply(state)
-            return reply, state
 
-        # Sub-goal identified but missing information — return the
-        # follow-up question instead of planning.
+        # No actionable subgoal — try read-only lookups.  They can
+        # either answer a data question directly (purpose 1) or gather
+        # data that makes a subgoal actionable for planning (purpose 2).
+        if subgoal is None:
+            reply, ready_subgoal = self._lookup_and_recheck(state)
+            if reply is not None:
+                return reply, state
+            if ready_subgoal is not None:
+                subgoal = ready_subgoal
+            else:
+                state.consecutive_stalls += 1
+                return self._generate_text_reply(state), state
+
+        # Sub-goal identified but missing information — ask the user
+        # first.  If we've already asked (consecutive_stalls > 0) and
+        # the user couldn't provide the info, try a read-only self-
+        # lookup before asking again or proceeding to planning.
         if isinstance(subgoal, _FollowUp):
-            state.consecutive_stalls += 1
-            resp = AgentResponse(kind=AgentResponseKind.TEXT, text=str(subgoal))
-            return resp, state
+            if state.consecutive_stalls > 0:
+                reply, ready_subgoal = self._lookup_and_recheck(state)
+                if reply is not None:
+                    return reply, state
+                if ready_subgoal is not None:
+                    subgoal = ready_subgoal
+                else:
+                    state.consecutive_stalls += 1
+                    resp = AgentResponse(
+                        kind=AgentResponseKind.TEXT, text=str(subgoal),
+                    )
+                    return resp, state
+            else:
+                state.consecutive_stalls += 1
+                resp = AgentResponse(
+                    kind=AgentResponseKind.TEXT, text=str(subgoal),
+                )
+                return resp, state
 
         # Ready to act — reset stall counter
         state.consecutive_stalls = 0
@@ -911,6 +967,7 @@ class SoteriaAgent:
         state.pgas_config = None
         state.executor_agent = None
         state.plan = None
+        state.completed_lookups.clear()
 
     @staticmethod
     def _extract_provenance(trace: list[TraceEvent]) -> dict[str, str]:
@@ -952,6 +1009,26 @@ class SoteriaAgent:
     # ------------------------------------------------------------------
     # Sub-goal extraction
     # ------------------------------------------------------------------
+
+    def _lookup_and_recheck(
+        self, state: SoteriaAgentState,
+    ) -> tuple[AgentResponse | None, str | None]:
+        """Try read-only lookups and re-extract the subgoal if data was gathered.
+
+        Returns ``(response, None)`` if the lookups answered the user
+        directly, ``(None, subgoal_str)`` if gathered data made a
+        subgoal ready for planning, or ``(None, None)`` if lookups
+        didn't help.
+        """
+        prev_ctx_size = len(state.execution_context)
+        lookup_reply = self._try_read_only_lookup(state)
+        if lookup_reply is not None:
+            return lookup_reply, None
+        if len(state.execution_context) > prev_ctx_size:
+            subgoal = self._extract_subgoal(state)
+            if subgoal and not isinstance(subgoal, _FollowUp):
+                return None, subgoal
+        return None, None
 
     def _extract_subgoal(self, state: SoteriaAgentState) -> str | None:
         """Extract the current actionable sub-goal from conversation history."""
@@ -1184,6 +1261,166 @@ class SoteriaAgent:
             logger.warning(f"[SoteriaAgent] _articulate_response failed: {e}")
 
         return self._generate_text_reply(state)
+
+    # ------------------------------------------------------------------
+    # Read-only tool lookups (no planning)
+    # ------------------------------------------------------------------
+
+    def _get_read_only_tool_descriptions(self) -> str:
+        """Format available read-only tools for the lookup agent."""
+        write_actions = self.tool_registry.write_actions
+        lines = ["Available lookup tools:"]
+        for name, td in self.tool_registry.defs.items():
+            if name == "noop" or name in write_actions:
+                continue
+            params = ", ".join(f"{p.name}: {p.type}" for p in td.parameters)
+            desc = td.description or name
+            lines.append(f"- {name}({params}): {desc}")
+        if len(lines) == 1:
+            return ""
+        return "\n".join(lines)
+
+    def _try_read_only_lookup(
+        self, state: SoteriaAgentState,
+    ) -> AgentResponse | None:
+        """Try to answer the user via read-only tool lookups.
+
+        Invokes up to ``_MAX_READ_ONLY_LOOKUPS`` read-only tools
+        synchronously, accumulating results in the execution context.
+        Returns a response if the question is answered, or ``None`` to
+        fall through to planning.
+        """
+        import json
+        import dspy
+
+        available_tools = self._get_read_only_tool_descriptions()
+        if not available_tools:
+            return None
+
+        write_actions = self.tool_registry.write_actions
+
+        conv_parts = []
+        for msg in state.messages[-10:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                conv_parts.append(f"User: {content}")
+            elif role == "assistant" and content:
+                conv_parts.append(f"Agent: {content}")
+        conversation = "\n".join(conv_parts)
+
+        for iteration in range(_MAX_READ_ONLY_LOOKUPS):
+            known_context = self._format_context_with_provenance(state)
+
+            predict = dspy.Predict(
+                dspy.Signature(
+                    "conversation: str, known_context: str, available_tools: str "
+                    "-> needs_lookup: bool, tool_name: str, tool_args_json: str, reply: str",
+                ).with_instructions(
+                    _READ_ONLY_LOOKUP_INSTRUCTIONS.format(policy=self.policy_desc)
+                ),
+                lm=self._executor_lm,
+            )
+
+            try:
+                result = predict(
+                    conversation=conversation,
+                    known_context=known_context,
+                    available_tools=available_tools,
+                )
+            except Exception as e:
+                logger.warning(f"[SoteriaAgent] _try_read_only_lookup predict failed: {e}")
+                return None
+
+            needs_lookup = str(result.needs_lookup).lower() in ("true", "yes", "1")
+
+            if not needs_lookup:
+                reply = result.reply.strip() if result.reply else ""
+                if reply:
+                    resp = AgentResponse(kind=AgentResponseKind.TEXT, text=reply)
+                    state.messages.append({"role": "assistant", "content": reply})
+                    return resp
+                return None
+
+            tool_name = result.tool_name.strip() if result.tool_name else ""
+            if not tool_name or tool_name not in self.tool_registry.defs:
+                logger.warning(
+                    f"[SoteriaAgent] Read-only lookup requested unknown tool: {tool_name}"
+                )
+                return None
+            if tool_name in write_actions:
+                logger.warning(
+                    f"[SoteriaAgent] Read-only lookup blocked write tool: {tool_name}"
+                )
+                return None
+
+            try:
+                args_dict = json.loads(result.tool_args_json)
+                if not isinstance(args_dict, dict):
+                    raise ValueError("Expected a JSON object for tool args")
+                args = named_to_positional(tool_name, args_dict, self.tool_registry)
+            except Exception as e:
+                logger.warning(
+                    f"[SoteriaAgent] Read-only lookup arg parse failed for "
+                    f"{tool_name}: {e}"
+                )
+                return None
+
+            # Skip if this exact lookup was already performed
+            lookup_key = (tool_name,) + args
+            if lookup_key in state.completed_lookups:
+                logger.debug(
+                    f"[SoteriaAgent] Skipping duplicate lookup: {tool_name}"
+                )
+                continue
+
+            # Execute synchronously
+            try:
+                if tool_name in self._external_tool_names and self._env_eval is not None:
+                    tool_result, tool_error = self._env_eval(tool_name, args)
+                else:
+                    tool_result, tool_error = self.tool_registry.eval_action(tool_name, args)
+            except Exception as e:
+                logger.warning(f"[SoteriaAgent] Read-only lookup exec failed: {e}")
+                return None
+
+            if tool_error is not None:
+                logger.warning(
+                    f"[SoteriaAgent] Read-only lookup returned error for "
+                    f"{tool_name}: {tool_error}"
+                )
+                return None
+
+            state.completed_lookups.add(lookup_key)
+
+            # Record in trajectory
+            input_vars = ", ".join(sorted(args_dict.keys()))
+            provenance = {
+                f"${tool_name}_result": frozenset(args_dict.keys())
+            }
+            state.accumulated_trace.append(TraceEvent(
+                rule=Rule.CALL,
+                src_label="$lookup",
+                dst_label="$lookup",
+                action=tool_name,
+                args=args,
+                result=tool_result,
+                provenance=provenance,
+            ))
+
+            # Store result in execution context with provenance
+            result_key = f"${tool_name}_result"
+            state.execution_context[result_key] = tool_result
+            state.execution_provenance[result_key] = (
+                f"from {tool_name}({input_vars})"
+            )
+            logger.info(
+                f"[SoteriaAgent] Read-only lookup: {tool_name}({input_vars}) "
+                f"-> {_summarize_val(tool_result, max_len=80)}"
+            )
+
+        logger.info("[SoteriaAgent] Read-only lookup limit reached, falling through to planning")
+        return None
 
 
 # ---------------------------------------------------------------------------
