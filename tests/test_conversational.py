@@ -553,7 +553,7 @@ class TestTerminalHandlers:
         resp, state = agent._handle_halt(state, None)
 
         assert resp.kind == AgentResponseKind.TEXT
-        assert "unable to complete" in resp.text
+        assert resp.text  # non-empty response
         assert state.mode == "conversation"
 
     def test_abort_execution_returns_text(self, toy_registry, plan_registry):
@@ -576,5 +576,379 @@ class TestTerminalHandlers:
         resp, state = agent._abort_execution(state, "test error")
 
         assert resp.kind == AgentResponseKind.TEXT
-        assert "human" in resp.text.lower()
+        assert resp.text  # non-empty response
         assert state.mode == "conversation"
+
+
+# ---------------------------------------------------------------------------
+# Provenance extraction and action summary
+# ---------------------------------------------------------------------------
+
+class TestExtractProvenance:
+    def test_extracts_call_provenance(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="get_user", args=("u123",), result={"name": "Alice"},
+                provenance={"user_details": frozenset({"user_id"})},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert prov == {"user_details": "from get_user(user_id)"}
+
+    def test_extracts_llm_eval_provenance(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.LLM_EVAL, src_label="s0", dst_label="s1",
+                action="infer_intent", args=(), result="cancel",
+                provenance={"intent": frozenset({"message"})},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert prov == {"intent": "from infer_intent(message)"}
+
+    def test_skips_internal_vars(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="lookup", args=(), result=42,
+                provenance={"$__result__": frozenset(), "visible": frozenset()},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert "$__result__" not in prov
+        assert "visible" in prov
+
+    def test_skips_non_call_rules(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.STEP, src_label="s0",
+                action=None, args=None, result=None,
+                provenance={"x": frozenset({"y"})},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert prov == {}
+
+    def test_empty_trace(self):
+        assert SoteriaAgent._extract_provenance([]) == {}
+
+
+class TestBuildActionSummary:
+    def test_single_call(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="cancel_reservation", args=("R100",), result="ok",
+            ),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace)
+        assert "cancel_reservation" in summary
+        assert "R100" in summary
+
+    def test_no_actions(self):
+        trace = [
+            TraceEvent(rule=Rule.STEP, src_label="s0"),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace)
+        assert summary == "No actions were performed."
+
+    def test_executor_conclusion_appended(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="check_status", args=(), result="active",
+            ),
+        ]
+        output_history = [
+            ToolCallPrediction(tool_name=None, tool_args=None, text="Account is active."),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace, output_history)
+        assert "Executor conclusion" in summary
+        assert "Account is active." in summary
+
+    def test_executor_conclusion_skips_tool_calls(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="foo", args=(), result=1,
+            ),
+        ]
+        output_history = [
+            ToolCallPrediction(tool_name="foo", tool_args=(1,), text="calling foo"),
+            ToolCallPrediction(tool_name=None, tool_args=None, text="Done."),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace, output_history)
+        assert "Done." in summary
+        assert "calling foo" not in summary
+
+    def test_empty_trace(self):
+        assert SoteriaAgent._build_action_summary([]) == "No actions were performed."
+
+
+# ---------------------------------------------------------------------------
+# Enabled-action filtering (guard evaluation + sub-plan context)
+# ---------------------------------------------------------------------------
+
+class TestEnabledActionFiltering:
+    """Verify that _ExecutorAgent only exposes guard-enabled actions,
+    including inside sub-plans where _pgas is swapped."""
+
+    @pytest.fixture
+    def guarded_setup(self):
+        """Build a plan with mutually exclusive guards at one state."""
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+
+        def action_a(x: int) -> int:
+            return x + 1
+
+        def action_b(x: int) -> int:
+            return x - 1
+
+        tool_def_from_callable(action_a, tr, pre="true", post="true")
+        tool_def_from_callable(action_b, tr, pre="true", post="true")
+
+        plan_text = """
+        plan main {
+            inputs { val: int = 10 }
+            start {
+                val > 5 => { call action_a(val)
+                             goto done }
+                val <= 5 => { call action_b(val)
+                              goto done }
+            }
+            accepting done
+        }
+        """
+        plans = Plan._parse_legacy_dsl_for_tests(plan_text, tr, pr)
+        return plans["main"], tr, pr
+
+    def test_only_enabled_action_shown(self, guarded_setup):
+        plan, tr, pr = guarded_setup
+        pgas = PGAS(
+            plan=plan,
+            policy=lambda _l, _f, _a: Auto(),
+            parse_call=_var_aware_parse_call,
+            eval_action=tr.eval_action,
+            err_tool_call=lambda f, a, r: "",
+            err_guard=lambda f, v: "",
+            continue_prompt=lambda l, s: "",
+            tool_registry=tr,
+            plan_registry=pr,
+        )
+        agent = _ExecutorAgent(
+            Executor(), plan, plan.initial_label,
+            {"val": 10},
+        )
+        agent._pgas = pgas
+
+        enabled = agent._enabled_actions()
+        assert "action_a" in enabled
+        assert "action_b" not in enabled
+
+        ctx = agent._build_plan_context()
+        assert "action_a" in ctx
+        assert "action_b" not in ctx
+
+    def test_enabled_actions_flip_with_context(self, guarded_setup):
+        plan, tr, pr = guarded_setup
+        pgas = PGAS(
+            plan=plan,
+            policy=lambda _l, _f, _a: Auto(),
+            parse_call=_var_aware_parse_call,
+            eval_action=tr.eval_action,
+            err_tool_call=lambda f, a, r: "",
+            err_guard=lambda f, v: "",
+            continue_prompt=lambda l, s: "",
+            tool_registry=tr,
+            plan_registry=pr,
+        )
+        agent = _ExecutorAgent(
+            Executor(), plan, plan.initial_label,
+            {"val": 3},
+        )
+        agent._pgas = pgas
+
+        enabled = agent._enabled_actions()
+        assert "action_b" in enabled
+        assert "action_a" not in enabled
+
+    def test_subplan_pgas_swap(self):
+        """Verify _pgas is swapped to child PGAS during sub-plan execution
+        so _enabled_actions sees the sub-plan's transitions."""
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+
+        def lookup(x: str) -> str:
+            return f"found_{x}"
+
+        def process(x: str) -> str:
+            return f"done_{x}"
+
+        tool_def_from_callable(lookup, tr, pre="true", post="true")
+        tool_def_from_callable(process, tr, pre="true", post="true")
+
+        sub_text = """
+        plan child {
+            inputs { key: str }
+            requires { key != '' }
+            outputs { result: str }
+            s0 {
+                { call lookup(key)
+                  result = $__result__
+                  goto done }
+            }
+            accepting done
+        }
+        """
+        Plan._parse_legacy_dsl_for_tests(sub_text, tr, pr, is_builtin=True)
+
+        parent_text = """
+        plan main {
+            uses child
+            inputs { item: str = 'abc' }
+            start {
+                {
+                    invoke child(item) {
+                        accepted(r) => { goto done }
+                        halted() => { goto fail }
+                    }
+                }
+            }
+            accepting done
+            halting fail
+        }
+        """
+        plans = Plan._parse_legacy_dsl_for_tests(parent_text, tr, pr)
+        parent_plan = plans["main"]
+
+        agent = _ExecutorAgent(
+            Executor(), parent_plan, parent_plan.initial_label,
+            dict(parent_plan.concrete_initial_ctx),
+        )
+
+        parent_pgas = PGAS(
+            plan=parent_plan,
+            policy=lambda _l, _f, _a: Auto(),
+            parse_call=_var_aware_parse_call,
+            eval_action=tr.eval_action,
+            err_tool_call=lambda f, a, r: "",
+            err_guard=lambda f, v: "",
+            continue_prompt=lambda l, s: "",
+            tool_registry=tr,
+            plan_registry=pr,
+        )
+        agent._pgas = parent_pgas
+
+        # Parent: agent sees the invoke action
+        parent_enabled = agent._enabled_actions()
+        assert any("child" in a for a in parent_enabled)
+        assert "lookup" not in parent_enabled
+
+        # Simulate sub-plan swap (as _execute_sub_plan does)
+        child_plan = pr.get_plan("child")
+        child_pgas = PGAS(
+            plan=child_plan,
+            policy=lambda _l, _f, _a: Auto(),
+            parse_call=_var_aware_parse_call,
+            eval_action=tr.eval_action,
+            err_tool_call=lambda f, a, r: "",
+            err_guard=lambda f, v: "",
+            continue_prompt=lambda l, s: "",
+            tool_registry=tr,
+            plan_registry=pr,
+        )
+
+        saved = (agent.plan, agent.current_label, agent.context, agent._pgas)
+        agent.plan = child_plan
+        agent.current_label = child_plan.initial_label
+        agent.context = {"key": "abc"}
+        agent._pgas = child_pgas
+
+        # Inside sub-plan: agent sees child's actions
+        child_enabled = agent._enabled_actions()
+        assert "lookup" in child_enabled
+        assert not any("child" in a for a in child_enabled)
+
+        # Restore parent context
+        agent.plan, agent.current_label, agent.context, agent._pgas = saved
+        restored_enabled = agent._enabled_actions()
+        assert any("child" in a for a in restored_enabled)
+        assert "lookup" not in restored_enabled
+
+
+# ---------------------------------------------------------------------------
+# PGAS exec-fail loop termination
+# ---------------------------------------------------------------------------
+
+class TestExecFailLoopTermination:
+    """Verify PGAS.run() aborts when the same action keeps failing at the
+    same state, even when intervening non-error steps (Continue, Step)
+    would prevent the string-based error_counts from triggering."""
+
+    def test_exec_fail_aborts_after_max_repeated_errors(self):
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+
+        call_count = 0
+
+        def failing_tool(x: str) -> str:
+            nonlocal call_count
+            call_count += 1
+            raise RuntimeError(f"service unavailable (attempt {call_count})")
+
+        tool_def_from_callable(failing_tool, tr, pre="true", post="true")
+
+        plan_text = """
+        plan main {
+            inputs { item: str = 'abc' }
+            start {
+                { call failing_tool(item)
+                  goto done }
+            }
+            accepting done
+        }
+        """
+        plans = Plan._parse_legacy_dsl_for_tests(plan_text, tr, pr)
+        plan = plans["main"]
+
+        def eval_action(action, args):
+            if action == "noop":
+                return (0, None)
+            try:
+                result = tr.defs[action].callable(*args)
+                return (result, None)
+            except Exception as e:
+                return (None, str(e))
+
+        invoke_count = 0
+
+        def mock_parse_call(output):
+            nonlocal invoke_count
+            invoke_count += 1
+            return ("failing_tool", ("item",))
+
+        pgas = PGAS(
+            plan=plan,
+            policy=lambda _l, _f, _a: Auto(),
+            parse_call=mock_parse_call,
+            eval_action=eval_action,
+            err_tool_call=lambda f, a, r: f"Error: {r}",
+            err_guard=lambda f, v: "",
+            continue_prompt=lambda l, s: "Continue.",
+            tool_registry=tr,
+            plan_registry=pr,
+        )
+
+        config = pgas.initial_config(
+            agent=lambda msg: "calling failing_tool",
+            user_context={},
+            user_prompt="test",
+        )
+
+        result_config, trace = pgas.run(config, max_repeated_errors=2)
+
+        exec_fails = [e for e in trace if e.rule == Rule.EXEC_FAIL]
+        assert len(exec_fails) == 3
+        assert not pgas.is_accepting(result_config)

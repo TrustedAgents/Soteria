@@ -293,10 +293,18 @@ class _ExecutorAgent:
         self.plan = plan
         self.current_label = initial_label
         self.context: ConcreteState = context
+        self._pgas: PGAS | None = None
+
+    def _enabled_actions(self) -> list[str]:
+        """Return only guard-enabled action names at the current state."""
+        if self._pgas is not None:
+            return self._pgas.enabled_actions(self.current_label, self.context)
+        return sorted({t.action for t in self.plan.transitions_from(self.current_label)})
 
     def _build_plan_context(self) -> str:
         """Build a rich plan-context string for the current step."""
         label = self.current_label
+        enabled = set(self._enabled_actions())
         outgoing = self.plan.transitions_from(label)
         lines = [f"Current state: {label}"]
 
@@ -305,21 +313,21 @@ class _ExecutorAgent:
             var_lines = [f"  {k} = {v!r}" for k, v in self.context.items() if not k.startswith("$__result__")]
             lines.append("Variables:\n" + "\n".join(var_lines))
 
-        # Available transitions from current state
+        # Only show enabled transitions
         lines.append("Available actions:")
         for t in outgoing:
+            if t.action not in enabled:
+                continue
             args_str = ", ".join(
                 f"{a.name}" if isinstance(a, Var) else a
                 for a in t.raw_args
             )
-            guard_str = f" [when {t.guard}]" if not z3.is_true(t.guard) else ""
-            lines.append(f"  {t.action}({args_str}) -> {t.dst}{guard_str}")
+            lines.append(f"  {t.action}({args_str}) -> {t.dst}")
 
         return "\n".join(lines)
 
     def __call__(self, message: Any) -> ToolCallPrediction:
-        outgoing = self.plan.transitions_from(self.current_label)
-        available = sorted({t.action for t in outgoing})
+        available = self._enabled_actions()
         plan_context = self._build_plan_context()
         prediction = self.executor(
             system_msg=message,
@@ -701,8 +709,8 @@ class AgentLoop:
         initial_sigma.update(user_context or {})
         agent = _ExecutorAgent(self.executor, plan, plan.initial_label, initial_sigma)
 
-        def _available_actions_at(label: str) -> list[str]:
-            return sorted({t.action for t in plan.transitions_from(label)})
+        def _enabled_actions_at(label: str) -> list[str]:
+            return pgas.enabled_actions(label, agent.context)
 
         pgas = PGAS(
             plan=plan,
@@ -712,16 +720,16 @@ class AgentLoop:
             err_tool_call=lambda f, args, reason: (
                 f"Error calling {f}({args}): {reason}. "
                 f"Available actions at current state: "
-                f"{', '.join(_available_actions_at(agent.current_label))}. "
+                f"{', '.join(_enabled_actions_at(agent.current_label))}. "
                 f"Plan variables: {', '.join(f'{k}' for k in agent.context)}. "
-                f"Please choose from the available actions, referring to the names."
+                f"Please choose from the available actions."
             ),
             err_guard=lambda f, val: (
                 f"Postcondition violated for {f}: result={val}"
             ),
             continue_prompt=lambda label, sigma: (
                 f"Continue from state '{label}'. "
-                f"Available actions: {', '.join(_available_actions_at(label))}. "
+                f"Available actions: {', '.join(_enabled_actions_at(label))}. "
                 f"Variables: {sigma}. "
                 f"You *must* choose an available action to proceed."
             ),
@@ -729,6 +737,7 @@ class AgentLoop:
             agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
             plan_registry=self.plan_registry,
         )
+        agent._pgas = pgas
 
         config = pgas.initial_config(agent, user_context or {}, enriched_task)
 
@@ -1434,6 +1443,7 @@ class AgentLoop:
             agent_output_hook=old_pgas.agent_output_hook,
             plan_registry=self.plan_registry,
         )
+        new_agent._pgas = new_pgas
 
         new_config = new_pgas.initial_config(
             new_agent, snapshot.context,
