@@ -185,9 +185,9 @@ class SoteriaAgentState:
     execution_provenance: dict[str, str] = field(default_factory=dict)
 
     # Tracks completed read-only lookups to avoid redundant calls.
-    # Each entry is (tool_name, arg_values...).  Reset after plan
+    # Each entry is "tool_name:{json args}".  Reset after plan
     # execution since writes may invalidate cached reads.
-    completed_lookups: set[tuple] = field(default_factory=set)
+    completed_lookups: set[str] = field(default_factory=set)
 
     # Consecutive stall counter — incremented on follow-up or plan
     # failure, reset on successful plan execution.  When this exceeds
