@@ -578,3 +578,109 @@ class TestTerminalHandlers:
         assert resp.kind == AgentResponseKind.TEXT
         assert resp.text  # non-empty response
         assert state.mode == "conversation"
+
+
+# ---------------------------------------------------------------------------
+# Provenance extraction and action summary
+# ---------------------------------------------------------------------------
+
+class TestExtractProvenance:
+    def test_extracts_call_provenance(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="get_user", args=("u123",), result={"name": "Alice"},
+                provenance={"user_details": frozenset({"user_id"})},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert prov == {"user_details": "from get_user(user_id)"}
+
+    def test_extracts_llm_eval_provenance(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.LLM_EVAL, src_label="s0", dst_label="s1",
+                action="infer_intent", args=(), result="cancel",
+                provenance={"intent": frozenset({"message"})},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert prov == {"intent": "from infer_intent(message)"}
+
+    def test_skips_internal_vars(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="lookup", args=(), result=42,
+                provenance={"$__result__": frozenset(), "visible": frozenset()},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert "$__result__" not in prov
+        assert "visible" in prov
+
+    def test_skips_non_call_rules(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.STEP, src_label="s0",
+                action=None, args=None, result=None,
+                provenance={"x": frozenset({"y"})},
+            ),
+        ]
+        prov = SoteriaAgent._extract_provenance(trace)
+        assert prov == {}
+
+    def test_empty_trace(self):
+        assert SoteriaAgent._extract_provenance([]) == {}
+
+
+class TestBuildActionSummary:
+    def test_single_call(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="cancel_reservation", args=("R100",), result="ok",
+            ),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace)
+        assert "cancel_reservation" in summary
+        assert "R100" in summary
+
+    def test_no_actions(self):
+        trace = [
+            TraceEvent(rule=Rule.STEP, src_label="s0"),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace)
+        assert summary == "No actions were performed."
+
+    def test_executor_conclusion_appended(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="check_status", args=(), result="active",
+            ),
+        ]
+        output_history = [
+            ToolCallPrediction(tool_name=None, tool_args=None, text="Account is active."),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace, output_history)
+        assert "Executor conclusion" in summary
+        assert "Account is active." in summary
+
+    def test_executor_conclusion_skips_tool_calls(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="foo", args=(), result=1,
+            ),
+        ]
+        output_history = [
+            ToolCallPrediction(tool_name="foo", tool_args=(1,), text="calling foo"),
+            ToolCallPrediction(tool_name=None, tool_args=None, text="Done."),
+        ]
+        summary = SoteriaAgent._build_action_summary(trace, output_history)
+        assert "Done." in summary
+        assert "calling foo" not in summary
+
+    def test_empty_trace(self):
+        assert SoteriaAgent._build_action_summary([]) == "No actions were performed."

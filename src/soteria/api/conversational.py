@@ -226,17 +226,19 @@ Always follow the policy. Always make sure you generate valid JSON only.
 """
 
 _SUBGOAL_EXTRACTION_INSTRUCTIONS = """\
-Given the conversation so far:
+Given the conversation so far and the available tools:
 
 1. Identify the user's current sub-goal — a specific request that requires
    tool calls to fulfill.
 2. Decide whether there is enough information to BEGIN working on it.
-   A sub-goal is "ready" when the user has provided enough to start — even
-   if some details are missing, as long as the available tools can look
-   them up. For example, if the user provides a user ID, the agent can
-   look up their reservations; a reservation ID can reveal flight details,
-   etc. Only set is_ready to False if the user has not provided ANY
-   identifying information that tools could use as a starting point.
+   Check the available tools and their required parameters. A sub-goal is
+   "ready" when the user has provided enough concrete values to call at
+   least the first tool in the chain — values that can be directly passed
+   as tool arguments without guessing. If the user's request contains
+   vague or ambiguous terms that don't map to any specific tool parameter
+   value, the sub-goal is NOT ready — ask the user to clarify.
+   Only set is_ready to True when the request maps clearly to tool
+   parameters without unresolvable ambiguity.
 3. Set is_actionable to False if there is no clear request that needs
    tool calls (e.g., just chatting, asking a general question, or
    providing information in response to a follow-up).
@@ -923,10 +925,6 @@ class SoteriaAgent:
             f"[SoteriaAgent] Sub-goal {state.subgoal_count} halted "
             f"trace_events={len(trace)}"
         )
-        # For Halt objects the trace is on the Halt, not the config —
-        # extend directly before _clear_pgas flushes the config trace.
-        if halt is not None:
-            state.accumulated_trace.extend(halt.trace)
         action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config, trace)
@@ -1020,11 +1018,19 @@ class SoteriaAgent:
         subgoal ready for planning, or ``(None, None)`` if lookups
         didn't help.
         """
-        prev_ctx_size = len(state.execution_context)
+        prev_ctx_keys = set(state.execution_context.keys())
+        prev_ctx_snapshot = {k: id(v) for k, v in state.execution_context.items()}
         lookup_reply = self._try_read_only_lookup(state)
         if lookup_reply is not None:
             return lookup_reply, None
-        if len(state.execution_context) > prev_ctx_size:
+        ctx_changed = (
+            set(state.execution_context.keys()) != prev_ctx_keys
+            or any(
+                id(state.execution_context[k]) != prev_ctx_snapshot.get(k)
+                for k in state.execution_context
+            )
+        )
+        if ctx_changed:
             subgoal = self._extract_subgoal(state)
             if subgoal and not isinstance(subgoal, _FollowUp):
                 return None, subgoal
@@ -1047,16 +1053,21 @@ class SoteriaAgent:
         if not conversation.strip():
             return None
 
+        tool_descriptions = self._format_tool_list()
+
         extract = dspy.Predict(
             dspy.Signature(
-                "conversation: str -> subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str",
+                "conversation: str, available_tools: str -> subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str",
             ).with_instructions(
                 state.system_prompt + "\n\n" + _SUBGOAL_EXTRACTION_INSTRUCTIONS
             ),
         )
 
         try:
-            result = extract(conversation=conversation)
+            result = extract(
+                conversation=conversation,
+                available_tools=tool_descriptions,
+            )
             is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
             is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
 
@@ -1260,22 +1271,44 @@ class SoteriaAgent:
         except Exception as e:
             logger.warning(f"[SoteriaAgent] _articulate_response failed: {e}")
 
-        return self._generate_text_reply(state)
+        fallback = action_summary or "I was unable to complete the requested action."
+        resp = AgentResponse(kind=AgentResponseKind.TEXT, text=fallback)
+        state.messages.append({"role": "assistant", "content": fallback})
+        return resp
 
     # ------------------------------------------------------------------
     # Read-only tool lookups (no planning)
     # ------------------------------------------------------------------
 
-    def _get_read_only_tool_descriptions(self) -> str:
-        """Format available read-only tools for the lookup agent."""
+    def _format_tool_list(
+        self, *, read_only: bool = False, header: str | None = None,
+    ) -> str:
+        """Format tool definitions as a structured list for LLM prompts.
+
+        Parameters
+        ----------
+        read_only:
+            If True, only include tools where ``mutates_state`` is False.
+        header:
+            Custom header line.  Defaults based on *read_only*.
+        """
         write_actions = self.tool_registry.write_actions
-        lines = ["Available lookup tools:"]
+        if header is None:
+            header = "Available read-only tools:" if read_only else "Available tools:"
+        lines = [header]
         for name, td in self.tool_registry.defs.items():
-            if name == "noop" or name in write_actions:
+            if name == "noop":
                 continue
-            params = ", ".join(f"{p.name}: {p.type}" for p in td.parameters)
-            desc = td.description or name
-            lines.append(f"- {name}({params}): {desc}")
+            if read_only and name in write_actions:
+                continue
+            params = ", ".join(
+                f"{p.name}: {p.type}" for p in td.parameters
+            )
+            desc = td.description or ""
+            entry = f"  {name}({params})"
+            if desc:
+                entry += f"\n    {desc}"
+            lines.append(entry)
         if len(lines) == 1:
             return ""
         return "\n".join(lines)
@@ -1293,7 +1326,7 @@ class SoteriaAgent:
         import json
         import dspy
 
-        available_tools = self._get_read_only_tool_descriptions()
+        available_tools = self._format_tool_list(read_only=True)
         if not available_tools:
             return None
 
@@ -1367,7 +1400,7 @@ class SoteriaAgent:
                 return None
 
             # Skip if this exact lookup was already performed
-            lookup_key = (tool_name,) + args
+            lookup_key = tool_name + ":" + json.dumps(args_dict, sort_keys=True, default=str)
             if lookup_key in state.completed_lookups:
                 logger.debug(
                     f"[SoteriaAgent] Skipping duplicate lookup: {tool_name}"

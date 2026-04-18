@@ -606,6 +606,18 @@ You MUST use them as much as possible to avoid repetition:
 
 {MISTAKES_SUMMARY_PROMPT}
 
+# Planning Strategy
+
+- Use lookup and search tools to resolve missing or ambiguous information.
+  For example, if the user says "West Coast" instead of a specific airport,
+  plan to search available options and filter, rather than giving up.
+- Build multi-step plans: gather data first (search, get details), then act.
+- `transfer_to_human_agents` is a LAST RESORT — only use it when the
+  available tools genuinely cannot handle the request.  If any tool could
+  make progress (search, list, get details), plan to use it instead.
+- When information is incomplete, plan to obtain it from tool calls before
+  concluding the task is impossible.
+
 # Policy
 
 You MUST follow this policy when writing the plan:
