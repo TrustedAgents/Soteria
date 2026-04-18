@@ -371,6 +371,15 @@ class PGAS:
 
         return result
 
+    def enabled_actions(self, label: str, sigma: ConcreteState) -> list[str]:
+        """Return sorted list of action names with at least one guard-enabled
+        transition at the given state."""
+        typing_ctx = self.plan.typing_ctx.get(label, {})
+        return sorted({
+            t.action for t in self.plan.transitions_from(label)
+            if _eval_guard(t.guard, sigma, typing_ctx)
+        })
+
     # ------------------------------------------------------------------
     # Argument inference
     # ------------------------------------------------------------------
@@ -760,6 +769,7 @@ class PGAS:
             Set to 0 to disable.
         """
         error_counts: dict[str, int] = {}
+        exec_fail_counts: dict[tuple[str, str], int] = {}
         for _ in range(max_steps):
             if self.is_accepting(config) or self.is_halting(config):
                 return config, config.trace
@@ -769,7 +779,6 @@ class PGAS:
             config = result
             if on_step is not None:
                 on_step(config)
-            # Check for repeated errors
             if max_repeated_errors > 0 and config.trace:
                 last = config.trace[-1]
                 if last.error is not None:
@@ -777,6 +786,15 @@ class PGAS:
                     if error_counts[last.error] > max_repeated_errors:
                         logger.error(
                             f"Repeated error ({error_counts[last.error]}x): {last.error}"
+                        )
+                        return config, config.trace
+                if last.rule == Rule.EXEC_FAIL and last.action and last.src_label:
+                    key = (last.src_label, last.action)
+                    exec_fail_counts[key] = exec_fail_counts.get(key, 0) + 1
+                    if exec_fail_counts[key] > max_repeated_errors:
+                        logger.error(
+                            f"Action {last.action!r} at state {last.src_label!r} "
+                            f"failed {exec_fail_counts[key]}x — aborting"
                         )
                         return config, config.trace
         logger.error(f"Exceeded max_steps={max_steps} without termination")
@@ -868,10 +886,13 @@ class PGAS:
         agent = parent_config.agent
         saved_agent_state = None
         if hasattr(agent, 'plan') and hasattr(agent, 'current_label'):
-            saved_agent_state = (agent.plan, agent.current_label, agent.context)
+            saved_pgas = getattr(agent, '_pgas', None)
+            saved_agent_state = (agent.plan, agent.current_label, agent.context, saved_pgas)
             agent.plan = sub_plan
             agent.current_label = sub_plan.initial_label
             agent.context = dict(sub_inputs)
+            if hasattr(agent, '_pgas'):
+                agent._pgas = child
 
         def _sync_agent(cfg: 'SystemConfig') -> None:
             if hasattr(agent, 'current_label'):
@@ -885,7 +906,7 @@ class PGAS:
         finally:
             # Restore parent plan context regardless of outcome
             if saved_agent_state is not None:
-                agent.plan, agent.current_label, agent.context = saved_agent_state
+                agent.plan, agent.current_label, agent.context, agent._pgas = saved_agent_state
         logger.info(
             f"[Sub-plan] Exiting '{name}'  "
             f"terminal={'Halt⊥' if isinstance(result_config, Halt) else result_config.plan_id.label}"

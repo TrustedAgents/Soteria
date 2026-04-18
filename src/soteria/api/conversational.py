@@ -119,6 +119,7 @@ class AgentResponseKind(str, Enum):
     """Discriminator for :class:`AgentResponse`."""
     TEXT = "text"
     TOOL_CALL = "tool_call"
+    ESCALATE = "escalate"
 
 
 @dataclass
@@ -415,7 +416,7 @@ class SoteriaAgent:
             )
             state.consecutive_stalls = 0
             resp = AgentResponse(
-                kind=AgentResponseKind.TEXT,
+                kind=AgentResponseKind.ESCALATE,
                 text=(
                     "I'm unable to proceed with the available information. "
                     "Let me transfer you to a specialist who can help further."
@@ -710,6 +711,7 @@ class SoteriaAgent:
             agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
             plan_registry=self.plan_registry,
         )
+        state.executor_agent._pgas = state.pgas
 
         # Set the _in_subplan flag during sub-plan execution so
         # _smart_eval routes external tools through _env_eval instead

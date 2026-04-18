@@ -99,6 +99,8 @@ def _response_to_assistant_message(resp: AgentResponse) -> AssistantMessage:
             content=None,
             tool_calls=[tool_call],
         )
+    elif resp.kind == AgentResponseKind.ESCALATE:
+        return AssistantMessage.text(STOP_TOKEN)
     else:
         return AssistantMessage.text(resp.text or "")
 
