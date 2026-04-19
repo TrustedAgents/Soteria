@@ -1045,6 +1045,27 @@ class PGAS:
                     result=None,
                     trace=tr,
                 )
+
+            # Check postcondition for each element (Rule 3b parity)
+            contract = self.plan.contracts.get(fs.action)
+            if contract is not None and not _check_post(contract, tuple(resolved_args), tool_result):
+                logger.error(
+                    f"[Foreach] Post-Fail for {fs.action} on element {elem} "
+                    f"(post={contract.post.sexpr()}) -> HALT"
+                )
+                tr.append(TraceEvent(
+                    rule=Rule.POST_FAIL, src_label=label,
+                    action=fs.action, args=tuple(resolved_args),
+                    result=tool_result,
+                    provenance={}, input_vars=(),
+                ))
+                return Halt(
+                    action=fs.action,
+                    args=tuple(resolved_args),
+                    result=tool_result,
+                    trace=tr,
+                )
+
             results.append(tool_result)
             elem_events.append((tuple(resolved_args), tuple(per_arg_vars), tool_result))
 
@@ -1692,8 +1713,9 @@ def _eval_guard(
         return True
     subs = []
     for v, val in sigma.items():
-        sort = typing_ctx[v]
-        subs.append((z3.Const(v, sort), to_z3(val, sort)))
+        sort = typing_ctx.get(v)
+        if sort is not None:
+            subs.append((z3.Const(v, sort), to_z3(val, sort)))
     return check_tauto(z3.substitute(guard, *subs) if subs else guard)
 
 
@@ -1800,9 +1822,18 @@ def _apply_update(
     if not update:
         return new_sigma
 
-    # Build substitution from contract params/result
+    # Build substitution from contract params/result — only for variables
+    # referenced in the update expressions (minimal substitution set).
+    needed_vars: set[str] = set()
+    for expr in update.values():
+        for v in z3.z3util.get_vars(expr):
+            needed_vars.add(str(v))
+    needed_vars.discard("$__result__")  # handled separately below
+
     subs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
     for (v, val) in sigma.items():
+        if v not in needed_vars:
+            continue
         sort = z3ty_ctx.get(v)
         if sort is not None:
             subs.append((z3.Const(v, sort), to_z3(val, sort)))

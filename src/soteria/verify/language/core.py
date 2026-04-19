@@ -744,6 +744,8 @@ class ForAllState(Spec):
 
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         for s in pgraph.ctx._state_by_id.values():
+            if not _is_state_reachable(s, pgraph):
+                continue
             new_env = {**env, self.qstate.name: s}
             err = self.body.check(pgraph, new_env, proof_cache)
             if err is not None:
@@ -1406,15 +1408,28 @@ class IsTerminating(Spec):
 # ---------------------------------------------------------------------------
 
 def _cache_reachability(func) -> Callable[[StateNode, ProvGraph], bool]:
-    cache = {}
+    import weakref
+    cache: dict[int, dict[str, bool]] = {}
+    _graph_refs: dict[int, weakref.ref] = {}
+
     def wrapper(s: StateNode, pgraph: ProvGraph) -> bool:
-        if id(pgraph) not in cache:
-            cache.clear()  # clear cache when switching to a new graph
-            cache[id(pgraph)] = True  # mark current graph
+        gid = id(pgraph)
+        if gid not in _graph_refs:
+            # Register weak reference with cleanup callback
+            holder = [gid]
+            ref = weakref.ref(pgraph, lambda wr, h=holder: (cache.pop(h[0], None), _graph_refs.pop(h[0], None)))
+            _graph_refs[gid] = ref
+            cache[gid] = {}
+        elif _graph_refs[gid]() is not pgraph:
+            # id recycled — different object, clear stale entry
+            cache[gid] = {}
+            holder = [gid]
+            _graph_refs[gid] = weakref.ref(pgraph, lambda wr, h=holder: (cache.pop(h[0], None), _graph_refs.pop(h[0], None)))
+        graph_cache = cache[gid]
         key = s.label
-        if key not in cache:
-            cache[key] = func(s, pgraph)
-        return cache[key]
+        if key not in graph_cache:
+            graph_cache[key] = func(s, pgraph)
+        return graph_cache[key]
     return wrapper
 
 def _is_reachable(call: CallNode, pgraph: ProvGraph) -> bool:

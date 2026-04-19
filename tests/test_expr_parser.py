@@ -350,3 +350,105 @@ class TestErrorHandling:
         """An empty expression string should raise an error."""
         with pytest.raises(SyntaxError):
             parse_expr("", {}, {})
+
+
+# ===========================================================================
+# seq_map / seq_mapi / seq_fold_left / seq_fold_lefti
+# ===========================================================================
+
+class TestSeqHOFs:
+    """Tests for higher-order list functions via parse_expr_with_axioms."""
+
+    def test_seq_map_sort(self):
+        """seq_map produces a list of the same base sort."""
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        ctx = {"xs": LS_INT}
+        expr, _axioms = parse_expr_with_axioms("seq_map(x -> x + 1, xs)", ctx, {})
+        assert is_list_sort(expr.sort())
+
+    def test_seq_mapi_sort(self):
+        """seq_mapi produces a list with index + element access."""
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        ctx = {"xs": LS_INT}
+        expr, _axioms = parse_expr_with_axioms("seq_mapi(i, x -> x + i, xs)", ctx, {})
+        assert is_list_sort(expr.sort())
+
+    def test_seq_fold_left_sort(self):
+        """seq_fold_left produces a value of the accumulator sort."""
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        ctx = {"xs": LS_INT}
+        expr, _axioms = parse_expr_with_axioms("seq_fold_left(acc, x -> acc + x, 0, xs)", ctx, {})
+        assert expr.sort() == z3.IntSort()
+
+    def test_seq_fold_lefti_sort(self):
+        """seq_fold_lefti includes an index binder."""
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        ctx = {"xs": LS_INT}
+        expr, _axioms = parse_expr_with_axioms(
+            "seq_fold_lefti(i, acc, x -> acc + x * i, 0, xs)", ctx, {}
+        )
+        assert expr.sort() == z3.IntSort()
+
+
+# ===========================================================================
+# Verifier timeout detection
+# ===========================================================================
+
+class TestVerifierTimeout:
+    """Test that the verifier correctly distinguishes timeout from failure."""
+
+    def test_timeout_prefix_in_message(self):
+        """SolverTimeoutError raised during spec.check() produces TIMEOUT: prefix."""
+        from soteria.verify.verifier import Verifier
+        from soteria.verify.language.core import Spec
+        from soteria.verify.language.pgraph import SolverTimeoutError
+        from unittest.mock import MagicMock
+
+        class TimeoutSpec(Spec):
+            def check(self, pgraph, env, proof_cache):
+                raise SolverTimeoutError("test timeout")
+
+            def describe(self):
+                return "timeout spec"
+
+            def raw_formula(self):
+                return "timeout"
+
+            def fix(self):
+                return "fix timeout"
+
+        # Mock the plan and pgraph to avoid complex setup
+        mock_plan = MagicMock()
+        v = Verifier.__new__(Verifier)
+        v.specs = []
+        v.plan = mock_plan
+        v.pgraph = MagicMock()
+        v.pgraph.reset_solver = MagicMock()
+        v.proof_cache = {}
+
+        ok, msg, fix = v.check(TimeoutSpec())
+
+        assert not ok
+        assert msg.startswith("TIMEOUT:")
+        assert "fix timeout" in fix
+
+
+# ===========================================================================
+# Parser warning for missing accepting()
+# ===========================================================================
+
+class TestParserWarnings:
+    """Tests for parser diagnostic warnings."""
+
+    def test_no_accepting_warns(self):
+        from soteria.utils.py_parser import parse_plans_py
+        source = '''
+def p():
+    @state
+    def s():
+        goto(t)
+
+    halting(t)
+'''
+        with pytest.warns(UserWarning, match="no accepting"):
+            parse_plans_py(source)

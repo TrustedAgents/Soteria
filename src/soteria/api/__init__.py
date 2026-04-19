@@ -15,6 +15,8 @@ from .decomposer import Blueprint, Decomposer, DecomposerResult
 from .executor import Executor, ToolCallPrediction
 from .planner import Planner, PlannerResult
 
+from soteria.utils.registry import ToolRegistry
+
 __all__ = [
     "AgentLoop",
     "AgentResponse",

@@ -6,6 +6,7 @@ and provide spec groups.
 from __future__ import annotations
 
 from pathlib import Path
+from loguru import logger
 
 from soteria.utils.compile import ToolRegistry, PlanRegistry
 from soteria.plan import Plan
@@ -33,7 +34,7 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
                     if docstring_path.exists():
                         plan_registry.set_docstring(fname.stem, docstring_path.read_text())
                 except Exception:
-                    pass  # non-critical
+                    logger.opt(exception=True).warning(f"Failed to parse built-in plan {fname.stem}")
     # Protect the map UFs registered while compiling built-in sub-plans so
     # they survive reset_map_registry() between planner retries / tasks.
     protect_map_registry()

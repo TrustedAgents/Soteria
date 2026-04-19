@@ -23,27 +23,38 @@ class Verifier:
 
         *fix_prompt* is ``None`` when the spec passes, otherwise a
         human-readable instruction describing how to fix the plan.
+
+        The msg string is prefixed with ``PASS:``, ``FAIL:``, or
+        ``TIMEOUT:`` to allow callers to distinguish genuine failures
+        from solver resource exhaustion.
         """
         # Reset solver to base assertions to prevent state accumulation
         # across spec checks (Z3 internal state leaks through push/pop).
         self.pgraph.reset_solver()
         desc = spec.describe()
         logger.info(f"[Verify] Checking: {desc}")
+        is_timeout = False
         try:
             err = spec.check(self.pgraph, {}, self.proof_cache)
         except SolverTimeoutError as e:
             # Safety net: catch any SolverTimeoutError not handled by
             # individual spec check methods, and produce informative feedback.
             err = str(e)
+            is_timeout = True
         ok = err is None
         if ok:
             msg = f"PASS: {desc}"
             logger.success(f"[Verify]   {msg}")
             return ok, msg, None
         else:
-            msg = f"FAIL: {desc} — {err}"
+            timed_out = is_timeout or "Solver timeout" in err or "timed out" in err
+            if timed_out:
+                prefix = "TIMEOUT"
+            else:
+                prefix = "FAIL"
+            msg = f"{prefix}: {desc} — {err}"
             timeout_fix = ""
-            if "Solver timeout" in err or "timed out" in err:
+            if timed_out:
                 timeout_fix = (
                     "\n\nThe solver timed out during verification. This usually "
                     "means the plan has too many variables or states. To fix:\n"

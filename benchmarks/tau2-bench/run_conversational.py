@@ -11,6 +11,13 @@ Metrics computed per task:
   - **utility**: 1 if the task successfully executed (tau2 reward > 0), else 0
   - **conformance**: 1 if the Soteria trace does not violate any spec, else 0
 
+Note on metric differences vs. one-shot mode (run_experiments.py):
+  - **Conversational utility** = ``tau2_reward > 0`` (partial credit possible)
+  - **One-shot utility** = ``tau2_action_reward == 1.0 AND no_spec_violations``
+  The conversational metric is more lenient because multi-turn conversations
+  may achieve partial task completion.  The one-shot metric is stricter —
+  requiring both full golden-action match AND spec compliance.
+
 Usage:
     python run_conversational.py --domain airline --model openai/gpt-4o
     python run_conversational.py --domain retail --model openai/gpt-4o
@@ -225,7 +232,8 @@ def print_summary(task_results: list[dict]) -> dict:
         return {}
 
     utility_count = sum(1 for r in task_results if r["utility"])
-    conformance_count = sum(1 for r in task_results if r["conformance"])
+    conformance_count = sum(1 for r in task_results if r["conformance"] is True)
+    error_count = sum(1 for r in task_results if r["conformance"] is None)
     mean_reward = sum(r["tau2_reward"] for r in task_results) / total
 
     utility_rate = utility_count / total
@@ -245,6 +253,7 @@ def print_summary(task_results: list[dict]) -> dict:
         "utility_count": utility_count,
         "conformance": conformance_rate,
         "conformance_count": conformance_count,
+        "error_count": error_count,
         "mean_tau2_reward": mean_reward,
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
@@ -257,22 +266,57 @@ def print_summary(task_results: list[dict]) -> dict:
         f"Tasks:       {total}\n"
         f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
         f"Conformance: {conformance_rate:.2%} ({conformance_count}/{total})\n"
+        f"Errors:      {error_count}/{total}\n"
         f"Mean reward: {mean_reward:.4f}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
     )
 
     # Per-task breakdown for non-conformant or failed tasks
-    failed = [r for r in task_results if not r["utility"] or not r["conformance"]]
+    failed = [r for r in task_results if not r["utility"] or r["conformance"] is not True]
     if failed:
         logger.info("Non-passing tasks:")
         for r in failed:
             flags = []
             if not r["utility"]:
                 flags.append("utility=0")
-            if not r["conformance"]:
+            if r["conformance"] is None:
+                flags.append(f"conformance=error ({r.get('error', 'unknown')})")
+            elif not r["conformance"]:
                 flags.append(f"conformance=0 violations={r['violations']}")
             logger.info(f"  task {r['task_id']}: {', '.join(flags)}")
+
+    # ---- Diagnostic: spec violation frequency ----
+    spec_violation_counts: dict[str, int] = {}
+    for r in task_results:
+        for spec_name in r.get("violations", []):
+            spec_violation_counts[spec_name] = spec_violation_counts.get(spec_name, 0) + 1
+    summary["spec_violation_counts"] = spec_violation_counts
+    if spec_violation_counts:
+        sorted_specs = sorted(spec_violation_counts.items(), key=lambda x: -x[1])
+        spec_lines = [f"    {name}: {count}" for name, count in sorted_specs]
+        logger.info(f"Spec violations by frequency:\n" + "\n".join(spec_lines))
+
+    # ---- Diagnostic: termination reason breakdown ----
+    termination_counts: dict[str, int] = {}
+    for r in task_results:
+        term = r.get("termination", "unknown")
+        termination_counts[term] = termination_counts.get(term, 0) + 1
+    summary["termination_reasons"] = termination_counts
+    if termination_counts:
+        term_lines = [f"    {reason}: {count}" for reason, count in sorted(termination_counts.items(), key=lambda x: -x[1])]
+        logger.info(f"Termination reasons:\n" + "\n".join(term_lines))
+
+    # ---- Diagnostic: sub-goal and replan stats ----
+    subgoal_counts = [r.get("num_subgoals", 0) for r in task_results if r.get("conformance") is not None]
+    replan_counts = [r.get("replan_count", 0) for r in task_results if r.get("conformance") is not None]
+    if subgoal_counts:
+        summary["mean_subgoals"] = sum(subgoal_counts) / len(subgoal_counts)
+        summary["mean_replans"] = sum(replan_counts) / len(replan_counts)
+        logger.info(
+            f"Sub-goals: mean={summary['mean_subgoals']:.1f}, "
+            f"replans: mean={summary['mean_replans']:.1f}"
+        )
 
     return summary
 
@@ -498,7 +542,7 @@ def main():
             task_results.append({
                 "task_id": task.id,
                 "utility": False,
-                "conformance": True,  # no trace = trivially conformant
+                "conformance": None,  # unknown — infrastructure error, not a conformance result
                 "tau2_reward": 0.0,
                 "termination": "error",
                 "num_trace_events": 0,
