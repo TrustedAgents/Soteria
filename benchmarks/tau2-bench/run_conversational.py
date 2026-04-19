@@ -286,6 +286,38 @@ def print_summary(task_results: list[dict]) -> dict:
                 flags.append(f"conformance=0 violations={r['violations']}")
             logger.info(f"  task {r['task_id']}: {', '.join(flags)}")
 
+    # ---- Diagnostic: spec violation frequency ----
+    spec_violation_counts: dict[str, int] = {}
+    for r in task_results:
+        for spec_name in r.get("violations", []):
+            spec_violation_counts[spec_name] = spec_violation_counts.get(spec_name, 0) + 1
+    summary["spec_violation_counts"] = spec_violation_counts
+    if spec_violation_counts:
+        sorted_specs = sorted(spec_violation_counts.items(), key=lambda x: -x[1])
+        spec_lines = [f"    {name}: {count}" for name, count in sorted_specs]
+        logger.info(f"Spec violations by frequency:\n" + "\n".join(spec_lines))
+
+    # ---- Diagnostic: termination reason breakdown ----
+    termination_counts: dict[str, int] = {}
+    for r in task_results:
+        term = r.get("termination", "unknown")
+        termination_counts[term] = termination_counts.get(term, 0) + 1
+    summary["termination_reasons"] = termination_counts
+    if termination_counts:
+        term_lines = [f"    {reason}: {count}" for reason, count in sorted(termination_counts.items(), key=lambda x: -x[1])]
+        logger.info(f"Termination reasons:\n" + "\n".join(term_lines))
+
+    # ---- Diagnostic: sub-goal and replan stats ----
+    subgoal_counts = [r.get("num_subgoals", 0) for r in task_results if r.get("conformance") is not None]
+    replan_counts = [r.get("replan_count", 0) for r in task_results if r.get("conformance") is not None]
+    if subgoal_counts:
+        summary["mean_subgoals"] = sum(subgoal_counts) / len(subgoal_counts)
+        summary["mean_replans"] = sum(replan_counts) / len(replan_counts)
+        logger.info(
+            f"Sub-goals: mean={summary['mean_subgoals']:.1f}, "
+            f"replans: mean={summary['mean_replans']:.1f}"
+        )
+
     return summary
 
 

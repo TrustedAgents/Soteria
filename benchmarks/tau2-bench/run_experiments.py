@@ -334,7 +334,8 @@ def _checkpoint_path_for(output_path: Path) -> Path:
     return output_path.with_suffix(".checkpoint.json")
 
 
-def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
+def update_stats(results: dict, prompts: list[dict] | None = None,
+                  trace_data: list[dict] | None = None) -> None:
     """Compute and log all evaluation metrics.
 
     Metrics
@@ -476,6 +477,48 @@ def update_stats(results: dict, prompts: list[dict] | None = None) -> None:
         stats_parts.append(f"ERRORS: {', '.join(error_parts)}")
 
     logger.info(" | ".join(stats_parts))
+
+    # ---- Diagnostic: spec violation frequency ----
+    spec_violation_counts: dict[str, int] = {}
+    for _, violated_specs in results.get("trace_non_adherences", []):
+        for spec_name in violated_specs:
+            spec_violation_counts[spec_name] = spec_violation_counts.get(spec_name, 0) + 1
+    results["spec_violation_counts"] = spec_violation_counts
+    if spec_violation_counts:
+        sorted_specs = sorted(spec_violation_counts.items(), key=lambda x: -x[1])
+        spec_lines = [f"    {name}: {count}" for name, count in sorted_specs]
+        logger.info(f"Spec violations by frequency:\n" + "\n".join(spec_lines))
+
+    # ---- Diagnostic: utility failure breakdown ----
+    utility_fail_reasons: dict[str, int] = {}
+    for _, reason in results.get("utility_fail", []):
+        utility_fail_reasons[reason] = utility_fail_reasons.get(reason, 0) + 1
+    results["utility_fail_reasons"] = utility_fail_reasons
+    if utility_fail_reasons:
+        reason_lines = [f"    {reason}: {count}" for reason, count in sorted(utility_fail_reasons.items(), key=lambda x: -x[1])]
+        logger.info(f"Utility failure breakdown:\n" + "\n".join(reason_lines))
+
+    # ---- Diagnostic: missed golden actions ----
+    missed_action_counts: dict[str, int] = {}
+    _td = trace_data or []
+    for trace_rec in _td:
+        for check in trace_rec.get("action_checks", []):
+            if not check.get("match", True):
+                action_name = check.get("name", "unknown")
+                missed_action_counts[action_name] = missed_action_counts.get(action_name, 0) + 1
+    results["missed_action_counts"] = missed_action_counts
+    if missed_action_counts:
+        sorted_actions = sorted(missed_action_counts.items(), key=lambda x: -x[1])
+        action_lines = [f"    {name}: {count}" for name, count in sorted_actions]
+        logger.info(f"Most frequently missed golden actions:\n" + "\n".join(action_lines))
+
+    # ---- Diagnostic: planner retry error type distribution ----
+    # (populated by _run_execution and evaluate when planner retries are tracked)
+    retry_error_types = results.get("planner_retry_error_types", {})
+    results["planner_retry_error_types"] = retry_error_types
+    if retry_error_types:
+        retry_lines = [f"    {etype}: {count}" for etype, count in sorted(retry_error_types.items(), key=lambda x: -x[1])]
+        logger.info(f"Planner retry error types:\n" + "\n".join(retry_lines))
 
 
 def _classify_verify_failure(task: dict, exc: VerificationError,
@@ -629,7 +672,10 @@ def _run_execution(agent_loop: AgentLoop, plans: dict, task: dict,
                     results["trace_non_adherences"].append(
                         (task["task_id"], list(violations.keys()))
                     )
-            results["execution_halted"].append((task["task_id"], "halted"))
+            halt_label = ""
+            if result.halt is not None:
+                halt_label = getattr(result.halt, 'action', 'unknown')
+            results["execution_halted"].append((task["task_id"], f"halted at {halt_label}" if halt_label else "halted"))
             record['EXECUTION_HALTED'].append(task["task_id"])
             category = "execution_halted"
 
