@@ -179,6 +179,7 @@ def evaluate_task_metrics(
         "replan_count": agent_state.inner.replan_count,
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
+        "telemetry": agent_state.inner.telemetry.to_dict(),
         "trace": serialized,
     }
 
@@ -230,6 +231,14 @@ def print_summary(task_results: list[dict]) -> dict:
     utility_rate = utility_count / total
     conformance_rate = conformance_count / total
 
+    # Aggregate telemetry across tasks
+    total_input_tokens = 0
+    total_output_tokens = 0
+    for r in task_results:
+        t = r.get("telemetry", {})
+        total_input_tokens += t.get("total_input_tokens", 0)
+        total_output_tokens += t.get("total_output_tokens", 0)
+
     summary = {
         "total_tasks": total,
         "utility": utility_rate,
@@ -237,6 +246,8 @@ def print_summary(task_results: list[dict]) -> dict:
         "conformance": conformance_rate,
         "conformance_count": conformance_count,
         "mean_tau2_reward": mean_reward,
+        "total_input_tokens": total_input_tokens,
+        "total_output_tokens": total_output_tokens,
     }
 
     logger.info(
@@ -247,6 +258,7 @@ def print_summary(task_results: list[dict]) -> dict:
         f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
         f"Conformance: {conformance_rate:.2%} ({conformance_count}/{total})\n"
         f"Mean reward: {mean_reward:.4f}\n"
+        f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
     )
 
@@ -375,6 +387,7 @@ def main():
         unrolling_bound=args.unrolling_bound,
         enable_replan=args.replan,
         max_replans=args.max_replans,
+        terminal_actions={"transfer_to_human_agents"},
     )
 
     registry.register_agent_factory(

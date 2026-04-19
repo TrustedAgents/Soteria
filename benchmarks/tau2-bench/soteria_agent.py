@@ -241,6 +241,7 @@ def make_soteria_agent_factory(
     unrolling_bound: int = 2,
     enable_replan: bool = False,
     max_replans: int = 1,
+    terminal_actions: set[str] | None = None,
 ) -> Callable:
     """Create a factory for :class:`Tau2SoteriaAgent`.
 
@@ -270,6 +271,7 @@ def make_soteria_agent_factory(
             unrolling_bound=unrolling_bound,
             enable_replan=enable_replan,
             max_replans=max_replans,
+            terminal_actions=terminal_actions,
         )
         return Tau2SoteriaAgent(
             tools=tools,

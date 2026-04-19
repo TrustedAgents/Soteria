@@ -197,6 +197,10 @@ class SoteriaAgentState:
     # Telemetry
     telemetry: Telemetry = field(default_factory=Telemetry)
 
+    # Set when a terminal action (e.g. transfer_to_human_agents) has
+    # been executed.  Once True, no further sub-goals are processed.
+    terminated: bool = False
+
     # Replan state (per sub-goal, reset at sub-goal boundaries)
     replan_count: int = 0
     error_counts: dict[str, int] = field(default_factory=dict)
@@ -356,7 +360,8 @@ class SoteriaAgent:
         external_tool_names: set[str] | None = None,
         max_consecutive_stalls: int = 5,
         enable_replan: bool = False,
-        max_replans: int = 1,
+        max_replans: int = 3,
+        terminal_actions: set[str] | None = None,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -367,6 +372,7 @@ class SoteriaAgent:
         self.max_consecutive_stalls = max_consecutive_stalls
         self._enable_replan = enable_replan
         self._max_replans = max_replans
+        self._terminal_actions: set[str] = terminal_actions or set()
 
         # Tools available in the external environment (e.g. tau2-bench).
         # Tool calls for these are yielded to the orchestrator; all other
@@ -416,6 +422,10 @@ class SoteriaAgent:
         Called when the agent is in *conversation* mode.
         """
         state.messages.append({"role": "user", "content": text})
+
+        if state.terminated:
+            resp = AgentResponse(kind=AgentResponseKind.ESCALATE, text="")
+            return resp, state
 
         # Check for stall loop — if we've been going back and forth
         # without making progress, escalate instead of continuing.
@@ -707,7 +717,7 @@ class SoteriaAgent:
             inner_eval = _smart_eval
             def _cached_eval(action: str, args: tuple[Val, ...]):
                 for i, (ca, _ca, cresult) in enumerate(state.write_cache):
-                    if ca == action:
+                    if ca == action and _ca == args:
                         state.write_cache.pop(i)
                         logger.info(f"[SoteriaAgent] Skipping already-executed WRITE: {action}")
                         return cresult, None
@@ -869,14 +879,10 @@ class SoteriaAgent:
                     and config.trace
                     and config.trace[-1].error is not None):
                 err = config.trace[-1].error
-                state.error_counts[err] = state.error_counts.get(err, 0) + 1
-                if state.error_counts[err] > 2:
-                    logger.warning(
-                        f"[SoteriaAgent] Repeated error "
-                        f"({state.error_counts[err]}x), "
-                        f"attempting replan: {err}"
-                    )
-                    return self._try_replan(state, err)
+                logger.warning(
+                    f"[SoteriaAgent] Exec error, attempting replan: {err}"
+                )
+                return self._try_replan(state, err)
 
             # Track consecutive text-only steps.  A single Rule.STEP is
             # normal (executor reasoning) — PGAS re-prompts via Rule 5.
@@ -943,6 +949,20 @@ class SoteriaAgent:
         )
         return resp, state
 
+    def _check_terminal_actions(
+        self, state: SoteriaAgentState, trace: list[TraceEvent],
+    ) -> None:
+        if not self._terminal_actions:
+            return
+        for event in trace:
+            if event.rule == Rule.CALL and event.action in self._terminal_actions:
+                logger.info(
+                    f"[SoteriaAgent] Terminal action '{event.action}' executed, "
+                    f"marking agent as terminated"
+                )
+                state.terminated = True
+                return
+
     def _handle_acceptance(
         self, state: SoteriaAgentState
     ) -> tuple[AgentResponse, SoteriaAgentState]:
@@ -959,7 +979,7 @@ class SoteriaAgent:
             self._merge_execution_context(
                 state, state.pgas_config, trace,
             )
-        # _clear_pgas flushes the trace into accumulated_trace
+        self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
 
         return self._articulate_response(state, action_summary), state
@@ -980,7 +1000,7 @@ class SoteriaAgent:
         action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config, trace)
-        # _clear_pgas flushes any remaining config trace
+        self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
 
         return self._articulate_response(state, action_summary), state
@@ -1129,6 +1149,8 @@ class SoteriaAgent:
         if state.pgas_config is not None and state.pgas_config.trace:
             state.accumulated_trace.extend(state.pgas_config.trace)
             state.pgas_config.trace.clear()
+        # Accumulate per-subgoal telemetry into the state-level totals.
+        state.telemetry.accumulate(self._agent_loop.telemetry)
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None

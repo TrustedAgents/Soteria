@@ -1,0 +1,64 @@
+def update_flights(user_id: str, reservation_id: str, new_cabin: Literal['business', 'economy', 'basic_economy'], new_flights: list[FlightInfo], payment_id: str) -> Outputs(updated_reservation=Reservation):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    requires(payment_id != '')
+    requires(len(new_flights) >= 1)
+    requires(new_cabin == 'basic_economy' or new_cabin == 'economy' or new_cabin == 'business')
+    ensures(updated_reservation.reservation_id == reservation_id)
+    ensures(updated_reservation.cabin == new_cabin)
+
+    @state
+    def lookup():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(check_owner)
+
+    @state
+    def check_owner():
+        if reservation.user_id == user_id:
+            goto(check_basic)
+        else:
+            goto(not_allowed)
+
+    @state
+    def check_basic():
+        if reservation.cabin == 'basic_economy' and new_cabin == reservation.cabin:
+            goto(not_allowed)
+        else:
+            goto(maybe_cabin)
+
+    @state
+    def maybe_cabin():
+        if new_cabin != reservation.cabin:
+            no_flown = call(check_no_flown, reservation.flights)
+            goto(cabin_check)
+        else:
+            goto(load_user)
+
+    @state
+    def cabin_check():
+        if no_flown == True:
+            goto(load_user)
+        else:
+            goto(not_allowed)
+
+    @state
+    def load_user():
+        user = call(get_user_details, user_id)
+        goto(choose_payment)
+
+    @state
+    def choose_payment():
+        chosen_payment_id: str = llm_eval(
+            infer(user, payment_id),
+            hint='Verify the provided payment_id exists in the user profile and is not a certificate. Return the payment_id if valid.',
+            ensures=chosen_payment_id == payment_id and (chosen_payment_id in user.payment_methods) and not ('certificate' in chosen_payment_id),
+        )
+        goto(do_update)
+
+    @state
+    def do_update():
+        updated_reservation = call(update_reservation_flights, reservation_id, new_cabin, new_flights, chosen_payment_id)
+        goto(done)
+
+    accepting(done)
+    halting(not_allowed)

@@ -1,0 +1,26 @@
+Add checked bags to an existing reservation after validating ownership and baggage constraints.
+
+Inputs (in order):
+  1. user_id: str — identifier of the user requesting the modification
+  2. reservation_id: str — identifier of the reservation to modify
+  3. new_total_baggages: int — requested total baggage count (must be >= current)
+  4. new_nonfree_baggages: int — requested number of non-free baggages (must be >= current)
+  5. payment_id: str — payment method identifier to use
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - payment_id != ''
+  - new_total_baggages >= 0
+  - new_nonfree_baggages >= 0
+  - new_nonfree_baggages <= new_total_baggages
+
+Output:
+  - updated_reservation: Reservation — the modified reservation
+
+Postconditions (guaranteed at accepting states):
+  - updated_reservation.reservation_id == reservation_id
+  - updated_reservation.total_baggages == new_total_baggages
+  - updated_reservation.nonfree_baggages == new_nonfree_baggages
+
+This plan retrieves the reservation, verifies ownership, and checks that the new baggage counts are not lower than the current counts (bags can be added but not removed). It then calls update_reservation_baggages. The plan accepts at done and halts at not_allowed.
