@@ -42,12 +42,17 @@ python run_experiments.py --domain retail --model openai/gpt-4o --execute
 # Re-score an existing result file without re-running the LLM
 python run_experiments.py --domain airline --model openai/gpt-4o --offline_verify results/anchor/<file>.json
 
-# Baselines for comparison
+# Baselines for comparison (non-conversational)
 python llm_judge_baseline.py    --domain airline --model openai/gpt-4o
 python no_guardrail_baseline.py --domain airline --model openai/gpt-4o
 
 # Conversational eval (uses tau2-bench orchestrator end-to-end)
 python run_conversational.py --domain airline --model openai/gpt-4o
+
+# Conversational baselines (same tau2-bench orchestrator as run_conversational.py)
+python run_conv_baselines.py --baseline no_guardrail --domain airline --model openai/gpt-4o
+python run_conv_baselines.py --baseline llm_judge    --domain airline --model openai/gpt-4o
+python run_conv_baselines.py --baseline llm_judge    --domain airline --model openai/gpt-4o --judge_model openai/gpt-4o-mini
 ```
 
 API keys / model endpoints are loaded from `.soteria/settings.json` (see

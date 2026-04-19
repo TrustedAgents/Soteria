@@ -61,22 +61,36 @@ accepting(partial_success)    # Partial success is still accepting!
 halting(impossible)           # Only if NOTHING can be done
 ```
 
-## Transfer to human for policy-blocked requests
+## When a sub-plan halts, explore alternatives before transferring
 
-When policy prevents an action, transfer to a human agent rather than silently failing:
+When a sub-plan halts (e.g., cancellation denied), do NOT immediately transfer
+to a human agent.  Instead, inform the user why the action was blocked and
+explore alternatives that could satisfy the request.  Only transfer as a
+last resort when no alternative exists.
 
 ```python
+# WRONG — immediately transferring on sub-plan halt
 @state
-def check_policy():
-    if policy_allows:
-        result = call(perform_action, args)
-        goto(done)
-    else:
-        call(transfer_to_human_agents, 'Action blocked by policy')
-        goto(transferred)
+def try_cancel():
+    match invoke(cancel_flight, user_id, res_id, reason):
+        case accepted(result):
+            goto(done)
+        case halted():
+            goto(transfer)       # Too aggressive!
 
-accepting(done)
-accepting(transferred)        # Transfer is a valid outcome
+# RIGHT — inform user and try alternatives
+@state
+def try_cancel():
+    match invoke(cancel_flight, user_id, res_id, reason):
+        case accepted(result):
+            goto(done)
+        case halted():
+            goto(explore_alternatives)
+
+@state
+def explore_alternatives():
+    # e.g. upgrade to business class first, then retry cancellation
+    ...
 ```
 
 ## Don't invent reasons to halt

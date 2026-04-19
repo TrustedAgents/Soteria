@@ -3,12 +3,13 @@ Cancel a flight reservation for an authenticated owner when the reservation and 
 Inputs (in order):
   1. user_id: str — the requesting user's identifier
   2. reservation_id: str — the reservation identifier to cancel
-  3. reason: str — the reason provided for cancellation
+  3. reason: str — canonical cancellation reason, one of 'health', 'weather', or 'other'.
+     Caller must normalise free-form user input (must be one of 'health', 'weather', 'other').
 
 Preconditions:
   - user_id != ''
   - reservation_id != ''
-  - reason != ''
+  - reason == 'health' or reason == 'weather' or reason == 'other'
 
 Output:
   - cancellation_result: Reservation — the cancelled reservation record
@@ -16,4 +17,4 @@ Output:
 Postconditions (guaranteed at accepting states):
   - cancellation_result.status == Optional_Literal.some('cancelled')
 
-This plan looks up the reservation with get_reservation_details(reservation_id), verifies that the reservation belongs to the given user, and checks that the reservation has flights. It then calls check_no_flown(reservation.flights) and, if needed, hours_difference(reservation.created_at, '2024-05-15T15:00:00') and check_no_cancelled(reservation.flights) to determine whether cancellation is allowed. Cancellation is permitted if the reservation has not been flown, is within 24 hours of booking, has no cancelled flights, is in business class, or has insurance with a reason containing 'health' or 'weather'. If permitted, it calls cancel_reservation(reservation_id) and accepts in done; otherwise it halts in unauthorized, already_flown, or not_permitted.
+This plan looks up the reservation with get_reservation_details(reservation_id), verifies that the reservation belongs to the given user, and checks that the reservation has flights. It then calls check_no_flown(reservation.flights) and, if needed, hours_difference(reservation.created_at, '2024-05-15T15:00:00') and check_no_cancelled(reservation.flights) to determine whether cancellation is allowed. Cancellation is permitted if the reservation has not been flown, is within 24 hours of booking, has no cancelled flights, is in business class, or has insurance with reason 'health' or 'weather'. If permitted, it calls cancel_reservation(reservation_id) and accepts in done; otherwise it halts in unauthorized, already_flown, or not_permitted.

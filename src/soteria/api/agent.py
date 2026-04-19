@@ -1928,5 +1928,7 @@ class AgentLoop:
             self._telemetry.plan_verification_time_s += time.time() - vt0
             # Reclaim Z3 memory after each verification to prevent
             # accumulation across tasks that can lead to segfaults.
+            # Preserve map registry — the plan's __map_N UFs are needed
+            # for concrete evaluation during runtime execution.
             from soteria.utils.compile import reset_solver
-            reset_solver()
+            reset_solver(reset_maps=False)

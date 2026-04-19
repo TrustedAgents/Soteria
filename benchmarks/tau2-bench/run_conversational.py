@@ -176,6 +176,7 @@ def evaluate_task_metrics(
         "termination": simulation.termination_reason,
         "num_trace_events": len(raw_trace),
         "num_subgoals": agent_state.inner.subgoal_count,
+        "replan_count": agent_state.inner.replan_count,
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
         "trace": serialized,
@@ -297,6 +298,10 @@ def main():
     parser.add_argument("--plan_retries", type=int, default=5)
     parser.add_argument("--unrolling_bound", type=int, default=2)
     parser.add_argument("--use_decomposer", action="store_true", default=False)
+    parser.add_argument("--replan", action="store_true", default=False,
+                        help="Enable replanning on unrecoverable runtime failures")
+    parser.add_argument("--max_replans", type=int, default=1,
+                        help="Max replan attempts per sub-goal (requires --replan)")
 
     # Task selection
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
@@ -368,6 +373,8 @@ def main():
         use_decomposer=args.use_decomposer,
         plan_retries=args.plan_retries,
         unrolling_bound=args.unrolling_bound,
+        enable_replan=args.replan,
+        max_replans=args.max_replans,
     )
 
     registry.register_agent_factory(

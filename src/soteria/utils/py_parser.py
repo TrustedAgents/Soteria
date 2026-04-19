@@ -1714,7 +1714,7 @@ def _parse_plan_function(
 
         else:
             raise _error(
-                "Unexpected statement in plan body. Expected: variable declarations, "
+                "Unexpected statement in plan body. Expected: variable declarations (type annotation required), "
                 "requires(), ensures(), uses(), @state functions, accepting(), halting().",
                 stmt, source,
             )
