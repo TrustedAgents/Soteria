@@ -47,13 +47,14 @@ class Verifier:
             logger.success(f"[Verify]   {msg}")
             return ok, msg, None
         else:
-            if is_timeout or "Solver timeout" in err or "timed out" in err:
+            timed_out = is_timeout or "Solver timeout" in err or "timed out" in err
+            if timed_out:
                 prefix = "TIMEOUT"
             else:
                 prefix = "FAIL"
             msg = f"{prefix}: {desc} — {err}"
             timeout_fix = ""
-            if "Solver timeout" in err or "timed out" in err:
+            if timed_out:
                 timeout_fix = (
                     "\n\nThe solver timed out during verification. This usually "
                     "means the plan has too many variables or states. To fix:\n"

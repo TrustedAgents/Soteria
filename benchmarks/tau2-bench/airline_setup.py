@@ -34,7 +34,7 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
                     if docstring_path.exists():
                         plan_registry.set_docstring(fname.stem, docstring_path.read_text())
                 except Exception:
-                    logger.warning(f"Failed to parse built-in plan {fname.stem}", exc_info=True)
+                    logger.opt(exception=True).warning(f"Failed to parse built-in plan {fname.stem}")
     # Protect the __map_N UFs registered during built-in compilation so
     # they survive reset_map_registry() between planner retries / tasks.
     protect_map_registry()

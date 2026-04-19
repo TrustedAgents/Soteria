@@ -121,6 +121,9 @@ class Decomposer(dspy.Module):
         Language model for decomposition.
     """
 
+    # Maximum conversation turns to retain (prevents quadratic context growth)
+    _MAX_HISTORY: int = 2
+
     def __init__(
         self,
         tool_registry: ToolRegistry,
@@ -204,8 +207,7 @@ For each sub-goal, decide whether to REUSE existing sub-plans or mark it as FRES
             **pred,
         })
         # Cap history to prevent quadratic context growth (matches planner behavior)
-        _MAX_DECOMPOSER_HISTORY = 2
-        while len(self.prev_turns.messages) > _MAX_DECOMPOSER_HISTORY:
+        while len(self.prev_turns.messages) > self._MAX_HISTORY:
             del self.prev_turns.messages[0]
 
         try:

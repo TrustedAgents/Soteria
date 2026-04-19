@@ -1412,11 +1412,6 @@ def _cache_reachability(func) -> Callable[[StateNode, ProvGraph], bool]:
     cache: dict[int, dict[str, bool]] = {}
     _graph_refs: dict[int, weakref.ref] = {}
 
-    def _cleanup(wr, _gid_holder=[]):
-        gid = _gid_holder.pop(0)
-        cache.pop(gid, None)
-        _graph_refs.pop(gid, None)
-
     def wrapper(s: StateNode, pgraph: ProvGraph) -> bool:
         gid = id(pgraph)
         if gid not in _graph_refs:

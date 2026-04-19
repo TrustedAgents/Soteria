@@ -363,28 +363,28 @@ class TestSeqHOFs:
         """seq_map produces a list of the same base sort."""
         from soteria.utils.expr_parser import parse_expr_with_axioms
         ctx = {"xs": LS_INT}
-        expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, xs)", ctx, {})
+        expr, _axioms = parse_expr_with_axioms("seq_map(x -> x + 1, xs)", ctx, {})
         assert is_list_sort(expr.sort())
 
     def test_seq_mapi_sort(self):
         """seq_mapi produces a list with index + element access."""
         from soteria.utils.expr_parser import parse_expr_with_axioms
         ctx = {"xs": LS_INT}
-        expr, axioms = parse_expr_with_axioms("seq_mapi(i, x -> x + i, xs)", ctx, {})
+        expr, _axioms = parse_expr_with_axioms("seq_mapi(i, x -> x + i, xs)", ctx, {})
         assert is_list_sort(expr.sort())
 
     def test_seq_fold_left_sort(self):
         """seq_fold_left produces a value of the accumulator sort."""
         from soteria.utils.expr_parser import parse_expr_with_axioms
         ctx = {"xs": LS_INT}
-        expr, axioms = parse_expr_with_axioms("seq_fold_left(acc, x -> acc + x, 0, xs)", ctx, {})
+        expr, _axioms = parse_expr_with_axioms("seq_fold_left(acc, x -> acc + x, 0, xs)", ctx, {})
         assert expr.sort() == z3.IntSort()
 
     def test_seq_fold_lefti_sort(self):
         """seq_fold_lefti includes an index binder."""
         from soteria.utils.expr_parser import parse_expr_with_axioms
         ctx = {"xs": LS_INT}
-        expr, axioms = parse_expr_with_axioms(
+        expr, _axioms = parse_expr_with_axioms(
             "seq_fold_lefti(i, acc, x -> acc + x * i, 0, xs)", ctx, {}
         )
         assert expr.sort() == z3.IntSort()

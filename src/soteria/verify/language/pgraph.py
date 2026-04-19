@@ -474,8 +474,8 @@ class ProvGraph:
         """
         visited: set[int] = set()
         on_stack: set[int] = set()
-        # Stack entries: (state_id, transition_iterator, is_entering)
-        # is_entering=True on first visit; we process transitions via the iterator.
+        # Stack entries store the current state and the index of the next
+        # outgoing transition to process for that state.
         stack: list[tuple[int, int]] = []  # (state_id, transition_index)
 
         def _enter(state_id: int) -> None:
