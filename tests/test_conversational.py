@@ -13,6 +13,7 @@ from soteria.api.conversational import (
     SoteriaAgent,
     SoteriaAgentState,
     _ToolCallYield,
+    _coerce_value,
     _make_deferred_eval_action,
     positional_to_named,
     named_to_positional,
@@ -1296,3 +1297,116 @@ class TestBuildTraceSummary:
         ]
         summary = SoteriaAgent._build_trace_summary(trace)
         assert summary == "(no actions recorded)"
+
+
+# ---------------------------------------------------------------------------
+# _coerce_value tests
+# ---------------------------------------------------------------------------
+
+class TestCoerceValue:
+    """Test recursive JSON → typed-object coercion for tool results."""
+
+    def test_dict_to_pydantic_model(self):
+        from pydantic import BaseModel
+
+        class Flight(BaseModel):
+            number: str
+            origin: str
+
+        result = _coerce_value(
+            {"number": "HAT110", "origin": "ATL"}, Flight,
+        )
+        assert isinstance(result, Flight)
+        assert result.number == "HAT110"
+
+    def test_list_of_dicts_to_list_of_models(self):
+        from pydantic import BaseModel
+
+        class Flight(BaseModel):
+            number: str
+
+        result = _coerce_value(
+            [{"number": "A"}, {"number": "B"}], list[Flight],
+        )
+        assert len(result) == 2
+        assert all(isinstance(f, Flight) for f in result)
+        assert result[0].number == "A"
+
+    def test_nested_list_of_tuples(self):
+        """The actual bug: list[tuple[Model, Model]] from search_onestop_flight."""
+        from pydantic import BaseModel
+
+        class Leg(BaseModel):
+            flight_number: str
+            origin: str
+            destination: str
+
+        raw = [
+            [
+                {"flight_number": "H1", "origin": "ATL", "destination": "LGA"},
+                {"flight_number": "H2", "origin": "LGA", "destination": "PHL"},
+            ],
+            [
+                {"flight_number": "H3", "origin": "ATL", "destination": "ORD"},
+                {"flight_number": "H4", "origin": "ORD", "destination": "PHL"},
+            ],
+        ]
+        result = _coerce_value(raw, list[tuple[Leg, Leg]])
+
+        assert len(result) == 2
+        assert all(isinstance(pair, tuple) for pair in result)
+        assert all(len(pair) == 2 for pair in result)
+        assert isinstance(result[0][0], Leg)
+        assert result[0][0].flight_number == "H1"
+        assert result[1][1].destination == "PHL"
+
+    def test_primitives_pass_through(self):
+        assert _coerce_value(42, int) == 42
+        assert _coerce_value("hello", str) == "hello"
+        assert _coerce_value(True, bool) is True
+
+    def test_empty_list(self):
+        from pydantic import BaseModel
+
+        class Item(BaseModel):
+            x: int
+
+        assert _coerce_value([], list[Item]) == []
+
+    def test_already_typed_passthrough(self):
+        from pydantic import BaseModel
+
+        class Item(BaseModel):
+            x: int
+
+        item = Item(x=5)
+        result = _coerce_value(item, Item)
+        assert result is item
+
+    def test_tuple_from_list(self):
+        """JSON deserializes tuples as lists — coercion converts back."""
+        from pydantic import BaseModel
+
+        class A(BaseModel):
+            v: int
+
+        class B(BaseModel):
+            w: str
+
+        result = _coerce_value(
+            [{"v": 1}, {"w": "x"}], tuple[A, B],
+        )
+        assert isinstance(result, tuple)
+        assert isinstance(result[0], A)
+        assert isinstance(result[1], B)
+        assert result[0].v == 1
+        assert result[1].w == "x"
+
+    def test_list_of_primitives_unchanged(self):
+        result = _coerce_value([1, 2, 3], list[int])
+        assert result == [1, 2, 3]
+
+    def test_dict_without_model_validate_unchanged(self):
+        raw = {"a": 1, "b": 2}
+        result = _coerce_value(raw, dict)
+        assert result == raw

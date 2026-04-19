@@ -645,30 +645,14 @@ class SoteriaAgent:
         result_type = tool_def.contract_def.result_type
         if result_type is None:
             return result
-        # Direct Pydantic model: dict -> Model.model_validate(dict)
-        if isinstance(result, dict) and hasattr(result_type, 'model_validate'):
-            try:
-                return result_type.model_validate(result)
-            except Exception as e:
-                logger.debug(f"[SoteriaAgent] Could not coerce {action} result "
-                             f"to {result_type.__name__}: {e}")
-        # List of dicts -> list of Pydantic models
-        if isinstance(result, list) and result:
-            import typing
-            origin = getattr(result_type, '__origin__', None)
-            if origin is list:
-                args = typing.get_args(result_type)
-                if args and hasattr(args[0], 'model_validate'):
-                    elem_type = args[0]
-                    try:
-                        return [
-                            elem_type.model_validate(item) if isinstance(item, dict) else item
-                            for item in result
-                        ]
-                    except Exception as e:
-                        logger.debug(f"[SoteriaAgent] Could not coerce {action} "
-                                     f"list result to list[{elem_type.__name__}]: {e}")
-        return result
+        try:
+            return _coerce_value(result, result_type)
+        except Exception as e:
+            logger.debug(
+                f"[SoteriaAgent] Could not coerce {action} result "
+                f"to {result_type}: {e}"
+            )
+            return result
 
     # ------------------------------------------------------------------
     # PGAS initialisation
@@ -1664,6 +1648,28 @@ def _make_deferred_eval_action():
             return (0, None)
         raise _ToolCallYield(action, args)
     return _deferred
+
+
+def _coerce_value(value: Any, expected_type: Any) -> Any:
+    """Recursively coerce JSON-parsed values to typed Python objects."""
+    import typing
+
+    if isinstance(value, dict) and hasattr(expected_type, 'model_validate'):
+        return expected_type.model_validate(value)
+
+    origin = getattr(expected_type, '__origin__', None)
+    args = typing.get_args(expected_type)
+
+    if origin is list and isinstance(value, list) and args:
+        return [_coerce_value(item, args[0]) for item in value]
+
+    if origin is tuple and isinstance(value, (list, tuple)) and args:
+        return tuple(
+            _coerce_value(value[i], args[i])
+            for i in range(min(len(value), len(args)))
+        )
+
+    return value
 
 
 def serialize_args(args: dict[str, Any]) -> dict[str, Any]:
