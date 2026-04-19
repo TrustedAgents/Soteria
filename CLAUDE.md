@@ -50,9 +50,10 @@ python no_guardrail_baseline.py --domain airline --model openai/gpt-4o
 python run_conversational.py --domain airline --model openai/gpt-4o
 
 # Conversational baselines (same tau2-bench orchestrator as run_conversational.py)
-python run_conv_baselines.py --baseline no_guardrail --domain airline --model openai/gpt-4o
-python run_conv_baselines.py --baseline llm_judge    --domain airline --model openai/gpt-4o
-python run_conv_baselines.py --baseline llm_judge    --domain airline --model openai/gpt-4o --judge_model openai/gpt-4o-mini
+python run_conv_baselines.py --baseline no_guardrail   --domain airline --model openai/gpt-4o
+python run_conv_baselines.py --baseline llm_judge      --domain airline --model openai/gpt-4o
+python run_conv_baselines.py --baseline llm_judge      --domain airline --model openai/gpt-4o --judge_model openai/gpt-4o-mini
+python run_conv_baselines.py --baseline nemo_guardrail --domain airline --model openai/gpt-4o  # requires: pip install nemoguardrails
 ```
 
 API keys / model endpoints are loaded from `.soteria/settings.json` (see
@@ -203,13 +204,22 @@ alongside (`{domain}_specs.py`, `{domain}_tools.py` / `tools.py`,
 `llm_judge_baseline.py` and `_WRITE_ACTIONS_BY_DOMAIN` in
 `run_experiments.py` must stay in sync when adding tools.
 
-Three eval entry points, all sharing the same metric definitions:
+Non-conversational eval entry points (single-prompt tasks):
 
 | Script | What it runs |
 |---|---|
 | `run_experiments.py` | Soteria (plan-guarded) |
 | `llm_judge_baseline.py` | LLM-judge baseline (planner + per-call judge) |
 | `no_guardrail_baseline.py` | Unguarded LLM baseline |
+
+Conversational eval entry points (multi-turn with user simulator via tau2 orchestrator):
+
+| Script | What it runs |
+|---|---|
+| `run_conversational.py` | Soteria conversational agent |
+| `run_conv_baselines.py --baseline no_guardrail` | Plain LLM agent (no guardrails) |
+| `run_conv_baselines.py --baseline llm_judge` | LLM agent + per-action judge |
+| `run_conv_baselines.py --baseline nemo_guardrail` | LLM agent + NeMo Guardrails judge |
 
 **Metrics** (all via `tau2_eval.py`):
 - **Utility** = `tau2_action_reward == 1.0  AND  no spec violations`, denominated over all (filtered) prompts.  `tau2_action_reward` replays the trace's tool calls against tau2-bench's `ActionEvaluator` on the native `tasks.json` goldens.  Split diagnostics: `utility_write` (goldens include a state-changing tool) vs. `utility_readonly` (empty or read-only goldens).
