@@ -1,7 +1,7 @@
 def cancel_flight(user_id: str, reservation_id: str, reason: str) -> Outputs(cancellation_result=Reservation):
     requires(user_id != '')
     requires(reservation_id != '')
-    requires(reason != '')
+    requires(reason == 'health' or reason == 'weather' or reason == 'other')
     ensures(cancellation_result.status == Optional_Literal.some('cancelled'))
 
     @state
@@ -46,7 +46,7 @@ def cancel_flight(user_id: str, reservation_id: str, reason: str) -> Outputs(can
             goto(do_cancel)
         elif reservation.cabin == 'business':
             goto(do_cancel)
-        elif reservation.insurance == 'yes' and (('health' in reason) or ('weather' in reason)):
+        elif reservation.insurance == 'yes' and (reason == 'health' or reason == 'weather'):
             goto(do_cancel)
         else:
             goto(not_permitted)

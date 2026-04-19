@@ -131,6 +131,8 @@ class TransitionDef:
     args: list[dict[str, Any]] = field(default_factory=list)
     guard: str | None = None  # DSL expression
     update: dict[str, str] = field(default_factory=dict)  # var_name → "$__result__" or DSL expr
+    update_py: dict[str, str] = field(default_factory=dict)  # var_name → original Python source
+    guard_py: str | None = None  # original Python source for the guard
     sub_plan_call: SubPlanCallDef | None = None  # present when this is an invoke
     invoke_outcome: str | None = None  # "accepted" or "halted"
     invoke_output_bindings: list[str] | None = None  # output var names for accepted branch

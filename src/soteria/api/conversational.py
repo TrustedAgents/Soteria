@@ -197,6 +197,16 @@ class SoteriaAgentState:
     # Telemetry
     telemetry: Telemetry = field(default_factory=Telemetry)
 
+    # Set when a terminal action (e.g. transfer_to_human_agents) has
+    # been executed.  Once True, no further sub-goals are processed.
+    terminated: bool = False
+
+    # Replan state (per sub-goal, reset at sub-goal boundaries)
+    replan_count: int = 0
+    error_counts: dict[str, int] = field(default_factory=dict)
+    current_subgoal: str | None = None
+    write_cache: list[tuple] = field(default_factory=list)
+
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
 # considers the executor stuck and surfaces the text to the caller.
@@ -349,6 +359,9 @@ class SoteriaAgent:
         unrolling_bound: int = 2,
         external_tool_names: set[str] | None = None,
         max_consecutive_stalls: int = 5,
+        enable_replan: bool = False,
+        max_replans: int = 3,
+        terminal_actions: set[str] | None = None,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -357,6 +370,9 @@ class SoteriaAgent:
         self.policy_desc = policy_desc or domain_policy
         self.plan_retries = plan_retries
         self.max_consecutive_stalls = max_consecutive_stalls
+        self._enable_replan = enable_replan
+        self._max_replans = max_replans
+        self._terminal_actions: set[str] = terminal_actions or set()
 
         # Tools available in the external environment (e.g. tau2-bench).
         # Tool calls for these are yielded to the orchestrator; all other
@@ -406,6 +422,10 @@ class SoteriaAgent:
         Called when the agent is in *conversation* mode.
         """
         state.messages.append({"role": "user", "content": text})
+
+        if state.terminated:
+            resp = AgentResponse(kind=AgentResponseKind.ESCALATE, text="")
+            return resp, state
 
         # Check for stall loop — if we've been going back and forth
         # without making progress, escalate instead of continuing.
@@ -475,6 +495,10 @@ class SoteriaAgent:
 
         logger.info(f"[SoteriaAgent] Identified sub-goal: {subgoal}")
         state.subgoal_count += 1
+        state.current_subgoal = subgoal
+        state.replan_count = 0
+        state.error_counts.clear()
+        state.write_cache.clear()
 
         # Build task description enriched with prior execution context
         planning_task = subgoal
@@ -689,13 +713,27 @@ class SoteriaAgent:
                 return real_eval(action, args)
             raise _ToolCallYield(action, args)
 
-        state.deferred_eval_action = _smart_eval
+        if state.write_cache:
+            inner_eval = _smart_eval
+            def _cached_eval(action: str, args: tuple[Val, ...]):
+                for i, (ca, _ca, cresult) in enumerate(state.write_cache):
+                    if ca == action and _ca == args:
+                        state.write_cache.pop(i)
+                        logger.info(f"[SoteriaAgent] Skipping already-executed WRITE: {action}")
+                        return cresult, None
+                return inner_eval(action, args)
+            _cached_eval._in_subplan = False
+            state.deferred_eval_action = _cached_eval
+            eval_for_pgas = _cached_eval
+        else:
+            state.deferred_eval_action = _smart_eval
+            eval_for_pgas = _smart_eval
 
         state.pgas = PGAS(
             plan=plan,
             policy=lambda _l, _f, _a: Auto(),
             parse_call=_var_aware_parse_call,
-            eval_action=_smart_eval,
+            eval_action=eval_for_pgas,
             err_tool_call=lambda f, args, reason: (
                 f"Error calling {f}({args}): {reason}."
             ),
@@ -728,11 +766,18 @@ class SoteriaAgent:
         state.pgas._execute_sub_plan = _patched_execute_sub_plan
 
         # Seed PGAS with prior execution context — only inject values
-        # whose names match the plan's declared input variables.
-        plan_inputs = set(plan.concrete_initial_ctx.keys())
+        # for declared variables that the plan does NOT already provide
+        # an explicit value for.  Variables with explicit initial values
+        # (e.g. `origin: str = 'LGA'`) must not be overwritten by stale
+        # execution context from previous sub-goals.
+        plan_declared = (
+            set(plan.input_names)
+            if plan.input_names
+            else set(plan.concrete_initial_ctx.keys())
+        )
         user_ctx = {
             k: v for k, v in state.execution_context.items()
-            if k in plan_inputs
+            if k in plan_declared and k not in plan.concrete_initial_ctx
         }
 
         preamble = f"Task: {subgoal}"
@@ -830,6 +875,15 @@ class SoteriaAgent:
                 state.executor_agent.current_label = config.plan_id.label
                 state.executor_agent.context = config.plan_id.context
 
+            if (self._enable_replan
+                    and config.trace
+                    and config.trace[-1].error is not None):
+                err = config.trace[-1].error
+                logger.warning(
+                    f"[SoteriaAgent] Exec error, attempting replan: {err}"
+                )
+                return self._try_replan(state, err)
+
             # Track consecutive text-only steps.  A single Rule.STEP is
             # normal (executor reasoning) — PGAS re-prompts via Rule 5.
             # After multiple consecutive text steps the executor is stuck;
@@ -851,6 +905,8 @@ class SoteriaAgent:
                 consecutive_text_steps = 0
 
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
+        if self._enable_replan:
+            return self._try_replan(state, "Step limit exceeded")
         return self._abort_execution(state, "Step limit exceeded")
 
     @staticmethod
@@ -893,6 +949,20 @@ class SoteriaAgent:
         )
         return resp, state
 
+    def _check_terminal_actions(
+        self, state: SoteriaAgentState, trace: list[TraceEvent],
+    ) -> None:
+        if not self._terminal_actions:
+            return
+        for event in trace:
+            if event.rule == Rule.CALL and event.action in self._terminal_actions:
+                logger.info(
+                    f"[SoteriaAgent] Terminal action '{event.action}' executed, "
+                    f"marking agent as terminated"
+                )
+                state.terminated = True
+                return
+
     def _handle_acceptance(
         self, state: SoteriaAgentState
     ) -> tuple[AgentResponse, SoteriaAgentState]:
@@ -909,7 +979,7 @@ class SoteriaAgent:
             self._merge_execution_context(
                 state, state.pgas_config, trace,
             )
-        # _clear_pgas flushes the trace into accumulated_trace
+        self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
 
         return self._articulate_response(state, action_summary), state
@@ -930,7 +1000,7 @@ class SoteriaAgent:
         action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config, trace)
-        # _clear_pgas flushes any remaining config trace
+        self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
 
         return self._articulate_response(state, action_summary), state
@@ -957,17 +1027,138 @@ class SoteriaAgent:
         resp = self._articulate_response(state, action_summary)
         return resp, state
 
+    def _try_replan(
+        self,
+        state: SoteriaAgentState,
+        error: str,
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        """Fix the plan and retry.  Falls back to _abort_execution."""
+        if state.replan_count >= self._max_replans:
+            logger.warning("[SoteriaAgent] Replan budget exhausted")
+            return self._abort_execution(state, error)
+
+        plan_source = state.plan.source if state.plan else None
+        if not plan_source:
+            return self._abort_execution(state, error)
+
+        trace = state.pgas_config.trace if state.pgas_config else []
+        trace_summary = self._build_trace_summary(trace)
+
+        if state.pgas_config is not None:
+            self._merge_execution_context(
+                state, state.pgas_config, trace,
+            )
+
+        write_actions = self.tool_registry.write_actions
+        write_cache: list[tuple] = []
+        for ev in trace:
+            if (ev.rule == Rule.CALL
+                    and ev.action in write_actions
+                    and ev.error is None):
+                write_cache.append((ev.action, ev.args, ev.result))
+
+        replan_count = state.replan_count + 1
+        subgoal = state.current_subgoal
+
+        self._clear_pgas(state)
+
+        state.replan_count = replan_count
+        state.current_subgoal = subgoal
+        state.write_cache = write_cache
+
+        planning_task = subgoal or ""
+        if state.execution_context:
+            ctx_lines = []
+            for k, v in state.execution_context.items():
+                prov = state.execution_provenance.get(k)
+                if prov:
+                    ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                else:
+                    ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+            planning_task += (
+                "\n\nPreviously obtained information:\n"
+                + "\n".join(ctx_lines)
+            )
+
+        fix_feedback = (
+            f"\n\nThe plan failed at RUNTIME and needs to be FIXED.\n\n"
+            f"## Runtime error\n{error}\n\n"
+            f"## Execution trace\n{trace_summary}\n\n"
+            f"## Current plan\n```\n{plan_source}\n```\n\n"
+            f"## Instructions\n"
+            f"Fix the plan to avoid the runtime error. "
+            f"Keep the structure the same where possible.\n"
+            f"Common fixes: stronger ensures/hint in llm_eval, "
+            f"guard conditions, intermediate validation states.\n"
+            f"Output the complete fixed plan."
+        )
+
+        logger.info(
+            f"[SoteriaAgent] Attempting replan #{replan_count}: {error}"
+        )
+
+        try:
+            self._agent_loop.reset()
+            plans = self._agent_loop.make_plan(
+                task=planning_task + fix_feedback,
+                num_retries=self.plan_retries,
+            )
+            plan = plans.get("main") or next(iter(plans.values()))
+        except Exception as e:
+            logger.warning(f"[SoteriaAgent] Replan failed: {e}")
+            state.write_cache.clear()
+            return self._abort_execution(state, error)
+
+        self._init_pgas(state, plan, subgoal)
+        state.mode = "executing"
+        state.current_subgoal = subgoal
+
+        logger.info(
+            f"[SoteriaAgent] Replan #{replan_count} succeeded, resuming"
+        )
+        return self._step_until_yield(state)
+
+    @staticmethod
+    def _build_trace_summary(trace: list[TraceEvent]) -> str:
+        """Summarize a trace for replan failure feedback."""
+        lines: list[str] = []
+        for ev in trace:
+            if ev.rule == Rule.CALL and ev.action:
+                result_str = (
+                    _summarize_val(ev.result)
+                    if ev.result is not None else "None"
+                )
+                lines.append(
+                    f"- {ev.action}(...) at '{ev.src_label}'"
+                    f" -> '{ev.dst_label}': {result_str}"
+                )
+            elif ev.error is not None and ev.action:
+                lines.append(
+                    f"- FAILED: {ev.action} at "
+                    f"'{ev.src_label}': {ev.error}"
+                )
+            elif ev.rule == Rule.LLM_EVAL and ev.action:
+                lines.append(
+                    f"- LLM eval at '{ev.src_label}'"
+                    f" -> '{ev.dst_label}'"
+                )
+        return "\n".join(lines) or "(no actions recorded)"
+
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
         # Flush any unaccumulated trace events before clearing.
         if state.pgas_config is not None and state.pgas_config.trace:
             state.accumulated_trace.extend(state.pgas_config.trace)
             state.pgas_config.trace.clear()
+        # Accumulate per-subgoal telemetry into the state-level totals.
+        state.telemetry.accumulate(self._agent_loop.telemetry)
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None
         state.executor_agent = None
         state.plan = None
         state.completed_lookups.clear()
+        state.error_counts.clear()
+        state.write_cache.clear()
 
     @staticmethod
     def _extract_provenance(trace: list[TraceEvent]) -> dict[str, str]:
@@ -1211,9 +1402,9 @@ class SoteriaAgent:
                 continue
             idx += 1
             args_str = ", ".join(
-                _summarize_val(a, max_len=60) for a in (event.args or ())
+                _summarize_val(a) for a in (event.args or ())
             )
-            result_str = _summarize_val(event.result, max_len=120) if event.result is not None else "None"
+            result_str = _summarize_val(event.result) if event.result is not None else "None"
             lines.append(f"{idx}. {event.action}({args_str}) -> {result_str}")
         if not lines:
             return "No actions were performed."
@@ -1451,7 +1642,7 @@ class SoteriaAgent:
             )
             logger.info(
                 f"[SoteriaAgent] Read-only lookup: {tool_name}({input_vars}) "
-                f"-> {_summarize_val(tool_result, max_len=80)}"
+                f"-> {_summarize_val(tool_result)}"
             )
 
         logger.info("[SoteriaAgent] Read-only lookup limit reached, falling through to planning")
@@ -1480,20 +1671,32 @@ def serialize_args(args: dict[str, Any]) -> dict[str, Any]:
     return {k: _serialize_val(v) for k, v in args.items()}
 
 
-def _summarize_val(v: Any, max_len: int = 120) -> str:
-    """Compact string summary of a value for inclusion in prompts."""
-    if isinstance(v, str):
-        return repr(v) if len(v) <= max_len else repr(v[:max_len - 3] + "...")
+def _summarize_val(v: Any) -> str:
+    """Complete string representation of a value for inclusion in prompts.
+
+    Uses repr-style formatting so the planner sees full structured data
+    (e.g. search results, reservation details) across sub-goals.
+    """
     if isinstance(v, (int, float, bool, type(None))):
         return repr(v)
+    if isinstance(v, str):
+        return repr(v)
     if isinstance(v, (list, tuple)):
-        return f"[{len(v)} items]"
+        if not v:
+            return "[]"
+        return "[" + ", ".join(_summarize_val(item) for item in v) + "]"
+    if isinstance(v, dict):
+        if not v:
+            return "{}"
+        return "{" + ", ".join(
+            f"{k!r}: {_summarize_val(vv)}" for k, vv in v.items()
+        ) + "}"
     if hasattr(v, 'model_dump'):
-        d = v.model_dump()
-        s = str(d)
-        return s if len(s) <= max_len else s[:max_len - 3] + "..."
-    s = repr(v)
-    return s if len(s) <= max_len else s[:max_len - 3] + "..."
+        cls = type(v).__name__
+        fields = v.model_dump()
+        parts = [f"{k}={_summarize_val(fv)}" for k, fv in fields.items()]
+        return f"{cls}({', '.join(parts)})"
+    return repr(v)
 
 
 def _serialize_val(v: Any) -> Any:

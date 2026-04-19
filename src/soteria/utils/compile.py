@@ -808,6 +808,9 @@ def compile_plan(
     # Keep the raw DSL strings alongside each transition for deferred parsing.
     raw_guards: list[str | None] = [t.guard for t in expanded_tdefs]
     raw_updates: list[dict[str, str]] = [dict(t.update) for t in expanded_tdefs]
+    # Python-source equivalents for error reporting (populated by py_parser).
+    raw_guards_py: list[str | None] = [getattr(t, 'guard_py', None) for t in expanded_tdefs]
+    raw_updates_py: list[dict[str, str]] = [dict(getattr(t, 'update_py', {})) for t in expanded_tdefs]
     args_processed_transitions = set()
 
     # ------------------------------------------------------------------
@@ -1211,16 +1214,21 @@ def compile_plan(
     for idx, t in enumerate(plan.transitions):
         avail_at_src = [k for k in plan.typing_ctx.get(t.src, {}) if k == "$__result__" or not k.startswith("$")]
         if raw_guards[idx] is not None:
+            display_guard = raw_guards_py[idx] or raw_guards[idx]
             raise ValueError(
-                f"Unparsed guard on {t.src}->{t.dst}: {raw_guards[idx]!r}.\n"
+                f"Unparsed guard on {t.src}->{t.dst}: {display_guard!r}.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"
                 f"Fix: the guard references a variable that is not available at state '{t.src}'. "
                 f"Declare it in the inputs block or assign it via an update expression in a state "
                 f"that precedes '{t.src}'."
             )
         if raw_updates[idx]:
+            display_updates = {
+                k: raw_updates_py[idx].get(k, v)
+                for k, v in raw_updates[idx].items()
+            }
             raise ValueError(
-                f"Unparsed updates on {t.src}->{t.dst}: {raw_updates[idx]}.\n"
+                f"Unparsed updates on {t.src}->{t.dst}: {display_updates}.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"
                 f"Fix: the update expression references a variable that is not available at state '{t.src}'. "
                 f"Ensure all variables used in the RHS are declared in inputs or assigned in a state "

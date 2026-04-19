@@ -78,6 +78,7 @@ def main() -> None:
     # loading built-in sub-plans (avoids "already registered" errors).
     import re
     target_plan_names = set(re.findall(r'^plan\s+(\w+)\s*\{', plan_str, re.MULTILINE))
+    target_plan_names |= set(re.findall(r'^def\s+(\w+)\s*\(', plan_str, re.MULTILINE))
 
     spec_map: dict[str, Any] = {}
 

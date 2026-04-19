@@ -627,6 +627,7 @@ def _fold_update_stmts(
     state_name: str,
     source: str,
     protected_names: frozenset[str] = frozenset(),
+    update_py: dict[str, str] | None = None,
 ) -> None:
     """Fold post-action assignments into *update* in place.
 
@@ -651,6 +652,8 @@ def _fold_update_stmts(
             _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
             _check_output_shadowing(var_name, protected_names, state_name, stmt, source)
             update[var_name] = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
+            if update_py is not None:
+                update_py[var_name] = ast.unparse(stmt.value)
         elif isinstance(stmt, ast.AnnAssign) and stmt.value:
             target = stmt.target
             if not isinstance(target, ast.Name):
@@ -659,6 +662,8 @@ def _fold_update_stmts(
             _check_alias_shadowing(var_name, result_alias, state_name, stmt, source)
             _check_output_shadowing(var_name, protected_names, state_name, stmt, source)
             update[var_name] = _ast_to_dsl_with_alias(stmt.value, source, result_alias)
+            if update_py is not None:
+                update_py[var_name] = ast.unparse(stmt.value)
 
 
 def _check_output_shadowing(
@@ -718,6 +723,7 @@ def _parse_branch(
     guard: str | None,
     stmts: list[ast.stmt],
     collector: _BatchCollector | None = None,
+    guard_py: str | None = None,
 ) -> TransitionDef | list[TransitionDef]:
     """Parse a sequence of statements in one branch into TransitionDef(s).
 
@@ -786,7 +792,7 @@ def _parse_branch(
             and goto_stmt is None):
         match_node = action_stmts[0][1]
         return _parse_invoke_match(
-            source, state_name, guard, match_node, collector,
+            source, state_name, guard, match_node, collector, guard_py=guard_py,
         )
 
     # --- Validate goto ---
@@ -859,7 +865,7 @@ def _parse_branch(
                 offending, source,
             )
         return _parse_invoke_match(
-            source, state_name, guard, match_node, collector,
+            source, state_name, guard, match_node, collector, guard_py=guard_py,
         )
 
     # --- Handle llm_eval ---
@@ -869,7 +875,7 @@ def _parse_branch(
         if isinstance(action_node, ast.AnnAssign) and action_node.value and _is_call_to(action_node.value, "llm_eval"):
             return _parse_llm_eval(
                 source, state_name, guard, action_node, dst,
-                type_decls=type_decls, update_stmts=update_stmts,
+                type_decls=type_decls, update_stmts=update_stmts, guard_py=guard_py,
             )
         # Multi-output: var1, var2 = llm_eval(...) with preceding bare annotations
         if isinstance(action_node, ast.Assign) and _is_call_to(action_node.value, "llm_eval"):
@@ -877,7 +883,7 @@ def _parse_branch(
             if isinstance(target, ast.Tuple):
                 return _parse_llm_eval(
                     source, state_name, guard, action_node, dst,
-                    type_decls=type_decls, update_stmts=update_stmts,
+                    type_decls=type_decls, update_stmts=update_stmts, guard_py=guard_py,
                 )
             raise _error(
                 "llm_eval output must have a type annotation. Use either:\n"
@@ -897,7 +903,7 @@ def _parse_branch(
                 raise _error("for_each() must be assigned to a simple variable", action_node, source)
             return _parse_foreach(
                 source, state_name, guard, target.id, action_node.value, dst,
-                update_stmts=update_stmts,
+                update_stmts=update_stmts, guard_py=guard_py,
             )
         if isinstance(action_node, ast.Expr) and _is_call_to(action_node.value, "for_each"):
             raise _error(
@@ -944,7 +950,8 @@ def _parse_branch(
     # --- Process update assignments ---
     # Delegates alias rewriting and shadowing detection to the shared helper
     # so llm_eval and for_each follow the same rules.
-    _fold_update_stmts(update, update_stmts, result_alias, state_name, source)
+    update_py: dict[str, str] = {}
+    _fold_update_stmts(update, update_stmts, result_alias, state_name, source, update_py=update_py)
 
     return TransitionDef(
         src=state_name,
@@ -952,7 +959,9 @@ def _parse_branch(
         action=action,
         args=args,
         guard=guard,
+        guard_py=guard_py,
         update=update,
+        update_py=update_py,
         sub_plan_call=sub_plan_call,
         invoke_outcome=invoke_outcome,
     )
@@ -1033,6 +1042,7 @@ def _parse_llm_eval(
     dst: str,
     type_decls: dict[str, ast.expr] | None = None,
     update_stmts: list[tuple[int, ast.stmt]] | None = None,
+    guard_py: str | None = None,
 ) -> TransitionDef:
     """Parse ``var: type = llm_eval(...)`` or multi-output ``v1, v2 = llm_eval(...)``.
 
@@ -1176,11 +1186,13 @@ def _parse_llm_eval(
     # incorrectly flags them as undefined.  The output names are marked
     # protected so ``picked: str = llm_eval(...); picked = 'x'`` is
     # rejected rather than silently discarding the model's output.
+    update_py: dict[str, str] = {}
     if update_stmts:
         output_names = frozenset(o.name for o in outputs)
         _fold_update_stmts(
             update, update_stmts, None, state_name, source,
             protected_names=output_names,
+            update_py=update_py,
         )
 
     return TransitionDef(
@@ -1189,7 +1201,9 @@ def _parse_llm_eval(
         action="$llm_eval",
         args=[{"var": a} for a in arg_names],
         guard=guard,
+        guard_py=guard_py,
         update=update,
+        update_py=update_py,
         llm_eval_def=llm_eval_def,
     )
 
@@ -1206,6 +1220,7 @@ def _parse_foreach(
     call_node: ast.Call,
     dst: str,
     update_stmts: list[tuple[int, ast.stmt]] | None = None,
+    guard_py: str | None = None,
 ) -> TransitionDef:
     """Parse ``var = for_each(elem, list_expr, when=..., do=tool(...))``."""
     # --- Positional args ---
@@ -1266,8 +1281,9 @@ def _parse_foreach(
     # the shadowing alias so ``results = for_each(...); results = 5`` is
     # flagged.
     update: dict[str, str] = {}
+    update_py: dict[str, str] = {}
     if update_stmts:
-        _fold_update_stmts(update, update_stmts, result_var, state_name, source)
+        _fold_update_stmts(update, update_stmts, result_var, state_name, source, update_py=update_py)
 
     return TransitionDef(
         src=state_name,
@@ -1275,7 +1291,9 @@ def _parse_foreach(
         action="$foreach",
         args=action_args,
         guard=guard,
+        guard_py=guard_py,
         update=update,
+        update_py=update_py,
         foreach_def=foreach_def,
     )
 
@@ -1290,6 +1308,7 @@ def _parse_invoke_match(
     guard: str | None,
     match_node: ast.Match,
     collector: _BatchCollector | None = None,
+    guard_py: str | None = None,
 ) -> list[TransitionDef]:
     """Parse ``match invoke(plan, args): case accepted(...): ... case halted(): ...``.
 
@@ -1350,6 +1369,7 @@ def _parse_invoke_match(
         #   - goto() must be the last statement
         #   - only updates + goto allowed
         update: dict[str, str] = {}
+        update_py: dict[str, str] = {}
         dst: str | None = None
         goto_idx: int = -1
         for i, stmt in enumerate(case.body):
@@ -1367,6 +1387,7 @@ def _parse_invoke_match(
                 if not isinstance(target, ast.Name):
                     raise _error("Assignment target must be a simple variable", stmt, source)
                 update[target.id] = _ast_to_dsl(stmt.value, source)
+                update_py[target.id] = ast.unparse(stmt.value)
             else:
                 raise _error(
                     f"Only variable updates and goto() are allowed in invoke "
@@ -1394,7 +1415,9 @@ def _parse_invoke_match(
             action=action_name,
             args=args,
             guard=guard,
+            guard_py=guard_py,
             update=update,
+            update_py=update_py,
             sub_plan_call=sub_plan_call,
             invoke_outcome=outcome,
             invoke_output_bindings=output_bindings if outcome == "accepted" else None,
@@ -1531,15 +1554,15 @@ def _collect_if_branches(
     branch in a single retry round.
     """
 
-    def _run(guard: str | None, body: list[ast.stmt], label: str) -> None:
+    def _run(guard: str | None, body: list[ast.stmt], label: str, guard_py: str | None = None) -> None:
         # Collector forwarded so per-case errors from an inline
         # ``match invoke(...)`` inside this branch are recorded
         # individually rather than collapsed to "branch failed".
         if collector is None:
-            result = _parse_branch(source, state_name, guard, body)
+            result = _parse_branch(source, state_name, guard, body, guard_py=guard_py)
         else:
             try:
-                result = _parse_branch(source, state_name, guard, body, collector)
+                result = _parse_branch(source, state_name, guard, body, collector, guard_py=guard_py)
             except ValueError as exc:
                 collector.record(f"state '{state_name}' > {label}", exc)
                 return
@@ -1550,7 +1573,8 @@ def _collect_if_branches(
 
     # if branch
     guard_text = _ast_to_dsl(if_node.test, source)
-    _run(guard_text, if_node.body, f"branch 'if {guard_text}'")
+    guard_py_text = ast.unparse(if_node.test)
+    _run(guard_text, if_node.body, f"branch 'if {guard_text}'", guard_py=guard_py_text)
 
     # elif / else
     if if_node.orelse:
@@ -1714,7 +1738,7 @@ def _parse_plan_function(
 
         else:
             raise _error(
-                "Unexpected statement in plan body. Expected: variable declarations, "
+                "Unexpected statement in plan body. Expected: variable declarations (type annotation required), "
                 "requires(), ensures(), uses(), @state functions, accepting(), halting().",
                 stmt, source,
             )

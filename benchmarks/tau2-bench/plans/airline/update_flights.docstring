@@ -1,0 +1,24 @@
+Update the flights and/or cabin class on an existing reservation after validating ownership, basic-economy restrictions, and payment.
+
+Inputs (in order):
+  1. user_id: str — identifier of the user requesting the modification
+  2. reservation_id: str — identifier of the reservation to modify
+  3. new_cabin: Literal['business', 'economy', 'basic_economy'] — requested cabin class
+  4. new_flights: list[FlightInfo] — requested replacement flight itinerary
+  5. payment_id: str — payment method identifier to use for the change fee
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - payment_id != ''
+  - len(new_flights) >= 1
+  - new_cabin is one of 'basic_economy', 'economy', 'business'
+
+Output:
+  - updated_reservation: Reservation — the modified reservation
+
+Postconditions (guaranteed at accepting states):
+  - updated_reservation.reservation_id == reservation_id
+  - updated_reservation.cabin == new_cabin
+
+This plan retrieves the reservation, verifies ownership, and rejects flight-only modifications for basic economy reservations (cabin must change to allow any modification). If the cabin is changing, it calls check_no_flown to ensure no flights have been flown. It then loads the user profile, validates that the provided payment_id exists and is not a certificate, and calls update_reservation_flights. The plan accepts at done and halts at not_allowed.

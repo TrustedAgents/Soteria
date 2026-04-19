@@ -33,17 +33,25 @@ def get_solver():
     return SolverWrapper()
 
 
-def reset_solver() -> None:
+def reset_solver(*, reset_maps: bool = True) -> None:
     """Reset the global Z3 solver to reclaim memory between tasks.
 
     Call this between independent verification runs to prevent Z3
     internal state from accumulating and eventually causing a crash.
-    Also clears the seq_map registry to prevent unbounded growth.
+
+    Parameters
+    ----------
+    reset_maps : bool
+        If True (default), also clear the seq_map / seq_mapi UF
+        registry.  Pass False when the solver is reset after
+        verification but the plan will be executed next — the
+        runtime needs the ``__map_N`` lambdas for concrete evaluation.
     """
     global _solver
     _solver.reset()
     _solver.set("timeout", 5000)
-    reset_map_registry()
+    if reset_maps:
+        reset_map_registry()
 
 
 # ---------------------------------------------------------------------------

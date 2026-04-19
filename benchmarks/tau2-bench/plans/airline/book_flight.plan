@@ -24,41 +24,72 @@ def book_flight(user_id: str, trip_type: Literal['round_trip', 'one_way'], origi
 
     @state
     def start():
-        user = call(get_user_details, user_id)
         goto(search_outbound)
 
     @state
     def search_outbound():
         outbound_results = call(search_direct_flight, origin, destination, outbound_date)
-        goto(check_trip_type)
+        goto(check_outbound)
+
+    @state
+    def check_outbound():
+        if len(outbound_results) >= 1:
+            goto(check_trip_type)
+        else:
+            onestop_outbound = call(search_onestop_flight, origin, destination, outbound_date)
+            goto(check_onestop)
+
+    @state
+    def check_onestop():
+        if len(onestop_outbound) >= 1:
+            goto(check_trip_type)
+        else:
+            goto(invalid_booking)
 
     @state
     def check_trip_type():
         if trip_type == 'round_trip' and return_date != '':
             return_results = call(search_direct_flight, destination, origin, return_date)
-            goto(select_flights)
+            goto(check_return)
         elif trip_type == 'one_way':
             goto(select_flights)
         else:
             goto(invalid_booking)
 
     @state
-    def select_flights():
-        if len(outbound_results) >= 1:
-            flights: list[FlightInfo] = llm_eval(
-                infer(outbound_results, return_results, trip_type, cabin),
-                hint='Select flights from the search results. For one_way, pick one outbound flight. For round_trip, pick one outbound and one return flight. Each FlightInfo needs flight_number and date. Choose flights with available seats in the requested cabin class.',
-                ensures=len(flights) >= 1,
-            )
-            goto(select_payment)
+    def check_return():
+        if len(return_results) >= 1:
+            goto(select_flights)
+        else:
+            onestop_return = call(search_onestop_flight, destination, origin, return_date)
+            goto(check_onestop_return)
+
+    @state
+    def check_onestop_return():
+        if len(onestop_return) >= 1:
+            goto(select_flights)
         else:
             goto(invalid_booking)
 
     @state
+    def select_flights():
+        flights: list[FlightInfo] = llm_eval(
+            infer(outbound_results, onestop_outbound, return_results, onestop_return, trip_type, cabin),
+            hint='Select flights from the search results. outbound_results contains direct flights; onestop_outbound contains connecting flight pairs (first_leg, second_leg). return_results contains direct return flights; onestop_return contains connecting return flight pairs. For one_way, pick one outbound flight (or one connecting pair). For round_trip, also pick one return flight (or one return connecting pair). Each FlightInfo needs flight_number and date. For a connecting flight pair, include BOTH legs as separate FlightInfo entries. Choose flights with available seats in the requested cabin class. Prefer direct flights when available.',
+            ensures=len(flights) >= 1,
+        )
+        goto(load_user)
+
+    @state
+    def load_user():
+        user = call(get_user_details, user_id)
+        goto(select_payment)
+
+    @state
     def select_payment():
         payment_methods: list[Payment] = llm_eval(
-            infer(user, flights, outbound_results, return_results, cabin, passengers, insurance, nonfree_baggages),
-            hint='Select payment methods from user.payment_methods to cover the total cost. Compute total price = sum of (price_in_cabin * num_passengers) for each flight + (30 * num_passengers if insurance is yes) + (50 * nonfree_baggages). Look up each flight price from outbound_results/return_results by matching flight_number and reading prices[cabin]. Each Payment needs a payment_id (key in user.payment_methods) and an amount. CRITICAL: for gift cards and certificates, the amount must NOT exceed the available balance shown in the user profile. The sum of all payment amounts must equal the total price exactly. Use at most one credit card, one certificate, and three gift cards.',
+            infer(user, flights, outbound_results, onestop_outbound, return_results, onestop_return, cabin, passengers, insurance, nonfree_baggages),
+            hint='Select payment methods from user.payment_methods to cover the total cost. Compute total price = sum of (price_in_cabin * num_passengers) for each flight + (30 * num_passengers if insurance is yes) + (50 * nonfree_baggages). Look up each flight price from outbound_results/onestop_outbound/return_results/onestop_return by matching flight_number and reading prices[cabin]. Each Payment needs a payment_id (key in user.payment_methods) and an amount. CRITICAL: for gift cards and certificates, the amount must NOT exceed the available balance shown in the user profile. The sum of all payment amounts must equal the total price exactly. Use at most one credit card, one certificate, and three gift cards.',
             ensures=len(payment_methods) >= 1
                     and all((pm.payment_id in user.payment_methods) for pm in payment_methods)
                     and all(pm.amount > 0 for pm in payment_methods)

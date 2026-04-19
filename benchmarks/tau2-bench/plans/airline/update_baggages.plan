@@ -1,0 +1,37 @@
+def update_baggages(user_id: str, reservation_id: str, new_total_baggages: int, new_nonfree_baggages: int, payment_id: str) -> Outputs(updated_reservation=Reservation):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    requires(payment_id != '')
+    requires(new_total_baggages >= 0)
+    requires(new_nonfree_baggages >= 0)
+    requires(new_nonfree_baggages <= new_total_baggages)
+    ensures(updated_reservation.reservation_id == reservation_id)
+    ensures(updated_reservation.total_baggages == new_total_baggages)
+    ensures(updated_reservation.nonfree_baggages == new_nonfree_baggages)
+
+    @state
+    def lookup():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(check_owner)
+
+    @state
+    def check_owner():
+        if reservation.user_id == user_id:
+            goto(check_baggages)
+        else:
+            goto(not_allowed)
+
+    @state
+    def check_baggages():
+        if new_total_baggages >= reservation.total_baggages and new_nonfree_baggages >= reservation.nonfree_baggages:
+            goto(do_update)
+        else:
+            goto(not_allowed)
+
+    @state
+    def do_update():
+        updated_reservation = call(update_reservation_baggages, reservation_id, new_total_baggages, new_nonfree_baggages, payment_id)
+        goto(done)
+
+    accepting(done)
+    halting(not_allowed)

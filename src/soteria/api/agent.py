@@ -80,6 +80,22 @@ class Telemetry:
             "executor_retries": self.executor_retries,
         }
 
+    def accumulate(self, other: Telemetry) -> None:
+        """Merge *other* into this telemetry by summing counters and extending lists."""
+        self.decomposer_time_s += other.decomposer_time_s
+        self.decomposer_input_tokens += other.decomposer_input_tokens
+        self.decomposer_output_tokens += other.decomposer_output_tokens
+        self.decomposer_attempts += other.decomposer_attempts
+        self.plan_generation_time_s += other.plan_generation_time_s
+        self.plan_verification_time_s += other.plan_verification_time_s
+        self.executor_step_times_s.extend(other.executor_step_times_s)
+        self.planner_input_tokens += other.planner_input_tokens
+        self.planner_output_tokens += other.planner_output_tokens
+        self.executor_input_tokens += other.executor_input_tokens
+        self.executor_output_tokens += other.executor_output_tokens
+        self.planner_attempts += other.planner_attempts
+        self.executor_retries += other.executor_retries
+
     def to_json(self, **kwargs) -> str:
         """Serialise telemetry to a JSON string."""
         return json.dumps(self.to_dict(), **kwargs)
@@ -1928,5 +1944,7 @@ class AgentLoop:
             self._telemetry.plan_verification_time_s += time.time() - vt0
             # Reclaim Z3 memory after each verification to prevent
             # accumulation across tasks that can lead to segfaults.
+            # Preserve map registry — the plan's __map_N UFs are needed
+            # for concrete evaluation during runtime execution.
             from soteria.utils.compile import reset_solver
-            reset_solver()
+            reset_solver(reset_maps=False)

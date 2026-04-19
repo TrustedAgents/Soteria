@@ -278,6 +278,41 @@ def modify_flights_same_origin_dest() -> Spec:
         ))
 
 
+def modify_flights_no_basic_economy() -> Spec:
+    """Basic economy flights cannot be modified — only cabin changes allowed.
+
+    Policy: 'Basic economy flights cannot be modified.'
+    Policy: 'all reservations, including basic economy, can change cabin.'
+
+    Precondition on update_reservation_flights: either the reservation is
+    NOT basic economy (flight changes allowed), or the cabin parameter
+    differs from the current cabin (cabin change, which is always allowed).
+    This blocks flight-only modifications for basic economy reservations."""
+    c_update = call("c_upd_fl_be", UPDATE_FLIGHTS)
+    c_resv = call("c_resv_be", GET_RESV)
+    return ForAll(c_update,
+        desc="Basic economy flights cannot be modified (only cabin changes are allowed for basic economy)",
+        fix="Before update_reservation_flights, call get_reservation_details and guard "
+            "that cabin != 'basic_economy'. Basic economy reservations can only have "
+            "their cabin changed, not their flights.",
+        body=Exists(c_resv, body=And(
+            happens_before(c_resv, c_update),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
+            formula(
+                lambda resv, new_cabin: z3.Or(
+                    proj(resv, "cabin") != z3.StringVal("basic_economy"),
+                    new_cabin != proj(resv, "cabin"),
+                ),
+                output_of(c_resv).at(c_update.before()),
+                input_of(c_update, "cabin"),
+                name="not_basic_economy_or_cabin_change",
+            ),
+        ), fix="Call get_reservation_details with matching reservation_id before "
+              "update_reservation_flights and guard that cabin != 'basic_economy' "
+              "when changing flights.",
+        ))
+
+
 def change_cabin_no_flown_segments() -> Spec:
     """Before changing cabin via update_reservation_flights, no flight segment
     of the reservation may have been flown.
@@ -917,6 +952,7 @@ def cancellation_specs() -> list[Spec]:
 
 def modification_specs() -> list[Spec]:
     return [
+        modify_flights_no_basic_economy(),
         modify_flights_same_origin_dest(),
         change_cabin_no_flown_segments(),
         baggage_only_increase(),

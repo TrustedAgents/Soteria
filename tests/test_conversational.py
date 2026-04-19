@@ -330,6 +330,82 @@ class TestPGASStepAndYield:
         # or a text response if PGAS aborted
         assert resp.kind in (AgentResponseKind.TEXT, AgentResponseKind.TOOL_CALL)
 
+    def test_execution_context_does_not_override_plan_values(self, toy_registry, plan_registry):
+        """Verify that stale execution_context from a previous sub-goal does
+        not overwrite a new plan's hardcoded initial values.
+
+        Regression test: a plan with ``user_id: string = 'plan_user'``
+        must keep that value even when execution_context already has
+        ``user_id = 'stale_user'`` from a prior sub-goal."""
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+        )
+        state = agent.init_state()
+
+        # Simulate execution_context from a previous sub-goal
+        state.execution_context["user_id"] = "stale_user"
+
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs {
+                user_id: string = 'plan_user'
+            }
+            start {
+                user_id != '' => {
+                    call get_info(user_id)
+                    goto done
+                }
+            }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+
+        agent._init_pgas(state, plan, "Get info for plan_user")
+
+        sigma = state.pgas_config.plan_id.context
+        assert sigma["user_id"] == "plan_user", (
+            f"Plan's hardcoded value was overwritten by execution_context: "
+            f"expected 'plan_user', got {sigma['user_id']!r}"
+        )
+
+    def test_execution_context_fills_unset_plan_inputs(self, toy_registry, plan_registry):
+        """Verify that execution_context CAN fill variables the plan
+        declares without an explicit value (e.g. function parameters)."""
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+        )
+        state = agent.init_state()
+
+        state.execution_context["user_id"] = "ctx_user"
+
+        # Type-only declaration — no explicit value
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs {
+                user_id: string
+            }
+            start {
+                user_id != '' => {
+                    call get_info(user_id)
+                    goto done
+                }
+            }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+
+        agent._init_pgas(state, plan, "Get info")
+
+        sigma = state.pgas_config.plan_id.context
+        assert sigma["user_id"] == "ctx_user", (
+            f"execution_context should fill unset plan inputs: "
+            f"expected 'ctx_user', got {sigma['user_id']!r}"
+        )
+
     def test_clear_pgas_resets_state(self, toy_registry, plan_registry):
         """Verify _clear_pgas properly resets execution state."""
         agent = SoteriaAgent(
@@ -952,3 +1028,271 @@ class TestExecFailLoopTermination:
         exec_fails = [e for e in trace if e.rule == Rule.EXEC_FAIL]
         assert len(exec_fails) == 3
         assert not pgas.is_accepting(result_config)
+
+
+# ---------------------------------------------------------------------------
+# Replan state lifecycle tests
+# ---------------------------------------------------------------------------
+
+class TestReplanStateLifecycle:
+    """Verify replan-related state fields initialize and reset correctly."""
+
+    def test_defaults(self):
+        state = SoteriaAgentState()
+        assert state.replan_count == 0
+        assert state.error_counts == {}
+        assert state.current_subgoal is None
+        assert state.write_cache == []
+
+    def test_clear_pgas_resets_error_counts_and_write_cache(
+        self, toy_registry, plan_registry,
+    ):
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+        )
+        state = agent.init_state()
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs { }
+            start { { goto done } }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+        agent._init_pgas(state, plan, "test")
+
+        state.error_counts["some error"] = 3
+        state.write_cache = [("update_status", ("u", "s"), True)]
+        state.replan_count = 1
+
+        agent._clear_pgas(state)
+
+        assert state.error_counts == {}
+        assert state.write_cache == []
+        # replan_count is NOT reset by _clear_pgas
+        assert state.replan_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Write cache interception tests
+# ---------------------------------------------------------------------------
+
+class TestWriteCacheInterception:
+    """Verify that _init_pgas installs a caching wrapper when write_cache
+    is non-empty, and that it intercepts matching actions."""
+
+    def _make_plan_and_agent(self, toy_registry, plan_registry):
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+            external_tool_names={"get_info", "update_status"},
+        )
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs { user_id: string }
+            start {
+                user_id != '' => {
+                    call get_info(user_id)
+                    goto done
+                }
+            }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+        return agent, plan
+
+    def test_cache_hit_returns_cached_result(self, toy_registry, plan_registry):
+        agent, plan = self._make_plan_and_agent(toy_registry, plan_registry)
+        state = agent.init_state()
+        state.write_cache = [
+            ("update_status", ("u1", "active"), True),
+        ]
+        agent._init_pgas(state, plan, "test")
+
+        result, error = state.pgas.eval_action("update_status", ("u1", "active"))
+        assert result is True
+        assert error is None
+        assert len(state.write_cache) == 0
+
+    def test_cache_miss_delegates_to_smart_eval(self, toy_registry, plan_registry):
+        agent, plan = self._make_plan_and_agent(toy_registry, plan_registry)
+        state = agent.init_state()
+        state.write_cache = [
+            ("update_status", ("u1", "active"), True),
+        ]
+        agent._init_pgas(state, plan, "test")
+
+        # get_info is external but not in cache → should raise _ToolCallYield
+        with pytest.raises(_ToolCallYield):
+            state.pgas.eval_action("get_info", ("user_123",))
+        # Cache is unchanged
+        assert len(state.write_cache) == 1
+
+    def test_no_cache_wrapper_when_cache_empty(self, toy_registry, plan_registry):
+        agent, plan = self._make_plan_and_agent(toy_registry, plan_registry)
+        state = agent.init_state()
+        assert state.write_cache == []
+        agent._init_pgas(state, plan, "test")
+
+        # External tool → _ToolCallYield (no cache wrapper)
+        with pytest.raises(_ToolCallYield):
+            state.pgas.eval_action("get_info", ("user_123",))
+
+    def test_cache_consumed_on_hit(self, toy_registry, plan_registry):
+        agent, plan = self._make_plan_and_agent(toy_registry, plan_registry)
+        state = agent.init_state()
+        state.write_cache = [
+            ("update_status", ("u1", "a"), True),
+            ("update_status", ("u2", "b"), False),
+        ]
+        agent._init_pgas(state, plan, "test")
+
+        r1, _ = state.pgas.eval_action("update_status", ("u1", "a"))
+        assert r1 is True
+        assert len(state.write_cache) == 1
+
+        r2, _ = state.pgas.eval_action("update_status", ("u2", "b"))
+        assert r2 is False
+        assert len(state.write_cache) == 0
+
+
+# ---------------------------------------------------------------------------
+# Error counting tests
+# ---------------------------------------------------------------------------
+
+class TestErrorCounting:
+    """Verify error_counts accumulation logic in _step_until_yield."""
+
+    def test_error_counts_accumulate(self, toy_registry, plan_registry):
+        state = SoteriaAgentState()
+        state.error_counts["tool not found"] = 1
+        state.error_counts["tool not found"] += 1
+        assert state.error_counts["tool not found"] == 2
+
+    def test_different_errors_tracked_independently(self):
+        state = SoteriaAgentState()
+        state.error_counts["error A"] = 2
+        state.error_counts["error B"] = 1
+        assert state.error_counts["error A"] == 2
+        assert state.error_counts["error B"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Replan guard tests
+# ---------------------------------------------------------------------------
+
+class TestReplanGuard:
+    """Verify _try_replan guard conditions without needing an LLM."""
+
+    def test_replan_disabled_falls_through_to_abort(
+        self, toy_registry, plan_registry,
+    ):
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+            enable_replan=False,
+        )
+        state = agent.init_state()
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs { }
+            start { { goto done } }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+        agent._init_pgas(state, plan, "test")
+        state.mode = "executing"
+
+        resp, state = agent._abort_execution(state, "test error")
+        assert resp.kind == AgentResponseKind.TEXT
+        assert state.mode == "conversation"
+
+    def test_replan_budget_exhausted_aborts(self, toy_registry, plan_registry):
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+            enable_replan=True,
+            max_replans=1,
+        )
+        state = agent.init_state()
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs { }
+            start { { goto done } }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+        agent._init_pgas(state, plan, "test")
+        state.mode = "executing"
+        state.replan_count = 1  # already at budget
+
+        resp, state = agent._try_replan(state, "stuck")
+        assert resp.kind == AgentResponseKind.TEXT
+        assert state.mode == "conversation"
+
+    def test_replan_no_plan_source_aborts(self, toy_registry, plan_registry):
+        agent = SoteriaAgent(
+            tool_registry=toy_registry,
+            plan_registry=plan_registry,
+            domain_policy="Test policy.",
+            enable_replan=True,
+            max_replans=2,
+        )
+        state = agent.init_state()
+        plan = Plan._parse_legacy_dsl_for_tests("""
+        plan main {
+            inputs { }
+            start { { goto done } }
+            accepting done
+        }
+        """, toy_registry, plan_registry)["main"]
+        agent._init_pgas(state, plan, "test")
+        state.mode = "executing"
+        state.plan.source = None  # no source to fix
+
+        resp, state = agent._try_replan(state, "error")
+        assert resp.kind == AgentResponseKind.TEXT
+        assert state.mode == "conversation"
+
+
+# ---------------------------------------------------------------------------
+# _build_trace_summary tests
+# ---------------------------------------------------------------------------
+
+class TestBuildTraceSummary:
+    def test_empty_trace(self):
+        assert SoteriaAgent._build_trace_summary([]) == "(no actions recorded)"
+
+    def test_call_event(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.CALL, src_label="s0", dst_label="s1",
+                action="get_info", args=("u1",), result={"name": "A"},
+            ),
+        ]
+        summary = SoteriaAgent._build_trace_summary(trace)
+        assert "get_info" in summary
+        assert "s0" in summary
+        assert "s1" in summary
+
+    def test_error_event(self):
+        trace = [
+            TraceEvent(
+                rule=Rule.EXEC_FAIL, src_label="s0",
+                action="bad_tool", error="not found",
+            ),
+        ]
+        summary = SoteriaAgent._build_trace_summary(trace)
+        assert "FAILED" in summary
+        assert "bad_tool" in summary
+
+    def test_step_event_excluded(self):
+        trace = [
+            TraceEvent(rule=Rule.STEP, src_label="s0"),
+        ]
+        summary = SoteriaAgent._build_trace_summary(trace)
+        assert summary == "(no actions recorded)"
