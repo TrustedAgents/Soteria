@@ -30,7 +30,7 @@ def return_order(email: str, first_name: str, last_name: str, zip: str, order_id
         item_ids: list[str] = llm_eval(
             infer(order),
             hint='From the order items, select the item_ids the customer wants to return. Each item in the order has an item_id field. Return a list of item_id strings.',
-            ensures=len(item_ids) >= 1,
+            ensures=len(item_ids) >= 1 and all(iid in [i.item_id for i in order.items] for iid in item_ids),
         )
         goto(select_payment)
 

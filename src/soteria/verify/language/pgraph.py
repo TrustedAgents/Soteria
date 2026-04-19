@@ -469,34 +469,50 @@ class ProvGraph:
         A back-edge is any edge whose destination is currently on the DFS stack
         (i.e., an ancestor in the DFS tree — it closes a cycle).  All other
         edges are forward edges.  Facts are asserted into self._fp.
+
+        Uses an iterative stack to avoid Python recursion limits on deep plans.
         """
         visited: set[int] = set()
         on_stack: set[int] = set()
+        # Stack entries: (state_id, transition_iterator, is_entering)
+        # is_entering=True on first visit; we process transitions via the iterator.
+        stack: list[tuple[int, int]] = []  # (state_id, transition_index)
 
-        def dfs(state_id: int) -> None:
+        def _enter(state_id: int) -> None:
             visited.add(state_id)
             on_stack.add(state_id)
-            state_node = self.ctx._state_by_id[state_id]
-            for t in state_node.transitions:
-                dst_label = t.dst
-                dst_node = self.ctx._state_map[dst_label]
-                dst_id = dst_node._id
-                call_node = self.get_call_node(t)
-                src_z3 = z3.IntVal(state_id)
-                dst_z3 = z3.IntVal(dst_id)
-                act_z3 = z3.IntVal(call_node._id)
-                if dst_id in on_stack:
-                    self._fp.fact(BackEdge(src_z3, act_z3, dst_z3))
-                else:
-                    self._fp.fact(ForwardEdge(src_z3, act_z3, dst_z3))
-                if dst_id not in visited:
-                    dfs(dst_id)
-            on_stack.discard(state_id)
+            stack.append((state_id, 0))
 
         for init_label in self.plan.initial_states:
             init_node = self.ctx._state_map[init_label]
             if init_node._id not in visited:
-                dfs(init_node._id)
+                _enter(init_node._id)
+
+            while stack:
+                state_id, t_idx = stack[-1]
+                state_node = self.ctx._state_by_id[state_id]
+                transitions = state_node.transitions
+                if t_idx < len(transitions):
+                    # Advance to the next transition
+                    stack[-1] = (state_id, t_idx + 1)
+                    t = transitions[t_idx]
+                    dst_label = t.dst
+                    dst_node = self.ctx._state_map[dst_label]
+                    dst_id = dst_node._id
+                    call_node = self.get_call_node(t)
+                    src_z3 = z3.IntVal(state_id)
+                    dst_z3 = z3.IntVal(dst_id)
+                    act_z3 = z3.IntVal(call_node._id)
+                    if dst_id in on_stack:
+                        self._fp.fact(BackEdge(src_z3, act_z3, dst_z3))
+                    else:
+                        self._fp.fact(ForwardEdge(src_z3, act_z3, dst_z3))
+                    if dst_id not in visited:
+                        _enter(dst_id)
+                else:
+                    # All transitions processed — backtrack
+                    on_stack.discard(state_id)
+                    stack.pop()
 
     def reset_solver(self) -> None:
         """Reset the Z3 solver to only base assertions (axioms + frame conditions).

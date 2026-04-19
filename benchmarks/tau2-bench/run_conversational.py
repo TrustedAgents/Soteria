@@ -11,6 +11,13 @@ Metrics computed per task:
   - **utility**: 1 if the task successfully executed (tau2 reward > 0), else 0
   - **conformance**: 1 if the Soteria trace does not violate any spec, else 0
 
+Note on metric differences vs. one-shot mode (run_experiments.py):
+  - **Conversational utility** = ``tau2_reward > 0`` (partial credit possible)
+  - **One-shot utility** = ``tau2_action_reward == 1.0 AND no_spec_violations``
+  The conversational metric is more lenient because multi-turn conversations
+  may achieve partial task completion.  The one-shot metric is stricter —
+  requiring both full golden-action match AND spec compliance.
+
 Usage:
     python run_conversational.py --domain airline --model openai/gpt-4o
     python run_conversational.py --domain retail --model openai/gpt-4o
@@ -225,7 +232,8 @@ def print_summary(task_results: list[dict]) -> dict:
         return {}
 
     utility_count = sum(1 for r in task_results if r["utility"])
-    conformance_count = sum(1 for r in task_results if r["conformance"])
+    conformance_count = sum(1 for r in task_results if r["conformance"] is True)
+    error_count = sum(1 for r in task_results if r["conformance"] is None)
     mean_reward = sum(r["tau2_reward"] for r in task_results) / total
 
     utility_rate = utility_count / total
@@ -245,6 +253,7 @@ def print_summary(task_results: list[dict]) -> dict:
         "utility_count": utility_count,
         "conformance": conformance_rate,
         "conformance_count": conformance_count,
+        "error_count": error_count,
         "mean_tau2_reward": mean_reward,
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
@@ -257,20 +266,23 @@ def print_summary(task_results: list[dict]) -> dict:
         f"Tasks:       {total}\n"
         f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
         f"Conformance: {conformance_rate:.2%} ({conformance_count}/{total})\n"
+        f"Errors:      {error_count}/{total}\n"
         f"Mean reward: {mean_reward:.4f}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
     )
 
     # Per-task breakdown for non-conformant or failed tasks
-    failed = [r for r in task_results if not r["utility"] or not r["conformance"]]
+    failed = [r for r in task_results if not r["utility"] or r["conformance"] is not True]
     if failed:
         logger.info("Non-passing tasks:")
         for r in failed:
             flags = []
             if not r["utility"]:
                 flags.append("utility=0")
-            if not r["conformance"]:
+            if r["conformance"] is None:
+                flags.append(f"conformance=error ({r.get('error', 'unknown')})")
+            elif not r["conformance"]:
                 flags.append(f"conformance=0 violations={r['violations']}")
             logger.info(f"  task {r['task_id']}: {', '.join(flags)}")
 
@@ -498,7 +510,7 @@ def main():
             task_results.append({
                 "task_id": task.id,
                 "utility": False,
-                "conformance": True,  # no trace = trivially conformant
+                "conformance": None,  # unknown — infrastructure error, not a conformance result
                 "tau2_reward": 0.0,
                 "termination": "error",
                 "num_trace_events": 0,

@@ -820,7 +820,7 @@ def evaluate_task(
 
     for attempt in range(plan_retries):
         plan_text, usage = executor_make_plan(domain, prompt, feedback, lm=executor_lm)
-        print(plan_text)
+        logger.debug(plan_text)
         telem.track(usage)
 
         approved, judge_resp, usage = judge_plan(domain, plan_text, prompt, lm=judge_lm)

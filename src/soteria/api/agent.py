@@ -801,6 +801,10 @@ class AgentLoop:
                     step_index=step_idx,
                 )
                 self._tt_snapshots.append(snap)
+                # Prune old snapshots to prevent unbounded memory growth
+                _MAX_TT_SNAPSHOTS = 50
+                if len(self._tt_snapshots) > _MAX_TT_SNAPSHOTS:
+                    self._tt_snapshots = self._tt_snapshots[-_MAX_TT_SNAPSHOTS:]
                 if self._tt_initial_snapshot is None:
                     self._tt_initial_snapshot = snap
 
@@ -1359,7 +1363,7 @@ class AgentLoop:
         """
         self._tt_pending_cached_from = None
         for i, (ca, _cargs, cresult, original_ev) in enumerate(self._tt_write_cache):
-            if ca == action:
+            if ca == action and _cargs == args:
                 self._tt_write_cache.pop(i)
                 logger.info(f"[TimeTravel] Returning cached result for {action}")
                 self._tt_pending_cached_from = original_ev
@@ -1559,6 +1563,7 @@ class AgentLoop:
             dec_hist_start = len(dec_lm.history) if dec_lm else 0
             dec_t0 = time.time()
             decompose_feedback = ""
+            d_attempt = 0
             for d_attempt in range(self.decompose_retries):
                 d_result = self.decomposer(task, feedback=decompose_feedback)
                 if d_result.ok:
@@ -1607,6 +1612,12 @@ class AgentLoop:
         prev_error_sig: str | None = None  # Track error signature for loop detection
         consecutive_same_error = 0
         for attempt in range(num_retries):
+            # Backoff between retries to respect API rate limits
+            if attempt > 0:
+                import time as _time
+                backoff_s = min(2 ** (attempt - 1), 8)  # 1s, 2s, 4s, 8s cap
+                _time.sleep(backoff_s)
+
             # Clear seq_map registry between attempts to prevent unbounded
             # memory growth from accumulated map UF entries.
             from soteria.utils.z3_types import reset_map_registry
@@ -1736,7 +1747,10 @@ class AgentLoop:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
-                return None
+                raise VerificationError(
+                    f"Unexpected error during plan verification: {exc}",
+                    spec="Verification",
+                )
 
         self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
         if verification_err is not None:

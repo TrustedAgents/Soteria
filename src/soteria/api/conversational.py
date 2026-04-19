@@ -1677,12 +1677,21 @@ def serialize_args(args: dict[str, Any]) -> dict[str, Any]:
     return {k: _serialize_val(v) for k, v in args.items()}
 
 
-def _summarize_val(v: Any) -> str:
+def _summarize_val(v: Any, _max_len: int = 4000) -> str:
     """Complete string representation of a value for inclusion in prompts.
 
     Uses repr-style formatting so the planner sees full structured data
     (e.g. search results, reservation details) across sub-goals.
+    Truncates at *_max_len* characters to prevent unbounded context growth.
     """
+    result = _summarize_val_inner(v)
+    if len(result) > _max_len:
+        return result[:_max_len] + "... (truncated)"
+    return result
+
+
+def _summarize_val_inner(v: Any) -> str:
+    """Inner recursive helper for _summarize_val (no truncation)."""
     if isinstance(v, (int, float, bool, type(None))):
         return repr(v)
     if isinstance(v, str):
@@ -1690,17 +1699,17 @@ def _summarize_val(v: Any) -> str:
     if isinstance(v, (list, tuple)):
         if not v:
             return "[]"
-        return "[" + ", ".join(_summarize_val(item) for item in v) + "]"
+        return "[" + ", ".join(_summarize_val_inner(item) for item in v) + "]"
     if isinstance(v, dict):
         if not v:
             return "{}"
         return "{" + ", ".join(
-            f"{k!r}: {_summarize_val(vv)}" for k, vv in v.items()
+            f"{k!r}: {_summarize_val_inner(vv)}" for k, vv in v.items()
         ) + "}"
     if hasattr(v, 'model_dump'):
         cls = type(v).__name__
         fields = v.model_dump()
-        parts = [f"{k}={_summarize_val(fv)}" for k, fv in fields.items()]
+        parts = [f"{k}={_summarize_val_inner(fv)}" for k, fv in fields.items()]
         return f"{cls}({', '.join(parts)})"
     return repr(v)
 

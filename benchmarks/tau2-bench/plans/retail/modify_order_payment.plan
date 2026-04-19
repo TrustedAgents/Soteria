@@ -30,7 +30,7 @@ def modify_order_payment(email: str, first_name: str, last_name: str, zip: str, 
         payment_method_id: str = llm_eval(
             infer(user, order),
             hint='Select a NEW payment method from user.payment_methods that is DIFFERENT from the current order payment method. The user can only choose a single payment method different from the original. If using a gift card, it must have enough balance to cover the order total. Return just the payment_method_id string.',
-            ensures=payment_method_id != '' and (payment_method_id in user.payment_methods),
+            ensures=payment_method_id != '' and (payment_method_id in user.payment_methods) and payment_method_id != order.payment_history[0].payment_method_id,
         )
         goto(do_modify)
 

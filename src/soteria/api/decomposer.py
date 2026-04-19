@@ -203,6 +203,10 @@ For each sub-goal, decide whether to REUSE existing sub-plans or mark it as FRES
             "feedback": feedback,
             **pred,
         })
+        # Cap history to prevent quadratic context growth (matches planner behavior)
+        _MAX_DECOMPOSER_HISTORY = 2
+        while len(self.prev_turns.messages) > _MAX_DECOMPOSER_HISTORY:
+            del self.prev_turns.messages[0]
 
         try:
             raw = pred.blueprint_json
