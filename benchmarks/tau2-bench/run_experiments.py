@@ -1261,9 +1261,9 @@ def summarize_verification_record(record: dict, results: dict | None = None):
             logger.info(f"    - Spec errors (safety violations): {len(ver_spec)}")
 
     if results:
-        if "conformance" in results:
+        if results.get("conformance") is not None:
             logger.info(f"  Conformance: {results['conformance']:.2%}")
-        if "utility" in results:
+        if results.get("utility") is not None:
             logger.info(f"  Utility: {results['utility']:.2%}")
 
 

@@ -389,6 +389,8 @@ def main():
     # Set up litellm environment variables from settings.json
     # ------------------------------------------------------------------
     setup_litellm_env(model=args.model)
+    # Also set up env for user simulator model (may be a different provider)
+    setup_litellm_env(model=args.user_model)
 
     # ------------------------------------------------------------------
     # Configure DSPy LM (global default for Soteria)

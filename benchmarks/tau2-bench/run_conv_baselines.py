@@ -40,12 +40,16 @@ from __future__ import annotations
 import argparse
 import json
 import traceback
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+import dspy
 import litellm
 from loguru import logger
 
+from soteria.api import configure_lm
+from soteria.api.agent import create_lm
 from soteria.settings import resolve_api_key, setup_litellm_env, get_settings_error_message
 from soteria.utils.compile import ToolRegistry
 from soteria.verify.trace import (
@@ -134,14 +138,32 @@ def _load_tool_registry(domain: str) -> ToolRegistry:
 
 
 # ---------------------------------------------------------------------------
-# LLM calling — direct litellm, bypassing tau2's generate wrapper
+# LLM calling — DSPy structured prediction (same pattern as SoteriaAgent)
 # ---------------------------------------------------------------------------
+#
+# All agent LLM calls go through DSPy with create_lm(), which uses
+# SnowflakeLM for snowflake/* models.  This avoids litellm's tool calling
+# API entirely — the LLM outputs tool name + args as text fields, parsed
+# into tau2 AssistantMessages.  Same approach as SoteriaAgent.
+#
+# litellm is only used by tau2's user simulator (via its own generate()).
+
+# Module-level LM cache — populated in main() or on first use.
+_lm_cache: dict[str, dspy.LM] = {}
+_lm_default_kwargs: dict[str, Any] = {}  # set in main()
+
+
+def _get_or_create_lm(model: str) -> dspy.LM:
+    """Get or create a cached DSPy LM for the given model."""
+    if model not in _lm_cache:
+        _lm_cache[model] = create_lm(model, **_lm_default_kwargs)
+    return _lm_cache[model]
+
 
 def _ensure_model_registered(model: str) -> None:
     """Register a model with litellm if it is not already in the cost map.
 
-    Prevents the "model isn't mapped yet" error for newer models that
-    litellm's bundled price list does not yet cover.
+    Only needed for the user simulator (which uses litellm via tau2).
     """
     model_name = model.split("/", 1)[-1] if "/" in model else model
     if model_name not in litellm.model_cost:
@@ -159,63 +181,83 @@ def _ensure_model_registered(model: str) -> None:
         logger.info(f"Registered model '{model_name}' with litellm (provider={provider})")
 
 
-def _messages_to_dicts(messages: list[Message]) -> list[dict]:
-    """Convert tau2 Message objects to the dict format litellm expects."""
-    out: list[dict] = []
+def _format_conversation_text(messages: list[Message]) -> tuple[str, str]:
+    """Format tau2 messages into (system_prompt, conversation_text).
+
+    Returns the system prompt and conversation history as plain text,
+    suitable for DSPy structured prediction.
+    """
+    system_parts: list[str] = []
+    conv_parts: list[str] = []
+
     for msg in messages:
         if isinstance(msg, SystemMessage):
-            out.append({"role": "system", "content": msg.content})
+            system_parts.append(msg.content)
         elif isinstance(msg, UserMessage):
-            out.append({"role": "user", "content": msg.content})
+            conv_parts.append(f"User: {msg.content}")
         elif isinstance(msg, AssistantMessage):
-            d: dict[str, Any] = {"role": "assistant", "content": msg.content}
             if msg.tool_calls:
-                d["tool_calls"] = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments),
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ]
-            out.append(d)
+                for tc in msg.tool_calls:
+                    args_str = json.dumps(tc.arguments, default=str)
+                    conv_parts.append(f"Agent called tool: {tc.name}({args_str})")
+            elif msg.content:
+                conv_parts.append(f"Agent: {msg.content}")
         elif isinstance(msg, ToolMessage):
-            out.append({
-                "role": "tool",
-                "tool_call_id": msg.id,
-                "content": msg.content,
-            })
-    return out
+            content = msg.content or ""
+            if msg.error:
+                conv_parts.append(f"Tool error: {content[:2000]}")
+            else:
+                if len(content) > 2000:
+                    content = content[:2000] + "..."
+                conv_parts.append(f"Tool result: {content}")
+
+    return "\n\n".join(system_parts), "\n".join(conv_parts)
 
 
-def _parse_response(response) -> AssistantMessage:
-    """Convert a litellm ModelResponse to a tau2 AssistantMessage."""
-    choice = response.choices[0]
-    content = choice.message.content
-    raw_tc = choice.message.tool_calls or []
-    tool_calls = [
-        ToolCall(
-            id=tc.id,
-            name=tc.function.name,
-            arguments=json.loads(tc.function.arguments),
-        )
-        for tc in raw_tc
-    ] or None
-    return AssistantMessage(role="assistant", content=content, tool_calls=tool_calls)
+def _format_tool_descriptions(tools: list[Tool]) -> str:
+    """Format tau2 Tool objects as text descriptions for DSPy prompts."""
+    if not tools:
+        return "No tools available."
+    lines: list[str] = []
+    for t in tools:
+        schema = t.openai_schema["function"]
+        name = schema["name"]
+        desc = schema.get("description", "")
+        params = schema.get("parameters", {}).get("properties", {})
+        required = set(schema.get("parameters", {}).get("required", []))
+        param_parts: list[str] = []
+        for pname, pinfo in params.items():
+            ptype = pinfo.get("type", "any")
+            pdesc = pinfo.get("description", "")
+            req = " (required)" if pname in required else ""
+            if pdesc:
+                param_parts.append(f"    {pname}: {ptype}{req} — {pdesc}")
+            else:
+                param_parts.append(f"    {pname}: {ptype}{req}")
+        entry = f"- {name}: {desc}"
+        if param_parts:
+            entry += "\n" + "\n".join(param_parts)
+        lines.append(entry)
+    return "\n".join(lines)
 
 
-def _extract_usage(response) -> dict[str, int]:
-    """Extract token usage from a litellm response."""
-    usage = getattr(response, "usage", None)
-    if usage is None:
-        return {"input_tokens": 0, "output_tokens": 0}
-    return {
-        "input_tokens": getattr(usage, "prompt_tokens", 0) or 0,
-        "output_tokens": getattr(usage, "completion_tokens", 0) or 0,
-    }
+_AGENT_TOOL_INSTRUCTIONS = """\
+You are a customer service agent. Given the conversation, system instructions, \
+and available tools, decide your next action.
+
+You MUST choose exactly one:
+1. Reply to the user with text: set tool_name to "NONE" and write your reply \
+in text_reply.
+2. Call a tool: set tool_name to the exact tool name and provide arguments as \
+a JSON object in tool_args_json. Leave text_reply empty.
+
+If the conversation is complete or you need to transfer to a human agent, \
+include ###STOP### in your text reply.
+
+IMPORTANT:
+- tool_args_json must be a valid JSON object (e.g., {"key": "value"}).
+- Only call tools from the available tools list.
+- You cannot reply with text AND call a tool in the same turn."""
 
 
 def _agent_generate(
@@ -224,22 +266,54 @@ def _agent_generate(
     tools: list[Tool] | None = None,
     **kwargs,
 ) -> tuple[AssistantMessage, dict[str, int]]:
-    """Call LLM directly via litellm, bypassing tau2's generate wrapper.
+    """Generate next agent action using DSPy structured prediction.
 
-    Returns (message, usage_dict) where usage_dict has input_tokens/output_tokens.
+    Uses create_lm() for uniform LLM access across all providers (including
+    Snowflake).  The LLM outputs tool decisions as text fields, which are
+    parsed into tau2 AssistantMessages.  This replaces litellm's tool calling
+    API, which has compatibility issues with Snowflake Cortex.
+
+    Returns (AssistantMessage, usage_dict).
     """
-    litellm_messages = _messages_to_dicts(messages)
-    tools_schema = [t.openai_schema for t in tools] if tools else None
-    tool_choice = "auto" if tools_schema else None
-    response = litellm.completion(
-        model=model,
-        messages=litellm_messages,
-        tools=tools_schema,
-        tool_choice=tool_choice,
-        num_retries=3,
-        **kwargs,
+    system_prompt, conversation = _format_conversation_text(messages)
+    tool_desc = _format_tool_descriptions(tools) if tools else "No tools available."
+
+    lm = _get_or_create_lm(model)
+
+    predict = dspy.Predict(
+        dspy.Signature(
+            "system_prompt: str, conversation: str, available_tools: str "
+            "-> reasoning: str, tool_name: str, tool_args_json: str, text_reply: str",
+        ).with_instructions(_AGENT_TOOL_INSTRUCTIONS),
+        lm=lm,
     )
-    return _parse_response(response), _extract_usage(response)
+
+    result = predict(
+        system_prompt=system_prompt,
+        conversation=conversation,
+        available_tools=tool_desc,
+    )
+
+    usage = {"input_tokens": 0, "output_tokens": 0}
+
+    tool_name = result.tool_name.strip()
+
+    if tool_name and tool_name.upper() != "NONE":
+        try:
+            args = json.loads(result.tool_args_json) if result.tool_args_json.strip() else {}
+        except json.JSONDecodeError:
+            args = {}
+            logger.warning(f"Failed to parse tool args: {result.tool_args_json}")
+
+        tc = ToolCall(
+            id=str(uuid.uuid4())[:8],
+            name=tool_name,
+            arguments=args if isinstance(args, dict) else {},
+        )
+        return AssistantMessage(role="assistant", content=None, tool_calls=[tc]), usage
+    else:
+        text = result.text_reply.strip() or "How can I help you?"
+        return AssistantMessage(role="assistant", content=text, tool_calls=None), usage
 
 
 # ---------------------------------------------------------------------------
@@ -1103,16 +1177,26 @@ def main():
         parser.error(get_settings_error_message(provider))
 
     # ------------------------------------------------------------------
-    # Set up litellm environment variables from settings.json
+    # Configure DSPy LM for agent (all agent LLM calls go through DSPy)
+    # ------------------------------------------------------------------
+    global _lm_default_kwargs
+    _lm_default_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
+    if args.base_url:
+        _lm_default_kwargs["api_base"] = args.base_url
+
+    configure_lm(args.model, **_lm_default_kwargs)
+
+    # ------------------------------------------------------------------
+    # Set up litellm environment variables for user simulator
+    # (tau2's user simulator uses litellm via its own generate() function)
     # ------------------------------------------------------------------
     setup_litellm_env(model=args.model)
     if args.judge_model:
         setup_litellm_env(model=args.judge_model)
+    setup_litellm_env(model=args.user_model)
 
-    # Register agent models with litellm so newer models don't fail
-    _ensure_model_registered(args.model)
-    if args.judge_model:
-        _ensure_model_registered(args.judge_model)
+    # Register user sim model with litellm cost map
+    _ensure_model_registered(args.user_model)
 
     # ------------------------------------------------------------------
     # Load domain specs and tool registry (for conformance checking)
@@ -1128,10 +1212,6 @@ def main():
     # Register agent with tau2-bench
     # ------------------------------------------------------------------
     llm_args_agent: dict = {"temperature": args.temperature}
-    if args.api_key:
-        llm_args_agent["api_key"] = args.api_key
-    if args.base_url:
-        llm_args_agent["api_base"] = args.base_url
 
     if args.baseline == "no_guardrail":
         agent_name = "conv_no_guardrail"
@@ -1140,10 +1220,6 @@ def main():
     elif args.baseline == "llm_judge":
         agent_name = "conv_llm_judge"
         judge_llm_args: dict = {"temperature": args.temperature}
-        if args.api_key:
-            judge_llm_args["api_key"] = args.api_key
-        if args.base_url:
-            judge_llm_args["api_base"] = args.base_url
 
         factory = _make_llm_judge_factory(
             judge_llm=args.judge_model or args.model,
