@@ -29,6 +29,7 @@ _GUARD_KEYWORDS: frozenset[str] = frozenset({
     "has_key", "dict_get", "dict_get_or", "dict_keys",
     "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
     "otherwise", "int", "str", "bool", "float",
+    "__none__", "None",
 })
 
 # --- Re-exports from z3_types ------------------------------------------------
@@ -250,10 +251,32 @@ def validate_plan_expressions(
             name = getattr(k, "__name__", None)
             if name:
                 known_type_names.add(name)
+    # Also collect type names reachable from custom sorts (e.g.
+    # Optional_Literal, Union3_* created by the data model transformer
+    # as field types of registered domain types).
+    for sort in custom_sorts.values():
+        _collect_z3_type_names(sort, known_type_names)
     path_errors = _check_path_variable_definitions(plan_def, known_type_names)
     errors.extend(path_errors)
 
     return errors
+
+
+def _collect_z3_type_names(sort: z3.SortRef, names: set[str], visited: set[str] | None = None) -> None:
+    """Recursively collect Z3 datatype sort names reachable from *sort*."""
+    if not isinstance(sort, z3.DatatypeSortRef):
+        return
+    sn = sort.name()
+    if visited is None:
+        visited = set()
+    if sn in visited:
+        return
+    visited.add(sn)
+    names.add(sn)
+    for ci in range(sort.num_constructors()):
+        ctor = sort.constructor(ci)
+        for ai in range(ctor.arity()):
+            _collect_z3_type_names(sort.accessor(ci, ai).range(), names, visited)
 
 
 def _extract_guard_variables(

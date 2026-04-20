@@ -129,6 +129,21 @@ def _is_list(sort: z3.SortRef) -> bool:
     )
 
 
+def _is_optional_sort(sort: z3.SortRef) -> bool:
+    return (
+        isinstance(sort, z3.DatatypeSortRef)
+        and sort.name().startswith("Optional_")
+        and sort.num_constructors() == 2
+    )
+
+
+def _optional_inner_sort(sort: z3.DatatypeSortRef) -> z3.SortRef | None:
+    for ci in range(sort.num_constructors()):
+        if sort.constructor(ci).arity() == 1:
+            return sort.accessor(ci, 0).range()
+    return None
+
+
 class _Token:
     __slots__ = ("kind", "value", "pos")
 
@@ -333,6 +348,7 @@ class _Parser:
             op_tok = self.advance()
             op = op_tok.value
             right = self.parse_add()
+            left, right = self._coerce_optional(left, right)
             try:
                 if op == ">":
                     return left > right
@@ -354,6 +370,37 @@ class _Parser:
                     op_tok
                 )
         return left
+
+    def _coerce_optional(
+        self, left: z3.ExprRef, right: z3.ExprRef,
+    ) -> tuple[z3.ExprRef, z3.ExprRef]:
+        """Coerce None/$__none__ comparisons with Optional types.
+
+        - ``x == None`` where x is Optional_T  →  ``x == Optional_T.none()``
+        - ``x == val`` where x is Optional_T and val is T  →  ``x == Optional_T.some(val)``
+        """
+        none_name = "d___none__"  # after _sanitize: $__none__ → d___none__
+        l_is_none = z3.is_const(left) and left.decl().name() == none_name
+        r_is_none = z3.is_const(right) and right.decl().name() == none_name
+
+        if l_is_none and _is_optional_sort(right.sort()):
+            return right.sort().constructor(0)(), right
+        if r_is_none and _is_optional_sort(left.sort()):
+            return left, left.sort().constructor(0)()
+        if l_is_none or r_is_none:
+            return left, right
+
+        # x == val where x is Optional and val is the inner type → x == some(val)
+        if _is_optional_sort(left.sort()) and not _is_optional_sort(right.sort()):
+            inner = _optional_inner_sort(left.sort())
+            if inner is not None and right.sort() == inner:
+                return left, left.sort().constructor(1)(right)
+        if _is_optional_sort(right.sort()) and not _is_optional_sort(left.sort()):
+            inner = _optional_inner_sort(right.sort())
+            if inner is not None and left.sort() == inner:
+                return right.sort().constructor(1)(left), right
+
+        return left, right
 
     def parse_add(self) -> z3.ExprRef:
         left = self.parse_mul()
