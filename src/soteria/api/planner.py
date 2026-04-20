@@ -816,6 +816,21 @@ When fixing a verifier error:
             verifier_msg=verifier_msg,
             history=self.prev_turns,
         )
+
+        # Log raw LM output for diagnostics — helps identify DSPy field
+        # extraction failures vs model genuinely returning nothing.
+        try:
+            lm = predict.lm or dspy.settings.lm
+            if hasattr(lm, 'history') and lm.history:
+                last_entry = lm.history[-1]
+                raw_outputs = last_entry.get("outputs", [])
+                if raw_outputs:
+                    raw_text = raw_outputs[-1] if isinstance(raw_outputs[-1], str) else raw_outputs[-1].get("text", "")
+                    logger.debug(f"[Planner] Raw LM output ({len(raw_text)} chars): {raw_text[:500]}")
+                else:
+                    logger.warning("[Planner] LM history entry has no outputs")
+        except Exception:
+            pass  # Don't let diagnostics crash the planner
         # Store a compact history entry on retries only (first attempt has
         # nothing useful to record).  We store just the LLM's prose response —
         # the error message and plan DSL are already available in verifier_msg
