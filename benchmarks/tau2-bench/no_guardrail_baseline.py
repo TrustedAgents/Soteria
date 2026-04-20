@@ -102,7 +102,7 @@ def evaluate_task(
         action, args, _reasoning, usage = executor_propose_action(
             domain, prompt, plan_text, history_str, lm=executor_lm,
         )
-        print(_reasoning)
+        logger.debug(_reasoning)
         telem.track(usage)
 
         if action == _TASK_COMPLETE:

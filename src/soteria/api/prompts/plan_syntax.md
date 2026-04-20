@@ -262,6 +262,8 @@ Expressions appear in guards, update RHS, and `call` arguments. Write standard *
 
 No chained comparisons — write `x > 0 and x < 10`, not `0 < x < 10`.
 
+**Note**: The parser *does* expand chained comparisons internally (``a < b < c`` → ``a < b and b < c``), but for clarity and to avoid subtle bugs, always write the expanded form explicitly.
+
 Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — that's the same operator, just displayed differently. Always write `and`/`or`/`not` in plans.
 
 ### Postfix access
@@ -299,6 +301,15 @@ Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — 
 | `seq_reverse(s)` | Reversed list |
 | `seq_distinct(s)` | True if all elements are pairwise distinct |
 | `seq_subset(s1, s2)` | True if every element of `s1` appears in `s2` |
+| `seq_replace(s, old, new)` | Replace first occurrence of `old` with `new` in a string/sequence |
+| `seq_prefixof(s1, s2)` | True if `s1` is a prefix of `s2` |
+| `seq_suffixof(s1, s2)` | True if `s1` is a suffix of `s2` |
+
+**Indexed operations** (access element index in the callback):
+
+| Form | Meaning |
+|------|---------|
+| `foldi(lambda i, acc, x: body, init, s)` | Left fold with index `i` |
 
 **Solver performance notes:**
 - `len()`, `s[i]` — instant (native operations).

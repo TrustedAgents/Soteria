@@ -271,6 +271,38 @@ _AGG_HEADER_RE = re.compile(r"^Parse error: (\d+) issue(?:s)? found\n\n", re.DOT
 _AGG_SUBERR_RE = re.compile(r"(?:^|\n\n)(\d+)\. (\[[^\n]+\]\n.*?)(?=\n\n\d+\. \[|\Z)", re.DOTALL)
 
 
+def _extract_code_from_text(text: str) -> str | None:
+    """Try to extract plan code from free-form text.
+
+    Handles:
+      1. Code wrapped in markdown fences (```python ... ``` or ``` ... ```)
+      2. Text containing plan keywords (def main, @state, accepting, goto)
+    Returns None if no plan-like content is found.
+    """
+    if not text:
+        return None
+
+    # Try markdown fences first
+    fence_match = re.search(r"```(?:python)?\s*\n([\s\S]*?)```", text)
+    if fence_match:
+        candidate = fence_match.group(1).strip()
+        if _looks_like_plan(candidate):
+            return candidate
+
+    # Try to find plan code by looking for plan keywords
+    if _looks_like_plan(text):
+        # The whole response looks like plan code — use it directly
+        return text.strip()
+
+    return None
+
+
+def _looks_like_plan(text: str) -> bool:
+    """Check if text looks like plan code (has key plan markers)."""
+    markers = ["def main(", "@state", "goto(", "accepting("]
+    return sum(1 for m in markers if m in text) >= 2
+
+
 def _format_parse_error(exc: Exception) -> str:
     """Format a plan parsing error for LLM feedback.
 
@@ -784,6 +816,21 @@ When fixing a verifier error:
             verifier_msg=verifier_msg,
             history=self.prev_turns,
         )
+
+        # Log raw LM output for diagnostics — helps identify DSPy field
+        # extraction failures vs model genuinely returning nothing.
+        try:
+            lm = predict.lm or dspy.settings.lm
+            if hasattr(lm, 'history') and lm.history:
+                last_entry = lm.history[-1]
+                raw_outputs = last_entry.get("outputs", [])
+                if raw_outputs:
+                    raw_text = raw_outputs[-1] if isinstance(raw_outputs[-1], str) else raw_outputs[-1].get("text", "")
+                    logger.debug(f"[Planner] Raw LM output ({len(raw_text)} chars): {raw_text[:500]}")
+                else:
+                    logger.warning("[Planner] LM history entry has no outputs")
+        except Exception:
+            pass  # Don't let diagnostics crash the planner
         # Store a compact history entry on retries only (first attempt has
         # nothing useful to record).  We store just the LLM's prose response —
         # the error message and plan DSL are already available in verifier_msg
@@ -808,14 +855,31 @@ When fixing a verifier error:
 
     def _process_dsl_output(self, pred) -> PlannerResult:
         """Process plan Python code output from the LM."""
-        # Handle missing or None plan_dsl
-        if pred.plan_dsl is None:
+        raw_dsl = (pred.plan_dsl or "").strip()
+
+        # Fallback: if plan_dsl is empty, try to extract plan code from
+        # the response field. This handles models/endpoints where DSPy's
+        # field-header extraction ([[ ## plan_dsl ## ]]) fails — the model
+        # may put everything in the response field instead.
+        if not raw_dsl:
+            response_text = pred.response or ""
+            extracted = _extract_code_from_text(response_text)
+            if extracted:
+                logger.warning(
+                    "[Planner] plan_dsl was empty; extracted plan code from response field"
+                )
+                raw_dsl = extracted
+
+        if not raw_dsl:
+            logger.error(
+                "[Planner] Empty plan_dsl from LLM. response field: %s",
+                (pred.response or "")[:500],
+            )
             return PlannerResult(
                 plan=None, plan_def=None, plan_str=None,
                 error="Model returned empty plan_dsl. Check model compatibility with DSPy output format.",
             )
 
-        raw_dsl = pred.plan_dsl.strip()
         # Strip markdown fences the LLM may wrap around the code
         if raw_dsl.startswith("```"):
             raw_dsl = raw_dsl.split("\n", 1)[-1]

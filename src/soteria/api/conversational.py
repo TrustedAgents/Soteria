@@ -1677,32 +1677,100 @@ def serialize_args(args: dict[str, Any]) -> dict[str, Any]:
     return {k: _serialize_val(v) for k, v in args.items()}
 
 
-def _summarize_val(v: Any) -> str:
+def _summarize_val(v: Any, _max_len: int = 4000) -> str:
     """Complete string representation of a value for inclusion in prompts.
 
     Uses repr-style formatting so the planner sees full structured data
     (e.g. search results, reservation details) across sub-goals.
+    Truncates at *_max_len* characters to prevent unbounded context growth.
+
+    Limits are enforced during recursion to avoid CPU/memory blowups on
+    very large lists/dicts before truncation is applied.
     """
+    # Use a mutable list to track running length across recursive calls
+    budget = [_max_len]
+    return _summarize_val_inner(v, budget, max_depth=10, max_items=50)
+
+
+def _summarize_val_inner(
+    v: Any,
+    budget: list[int],
+    max_depth: int,
+    max_items: int,
+) -> str:
+    """Inner recursive helper for _summarize_val with early truncation."""
+    if budget[0] <= 0:
+        return "..."
+    if max_depth <= 0:
+        budget[0] -= 3
+        return "..."
+
     if isinstance(v, (int, float, bool, type(None))):
-        return repr(v)
+        r = repr(v)
+        budget[0] -= len(r)
+        return r
     if isinstance(v, str):
-        return repr(v)
+        r = repr(v)
+        budget[0] -= len(r)
+        return r
     if isinstance(v, (list, tuple)):
         if not v:
+            budget[0] -= 2
             return "[]"
-        return "[" + ", ".join(_summarize_val(item) for item in v) + "]"
+        parts = []
+        for i, item in enumerate(v):
+            if i >= max_items:
+                parts.append(f"... ({len(v) - i} more)")
+                budget[0] -= len(parts[-1])
+                break
+            if budget[0] <= 0:
+                parts.append("...")
+                break
+            parts.append(_summarize_val_inner(item, budget, max_depth - 1, max_items))
+        r = "[" + ", ".join(parts) + "]"
+        budget[0] -= 4  # brackets and commas overhead
+        return r
     if isinstance(v, dict):
         if not v:
+            budget[0] -= 2
             return "{}"
-        return "{" + ", ".join(
-            f"{k!r}: {_summarize_val(vv)}" for k, vv in v.items()
-        ) + "}"
+        parts = []
+        for i, (k, vv) in enumerate(v.items()):
+            if i >= max_items:
+                parts.append(f"... ({len(v) - i} more)")
+                budget[0] -= len(parts[-1])
+                break
+            if budget[0] <= 0:
+                parts.append("...")
+                break
+            key_repr = repr(k)
+            val_repr = _summarize_val_inner(vv, budget, max_depth - 1, max_items)
+            parts.append(f"{key_repr}: {val_repr}")
+            budget[0] -= len(key_repr) + 2  # ": " overhead
+        r = "{" + ", ".join(parts) + "}"
+        budget[0] -= 4  # brackets and commas overhead
+        return r
     if hasattr(v, 'model_dump'):
         cls = type(v).__name__
         fields = v.model_dump()
-        parts = [f"{k}={_summarize_val(fv)}" for k, fv in fields.items()]
-        return f"{cls}({', '.join(parts)})"
-    return repr(v)
+        parts = []
+        for i, (k, fv) in enumerate(fields.items()):
+            if i >= max_items:
+                parts.append(f"... ({len(fields) - i} more)")
+                budget[0] -= len(parts[-1])
+                break
+            if budget[0] <= 0:
+                parts.append("...")
+                break
+            val_repr = _summarize_val_inner(fv, budget, max_depth - 1, max_items)
+            parts.append(f"{k}={val_repr}")
+            budget[0] -= len(k) + 1  # "=" overhead
+        r = f"{cls}({', '.join(parts)})"
+        budget[0] -= len(cls) + 2  # parens overhead
+        return r
+    r = repr(v)
+    budget[0] -= len(r)
+    return r
 
 
 def _serialize_val(v: Any) -> Any:

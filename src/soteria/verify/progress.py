@@ -204,8 +204,8 @@ def _topological_order(plan: Plan) -> list[str]:
 
 
 # Module-level state for passing solver reason between functions.
-# NOT thread-safe: concurrent calls to guard_feasible/precondition_feasible
-# may see stale or incorrect reasons.
+# DEPRECATED: _check_pc_sat now returns the reason directly.
+# Kept only for backward compatibility with external callers.
 _last_unknown_reason: str = ""
 
 
@@ -213,11 +213,12 @@ def _check_pc_sat(
     plan: Plan, state: str,
     state_ctx: dict[str, z3.ExprRef], pc: z3.ExprRef,
     skip_quantified: bool = False,
-) -> z3.CheckSatResult:
+) -> tuple[z3.CheckSatResult, str]:
     """Check satisfiability of path condition + state context.
 
-    Returns z3.sat, z3.unsat, or z3.unknown.  On unknown, stores the
-    reason in the module-level ``_last_unknown_reason``.
+    Returns ``(result, reason)`` where *result* is z3.sat, z3.unsat, or
+    z3.unknown.  *reason* is the solver's ``reason_unknown()`` when the
+    result is unknown, empty string otherwise.
 
     If *skip_quantified* is True, state context constraints that contain
     ForAll/Exists quantifiers are omitted.  This is safe for guard
@@ -238,9 +239,11 @@ def _check_pc_sat(
         solver.add(val)
     solver.add(pc)
     result = solver.check()
+    reason = ""
     if result == z3.unknown:
-        _last_unknown_reason = solver.reason_unknown()
-    return result
+        reason = solver.reason_unknown()
+        _last_unknown_reason = reason  # backward compat
+    return result, reason
 
 
 def guard_feasible(plan: Plan) -> tuple[bool, str]:
@@ -264,7 +267,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
         # For guard feasibility we only need satisfiability — dropping
         # quantified constraints from the state context is sound (it can
         # only add models, never remove them).
-        result = _check_pc_sat(plan, s, state_ctx, pc, skip_quantified=True)
+        result, reason = _check_pc_sat(plan, s, state_ctx, pc, skip_quantified=True)
         if result == z3.unknown:
             # Strategy 1: check each incoming arm individually using the
             # source state's simpler context (avoids disjunctive explosion).
@@ -273,7 +276,7 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                 src_ctx = plan.states.get(t.src, {})
                 src_pc = plan.path_conditions[t.src]
                 arm_pc = z3.simplify(z3.And(src_pc, t.guard))
-                arm_result = _check_pc_sat(
+                arm_result, _ = _check_pc_sat(
                     plan, t.src, src_ctx, arm_pc, skip_quantified=True,
                 )
                 if arm_result == z3.sat:
@@ -290,7 +293,6 @@ def guard_feasible(plan: Plan) -> tuple[bool, str]:
                     result = z3.sat
                     break
             if result == z3.unknown:
-                reason = _last_unknown_reason
                 fix = _build_unknown_fix(reason, plan, s)
                 return False, (
                     f"Solver returned 'unknown' (reason: {reason}) "

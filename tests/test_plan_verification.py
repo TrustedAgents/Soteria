@@ -94,7 +94,7 @@ class TestGuardFeasibility:
             }
             start {
                 {
-                    invoke cancel_flight(user_id, reservation_id, 'other') {
+                    invoke cancel_flight(user_id, reservation_id, 'other', '2024-05-15T15:00:00') {
                         accepted(result) => { goto done }
                         halted => { goto failed }
                     }
@@ -160,7 +160,7 @@ class TestPreconditionFeasibility:
             }
             start {
                 user_id != '' AND reservation_id != '' => {
-                    invoke cancel_flight(user_id, reservation_id, 'change_of_plan') {
+                    invoke cancel_flight(user_id, reservation_id, 'change_of_plan', '2024-05-15T15:00:00') {
                         accepted(r) => { goto done }
                         halted => { goto failed }
                     }

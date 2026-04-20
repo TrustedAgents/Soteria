@@ -1763,6 +1763,14 @@ def _parse_plan_function(
 
     initial_state = state_order[0] if state_order else ""
 
+    if state_order and not accepting:
+        import warnings
+        warnings.warn(
+            f"Plan '{name}' has no accepting() declaration. "
+            f"The plan can never successfully complete.",
+            stacklevel=2,
+        )
+
     return PlanDef(
         name=name,
         states=state_order,

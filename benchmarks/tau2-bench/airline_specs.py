@@ -878,6 +878,61 @@ def user_check_before_book() -> Spec:
 # 8. RELATIONAL / VALUE-FLOW SPECS
 # =============================================================================
 
+def cancel_reason_verification() -> Spec:
+    """When cancelling with reason 'health' or 'weather', the reservation must have insurance == 'yes'.
+
+    Policy: insurance-based cancellation requires reason to be 'health' or 'weather',
+    and the reservation must actually have insurance.
+    """
+    c_cancel = call("c_cancel_reason", CANCEL)
+    c_resv = call("c_resv_reason", GET_RESV)
+    return ForAll(c_cancel,
+        desc="Insurance-based cancellation requires insurance == 'yes' on the reservation",
+        fix="Before cancelling with reason 'health' or 'weather', verify that reservation.insurance == 'yes'. Add a guard checking reservation insurance status.",
+        body=Exists(c_resv, body=And(
+            happens_before(c_resv, c_cancel),
+            C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
+            # If the reservation has no insurance, at least one of the other
+            # eligibility paths must be active (24hr, cancelled flight, business).
+            # This spec is structural: it checks that insurance is verified before relying on it.
+            formula(
+                lambda resv: z3.Or(
+                    proj(resv, "insurance") == z3.StringVal("yes"),
+                    proj(resv, "cabin") == z3.StringVal("business"),
+                ),
+                output_of(c_resv).at(c_cancel.before()),
+                name="cancel_reason_insurance_or_business",
+            ),
+        ), fix="Call get_reservation_details and verify insurance status before cancel_reservation.",
+        ))
+
+
+def book_at_most_one_credit_card() -> Spec:
+    """A booking may use at most 1 credit card in the payment_methods list.
+
+    Policy: bookings are limited to a single credit card payment method.
+    """
+    def _pred(payments, user, list_elems, list_len, has_key, dict_get):
+        elems = list_elems(payments)
+        length = list_len(payments)
+        user_methods = proj(user, "payment_methods")
+        i0, i1 = z3.FreshInt("cc0"), z3.FreshInt("cc1")
+        def _is_cc(idx):
+            pm_id = proj(z3.Select(elems, idx), "payment_id")
+            user_pm = dict_get(user_methods, pm_id)
+            return user_pm.sort().recognizer(0)(user_pm)  # is_left = credit_card
+        two_ccs = z3.Exists([i0, i1], z3.And(
+            i0 >= 0, i0 < length, i1 >= 0, i1 < length,
+            z3.Distinct(i0, i1),
+            _is_cc(i0), _is_cc(i1),
+        ))
+        return z3.Not(two_ccs)
+    return _book_payment_formula("cc1", _pred,
+        desc="A booking may use at most 1 credit card",
+        fix="Ensure payment_methods contains at most 1 credit card entry.")
+
+
+
 def cancel_uses_reservation_output() -> Spec:
     """reservation_id to cancel must flow from get_reservation_details output."""
     c_cancel = call("c_cancel_vf", CANCEL)
@@ -937,6 +992,7 @@ def cancellation_specs() -> list[Spec]:
     return [
         cancel_no_flown_segments(),
         cancel_eligibility(),
+        cancel_reason_verification(),
     ]
 
 
@@ -960,6 +1016,7 @@ def booking_specs() -> list[Spec]:
         book_certificate_within_balance(),
         book_at_most_three_gift_cards(),
         book_at_most_one_certificate(),
+        book_at_most_one_credit_card(),
     ]
 
 
