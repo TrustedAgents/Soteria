@@ -310,9 +310,27 @@ def _emit_state_block(
 
     # Guard feasibility assertion
     guard_exprs = [z3_expr_to_dafny(t.guard, ctx.expr_ctx) for t in outgoing]
+    guard_summary = "; ".join(
+        f"{t.src}->{t.dst}: {z3_expr_to_dafny(t.guard, ctx.expr_ctx)[:60]}"
+        for t in outgoing
+    )
+    has_llm_eval = any(tt.llm_eval_spec is not None
+                       for s in plan.states for tt in plan.transitions_from(s)
+                       if tt.dst == state)
+    fix_parts = [
+        f"No outgoing guard at state '{state}' is satisfiable.",
+        f"Guards: {guard_summary}.",
+        f"Fix: revise the guards on transitions from '{state}' so at least one is always true.",
+    ]
+    if has_llm_eval:
+        fix_parts.append(
+            "An llm_eval with 'ensures' may have made some branches "
+            "unreachable — remove redundant guards that conflict with "
+            "the ensures clause."
+        )
     vc_info = _vc_json(spec="GuardFeasibility", state=state,
                        msg=f"Guard infeasible at state {state}: no outgoing guard is satisfiable.",
-                       fix=f"Revise the guards on transitions from {state} so at least one is always satisfiable.")
+                       fix=" ".join(fix_parts))
     lines.append(f"{di}assert {' || '.join(guard_exprs)}; {vc_info}")
 
     # Emit if/elif/else for each outgoing transition
@@ -327,9 +345,16 @@ def _emit_state_block(
         lines.extend(body)
 
     # Else branch: assert false (guards must be exhaustive)
+    else_fix_parts = [
+        f"The else branch at state '{state}' was reached, meaning no "
+        f"outgoing guard matched.",
+        f"Guards checked: {guard_summary}.",
+        f"Fix: add an 'otherwise' / else branch, or ensure the existing "
+        f"guards cover all possible variable values at this state.",
+    ]
     else_vc = _vc_json(spec="GuardFeasibility", state=state,
                        msg=f"Else branch at {state} should be unreachable.",
-                       fix=f"Ensure guards at {state} are exhaustive.")
+                       fix=" ".join(else_fix_parts))
     lines.append(f"{di}}} else {{")
     lines.append(f"{di}  assert false; {else_vc}")
     lines.append(f"{di}}}")
@@ -388,9 +413,20 @@ def _emit_transition_body(
         args_str = ", ".join(arg_strs)
 
         result_sort = z3_sort_to_dafny(t.return_type, ctx.decls)
+        pre_dsl = _format_precondition(plan, t)
+        args_summary = _format_call_args(t)
+        fix_parts = [
+            f"Precondition of '{t.action}' cannot be proved at {t.src}->{t.dst}.",
+            f"Precondition: {pre_dsl}." if pre_dsl else "",
+            f"Called with: {t.action}({args_summary}).",
+            f"Fix: add a guard at state '{t.src}' that ensures the "
+            f"precondition holds before calling '{t.action}', or "
+            f"strengthen an llm_eval 'ensures' clause in a preceding "
+            f"state to guarantee valid argument values.",
+        ]
         vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=t.action,
                            msg=f"Precondition of {t.action} may not hold at {t.src}->{t.dst}.",
-                           fix=f"Ensure {t.action}'s precondition holds when guard at {t.src} is true.")
+                           fix=" ".join(p for p in fix_parts if p))
         lines.append(f"{indent}var r_{safe_action}: {result_sort} := {safe_action}({args_str}); {vc_info}")
 
     # Variable updates (parallel semantics)
@@ -611,9 +647,23 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
             arg_strs.append(dfy_arg)
     call_args = ", ".join(arg_strs)
 
+    foreach_pre_dsl = ""
+    foreach_contract = ctx.plan.contracts.get(fs.action)
+    if foreach_contract and not z3.is_true(foreach_contract.pre):
+        foreach_pre_dsl = str(foreach_contract.pre)
+    foreach_fix_parts = [
+        f"Precondition of '{fs.action}' cannot be proved for each element "
+        f"in the foreach loop at {t.src}->{t.dst}.",
+        f"Precondition: {foreach_pre_dsl}." if foreach_pre_dsl else "",
+        f"The loop iterates over '{z3_expr_to_dafny(fs.list_expr, ctx.expr_ctx)}' "
+        f"and calls {fs.action}({', '.join(call_args.split(', '))}).",
+        f"Fix: add an 'ensures' clause to the llm_eval or tool call "
+        f"that produces the iterated list, guaranteeing each element "
+        f"satisfies the precondition (e.g., all elements are non-empty).",
+    ]
     vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=fs.action,
                        msg=f"Precondition of {fs.action} may not hold in foreach at {t.src}->{t.dst}.",
-                       fix=f"Ensure {fs.action}'s precondition holds for each element of the iterated list.")
+                       fix=" ".join(p for p in foreach_fix_parts if p))
 
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fi_const))
@@ -683,9 +733,18 @@ def _emit_invoke(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     args_str = ", ".join(arg_strs)
 
     result_sort = z3_sort_to_dafny(t.return_type, ctx.decls)
+    invoke_pre_dsl = _format_precondition(ctx.plan, t)
+    invoke_args_summary = _format_call_args(t)
+    invoke_fix_parts = [
+        f"Precondition of sub-plan '{t.action}' cannot be proved at {t.src}->{t.dst}.",
+        f"Precondition: {invoke_pre_dsl}." if invoke_pre_dsl else "",
+        f"Called with: {t.action}({invoke_args_summary}).",
+        f"Fix: add guards or llm_eval ensures clauses that guarantee "
+        f"the sub-plan's requires() conditions are met.",
+    ]
     vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=t.action,
                        msg=f"Precondition of {t.action} may not hold at {t.src}->{t.dst}.",
-                       fix=f"Ensure {t.action}'s precondition holds when guard at {t.src} is true.")
+                       fix=" ".join(p for p in invoke_fix_parts if p))
     lines.append(f"{indent}var r_{safe_action}: {result_sort} := {safe_action}({args_str}); {vc_info}")
     return lines
 
@@ -709,11 +768,22 @@ def _emit_accepting_state(
         lines.extend(spec_lines)
 
     plan = ctx.plan
+    ensures_strs = [str(e) for e in plan.ensures] if plan.ensures else []
+    ensures_summary = " AND ".join(ensures_strs) if ensures_strs else "(none)"
     for name in plan.output_vars:
         safe = _sanitize_dafny_id(name)
+        ens_fix_parts = [
+            f"Plan postcondition may not hold at accepting state '{state}'.",
+            f"Postcondition: {ensures_summary}.",
+            f"Output variable: {name}.",
+            f"Fix: ensure '{name}' is assigned a value satisfying the "
+            f"ensures clause on every path to '{state}'. Check that the "
+            f"relevant tool call result or llm_eval output is correctly "
+            f"stored in '{name}' before reaching this state.",
+        ]
         vc_info = _vc_json(spec="EnsuresPostcondition", state=state,
                            msg=f"Plan postcondition may not hold at accepting state {state}.",
-                           fix=f"Ensure output variables satisfy the ensures clause on all paths to {state}.")
+                           fix=" ".join(ens_fix_parts))
         lines.append(f"{indent}out_{safe} := {safe}; {vc_info}")
 
     if plan.halting:
@@ -914,6 +984,25 @@ def _find_seq_expr(expr: z3.ExprRef, target_sexpr: str) -> Optional[z3.ExprRef]:
     if z3.is_quantifier(expr):
         return _find_seq_expr(expr.body(), target_sexpr)
     return None
+
+
+def _format_precondition(plan: Plan, t: Transition) -> str:
+    """Return the DSL precondition string for a transition's action."""
+    contract = plan.contracts.get(t.action)
+    if contract and not z3.is_true(contract.pre):
+        return str(contract.pre)
+    return "True"
+
+
+def _format_call_args(t: Transition) -> str:
+    """Return a human-readable summary of a transition's call arguments."""
+    parts = []
+    for arg in t.args:
+        if isinstance(arg, Var):
+            parts.append(arg.name)
+        else:
+            parts.append(str(arg))
+    return ", ".join(parts)
 
 
 def _vc_json(**kwargs) -> str:

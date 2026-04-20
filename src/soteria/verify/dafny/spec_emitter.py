@@ -15,6 +15,7 @@ Translation rules:
 """
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 import z3
@@ -162,7 +163,11 @@ def emit_spec_assertions(
             lines.append(f"{indent}// SKIP: could not translate spec: {desc}")
             continue
         desc = spec.describe() if hasattr(spec, 'describe') else str(spec)
-        lines.append(f'{indent}assert {body}; // @vc{{"spec":"Safety","msg":"{_escape(desc)}"}}')
+        fix = spec.fix() if hasattr(spec, 'fix') and callable(spec.fix) else ""
+        vc_data = {"spec": "Safety", "msg": _escape(desc)}
+        if fix:
+            vc_data["fix"] = _escape(fix)
+        lines.append(f'{indent}assert {body}; // @vc{json.dumps(vc_data)}')
     return lines
 
 
