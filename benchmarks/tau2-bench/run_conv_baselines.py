@@ -1321,10 +1321,11 @@ def main():
 
         try:
             orchestrator = build_text_orchestrator(config, task)
-            # NL_ASSERTIONS is WIP in tau2-bench; use ACTION only.
+            # Use ENV to evaluate outcome only (DB state correctness),
+            # isolating from LLM phrasing (COMMUNICATE) and WIP NL_ASSERTIONS.
             simulation = run_simulation(
                 orchestrator,
-                evaluation_type=EvaluationType.ACTION,
+                evaluation_type=EvaluationType.ENV,
             )
 
             sim_messages = simulation.messages or []
