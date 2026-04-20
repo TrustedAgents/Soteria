@@ -20,8 +20,9 @@ evaluation) for fair comparison with Soteria:
      check through its own pipeline (input → LLM → output rail).
      Requires: ``pip install nemoguardrails``
 
-All agents call litellm directly (not tau2's ``generate`` wrapper)
-so that newer models not yet in tau2's model-mapping can be used.
+All agent LLM calls use DSPy structured prediction (text-only) via
+``create_lm()``, matching the SoteriaAgent pattern.  litellm is only
+used by tau2's user simulator (via its own ``generate`` wrapper).
 
 Evaluation (identical to ``run_conversational.py``):
   - **utility** = ``simulation.reward_info.reward > 0``
@@ -294,7 +295,13 @@ def _agent_generate(
         available_tools=tool_desc,
     )
 
+    # Extract token usage from DSPy LM history
     usage = {"input_tokens": 0, "output_tokens": 0}
+    if hasattr(lm, "history") and lm.history:
+        last = lm.history[-1]
+        u = last.get("usage") or {}
+        usage["input_tokens"] = u.get("prompt_tokens", 0) or u.get("input_tokens", 0)
+        usage["output_tokens"] = u.get("completion_tokens", 0) or u.get("output_tokens", 0)
 
     tool_name = result.tool_name.strip()
 

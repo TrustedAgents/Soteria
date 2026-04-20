@@ -234,9 +234,9 @@ def setup_litellm_env(model: str | None = None) -> None:
     try:
         settings = load_settings(provider=provider)
     except ValueError:
-        # Provider not configured in settings.json — skip silently.
-        # The env vars may already be set by a prior call (e.g., Snowflake
-        # setup also sets OPENAI_API_KEY for OpenAI-compatible routing).
+        # Provider not configured in settings.json — env vars may already be
+        # set by a prior call (e.g., Snowflake setup also sets OPENAI_API_KEY).
+        logger.debug(f"Provider '{provider}' not found in settings.json, skipping litellm env setup")
         return
 
     api_key = settings.get("api_key")
@@ -278,13 +278,14 @@ def setup_litellm_env(model: str | None = None) -> None:
         # Disable SSL verification for litellm when using Snowflake.
         # litellm lowercases hostnames internally, which causes SSL certificate
         # mismatch errors with Snowflake endpoints that have mixed-case hostnames.
-        # This is safe because we're connecting to a known Snowflake endpoint
-        # whose URL is configured in .soteria/settings.json.
-        try:
-            import litellm as _litellm
-            _litellm.ssl_verify = False
-        except ImportError:
-            pass
+        # Only applies when SNOWFLAKE_DISABLE_SSL_VERIFY=1 is set (opt-in).
+        if os.environ.get("SNOWFLAKE_DISABLE_SSL_VERIFY", "").strip() in ("1", "true", "yes"):
+            try:
+                import litellm as _litellm
+                _litellm.ssl_verify = False
+                logger.debug("Disabled litellm SSL verification for Snowflake (SNOWFLAKE_DISABLE_SSL_VERIFY=1)")
+            except ImportError:
+                pass
 
     elif provider == "azure":
         if api_key:
