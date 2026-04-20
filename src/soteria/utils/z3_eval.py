@@ -615,10 +615,10 @@ def make_value_for(raw_value: Val, pyty: type):
             assert raw_value.startswith("'") and raw_value.endswith("'"), f"String literal should begin and end with `'`"
             raw_value = raw_value[1:-1]
         return pyty(raw_value)
-    elif get_origin(pyty) in (list, List):
-        elem_type = get_args(pyty)[0] if get_args(pyty) else lambda x: x
+    elif get_origin(pyty) in (list, List) or pyty is list:
+        elem_type = get_args(pyty)[0] if get_args(pyty) else (lambda x: x)
         return [elem_type(elem) for elem in raw_value]
-    elif get_origin(pyty) in (dict, Dict):
+    elif get_origin(pyty) in (dict, Dict) or pyty is dict:
         if get_args(pyty):
             key_type, val_type = get_args(pyty)
             get_k = lambda k: make_value_for(k, key_type)
