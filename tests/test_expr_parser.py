@@ -422,6 +422,7 @@ class TestVerifierTimeout:
         v = Verifier.__new__(Verifier)
         v.specs = []
         v.plan = mock_plan
+        v.backend = "z3"
         v.pgraph = MagicMock()
         v.pgraph.reset_solver = MagicMock()
         v.proof_cache = {}

@@ -46,7 +46,7 @@ def env():
                 except Exception:
                     pass
 
-    agent = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[], verify=False)
+    agent = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[], verify=False, verification_backend="z3")
 
     class Env:
         tool_registry = tr

@@ -595,16 +595,20 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
             arg_strs.append(dfy_arg)
     call_args = ", ".join(arg_strs)
 
+    vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=fs.action,
+                       msg=f"Precondition of {fs.action} may not hold in foreach at {t.src}->{t.dst}.",
+                       fix=f"Ensure {fs.action}'s precondition holds for each element of the iterated list.")
+
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fi_const))
         guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
         guard_dfy = guard_dfy.replace("__fi_elem__", fi_expr_str)
         lines.append(f"{indent}  if {guard_dfy} {{")
-        lines.append(f"{indent}    var fr := {safe_action}({call_args});")
+        lines.append(f"{indent}    var fr := {safe_action}({call_args}); {vc_info}")
         lines.append(f"{indent}    foreach_results := foreach_results + [fr];")
         lines.append(f"{indent}  }}")
     else:
-        lines.append(f"{indent}  var fr := {safe_action}({call_args});")
+        lines.append(f"{indent}  var fr := {safe_action}({call_args}); {vc_info}")
         lines.append(f"{indent}  foreach_results := foreach_results + [fr];")
 
     lines.append(f"{indent}}}")
