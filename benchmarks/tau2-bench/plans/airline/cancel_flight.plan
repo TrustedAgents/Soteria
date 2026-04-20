@@ -33,14 +33,18 @@ def cancel_flight(user_id: str, reservation_id: str, reason: str, current_time: 
     @state
     def check_age():
         if hours_since_booking <= 24:
-            goto(check_eligibility)
+            goto(do_cancel)
         else:
             no_cancelled = call(check_no_cancelled, reservation.flights)
-            goto(check_other_rules)
+            goto(check_rules)
 
     @state
-    def check_eligibility():
-        if reservation.insurance == 'yes' or reservation.cabin == 'business':
+    def check_rules():
+        if no_cancelled == False:
+            goto(do_cancel)
+        elif reservation.cabin == 'business':
+            goto(do_cancel)
+        elif reservation.insurance == 'yes' and (reason == 'health' or reason == 'weather'):
             goto(do_cancel)
         else:
             goto(not_permitted)
@@ -49,17 +53,6 @@ def cancel_flight(user_id: str, reservation_id: str, reason: str, current_time: 
     def do_cancel():
         cancellation_result = call(cancel_reservation, reservation_id)
         goto(done)
-
-    @state
-    def check_other_rules():
-        if no_cancelled == False and (reservation.insurance == 'yes' or reservation.cabin == 'business'):
-            goto(do_cancel)
-        elif reservation.cabin == 'business':
-            goto(do_cancel)
-        elif reservation.insurance == 'yes' and (reason == 'health' or reason == 'weather'):
-            goto(do_cancel)
-        else:
-            goto(not_permitted)
 
     accepting(done)
     halting(unauthorized)

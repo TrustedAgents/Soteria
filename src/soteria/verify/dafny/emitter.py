@@ -531,9 +531,25 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
 
     method_lines = [f"method {{:axiom}} {method_name}({', '.join(input_params)})"]
     method_lines.append(f"  returns (result: {result_dfy_sort})")
-    if not z3.is_true(spec.ensures):
-        ens_dfy = z3_expr_to_dafny(ens_expr, ctx.expr_ctx)
-        method_lines.append(f"  ensures {ens_dfy}")
+    if not z3.is_true(ens_expr):
+        raw_conjuncts = _split_top_and(ens_expr)
+        expanded: list[z3.ExprRef] = []
+        for c in raw_conjuncts:
+            unrolled = _try_unroll_z3_quantifier(c)
+            if unrolled is not None:
+                expanded.extend(unrolled)
+            else:
+                expanded.append(c)
+        for c in expanded:
+            c_dfy = z3_expr_to_dafny(c, ctx.expr_ctx)
+            guards = _collect_seq_index_guards(c)
+            if guards:
+                guards_dfy = " && ".join(
+                    z3_expr_to_dafny(g, ctx.expr_ctx) for g in guards
+                )
+                method_lines.append(f"  ensures {guards_dfy} ==> ({c_dfy})")
+            else:
+                method_lines.append(f"  ensures {c_dfy}")
     ctx._llm_eval_methods.append("\n".join(method_lines))
 
     # Emit call — store in a variable that _emit_variable_updates will substitute
@@ -591,7 +607,7 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
         else:
             subst_arg = z3.substitute(arg, (elem_var_const, fi_const))
             dfy_arg = z3_expr_to_dafny(subst_arg, ctx.expr_ctx)
-            dfy_arg = dfy_arg.replace("__fi_elem__", fi_expr_str)
+            dfy_arg = dfy_arg.replace(_sanitize_dafny_id("__fi_elem__"), fi_expr_str)
             arg_strs.append(dfy_arg)
     call_args = ", ".join(arg_strs)
 
@@ -602,7 +618,7 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fi_const))
         guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
-        guard_dfy = guard_dfy.replace("__fi_elem__", fi_expr_str)
+        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fi_elem__"), fi_expr_str)
         lines.append(f"{indent}  if {guard_dfy} {{")
         lines.append(f"{indent}    var fr := {safe_action}({call_args}); {vc_info}")
         lines.append(f"{indent}    foreach_results := foreach_results + [fr];")
@@ -646,21 +662,31 @@ def _build_foreach_post_invariant(
             post_expr = z3.substitute(post_expr, (param, subst_arg))
 
     post_dfy = z3_expr_to_dafny(post_expr, ctx.expr_ctx)
-    post_dfy = post_dfy.replace("__fj__", "foreach_results[fj]")
-    post_dfy = post_dfy.replace("__fj_idx__", f"{list_dfy}[fj]")
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj__"), "foreach_results[fj]")
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[fj]")
 
     return f"forall fj :: 0 <= fj < |foreach_results| ==> {post_dfy}"
 
 
 def _emit_invoke(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
-    """Emit a sub-plan invocation."""
+    """Emit a sub-plan invocation as an axiom method call."""
     indent = "  " * depth
     lines: list[str] = []
-    lines.append(f"{indent}// invoke sub-plan: {t.sub_plan_name} ({t.invoke_outcome})")
-    if t.invoke_outcome == "accepted":
-        lines.append(f"{indent}// (accepted branch)")
-    elif t.invoke_outcome == "halted":
-        lines.append(f"{indent}// (halted branch)")
+
+    safe_action = _sanitize_dafny_id(t.action)
+    arg_strs = []
+    for arg in t.args:
+        if isinstance(arg, Var):
+            arg_strs.append(_sanitize_dafny_id(arg.name))
+        else:
+            arg_strs.append(z3_expr_to_dafny(arg, ctx.expr_ctx))
+    args_str = ", ".join(arg_strs)
+
+    result_sort = z3_sort_to_dafny(t.return_type, ctx.decls)
+    vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=t.action,
+                       msg=f"Precondition of {t.action} may not hold at {t.src}->{t.dst}.",
+                       fix=f"Ensure {t.action}'s precondition holds when guard at {t.src} is true.")
+    lines.append(f"{indent}var r_{safe_action}: {result_sort} := {safe_action}({args_str}); {vc_info}")
     return lines
 
 
@@ -768,6 +794,126 @@ def _topological_order(plan: Plan) -> list[str]:
         if s not in result_set:
             result.append(s)
     return result
+
+
+def _try_unroll_z3_quantifier(expr: z3.ExprRef) -> list[z3.ExprRef] | None:
+    """Unroll a ForAll/Exists over a concrete list into individual Z3 conjuncts/disjuncts.
+
+    Returns None if the expression is not an unrollable quantifier.
+    """
+    if not z3.is_quantifier(expr) or expr.num_vars() != 1:
+        return None
+    body = expr.body()
+    if not z3.is_implies(body):
+        return None
+    var_sort = expr.var_sort(0)
+    var_name = expr.var_name(0)
+    var_const = z3.Const(var_name, var_sort)
+    subst_body = z3.substitute_vars(body, var_const)
+    guard = subst_body.arg(0)
+    inner = subst_body.arg(1)
+
+    from soteria.verify.dafny.expressions import (
+        _extract_concrete_list_bound, _extract_list_from_bound,
+        _try_extract_list_elements,
+    )
+    concrete_len = _extract_concrete_list_bound(guard, var_const)
+    if concrete_len is None or concrete_len > 16:
+        return None
+    list_expr = _extract_list_from_bound(guard, var_const)
+    if list_expr is None:
+        return None
+    elements = _try_extract_list_elements(list_expr)
+    if elements is None or len(elements) != concrete_len:
+        return None
+
+    parts = []
+    for elem in elements:
+        parts.append(z3.simplify(z3.substitute(inner, (var_const, elem))))
+    return parts
+
+
+def _split_top_and(expr: z3.ExprRef) -> list[z3.ExprRef]:
+    """Flatten a top-level Z3 And into individual conjuncts."""
+    if z3.is_and(expr):
+        result = []
+        for i in range(expr.num_args()):
+            result.extend(_split_top_and(expr.arg(i)))
+        return result
+    return [expr]
+
+
+def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
+    """Find sequence index accesses and return bounds guards.
+
+    Walks the Z3 AST looking for Select(list_elems(s), i) where i is a
+    concrete integer.  Returns a list of ``list_len(s) > i`` guards that
+    Dafny needs to prove the access is well-formed.
+
+    Only emits guards for accesses that aren't already covered by a
+    top-level size equality on the same sequence (e.g. ``list_len(s) == 2``
+    already implies ``list_len(s) > 0`` and ``list_len(s) > 1``).
+    """
+    from soteria.utils.z3_types import is_list_sort as _is_list_sort
+
+    needed: dict[str, int] = {}  # seq_key -> max index needed
+
+    def _walk(e: z3.ExprRef) -> None:
+        if not z3.is_app(e):
+            return
+        if e.decl().kind() == z3.Z3_OP_SELECT:
+            arr = e.arg(0)
+            idx = e.arg(1)
+            if (z3.is_app(arr) and arr.decl().name() == "list_elems"
+                    and _is_list_sort(arr.arg(0).sort())
+                    and z3.is_int_value(idx)):
+                seq_key = arr.arg(0).sexpr()
+                iv = idx.as_long()
+                needed[seq_key] = max(needed.get(seq_key, -1), iv)
+        for i in range(e.num_args()):
+            _walk(e.arg(i))
+
+    _walk(expr)
+    if not needed:
+        return []
+
+    # Check if expr itself is a size equality that covers the access
+    # (e.g. list_len(s) == 2 covers index 0 and 1)
+    covered: dict[str, int] = {}
+    if z3.is_eq(expr) and expr.num_args() == 2:
+        for side, other in [(expr.arg(0), expr.arg(1)), (expr.arg(1), expr.arg(0))]:
+            if (z3.is_app(side) and side.decl().name() == "list_len"
+                    and _is_list_sort(side.arg(0).sort())
+                    and z3.is_int_value(other)):
+                sk = side.arg(0).sexpr()
+                covered[sk] = other.as_long()
+
+    guards = []
+    for seq_key, max_idx in needed.items():
+        if seq_key in covered and covered[seq_key] > max_idx:
+            continue
+        # Reconstruct guard: find the original list_elems arg
+        seq_expr = _find_seq_expr(expr, seq_key)
+        if seq_expr is not None:
+            from soteria.utils.z3_types import list_len as _list_len
+            guards.append(_list_len(seq_expr) > z3.IntVal(max_idx))
+    return guards
+
+
+def _find_seq_expr(expr: z3.ExprRef, target_sexpr: str) -> Optional[z3.ExprRef]:
+    """Find the Z3 list expression matching a given sexpr key."""
+    from soteria.utils.z3_types import is_list_sort as _is_list_sort
+    if not z3.is_app(expr):
+        return None
+    if _is_list_sort(expr.sort()) and expr.sexpr() == target_sexpr:
+        return expr
+    for i in range(expr.num_args()):
+        r = _find_seq_expr(expr.arg(i), target_sexpr)
+        if r is not None:
+            return r
+    if z3.is_quantifier(expr):
+        return _find_seq_expr(expr.body(), target_sexpr)
+    return None
 
 
 def _vc_json(**kwargs) -> str:

@@ -26,7 +26,22 @@ jobs:
         run: pip install -e ".[dev]"
 
       - name: Run unit tests
-        run: python -m pytest tests/test_list_dict_encoding.py tests/test_expr_parser.py tests/test_dsl_parser.py tests/test_progress.py tests/test_plan_serializer.py tests/test_planner_retry.py tests/test_time_travel.py -v -k "not airline_tools and not TestRewindSafety and not TestTimeTravelIntegration"
+        run: >-
+          python -m pytest
+          tests/test_list_dict_encoding.py
+          tests/test_expr_parser.py
+          tests/test_dsl_parser.py
+          tests/test_py_parser.py
+          tests/test_progress.py
+          tests/test_plan_serializer.py
+          tests/test_plan_serializer_v2.py
+          tests/test_planner_retry.py
+          tests/test_path_variable_analysis.py
+          tests/test_foreach_spec.py
+          tests/test_dafny_spec_emission.py
+          tests/test_verifier_fixes.py
+          tests/test_time_travel.py
+          -v -k "not airline_tools and not TestRewindSafety and not TestTimeTravelIntegration"
 
   # ------------------------------------------------------------------
   # Integration tests — full plan verification against the airline
@@ -54,4 +69,42 @@ jobs:
       - name: Run integration tests
         env:
           TAU2_DATA_DIR: ${{ github.workspace }}/benchmarks/dependencies/tau2-bench/data
-        run: python -m pytest tests/test_plan_verification.py tests/test_trace_evaluator.py tests/test_time_travel.py -v -k "not TestTimeTravelIntegration"
+        run: python -m pytest tests/test_plan_verification.py tests/test_trace_evaluator.py tests/test_time_travel.py -v -k "not TestTimeTravelIntegration and not TestDafnyBuiltinPlans"
+
+  # ------------------------------------------------------------------
+  # Dafny integration tests — verify built-in airline + retail plans
+  # with the Dafny backend. Requires tau2-bench submodule + Dafny 4.
+  # ------------------------------------------------------------------
+  dafny:
+    name: Dafny verification (airline + retail plans)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install Dafny
+        uses: dafny-lang/setup-dafny-action@v1
+        with:
+          dafny-version: "4.10.0"
+
+      - name: Install tau2-bench
+        run: pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+
+      - name: Install package + test dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Configure Dafny path
+        run: |
+          mkdir -p .soteria
+          echo '{"dafny_config": {"dafny_path": "dafny"}}' > .soteria/settings.json
+
+      - name: Run Dafny integration tests
+        env:
+          TAU2_DATA_DIR: ${{ github.workspace }}/benchmarks/dependencies/tau2-bench/data
+        run: python -m pytest tests/test_plan_verification.py::TestDafnyBuiltinPlans -v

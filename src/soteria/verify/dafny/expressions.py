@@ -356,9 +356,37 @@ def _translate_list_store(
         # Append: idx == |src| and len_expr == |src| + 1
         return f"({src_list_dfy} + [{val_dfy}])"
 
+    # Chain of Stores on a constant array → concrete seq literal [v0, v1, ...]
+    elements = _unpack_store_chain(store_expr)
+    if elements is not None:
+        elems_dfy = ", ".join(_e(v, ctx) for _, v in sorted(elements))
+        return f"[{elems_dfy}]"
+
     val_dfy = _e(val, ctx)
     idx_dfy = _e(idx, ctx)
     return f"/* list_store fallback */ [{val_dfy}]"
+
+
+def _unpack_store_chain(
+    expr: z3.ExprRef,
+) -> list[tuple[int, z3.ExprRef]] | None:
+    """Unpack Store(Store(...K(sort, default)..., i0, v0), iN, vN) into [(i, v), ...]."""
+    elements: list[tuple[int, z3.ExprRef]] = []
+    current = expr
+    while z3.is_app(current) and current.decl().kind() == z3.Z3_OP_STORE:
+        idx = current.arg(1)
+        val = current.arg(2)
+        if not z3.is_int_value(idx):
+            return None
+        elements.append((idx.as_long(), val))
+        current = current.arg(0)
+    if z3.is_app(current):
+        if current.decl().kind() == z3.Z3_OP_CONST_ARRAY:
+            return elements
+        # FreshConst array (e.g. from make_seq) is also a valid base
+        if z3.is_const(current) and current.decl().arity() == 0:
+            return elements
+    return None
 
 
 def _translate_dict_constructor(
@@ -516,10 +544,124 @@ def _translate_quantifier(expr: z3.ExprRef, ctx: ExprContext) -> str:
         subs.append(z3.Const(vname, vsort))
 
     subst_body = z3.substitute_vars(body, *subs)
+
+    # Try to unroll: ForAll(i, 0 <= i < |concrete_list| ==> P(list[i]))
+    # into P(list[0]) && P(list[1]) && ... — avoids nested index
+    # well-formedness issues in Dafny ensures clauses.
+    if num_vars == 1:
+        unrolled = _try_unroll_concrete_quantifier(subst_body, subs[0], is_forall, ctx)
+        if unrolled is not None:
+            return unrolled
+
     body_dfy = z3_expr_to_dafny(subst_body, ctx)
     binds = ", ".join(bindings)
     q = "forall" if is_forall else "exists"
     return f"({q} {binds} :: {body_dfy})"
+
+
+def _try_unroll_concrete_quantifier(
+    body: z3.ExprRef,
+    var: z3.ExprRef,
+    is_forall: bool,
+    ctx: ExprContext,
+) -> str | None:
+    """Unroll a quantifier bounded by a concrete list into a flat conjunction/disjunction.
+
+    Matches:  Implies(And(var >= 0, var < list_len(L)), P)
+    where L is a concrete sequence literal (from make_seq).
+    """
+    if not z3.is_implies(body):
+        return None
+    guard = body.arg(0)
+    inner = body.arg(1)
+
+    concrete_len = _extract_concrete_list_bound(guard, var)
+    if concrete_len is None or concrete_len > 16:
+        return None
+
+    # Find the concrete list expression used in the bound
+    list_expr = _extract_list_from_bound(guard, var)
+    if list_expr is None:
+        return None
+    elements = _try_extract_list_elements(list_expr)
+    if elements is None or len(elements) != concrete_len:
+        return None
+
+    parts = []
+    for elem in elements:
+        instantiated = z3.simplify(z3.substitute(inner, (var, elem)))
+        parts.append(z3_expr_to_dafny(instantiated, ctx))
+
+    op = " && " if is_forall else " || "
+    joined = op.join(f"({p})" for p in parts)
+    return f"({joined})"
+
+
+def _extract_concrete_list_bound(
+    guard: z3.ExprRef, var: z3.ExprRef,
+) -> int | None:
+    """If guard is And(var >= 0, var < list_len(L)) where L has concrete length, return that length."""
+    if not z3.is_and(guard):
+        return None
+    for i in range(guard.num_args()):
+        arg = guard.arg(i)
+        if not (z3.is_app(arg) and arg.decl().kind() in (z3.Z3_OP_LT, z3.Z3_OP_LE)):
+            continue
+        lhs, rhs = arg.arg(0), arg.arg(1)
+        # var < list_len(L)
+        if z3.is_app(rhs) and rhs.decl().name() == "list_len":
+            if str(lhs) == str(var):
+                len_arg = rhs.arg(0)
+                if z3.is_app(len_arg) and len_arg.num_args() == 2:
+                    len_val = len_arg.arg(1)
+                    if z3.is_int_value(len_val):
+                        return len_val.as_long()
+        # list_len(L) > var
+        if z3.is_app(lhs) and lhs.decl().name() == "list_len":
+            if str(rhs) == str(var):
+                len_arg = lhs.arg(0)
+                if z3.is_app(len_arg) and len_arg.num_args() == 2:
+                    len_val = len_arg.arg(1)
+                    if z3.is_int_value(len_val):
+                        return len_val.as_long()
+    return None
+
+
+def _extract_list_from_bound(
+    guard: z3.ExprRef, var: z3.ExprRef,
+) -> z3.ExprRef | None:
+    """Extract the list expression L from a bound guard containing list_len(L)."""
+    if not z3.is_and(guard):
+        return None
+    for i in range(guard.num_args()):
+        arg = guard.arg(i)
+        if not z3.is_app(arg):
+            continue
+        for j in range(arg.num_args()):
+            sub = arg.arg(j)
+            if z3.is_app(sub) and sub.decl().name() == "list_len":
+                return sub.arg(0)
+    return None
+
+
+def _try_extract_list_elements(
+    list_expr: z3.ExprRef,
+) -> list[z3.ExprRef] | None:
+    """Extract concrete elements from a ListArr constructed via make_seq."""
+    if not (z3.is_app(list_expr) and list_expr.num_args() == 2):
+        return None
+    elems_array = list_expr.arg(0)
+    len_val = list_expr.arg(1)
+    if not z3.is_int_value(len_val):
+        return None
+    n = len_val.as_long()
+    chain = _unpack_store_chain(elems_array)
+    if chain is None:
+        return None
+    idx_map = {idx: val for idx, val in chain}
+    if not all(i in idx_map for i in range(n)):
+        return None
+    return [idx_map[i] for i in range(n)]
 
 
 # ---------------------------------------------------------------------------

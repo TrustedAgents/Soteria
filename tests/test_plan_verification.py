@@ -911,3 +911,94 @@ class TestValidateInvokeBranches:
         errors = validate_plan_expressions(pdef, env.tool_registry, env.plan_registry)
         invoke_errors = [e for e in errors if "invoke" in e.lower() and "branch" in e.lower()]
         assert len(invoke_errors) == 0
+
+
+# ===========================================================================
+# DAFNY BACKEND: BUILT-IN PLAN VERIFICATION
+# ===========================================================================
+
+class TestDafnyBuiltinPlans:
+    """Verify built-in airline and retail plans pass with the Dafny backend.
+
+    Each plan is verified with all domain specs.  These are integration
+    tests that require the tau2-bench submodule AND Dafny installed.
+    """
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        from soteria.plan import Plan
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = airline_setup.setup(tr, pr)
+        all_specs_fn = result["specs"]["all"]
+        yield tr, pr, all_specs_fn
+        reset_solver()
+
+    @pytest.fixture(scope="class")
+    def retail_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        from soteria.plan import Plan
+        import retail_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = retail_setup.setup(tr, pr)
+        all_specs_fn = result["specs"]["all"]
+        yield tr, pr, all_specs_fn
+        reset_solver()
+
+    def _verify_builtin_plan(self, name, tr, pr, specs_fn):
+        from soteria.verify.verifier import verify_plan
+        plan = pr._plans[name]
+        specs = specs_fn()
+        verify_plan(plan, specs=specs, backend="dafny",
+                    tool_registry=tr, unrolling_bound=5)
+
+    # --- Airline plans (excluding book_flight) ---
+
+    @pytest.mark.slow
+    def test_airline_cancel_flight(self, airline_env):
+        self._verify_builtin_plan("cancel_flight", *airline_env)
+
+    @pytest.mark.slow
+    def test_airline_compensation(self, airline_env):
+        self._verify_builtin_plan("compensation", *airline_env)
+
+    @pytest.mark.slow
+    def test_airline_update_baggages(self, airline_env):
+        self._verify_builtin_plan("update_baggages", *airline_env)
+
+    @pytest.mark.slow
+    def test_airline_update_flights(self, airline_env):
+        self._verify_builtin_plan("update_flights", *airline_env)
+
+    @pytest.mark.slow
+    def test_airline_update_passengers(self, airline_env):
+        self._verify_builtin_plan("update_passengers", *airline_env)
+
+    # --- Retail plans ---
+
+    @pytest.mark.slow
+    def test_retail_cancel_order(self, retail_env):
+        self._verify_builtin_plan("cancel_order", *retail_env)
+
+    @pytest.mark.slow
+    def test_retail_exchange_order(self, retail_env):
+        self._verify_builtin_plan("exchange_order", *retail_env)
+
+    @pytest.mark.slow
+    def test_retail_modify_order_address(self, retail_env):
+        self._verify_builtin_plan("modify_order_address", *retail_env)
+
+    @pytest.mark.slow
+    def test_retail_modify_order_items(self, retail_env):
+        self._verify_builtin_plan("modify_order_items", *retail_env)
+
+    @pytest.mark.slow
+    def test_retail_modify_order_payment(self, retail_env):
+        self._verify_builtin_plan("modify_order_payment", *retail_env)
+
+    @pytest.mark.slow
+    def test_retail_return_order(self, retail_env):
+        self._verify_builtin_plan("return_order", *retail_env)

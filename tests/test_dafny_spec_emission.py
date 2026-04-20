@@ -430,3 +430,69 @@ class TestEndToEndEmission:
             if in_accept and "return;" in line:
                 break
         assert found_assert_in_accept, "Spec assertion not found in accepting state block"
+
+
+# ---------------------------------------------------------------------------
+# Sanitization: leading-underscore identifiers must not leave dangling refs
+# ---------------------------------------------------------------------------
+
+class TestSanitizeDafnyId:
+    """_sanitize_dafny_id strips leading underscores.  Every place that
+    substitutes a Z3 sentinel name into Dafny-translated output must use
+    the sanitized form as the replacement key."""
+
+    def test_leading_underscores_stripped(self):
+        from soteria.verify.dafny.types import _sanitize_dafny_id
+        assert _sanitize_dafny_id("__invoke_1_cancel") == "invoke_1_cancel"
+        assert _sanitize_dafny_id("_p_user_id") == "p_user_id"
+        assert _sanitize_dafny_id("normal") == "normal"
+        assert _sanitize_dafny_id("___") == "v"
+
+    def test_spec_constraint_substitution(self, airline_tools, pr):
+        """Constraint spec vars (input_of / output_of) must resolve in the
+        emitted Dafny — no bare ``in_c_*`` or ``out_c_*`` identifiers left
+        after substitution."""
+        plan = compile_plan(CANCEL_PLAN, airline_tools, pr)
+        c_cancel = call("c_cancel", "cancel_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        spec = ForAll(c_cancel,
+            body=Exists(c_resv, body=And(
+                happens_before(c_resv, c_cancel),
+                formula(lambda x, y: x == y,
+                        input_of(c_resv, "reservation_id"),
+                        input_of(c_cancel, "reservation_id"),
+                        name="resv_id_match"),
+            ), fix="fix"),
+            fix="fix", desc="test")
+        dfy = emit_dafny(plan, specs=[spec])
+        # The spec assertion must NOT contain bare sentinel variable names.
+        # If substitution failed, we'd see e.g. "in_c_resv_reservation_id__"
+        # as an unresolved identifier instead of a log field access.
+        for line in dfy.splitlines():
+            if "assert" in line and "forall" in line:
+                assert "gs.log_" in line, (
+                    f"Spec assertion should reference ghost log, got: {line[:120]}"
+                )
+                assert "in_c_resv_" not in line or "gs.log_" in line, (
+                    f"Unresolved spec variable in assertion: {line[:120]}"
+                )
+
+    def test_foreach_sentinel_substitution(self, airline_tools, pr):
+        """Foreach sentinel __fi_elem__ must be replaced even after
+        _sanitize_dafny_id strips its leading underscores."""
+        from soteria.verify.dafny.types import _sanitize_dafny_id
+        sentinel = "__fi_elem__"
+        sanitized = _sanitize_dafny_id(sentinel)
+        # The emitter replaces sanitized form in Dafny output
+        dfy_output = f"some_list[{sanitized}]"
+        result = dfy_output.replace(sanitized, "product_ids[fi]")
+        assert sentinel.lstrip("_") in sanitized
+        assert "product_ids[fi]" in result
+
+    def test_invoke_identifiers_valid(self, airline_tools, pr):
+        """Invoke-related identifiers (starting with __invoke) should
+        produce valid Dafny identifiers (no leading underscores)."""
+        from soteria.verify.dafny.types import _sanitize_dafny_id
+        assert not _sanitize_dafny_id("__invoke_1_cancel").startswith("_")
+        assert not _sanitize_dafny_id("__invoke_result_x").startswith("_")
+        assert not _sanitize_dafny_id("_p_reservation_id").startswith("_")

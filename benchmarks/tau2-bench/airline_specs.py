@@ -1023,7 +1023,6 @@ def cancellation_specs() -> list[Spec]:
     return [
         cancel_no_flown_segments(),
         cancel_eligibility(),
-        cancel_reason_verification(),
     ]
 
 

@@ -149,6 +149,29 @@ _ERROR_PATTERN = re.compile(
     r"(?P<prefix>.*?)[\(:](?P<line>\d+)[,:](?P<col>\d+)\)?[:\s]+[Ee]rror(?::?\s*(?P<detail>.*))?",
 )
 
+_TRANSLATION_ERROR_PATTERNS = (
+    "unresolved identifier",
+    "does not exist in datatype",
+    "member .* does not exist",
+    "type mismatch",
+    "undeclared",
+    "cannot declare identifier",
+    "not a type",
+    "resolution/type error",
+    "invalid UnaryExpression",
+    "wrong number of",
+    "not a function",
+)
+
+_TRANSLATION_ERROR_RE = re.compile(
+    "|".join(_TRANSLATION_ERROR_PATTERNS), re.IGNORECASE
+)
+
+
+def _is_translation_error(dafny_detail: str) -> bool:
+    """Check if a Dafny error message indicates a translation bug."""
+    return bool(dafny_detail and _TRANSLATION_ERROR_RE.search(dafny_detail))
+
 
 def _parse_dafny_errors(dfy_source: str, dafny_output: str) -> list[VerificationError]:
     """Parse Dafny output and extract errors with @vc metadata.
@@ -172,6 +195,26 @@ def _parse_dafny_errors(dfy_source: str, dafny_output: str) -> list[Verification
 
         if 0 <= lineno < len(lines):
             line = lines[lineno]
+
+            # Detect resolution/type errors that indicate emitter bugs,
+            # regardless of whether the line has a @vc annotation.
+            if _is_translation_error(dafny_detail):
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Dafny translation error at line {lineno + 1}: "
+                        f"{dafny_detail}  |  src: {src_snippet}"
+                    ),
+                    spec="DafnyTranslationError",
+                    fix=(
+                        "This error indicates the Dafny emitter produced "
+                        "code that Dafny cannot resolve or type-check. "
+                        "This is a bug in the Dafny backend."
+                    ),
+                    line=lineno + 1,
+                ))
+                continue
+
             vc_match = re.search(r'// @vc(\{.*\})', line)
             if vc_match:
                 try:

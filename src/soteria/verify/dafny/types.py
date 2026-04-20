@@ -101,6 +101,10 @@ def _translate_datatype(sort: z3.DatatypeSortRef, decls: DeclTracker) -> str:
     if name.startswith("Union3_"):
         return _translate_union3(sort, decls)
 
+    # PResult types from sub-plan invocations (multi-constructor: accepted | halted)
+    if name.startswith("PResult_"):
+        return _translate_multi_ctor(sort, decls)
+
     # Custom datatype (from to_z3_datatype)
     return _translate_custom(sort, decls)
 
@@ -202,6 +206,33 @@ def _translate_union3(sort: z3.DatatypeSortRef, decls: DeclTracker) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Multi-constructor datatypes (PResult, etc.)
+# ---------------------------------------------------------------------------
+
+def _translate_multi_ctor(sort: z3.DatatypeSortRef, decls: DeclTracker) -> str:
+    dfy_name = sort.name()
+    if decls.has(dfy_name):
+        return dfy_name
+
+    ctors = []
+    for ci in range(sort.num_constructors()):
+        ctor = sort.constructor(ci)
+        ctor_name = _sanitize_dafny_id(ctor.name())
+        fields = []
+        for ai in range(ctor.arity()):
+            acc = sort.accessor(ci, ai)
+            ft = z3_sort_to_dafny(acc.range(), decls)
+            fields.append(f"{_sanitize_dafny_id(acc.name())}: {ft}")
+        if fields:
+            ctors.append(f"{ctor_name}({', '.join(fields)})")
+        else:
+            ctors.append(ctor_name)
+
+    decls.add(dfy_name, f"datatype {dfy_name} = {' | '.join(ctors)}")
+    return dfy_name
+
+
+# ---------------------------------------------------------------------------
 # Custom datatype (from to_z3_datatype — single constructor "make")
 # ---------------------------------------------------------------------------
 
@@ -240,6 +271,7 @@ def _dafny_field_name(z3_name: str, type_name: str) -> str:
 def _sanitize_dafny_id(name: str) -> str:
     """Make a string safe as a Dafny identifier."""
     out = name.replace("$", "d_").replace("!", "_").replace("-", "_")
+    out = out.lstrip("_") or "v"
     if out in _DAFNY_RESERVED:
         return f"v_{out}"
     return out

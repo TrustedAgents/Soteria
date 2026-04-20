@@ -434,9 +434,10 @@ def _emit_constraint(spec, ctx: _EmitCtx) -> str | None:
     # Translate to Dafny
     dfy = z3_expr_to_dafny(pred, ctx.expr_ctx)
 
-    # Substitute z3 constant names with log field access expressions
+    # Substitute z3 constant names with log field access expressions.
+    # Use sanitized names since z3_expr_to_dafny applies _sanitize_dafny_id.
     for z3_name, dafny_access in dafny_substitutions:
-        dfy = dfy.replace(z3_name, dafny_access)
+        dfy = dfy.replace(_sanitize_dafny_id(z3_name), dafny_access)
 
     return dfy
 
