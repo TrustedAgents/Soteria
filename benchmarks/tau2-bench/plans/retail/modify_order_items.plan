@@ -5,9 +5,16 @@ def modify_order_items(email: str, first_name: str, last_name: str, zip: str, or
     def authenticate():
         if email != '':
             user_id = call(find_user_id_by_email, email)
-            goto(lookup_order)
+            goto(validate_auth)
         elif first_name != '' and last_name != '' and zip != '':
             user_id = call(find_user_id_by_name_zip, first_name, last_name, zip)
+            goto(validate_auth)
+        else:
+            goto(not_allowed)
+
+    @state
+    def validate_auth():
+        if user_id != '':
             goto(lookup_order)
         else:
             goto(not_allowed)
@@ -19,7 +26,7 @@ def modify_order_items(email: str, first_name: str, last_name: str, zip: str, or
 
     @state
     def check_status():
-        if order.status == 'pending' and order.user_id == user_id:
+        if order.status == 'pending' and order.user_id == user_id and order.status != 'cancelled' and order.status != 'exchange requested' and order.status != 'return requested':
             user = call(get_user_details, user_id)
             goto(select_items)
         else:
@@ -59,7 +66,7 @@ def modify_order_items(email: str, first_name: str, last_name: str, zip: str, or
         payment_method_id: str = llm_eval(
             infer(user, order),
             hint='Select a payment method from user.payment_methods to pay or receive refund for the item price difference. If using a gift card, it must have enough balance. Return just the payment_method_id string.',
-            ensures=payment_method_id != '' and (payment_method_id in user.payment_methods),
+            ensures=payment_method_id != '' and (payment_method_id in user.payment_methods) and (not Union3_CreditCard_GiftCard_Paypal.is_mid(user.payment_methods[payment_method_id]) or user.payment_methods[payment_method_id].mid_value.balance > 0),
         )
         goto(do_modify)
 

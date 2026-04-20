@@ -203,10 +203,6 @@ def _topological_order(plan: Plan) -> list[str]:
     return result
 
 
-# Module-level state for passing solver reason between functions.
-# DEPRECATED: _check_pc_sat now returns the reason directly.
-# Kept only for backward compatibility with external callers.
-_last_unknown_reason: str = ""
 
 
 def _check_pc_sat(
@@ -225,7 +221,6 @@ def _check_pc_sat(
     feasibility checks (where we only need to show a satisfying assignment
     exists — dropping constraints can only add models, never remove them).
     """
-    global _last_unknown_reason
     solver = z3.Solver()
     solver.set("timeout", 10000)
     solver.set("max_memory", _Z3_MAX_MEMORY)
@@ -242,7 +237,6 @@ def _check_pc_sat(
     reason = ""
     if result == z3.unknown:
         reason = solver.reason_unknown()
-        _last_unknown_reason = reason  # backward compat
     return result, reason
 
 

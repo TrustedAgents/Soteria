@@ -245,7 +245,13 @@ def setup_litellm_env(model: str | None = None) -> None:
         Provider is extracted from the prefix. If None, uses the default provider.
     """
     provider = _provider_key_from_model(model)
-    settings = load_settings(provider=provider)
+    try:
+        settings = load_settings(provider=provider)
+    except ValueError:
+        # Provider not configured in settings.json — env vars may already be
+        # set by a prior call (e.g., Snowflake setup also sets OPENAI_API_KEY).
+        logger.debug(f"Provider '{provider}' not found in settings.json, skipping litellm env setup")
+        return
 
     api_key = settings.get("api_key")
     base_url = settings.get("base_url")
@@ -274,6 +280,26 @@ def setup_litellm_env(model: str | None = None) -> None:
             match = re.match(r"https://([^.]+)\.snowflakecomputing\.com", base_url)
             if match:
                 os.environ["SNOWFLAKE_ACCOUNT_ID"] = match.group(1)
+
+        # Also set OpenAI env vars so that litellm can call the Snowflake
+        # endpoint as an OpenAI-compatible API (used by tau2's user simulator
+        # via the openai/ model prefix).
+        if api_key:
+            os.environ["OPENAI_API_KEY"] = api_key
+        if base_url:
+            os.environ["OPENAI_API_BASE"] = base_url
+
+        # Disable SSL verification for litellm when using Snowflake.
+        # litellm lowercases hostnames internally, which causes SSL certificate
+        # mismatch errors with Snowflake endpoints that have mixed-case hostnames.
+        # Only applies when SNOWFLAKE_DISABLE_SSL_VERIFY=1 is set (opt-in).
+        if os.environ.get("SNOWFLAKE_DISABLE_SSL_VERIFY", "").strip() in ("1", "true", "yes"):
+            try:
+                import litellm as _litellm
+                _litellm.ssl_verify = False
+                logger.debug("Disabled litellm SSL verification for Snowflake (SNOWFLAKE_DISABLE_SSL_VERIFY=1)")
+            except ImportError:
+                pass
 
     elif provider == "azure":
         if api_key:

@@ -160,8 +160,8 @@ def _tokenize(text: str) -> list[_Token]:
                 )
             elif char == '"':
                 fix = (
-                    "Double-quoted strings are not supported. "
-                    "Use single quotes instead: 'hello'."
+                    "Both single- and double-quoted strings are supported. "
+                    "Check for unmatched or nested quotes."
                 )
             elif char in ('&', '|', '!'):
                 fix = (
