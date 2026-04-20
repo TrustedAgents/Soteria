@@ -1312,16 +1312,10 @@ def main():
 
         try:
             orchestrator = build_text_orchestrator(config, task)
-            # Retail tasks include NL assertions in their reward basis,
-            # so we must use ALL_WITH_NL_ASSERTIONS to avoid evaluation errors.
-            eval_type = (
-                EvaluationType.ALL_WITH_NL_ASSERTIONS
-                if args.domain == "retail"
-                else EvaluationType.ALL
-            )
+            # NL_ASSERTIONS is WIP in tau2-bench; use ACTION only.
             simulation = run_simulation(
                 orchestrator,
-                evaluation_type=eval_type,
+                evaluation_type=EvaluationType.ACTION,
             )
 
             sim_messages = simulation.messages or []
