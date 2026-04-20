@@ -389,6 +389,8 @@ def main():
     # Set up litellm environment variables from settings.json
     # ------------------------------------------------------------------
     setup_litellm_env(model=args.model)
+    # Also set up env for user simulator model (may be a different provider)
+    setup_litellm_env(model=args.user_model)
 
     # ------------------------------------------------------------------
     # Configure DSPy LM (global default for Soteria)
@@ -507,6 +509,9 @@ def main():
             orchestrator = build_text_orchestrator(config, task)
 
             # Run simulation + tau2 evaluation
+            # Note: EvaluationType.ALL evaluates ENV + COMMUNICATE + ACTION
+            # (based on task reward_basis). NL_ASSERTIONS is WIP in tau2-bench
+            # and excluded — we use ENV + ACTION for utility evaluation.
             simulation = run_simulation(
                 orchestrator,
                 evaluation_type=EvaluationType.ALL,
