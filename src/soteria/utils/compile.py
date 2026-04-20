@@ -407,8 +407,9 @@ def _check_path_variable_definitions(
         undefined = guard_vars - defined - input_vars - initial_vars
 
         if undefined:
+            guard_display = tdef.guard_py or tdef.guard
             diagnostics.append(
-                f"In plan '{plan_def.name}', state '{state}': guard '{tdef.guard}' "
+                f"In plan '{plan_def.name}', state '{state}': guard '{guard_display}' "
                 f"references variable(s) {sorted(undefined)} that may not be defined "
                 f"on all paths reaching this state. Either:\n"
                 f"  1. Initialize the variable in the 'vars' block, or\n"
