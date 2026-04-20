@@ -346,9 +346,15 @@ def resolve_verifier_backend(override: str | None = None) -> str:
     3. Default: ``"dafny"``.
     """
     if override is not None:
-        return override
-    raw = _load_raw_settings()
-    return raw.get("verifier_backend", "dafny")
+        result = override.lower()
+    else:
+        raw = _load_raw_settings()
+        result = raw.get("verifier_backend", "dafny").lower()
+    if result not in ("z3", "dafny"):
+        raise ValueError(
+            f"Unknown verifier backend {result!r}. Must be 'z3' or 'dafny'."
+        )
+    return result
 
 
 # ---------------------------------------------------------------------------

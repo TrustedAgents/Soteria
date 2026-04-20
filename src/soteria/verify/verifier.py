@@ -229,7 +229,7 @@ def verify_plan(
     specs: list[Spec] | None = None,
     backend: str | None = None,
     tool_registry: ToolRegistry | None = None,
-    unrolling_bound: int = 5,
+    unrolling_bound: int | None = 5,
 ) -> Plan:
     """Verify a plan for well-formedness and spec compliance.
 

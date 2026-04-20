@@ -320,18 +320,61 @@ def _translate_list_constructor(
     if z3.is_app(elems_arg) and elems_arg.decl().kind() == z3.Z3_OP_STORE:
         return _translate_list_store(elems_arg, len_arg, ctx)
 
-    # Lambda pattern → map, concat, or reverse
-    if z3.is_app(elems_arg) and elems_arg.decl().kind() == z3.Z3_OP_AS_ARRAY:
-        # Lambda-based list construction
-        pass
-
-    # If elems is a Lambda (directly), attempt sequence comprehension
-    if z3.is_quantifier(elems_arg):
-        pass
+    # Lambda pattern → concat or reverse
+    if z3.is_quantifier(elems_arg) and elems_arg.num_vars() == 1:
+        concat = _try_translate_concat(elems_arg, len_arg, ctx)
+        if concat is not None:
+            return concat
 
     # Fall back to opaque representation
     ctx.helpers_needed.add("SeqFromArray")
     return f"SeqFromArray({_e(elems_arg, ctx)}, {_e(len_arg, ctx)})"
+
+
+def _try_translate_concat(
+    lambda_expr: z3.ExprRef,
+    len_arg: z3.ExprRef,
+    ctx: ExprContext,
+) -> str | None:
+    """Detect list_concat pattern and translate to ``a + b``.
+
+    Pattern: Lambda([i], If(i < list_len(a), list_elems(a)[i], list_elems(b)[i - list_len(a)]))
+    with length = list_len(a) + list_len(b).
+    """
+    body = lambda_expr.body()
+    if not (z3.is_app(body) and body.decl().kind() == z3.Z3_OP_ITE):
+        return None
+    cond = body.arg(0)
+    then_branch = body.arg(1)
+    else_branch = body.arg(2)
+
+    # cond: Var(0) < list_len(a)
+    if not (z3.is_app(cond) and cond.decl().kind() == z3.Z3_OP_LT):
+        return None
+    if not z3.is_var(cond.arg(0)):
+        return None
+    len_a_expr = cond.arg(1)
+    if not (z3.is_app(len_a_expr) and len_a_expr.decl().name() == "list_len"):
+        return None
+    list_a = len_a_expr.arg(0)
+
+    # then: Select(list_elems(a), Var(0))
+    if not (z3.is_app(then_branch) and then_branch.decl().kind() == z3.Z3_OP_SELECT):
+        return None
+    then_arr = then_branch.arg(0)
+    if not (z3.is_app(then_arr) and then_arr.decl().name() == "list_elems"
+            and then_arr.arg(0).eq(list_a)):
+        return None
+
+    # else: Select(list_elems(b), Var(0) - list_len(a))
+    if not (z3.is_app(else_branch) and else_branch.decl().kind() == z3.Z3_OP_SELECT):
+        return None
+    else_arr = else_branch.arg(0)
+    if not (z3.is_app(else_arr) and else_arr.decl().name() == "list_elems"):
+        return None
+    list_b = else_arr.arg(0)
+
+    return f"({_e(list_a, ctx)} + {_e(list_b, ctx)})"
 
 
 def _translate_list_store(
@@ -353,8 +396,12 @@ def _translate_list_store(
         idx_dfy = _e(idx, ctx)
         val_dfy = _e(val, ctx)
 
-        # Append: idx == |src| and len_expr == |src| + 1
-        return f"({src_list_dfy} + [{val_dfy}])"
+        # Distinguish append vs set by checking the length expression.
+        # Append: mk_list(Store(list_elems(s), list_len(s), v), list_len(s)+1)
+        # Set:    mk_list(Store(list_elems(s), i, v), list_len(s))
+        if _is_append_pattern(idx, len_expr, src_list):
+            return f"({src_list_dfy} + [{val_dfy}])"
+        return f"{src_list_dfy}[{idx_dfy} := {val_dfy}]"
 
     # Chain of Stores on a constant array → concrete seq literal [v0, v1, ...]
     elements = _unpack_store_chain(store_expr)
@@ -365,6 +412,29 @@ def _translate_list_store(
     val_dfy = _e(val, ctx)
     idx_dfy = _e(idx, ctx)
     return f"/* list_store fallback */ [{val_dfy}]"
+
+
+def _is_append_pattern(
+    idx: z3.ExprRef, len_expr: z3.ExprRef, src_list: z3.ExprRef,
+) -> bool:
+    """Check if Store index == list_len(src) and new len == list_len(src) + 1.
+
+    This distinguishes append (add element at end) from set (update at index).
+    List concatenation uses a Lambda encoding and is handled separately.
+    """
+    if not (z3.is_app(idx) and idx.decl().name() == "list_len"
+            and idx.num_args() == 1 and idx.arg(0).eq(src_list)):
+        return False
+    if z3.is_app(len_expr) and len_expr.decl().kind() == z3.Z3_OP_ADD:
+        for i in range(len_expr.num_args()):
+            arg = len_expr.arg(i)
+            if z3.is_int_value(arg) and arg.as_long() == 1:
+                other = len_expr.arg(1 - i) if len_expr.num_args() == 2 else None
+                if (other is not None and z3.is_app(other)
+                        and other.decl().name() == "list_len"
+                        and other.arg(0).eq(src_list)):
+                    return True
+    return False
 
 
 def _unpack_store_chain(

@@ -496,3 +496,97 @@ class TestSanitizeDafnyId:
         assert not _sanitize_dafny_id("__invoke_1_cancel").startswith("_")
         assert not _sanitize_dafny_id("__invoke_result_x").startswith("_")
         assert not _sanitize_dafny_id("_p_reservation_id").startswith("_")
+
+
+class TestListStoreTranslation:
+    """_translate_list_store must distinguish append from set-at-index."""
+
+    def test_append_emits_concat(self):
+        """mk_list(Store(list_elems(s), list_len(s), v), list_len(s)+1) → s + [v]"""
+        from soteria.utils.z3_types import list_sort, list_elems, list_len
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        s = z3.Const("my_list", ls)
+        mk = ls.constructor(0)
+        val = z3.IntVal(42)
+        # Append pattern: Store at index == list_len(s), new len == list_len(s)+1
+        new_elems = z3.Store(list_elems(s), list_len(s), val)
+        appended = mk(new_elems, list_len(s) + 1)
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(appended, ctx)
+        assert "+" in dfy and "[42]" in dfy, (
+            f"Append should emit 's + [42]', got: {dfy}"
+        )
+        assert ":=" not in dfy, (
+            f"Append should NOT emit update syntax ':=', got: {dfy}"
+        )
+
+    def test_concat_emits_plus(self):
+        """list_concat(a, b) → a + b"""
+        from soteria.utils.z3_types import list_sort, list_concat
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        a = z3.Const("xs", ls)
+        b = z3.Const("ys", ls)
+        concat = list_concat(a, b)
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(concat, ctx)
+        assert dfy == "(xs + ys)", f"Concat should emit '(xs + ys)', got: {dfy}"
+
+    def test_concat_left_nested(self):
+        """(xs + ys) + zs"""
+        from soteria.utils.z3_types import list_sort, list_concat
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        xs, ys, zs = z3.Const("xs", ls), z3.Const("ys", ls), z3.Const("zs", ls)
+        result = list_concat(list_concat(xs, ys), zs)
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(result, ctx)
+        assert dfy == "((xs + ys) + zs)", f"Expected '((xs + ys) + zs)', got: {dfy}"
+
+    def test_concat_right_nested(self):
+        """xs + (ys + zs)"""
+        from soteria.utils.z3_types import list_sort, list_concat
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        xs, ys, zs = z3.Const("xs", ls), z3.Const("ys", ls), z3.Const("zs", ls)
+        result = list_concat(xs, list_concat(ys, zs))
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(result, ctx)
+        assert dfy == "(xs + (ys + zs))", f"Expected '(xs + (ys + zs))', got: {dfy}"
+
+    def test_set_emits_update(self):
+        """mk_list(Store(list_elems(s), i, v), list_len(s)) → s[i := v]"""
+        from soteria.utils.z3_types import list_sort, list_elems, list_len
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        s = z3.Const("my_list", ls)
+        mk = ls.constructor(0)
+        val = z3.IntVal(99)
+        idx = z3.IntVal(2)
+        # Set pattern: Store at concrete index, same length
+        new_elems = z3.Store(list_elems(s), idx, val)
+        updated = mk(new_elems, list_len(s))
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(updated, ctx)
+        assert ":=" in dfy, (
+            f"Set-at-index should emit 's[i := v]', got: {dfy}"
+        )
+        assert "+" not in dfy, (
+            f"Set-at-index should NOT emit append '+', got: {dfy}"
+        )

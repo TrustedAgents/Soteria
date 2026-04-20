@@ -152,6 +152,8 @@ def emit_ghost_update(
     ctx: ExprContext,
     indent: str,
     spec_actions: set[str] | None = None,
+    *,
+    tid: int,
 ) -> list[str]:
     """Generate Dafny statements to update ghost state after a transition.
 
@@ -230,7 +232,7 @@ def emit_ghost_update(
             # Use a saved index so facts survive subsequent appends to
             # the same log (append-only: idx stays valid, entry unchanged).
             log = f"gs.log_{safe_action}"
-            idx_var = f"gi_{safe_action}_{id(t)}"
+            idx_var = f"gi_{safe_action}_{tid}"
             # Use method-level ghost var so facts survive to accepting state
             lines.append(f"{indent}{idx_var} := |{log}| - 1;")
             entry = f"{log}[{idx_var}]"

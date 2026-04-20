@@ -129,6 +129,9 @@ def _is_list(sort: z3.SortRef) -> bool:
     )
 
 
+_NONE_SENTINEL = "$__none__"
+
+
 def _is_optional_sort(sort: z3.SortRef) -> bool:
     return (
         isinstance(sort, z3.DatatypeSortRef)
@@ -348,7 +351,10 @@ class _Parser:
             op_tok = self.advance()
             op = op_tok.value
             right = self.parse_add()
-            left, right = self._coerce_optional(left, right)
+            if op in ("==", "!="):
+                coerced = self._coerce_optional_cmp(left, right, op)
+                if coerced is not None:
+                    return coerced
             try:
                 if op == ">":
                     return left > right
@@ -371,36 +377,53 @@ class _Parser:
                 )
         return left
 
-    def _coerce_optional(
-        self, left: z3.ExprRef, right: z3.ExprRef,
-    ) -> tuple[z3.ExprRef, z3.ExprRef]:
-        """Coerce None/$__none__ comparisons with Optional types.
+    def _coerce_optional_cmp(
+        self,
+        left: z3.ExprRef,
+        right: z3.ExprRef,
+        op: str,
+    ) -> z3.BoolRef | None:
+        """Coerce Optional comparisons using recognizers and accessors.
 
-        - ``x == None`` where x is Optional_T  →  ``x == Optional_T.none()``
-        - ``x == val`` where x is Optional_T and val is T  →  ``x == Optional_T.some(val)``
+        - ``x == None``  →  ``is_none(x)``
+        - ``x != None``  →  ``is_some(x)``
+        - ``x == val``   →  ``is_some(x) AND x.value == val``
+        - ``x != val``   →  ``is_none(x) OR x.value != val``
         """
-        none_name = "d___none__"  # after _sanitize: $__none__ → d___none__
-        l_is_none = z3.is_const(left) and left.decl().name() == none_name
-        r_is_none = z3.is_const(right) and right.decl().name() == none_name
+        l_is_none = z3.is_const(left) and left.decl().name() == _NONE_SENTINEL
+        r_is_none = z3.is_const(right) and right.decl().name() == _NONE_SENTINEL
 
-        if l_is_none and _is_optional_sort(right.sort()):
-            return right.sort().constructor(0)(), right
+        opt_expr = opt_sort = other = None
         if r_is_none and _is_optional_sort(left.sort()):
-            return left, left.sort().constructor(0)()
-        if l_is_none or r_is_none:
-            return left, right
-
-        # x == val where x is Optional and val is the inner type → x == some(val)
-        if _is_optional_sort(left.sort()) and not _is_optional_sort(right.sort()):
+            opt_expr, opt_sort = left, left.sort()
+        elif l_is_none and _is_optional_sort(right.sort()):
+            opt_expr, opt_sort = right, right.sort()
+        elif _is_optional_sort(left.sort()) and not _is_optional_sort(right.sort()):
             inner = _optional_inner_sort(left.sort())
             if inner is not None and right.sort() == inner:
-                return left, left.sort().constructor(1)(right)
-        if _is_optional_sort(right.sort()) and not _is_optional_sort(left.sort()):
+                opt_expr, opt_sort, other = left, left.sort(), right
+        elif _is_optional_sort(right.sort()) and not _is_optional_sort(left.sort()):
             inner = _optional_inner_sort(right.sort())
             if inner is not None and left.sort() == inner:
-                return right.sort().constructor(1)(left), right
+                opt_expr, opt_sort, other = right, right.sort(), left
 
-        return left, right
+        if opt_sort is None:
+            return None
+
+        is_none = opt_sort.recognizer(0)(opt_expr)
+        is_some = opt_sort.recognizer(1)(opt_expr)
+
+        if other is None:
+            # x == None / x != None
+            return is_none if op == "==" else is_some
+
+        # x == val / x != val
+        accessor = opt_sort.accessor(1, 0)
+        val_cmp = accessor(opt_expr) == other if op == "==" else accessor(opt_expr) != other
+        if op == "==":
+            return z3.And(is_some, val_cmp)
+        else:
+            return z3.Or(is_none, val_cmp)
 
     def parse_add(self) -> z3.ExprRef:
         left = self.parse_mul()
@@ -642,6 +665,11 @@ class _Parser:
             self.advance()
             sort = self.env.get("$__result__", z3.IntSort())
             return z3.Const("$__result__", sort)
+
+        # $__none__ — None literal sentinel (from py_parser)
+        if tok.kind == "ID" and tok.value == "$__none__":
+            self.advance()
+            return z3.Const(_NONE_SENTINEL, z3.IntSort())
 
         # Variable / identifier
         if tok.kind == "ID":

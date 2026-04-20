@@ -36,9 +36,16 @@ class EmitterContext:
     plan: Plan
     decls: DeclTracker = field(default_factory=DeclTracker)
     expr_ctx: ExprContext = field(init=False)
+    _transition_ids: dict[int, int] = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         self.expr_ctx = ExprContext(decls=self.decls)
+        for i, t in enumerate(self.plan.transitions):
+            self._transition_ids[id(t)] = i
+
+    def tid(self, t: Transition) -> int:
+        """Return a deterministic integer ID for a transition."""
+        return self._transition_ids[id(t)]
 
 
 def emit_dafny(plan: Plan, specs: Optional[list] = None) -> str:
@@ -182,7 +189,7 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
         for t in plan.transitions:
             if t.action in spec_actions and plan.contracts.get(t.action):
                 safe = _sanitize_dafny_id(t.action)
-                lines.append(f"  ghost var gi_{safe}_{id(t)}: int := -1;")
+                lines.append(f"  ghost var gi_{safe}_{ctx.tid(t)}: int := -1;")
     lines.append("")
 
     # Build state numbering in topological order
@@ -381,7 +388,7 @@ def _emit_transition_body(
     if t.llm_eval_spec is not None:
         lines.extend(_emit_llm_eval(ctx, t, depth))
         lines.extend(_emit_variable_updates(ctx, t, depth))
-        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions))
+        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
         lines.append(f"{indent}cur_state := {dst_id};")
         return lines
 
@@ -389,7 +396,7 @@ def _emit_transition_body(
     if t.foreach_spec is not None:
         lines.extend(_emit_foreach(ctx, t, depth))
         lines.extend(_emit_variable_updates(ctx, t, depth))
-        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions))
+        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
         lines.append(f"{indent}cur_state := {dst_id};")
         return lines
 
@@ -397,7 +404,7 @@ def _emit_transition_body(
     if t.is_sub_plan:
         lines.extend(_emit_invoke(ctx, t, depth))
         lines.extend(_emit_variable_updates(ctx, t, depth))
-        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions))
+        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
         lines.append(f"{indent}cur_state := {dst_id};")
         return lines
 
@@ -433,7 +440,7 @@ def _emit_transition_body(
     lines.extend(_emit_variable_updates(ctx, t, depth))
 
     # Ghost state updates
-    lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions))
+    lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
 
     # Goto destination state
     lines.append(f"{indent}cur_state := {dst_id};")
@@ -817,7 +824,7 @@ def _emit_ghost_index_hints(ctx: EmitterContext, indent: str) -> list[str]:
         if contract is None:
             continue
         safe = _sanitize_dafny_id(t.action)
-        gi = f"gi_{safe}_{id(t)}"
+        gi = f"gi_{safe}_{ctx.tid(t)}"
         log = f"gs.log_{safe}"
         entry = f"{log}[{gi}]"
         param_asserts = []

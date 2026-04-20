@@ -435,6 +435,128 @@ class TestVerifierTimeout:
 
 
 # ===========================================================================
+# Optional coercion: None → Optional_T.none(), val → Optional_T.some(val)
+# ===========================================================================
+
+class TestOptionalCoercion:
+    """End-to-end: Python None/value in guards compiles to Optional constructors."""
+
+    @pytest.fixture(scope="class")
+    def opt_env(self):
+        """Registry with a tool returning a type that has an Optional field."""
+        from soteria.utils.compile import ToolRegistry, tool_def_from_callable
+        from dataclasses import dataclass
+        from typing import Optional
+
+        @dataclass
+        class Item:
+            name: str
+            tag: Optional[str] = None
+
+        def get_item(item_id: str) -> Item:
+            return Item(name="", tag=None)
+
+        tr = ToolRegistry()
+        tool_def_from_callable(get_item, tr, pre="item_id != ''")
+        return tr
+
+    def _get_item_and_opt_sort(self, opt_env):
+        """Return (Item z3 sort, Optional_str sort) from the registry."""
+        item_sort = opt_env.nominal_ctx["Item"]
+        tag_acc = item_sort.accessor(0, 1)
+        return item_sort, tag_acc.range()
+
+    def test_none_comparison_compiles(self, opt_env):
+        """``item.tag == None`` compiles to is_none(item.tag)."""
+        from soteria.plan import Plan
+        from soteria.utils.compile import PlanRegistry
+
+        plan_text = '''
+def main():
+    item_id: str = 'x'
+
+    @state
+    def lookup():
+        item = call(get_item, item_id)
+        goto(check)
+
+    @state
+    def check():
+        if item.tag == None:
+            goto(done)
+        else:
+            goto(done)
+
+    accepting(done)
+'''
+        pr = PlanRegistry()
+        plans = Plan.parse_from(plan_text, opt_env, pr)
+        plan = plans["main"]
+        guards = [t.guard for t in plan.transitions if t.src == "check"]
+        assert len(guards) >= 2
+        none_guard = guards[0]
+
+        # Build the expected expression: is_none(item.tag)
+        item_sort, opt_sort = self._get_item_and_opt_sort(opt_env)
+        item_const = z3.Const("item", item_sort)
+        tag_acc = item_sort.accessor(0, 1)
+        expected = opt_sort.recognizer(0)(tag_acc(item_const))
+
+        s = z3.Solver()
+        s.add(none_guard != expected)
+        assert s.check() == z3.unsat, (
+            f"Guard {none_guard} is not equivalent to is_none(item.tag)"
+        )
+
+    def test_value_comparison_compiles(self, opt_env):
+        """``item.tag == 'hello'`` compiles to is_some(item.tag) AND value(item.tag) == 'hello'."""
+        from soteria.plan import Plan
+        from soteria.utils.compile import PlanRegistry
+
+        plan_text = '''
+def main():
+    item_id: str = 'x'
+
+    @state
+    def lookup():
+        item = call(get_item, item_id)
+        goto(check)
+
+    @state
+    def check():
+        if item.tag == 'hello':
+            goto(done)
+        else:
+            goto(done)
+
+    accepting(done)
+'''
+        pr = PlanRegistry()
+        plans = Plan.parse_from(plan_text, opt_env, pr)
+        plan = plans["main"]
+        guards = [t.guard for t in plan.transitions if t.src == "check"]
+        assert len(guards) >= 2
+        value_guard = guards[0]
+
+        # Build expected: And(is_some(item.tag), value(item.tag) == "hello")
+        item_sort, opt_sort = self._get_item_and_opt_sort(opt_env)
+        item_const = z3.Const("item", item_sort)
+        tag_acc = item_sort.accessor(0, 1)
+        tag_expr = tag_acc(item_const)
+        expected = z3.And(
+            opt_sort.recognizer(1)(tag_expr),
+            opt_sort.accessor(1, 0)(tag_expr) == z3.StringVal("hello"),
+        )
+
+        s = z3.Solver()
+        s.add(value_guard != expected)
+        assert s.check() == z3.unsat, (
+            f"Guard {value_guard} is not equivalent to "
+            f"And(is_some(item.tag), value(item.tag) == 'hello')"
+        )
+
+
+# ===========================================================================
 # Parser warning for missing accepting()
 # ===========================================================================
 
