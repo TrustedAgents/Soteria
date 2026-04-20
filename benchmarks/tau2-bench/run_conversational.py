@@ -509,9 +509,16 @@ def main():
             orchestrator = build_text_orchestrator(config, task)
 
             # Run simulation + tau2 evaluation
+            # Retail tasks include NL assertions in their reward basis,
+            # so we must use ALL_WITH_NL_ASSERTIONS to avoid evaluation errors.
+            eval_type = (
+                EvaluationType.ALL_WITH_NL_ASSERTIONS
+                if args.domain == "retail"
+                else EvaluationType.ALL
+            )
             simulation = run_simulation(
                 orchestrator,
-                evaluation_type=EvaluationType.ALL,
+                evaluation_type=eval_type,
             )
 
             # Access agent and its state from the orchestrator
