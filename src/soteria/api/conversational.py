@@ -362,6 +362,7 @@ class SoteriaAgent:
         enable_replan: bool = False,
         max_replans: int = 3,
         terminal_actions: set[str] | None = None,
+        verification_backend: str | None = None,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -399,6 +400,7 @@ class SoteriaAgent:
             decomposer_lm=decomposer_lm,
             use_decomposer=use_decomposer,
             unrolling_bound=unrolling_bound,
+            verification_backend=verification_backend,
         )
 
         # Executor for PGAS

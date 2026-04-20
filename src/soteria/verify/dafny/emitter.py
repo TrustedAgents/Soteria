@@ -1,0 +1,1058 @@
+"""Plan-as-Dafny-program emission.
+
+Walks the plan DAG and emits a single ``.dfy`` file that IS the plan:
+tool contracts → abstract methods, plan execution → Dafny method with
+flat state-machine dispatch (one ``if`` block per state in topological
+order), ghost state updated at each transition, and spec assertions
+inlined at accepting states.
+
+Dafny's own verification infrastructure (Boogie → Z3) generates all VCs:
+  - Guard feasibility:       ``assert guard1 || guard2`` + ``assert false`` in else
+  - Precondition feasibility: Dafny checks ``requires`` at tool method call sites
+  - Ensures hold:             Dafny checks method ``ensures`` at return points
+"""
+from __future__ import annotations
+
+import json
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Optional
+
+import z3
+
+from soteria.plan import Plan
+from soteria.plan.transition import Transition, Var
+from soteria.verify.dafny.types import z3_sort_to_dafny, DeclTracker, _sanitize_dafny_id
+from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+from soteria.verify.dafny.contracts import emit_tool_methods
+from soteria.verify.dafny.ghost_state import (
+    emit_ghost_update, emit_initial_ghost_state,
+    collect_spec_actions, emit_ghost_state_datatype,
+)
+
+
+@dataclass
+class EmitterContext:
+    plan: Plan
+    decls: DeclTracker = field(default_factory=DeclTracker)
+    expr_ctx: ExprContext = field(init=False)
+    _transition_ids: dict[int, int] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self):
+        self.expr_ctx = ExprContext(decls=self.decls)
+        for i, t in enumerate(self.plan.transitions):
+            self._transition_ids[id(t)] = i
+
+    def tid(self, t: Transition) -> int:
+        """Return a deterministic integer ID for a transition."""
+        return self._transition_ids[id(t)]
+
+
+def emit_dafny(plan: Plan, specs: Optional[list] = None) -> str:
+    """Generate a complete .dfy file for the given plan.
+
+    Parameters
+    ----------
+    plan : Plan
+        A compiled, analyzed plan (must have been through ``analyze()``).
+    specs : list[Spec] | None
+        Optional list of safety specs to assert at accepting states.
+
+    Returns
+    -------
+    str
+        Complete Dafny source code.
+
+    Raises
+    ------
+    ValueError
+        If the plan graph contains cycles (back-edges).
+    """
+    if _has_back_edges(plan):
+        raise ValueError(
+            "Dafny backend does not support cyclic plans. "
+            "The plan graph contains back-edges (cycles). "
+            "Use the Z3 backend or restructure the plan to eliminate cycles."
+        )
+
+    ctx = EmitterContext(plan=plan)
+    spec_actions = collect_spec_actions(specs)
+    ctx.spec_actions = spec_actions  # type: ignore[attr-defined]
+    sections: list[str] = []
+
+    # 1. Prelude
+    sections.append(_load_prelude())
+
+    # 2. Tool contract methods
+    contracts_section = emit_tool_methods(plan, ctx.decls)
+
+    # 3. Plan execution method (triggers type discovery via z3_sort_to_dafny)
+    plan_method = _emit_plan_method(ctx, specs)
+
+    # 4. Ghost state datatypes (generated from spec-referenced actions)
+    ghost_sections: list[str] = []
+    if spec_actions:
+        call_records, gs_decl, empty_const = emit_ghost_state_datatype(
+            spec_actions, plan, ctx.decls,
+        )
+        if call_records.strip():
+            ghost_sections.append(call_records)
+        ghost_sections.append(gs_decl)
+        ghost_sections.append(empty_const)
+    else:
+        ghost_sections.append(
+            "datatype GhostState = GhostState(step: int, "
+            "provenance: map<string, set<string>>)"
+        )
+        ghost_sections.append(
+            "ghost const EMPTY_GHOST_STATE: GhostState :=\n"
+            "  GhostState(0, map[])"
+        )
+
+    # Assemble: prelude, then type decls, ghost state, contracts, plan method
+    type_decls = "\n\n".join(ctx.decls.declarations())
+
+    parts = [sections[0]]  # prelude
+    if type_decls:
+        parts.append(f"// --- Plan-specific type declarations ---\n{type_decls}")
+    parts.append(
+        "// --- Ghost state datatypes ---\n" + "\n\n".join(ghost_sections)
+    )
+    if contracts_section.strip():
+        parts.append(f"// --- Tool contract methods ---\n{contracts_section}")
+
+    # LLM eval axiom methods (generated during plan emission)
+    llm_methods = getattr(ctx, '_llm_eval_methods', [])
+    if llm_methods:
+        parts.append("// --- LLM eval axiom methods ---\n" + "\n\n".join(llm_methods))
+
+    parts.append(f"// --- Plan execution ---\n{plan_method}")
+
+    return "\n\n".join(parts)
+
+
+def _load_prelude() -> str:
+    """Load the static prelude.dfy contents."""
+    import pathlib
+    prelude_path = pathlib.Path(__file__).parent / "prelude.dfy"
+    return prelude_path.read_text()
+
+
+# ---------------------------------------------------------------------------
+# Plan method emission — flat state machine
+# ---------------------------------------------------------------------------
+
+def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
+    """Emit the main plan execution method.
+
+    Uses a flat state-machine style: one ``if (cur_state == N)`` block per
+    state in topological order.  Transitions set ``cur_state`` to the
+    destination's number.  Terminal states (accepting/halting) ``return``.
+    """
+    plan = ctx.plan
+    lines: list[str] = []
+
+    # Method signature
+    input_params = _build_input_params(plan, ctx)
+    output_params = _build_output_params(plan, ctx)
+    requires_clauses = _build_requires(plan, ctx)
+    ensures_clauses = _build_ensures(plan, ctx)
+
+    all_out = list(output_params)
+    if plan.halting:
+        all_out.append("ghost accepted: bool")
+
+    num_states = len(plan.states)
+    split_attr = " {:vcs_split_on_every_assert}" if num_states > 10 else ""
+    lines.append(f"method{split_attr} ExecutePlan({', '.join(input_params)})")
+    if all_out:
+        lines.append(f"  returns ({', '.join(all_out)})")
+    for r in requires_clauses:
+        lines.append(f"  requires {r}")
+    for e in ensures_clauses:
+        if plan.halting:
+            lines.append(f"  ensures accepted ==> {e}")
+        else:
+            lines.append(f"  ensures {e}")
+    lines.append("{")
+
+    # Ghost state initialization
+    lines.append(emit_initial_ghost_state("  "))
+
+    # Hoist all plan variables
+    hoisted = _emit_hoisted_vars(plan, ctx)
+    lines.extend(hoisted)
+
+    # Hoist ghost index variables for spec-action call record lemmas
+    spec_actions = getattr(ctx, 'spec_actions', set())
+    if spec_actions:
+        for t in plan.transitions:
+            if t.action in spec_actions and plan.contracts.get(t.action):
+                safe = _sanitize_dafny_id(t.action)
+                lines.append(f"  ghost var gi_{safe}_{ctx.tid(t)}: int := -1;")
+    lines.append("")
+
+    # Build state numbering in topological order
+    topo = _topological_order(plan)
+    state_num: dict[str, int] = {s: i for i, s in enumerate(topo)}
+
+    initial = next(iter(plan.initial_states))
+    lines.append(f"  var cur_state: int := {state_num[initial]};")
+    lines.append("")
+
+    # Emit one if-block per state in topological order
+    for state in topo:
+        lines.extend(_emit_state_block(ctx, state, state_num, specs))
+        lines.append("")
+
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def _build_input_params(plan: Plan, ctx: EmitterContext) -> list[str]:
+    params = []
+    for name in plan.input_names:
+        if name in plan.typing_ctx.get(plan.initial_label, {}):
+            sort = plan.typing_ctx[plan.initial_label][name]
+            dfy_type = z3_sort_to_dafny(sort, ctx.decls)
+            params.append(f"{_sanitize_dafny_id(name)}: {dfy_type}")
+    return params
+
+
+def _build_output_params(plan: Plan, ctx: EmitterContext) -> list[str]:
+    params = []
+    for name, sort in plan.output_vars.items():
+        dfy_type = z3_sort_to_dafny(sort, ctx.decls)
+        params.append(f"out_{_sanitize_dafny_id(name)}: {dfy_type}")
+    return params
+
+
+def _build_requires(plan: Plan, ctx: EmitterContext) -> list[str]:
+    clauses = []
+    for var, constraint in plan.input_constraints.items():
+        dfy = z3_expr_to_dafny(constraint, ctx.expr_ctx)
+        if dfy != "true":
+            clauses.append(dfy)
+    return clauses
+
+
+def _build_ensures(plan: Plan, ctx: EmitterContext) -> list[str]:
+    clauses = []
+    for ens in plan.ensures:
+        subst = ens
+        for oname, osort in plan.output_vars.items():
+            old_c = z3.Const(oname, osort)
+            new_c = z3.Const(f"out_{_sanitize_dafny_id(oname)}", osort)
+            subst = z3.substitute(subst, (old_c, new_c))
+        dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
+        if dfy != "true":
+            clauses.append(dfy)
+    return clauses
+
+
+def _emit_hoisted_vars(plan: Plan, ctx: EmitterContext) -> list[str]:
+    """Declare all non-input plan variables at method top level."""
+    lines = []
+    declared: set[str] = set(plan.input_names)
+
+    for state_label in plan.states:
+        type_ctx = plan.typing_ctx.get(state_label, {})
+        for vname, sort in type_ctx.items():
+            if vname in declared or vname.startswith("$__result__"):
+                continue
+            declared.add(vname)
+            dfy_type = z3_sort_to_dafny(sort, ctx.decls)
+            safe = _sanitize_dafny_id(vname)
+            lines.append(f"  var {safe}: {dfy_type};")
+
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Per-state emission — flat if blocks
+# ---------------------------------------------------------------------------
+
+def _emit_state_block(
+    ctx: EmitterContext,
+    state: str,
+    state_num: dict[str, int],
+    specs: Optional[list],
+) -> list[str]:
+    """Emit one ``if (cur_state == N) { ... }`` block for *state*."""
+    plan = ctx.plan
+    sid = state_num[state]
+    ind = "  "  # base indent inside method
+    lines: list[str] = []
+
+    lines.append(f"{ind}// === STATE {sid}: {state} ===")
+    lines.append(f"{ind}if cur_state == {sid} {{")
+
+    depth = 2  # indent level inside the if block
+    di = "  " * depth
+
+    # --- Accepting state ---
+    if state in plan.accepting:
+        lines.extend(_emit_accepting_state(ctx, state, specs, depth))
+        lines.append(f"{di}return;")
+        lines.append(f"{ind}}}")
+        return lines
+
+    # --- Halting state ---
+    if state in plan.halting:
+        lines.append(f"{di}// halting state — no postcondition obligations")
+        for name in plan.output_vars:
+            safe = _sanitize_dafny_id(name)
+            lines.append(f"{di}out_{safe} := *;")
+        lines.append(f"{di}accepted := false;")
+        lines.append(f"{di}return;")
+        lines.append(f"{ind}}}")
+        return lines
+
+    # --- Regular state: emit guarded transitions ---
+    outgoing = plan.transitions_from(state)
+    if not outgoing:
+        lines.append(f"{di}// (no outgoing transitions — dead state)")
+        lines.append(f"{ind}}}")
+        return lines
+
+    # Guard feasibility assertion
+    guard_exprs = [z3_expr_to_dafny(t.guard, ctx.expr_ctx) for t in outgoing]
+    guard_summary = "; ".join(
+        f"{t.src}->{t.dst}: {z3_expr_to_dafny(t.guard, ctx.expr_ctx)[:60]}"
+        for t in outgoing
+    )
+    has_llm_eval = any(tt.llm_eval_spec is not None
+                       for s in plan.states for tt in plan.transitions_from(s)
+                       if tt.dst == state)
+    fix_parts = [
+        f"No outgoing guard at state '{state}' is satisfiable.",
+        f"Guards: {guard_summary}.",
+        f"Fix: revise the guards on transitions from '{state}' so at least one is always true.",
+    ]
+    if has_llm_eval:
+        fix_parts.append(
+            "An llm_eval with 'ensures' may have made some branches "
+            "unreachable — remove redundant guards that conflict with "
+            "the ensures clause."
+        )
+    vc_info = _vc_json(spec="GuardFeasibility", state=state,
+                       msg=f"Guard infeasible at state {state}: no outgoing guard is satisfiable.",
+                       fix=" ".join(fix_parts))
+    lines.append(f"{di}assert {' || '.join(guard_exprs)}; {vc_info}")
+
+    # Emit if/elif/else for each outgoing transition
+    for i, t in enumerate(outgoing):
+        guard_dfy = z3_expr_to_dafny(t.guard, ctx.expr_ctx)
+        if i == 0:
+            lines.append(f"{di}if {guard_dfy} {{")
+        else:
+            lines.append(f"{di}}} else if {guard_dfy} {{")
+
+        body = _emit_transition_body(ctx, t, state_num, depth + 1)
+        lines.extend(body)
+
+    # Else branch: assert false (guards must be exhaustive)
+    else_fix_parts = [
+        f"The else branch at state '{state}' was reached, meaning no "
+        f"outgoing guard matched.",
+        f"Guards checked: {guard_summary}.",
+        f"Fix: add an 'otherwise' / else branch, or ensure the existing "
+        f"guards cover all possible variable values at this state.",
+    ]
+    else_vc = _vc_json(spec="GuardFeasibility", state=state,
+                       msg=f"Else branch at {state} should be unreachable.",
+                       fix=" ".join(else_fix_parts))
+    lines.append(f"{di}}} else {{")
+    lines.append(f"{di}  assert false; {else_vc}")
+    lines.append(f"{di}}}")
+
+    lines.append(f"{ind}}}")
+    return lines
+
+
+def _emit_transition_body(
+    ctx: EmitterContext,
+    t: Transition,
+    state_num: dict[str, int],
+    depth: int,
+) -> list[str]:
+    """Emit the body of one transition branch: tool call + updates + goto."""
+    plan = ctx.plan
+    indent = "  " * depth
+    lines: list[str] = []
+    dst_id = state_num.get(t.dst, -1)
+
+    spec_actions = getattr(ctx, 'spec_actions', None)
+
+    # --- LLM eval ---
+    if t.llm_eval_spec is not None:
+        lines.extend(_emit_llm_eval(ctx, t, depth))
+        lines.extend(_emit_variable_updates(ctx, t, depth))
+        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
+        lines.append(f"{indent}cur_state := {dst_id};")
+        return lines
+
+    # --- Foreach ---
+    if t.foreach_spec is not None:
+        lines.extend(_emit_foreach(ctx, t, depth))
+        lines.extend(_emit_variable_updates(ctx, t, depth))
+        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
+        lines.append(f"{indent}cur_state := {dst_id};")
+        return lines
+
+    # --- Sub-plan invocation ---
+    if t.is_sub_plan:
+        lines.extend(_emit_invoke(ctx, t, depth))
+        lines.extend(_emit_variable_updates(ctx, t, depth))
+        lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
+        lines.append(f"{indent}cur_state := {dst_id};")
+        return lines
+
+    # --- Regular tool call ---
+    if not t.action.startswith("$"):
+        safe_action = _sanitize_dafny_id(t.action)
+        arg_strs = []
+        for arg in t.args:
+            if isinstance(arg, Var):
+                arg_strs.append(_sanitize_dafny_id(arg.name))
+            else:
+                arg_strs.append(z3_expr_to_dafny(arg, ctx.expr_ctx))
+        args_str = ", ".join(arg_strs)
+
+        result_sort = z3_sort_to_dafny(t.return_type, ctx.decls)
+        pre_dsl = _format_precondition(plan, t)
+        args_summary = _format_call_args(t)
+        fix_parts = [
+            f"Precondition of '{t.action}' cannot be proved at {t.src}->{t.dst}.",
+            f"Precondition: {pre_dsl}." if pre_dsl else "",
+            f"Called with: {t.action}({args_summary}).",
+            f"Fix: add a guard at state '{t.src}' that ensures the "
+            f"precondition holds before calling '{t.action}', or "
+            f"strengthen an llm_eval 'ensures' clause in a preceding "
+            f"state to guarantee valid argument values.",
+        ]
+        vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=t.action,
+                           msg=f"Precondition of {t.action} may not hold at {t.src}->{t.dst}.",
+                           fix=" ".join(p for p in fix_parts if p))
+        lines.append(f"{indent}var r_{safe_action}: {result_sort} := {safe_action}({args_str}); {vc_info}")
+
+    # Variable updates (parallel semantics)
+    lines.extend(_emit_variable_updates(ctx, t, depth))
+
+    # Ghost state updates
+    lines.extend(emit_ghost_update(t, plan, ctx.expr_ctx, indent, spec_actions, tid=ctx.tid(t)))
+
+    # Goto destination state
+    lines.append(f"{indent}cur_state := {dst_id};")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Transition sub-emitters
+# ---------------------------------------------------------------------------
+
+def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
+    """Emit parallel variable updates for a transition."""
+    indent = "  " * depth
+    lines: list[str] = []
+
+    if not t.update:
+        return lines
+
+    from soteria import RESULT_VAR_NAME
+
+    temps = []
+    for uname, expr in t.update.items():
+        safe = _sanitize_dafny_id(uname)
+        subst = expr
+
+        if t.llm_eval_spec is not None:
+            result_var = getattr(t, '_dafny_llm_result_var', None)
+            if result_var:
+                result_const = z3.Const(result_var, t.return_type)
+                rv_const = z3.Const(RESULT_VAR_NAME, t.return_type)
+                subst = z3.substitute(subst, (rv_const, result_const))
+                for fv_name in list(_expr_free_names(subst)):
+                    if fv_name.startswith(RESULT_VAR_NAME):
+                        old_c = z3.Const(fv_name, t.return_type)
+                        subst = z3.substitute(subst, (old_c, result_const))
+        elif t.foreach_spec is not None:
+            # Map $__foreach_results__ and $__result__ to foreach_results
+            result_sort = t.foreach_spec.result_sort
+            foreach_var = z3.Const("foreach_results", result_sort)
+            for fv_name in _expr_free_names(subst):
+                if fv_name == "$__foreach_results__" or fv_name.startswith(RESULT_VAR_NAME):
+                    old_c = z3.Const(fv_name, result_sort)
+                    subst = z3.substitute(subst, (old_c, foreach_var))
+        elif not t.action.startswith("$"):
+            action_safe = _sanitize_dafny_id(t.action)
+            result_const = z3.Const(t.result_var_name(), t.return_type)
+            clean_result = z3.Const(f"r_{action_safe}", t.return_type)
+            subst = z3.substitute(subst, (result_const, clean_result))
+            for fv_name in _expr_free_names(subst):
+                if fv_name.startswith(RESULT_VAR_NAME):
+                    old_c = z3.Const(fv_name, t.return_type)
+                    subst = z3.substitute(subst, (old_c, clean_result))
+
+        dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
+        temps.append((safe, dfy))
+
+    if len(temps) > 1:
+        for safe, dfy in temps:
+            lines.append(f"{indent}var tmp_{safe} := {dfy};")
+        for safe, _ in temps:
+            lines.append(f"{indent}{safe} := tmp_{safe};")
+    elif len(temps) == 1:
+        safe, dfy = temps[0]
+        lines.append(f"{indent}{safe} := {dfy};")
+
+    return lines
+
+
+def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
+    """Emit an LLM eval transition as an axiom method call.
+
+    Returns a single result variable ``llm_result`` of the transition's
+    return type.  ``_emit_variable_updates`` then handles destructuring
+    via ``$__result__`` substitution.
+    """
+    indent = "  " * depth
+    lines: list[str] = []
+    spec = t.llm_eval_spec
+
+    method_name = f"llm_eval_{_sanitize_dafny_id(t.src)}_{_sanitize_dafny_id(t.dst)}"
+
+    from soteria import RESULT_VAR_NAME
+
+    # Collect free variables in ensures (excluding outputs and $__result__)
+    output_names_set = set(spec.output_names)
+    ens_free = _expr_free_names(spec.ensures) if not z3.is_true(spec.ensures) else set()
+    ens_free -= {RESULT_VAR_NAME}
+    ens_free -= {n for n in list(ens_free) if n.startswith(RESULT_VAR_NAME)}
+    ens_free -= output_names_set
+
+    # Build ensures with $__result__ → result
+    result_sort = t.return_type
+    result_dfy_sort = z3_sort_to_dafny(result_sort, ctx.decls)
+    ens_expr = spec.ensures
+    result_clean = z3.Const("result", result_sort)
+
+    # Substitute $__result__ with result
+    result_const = z3.Const(RESULT_VAR_NAME, result_sort)
+    ens_expr = z3.substitute(ens_expr, (result_const, result_clean))
+    if len(spec.output_names) == 1:
+        oname_const = z3.Const(spec.output_names[0], spec.output_sorts[0])
+        ens_expr = z3.substitute(ens_expr, (oname_const, result_clean))
+    else:
+        # Multi-output: substitute each output name with its field accessor on result
+        if isinstance(result_sort, z3.DatatypeSortRef) and result_sort.num_constructors() > 0:
+            ctor = result_sort.constructor(0)
+            for ai in range(ctor.arity()):
+                accessor = result_sort.accessor(0, ai)
+                acc_name = accessor.name()
+                for oname, osort in zip(spec.output_names, spec.output_sorts):
+                    if acc_name == f"_f_{oname}":
+                        oname_const = z3.Const(oname, osort)
+                        ens_expr = z3.substitute(ens_expr, (oname_const, accessor(result_clean)))
+    # Catch remaining $__result__* references
+    for fv in list(_expr_free_names(ens_expr)):
+        if fv.startswith(RESULT_VAR_NAME):
+            old_c = z3.Const(fv, result_sort)
+            ens_expr = z3.substitute(ens_expr, (old_c, result_clean))
+
+    # Emit axiom method
+    if not hasattr(ctx, '_llm_eval_methods'):
+        ctx._llm_eval_methods = []
+
+    input_params = []
+    src_types = ctx.plan.typing_ctx.get(t.src, {})
+    for vname in sorted(ens_free):
+        if vname in src_types:
+            sort = src_types[vname]
+            dfy_type = z3_sort_to_dafny(sort, ctx.decls)
+            input_params.append(f"{_sanitize_dafny_id(vname)}: {dfy_type}")
+
+    method_lines = [f"method {{:axiom}} {method_name}({', '.join(input_params)})"]
+    method_lines.append(f"  returns (result: {result_dfy_sort})")
+    if not z3.is_true(ens_expr):
+        raw_conjuncts = _split_top_and(ens_expr)
+        expanded: list[z3.ExprRef] = []
+        for c in raw_conjuncts:
+            unrolled = _try_unroll_z3_quantifier(c)
+            if unrolled is not None:
+                expanded.extend(unrolled)
+            else:
+                expanded.append(c)
+        for c in expanded:
+            c_dfy = z3_expr_to_dafny(c, ctx.expr_ctx)
+            guards = _collect_seq_index_guards(c)
+            if guards:
+                guards_dfy = " && ".join(
+                    z3_expr_to_dafny(g, ctx.expr_ctx) for g in guards
+                )
+                method_lines.append(f"  ensures {guards_dfy} ==> ({c_dfy})")
+            else:
+                method_lines.append(f"  ensures {c_dfy}")
+    ctx._llm_eval_methods.append("\n".join(method_lines))
+
+    # Emit call — store in a variable that _emit_variable_updates will substitute
+    input_args = [_sanitize_dafny_id(v) for v in sorted(ens_free) if v in src_types]
+    result_var_name = f"r_llm_{_sanitize_dafny_id(t.src)}"
+    lines.append(f"{indent}var {result_var_name}: {result_dfy_sort} := {method_name}({', '.join(input_args)});")
+
+    # Store name for _emit_variable_updates to use
+    t._dafny_llm_result_var = result_var_name
+
+    return lines
+
+
+def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
+    """Emit a foreach transition as a Dafny for loop."""
+    indent = "  " * depth
+    lines: list[str] = []
+    fs = t.foreach_spec
+
+    from soteria.utils.z3_types import list_elem_sort as _list_elem_sort, is_list_sort as _is_list_sort
+    list_dfy = z3_expr_to_dafny(fs.list_expr, ctx.expr_ctx)
+    list_sort = fs.list_expr.sort()
+    elem_sort_ref = _list_elem_sort(list_sort) if _is_list_sort(list_sort) else (
+        fs.tool_contract.params[0].sort() if fs.tool_contract.params else z3.IntSort())
+    elem_sort = z3_sort_to_dafny(elem_sort_ref, ctx.decls)
+    result_elem_sort = z3_sort_to_dafny(fs.tool_contract.result.sort(), ctx.decls)
+    safe_action = _sanitize_dafny_id(fs.action)
+
+    has_guard = fs.elem_guard is not None and not z3.is_true(fs.elem_guard)
+    size_inv = "|foreach_results| <= fi" if has_guard else "|foreach_results| == fi"
+
+    lines.append(f"{indent}var foreach_results: seq<{result_elem_sort}> := [];")
+    lines.append(f"{indent}for fi := 0 to |{list_dfy}|")
+    lines.append(f"{indent}  invariant {size_inv}")
+
+    # Build postcondition invariant: forall j in results, post holds
+    post_inv = _build_foreach_post_invariant(ctx, fs, list_dfy, elem_sort_ref, has_guard)
+    if post_inv:
+        lines.append(f"{indent}  invariant {post_inv}")
+
+    lines.append(f"{indent}{{")
+
+    # Build tool call args by substituting elem_var with list[fi]
+    elem_var_const = z3.Const(fs.elem_var, elem_sort_ref)
+    fi_expr_str = f"{list_dfy}[fi]"
+    fi_const = z3.Const("__fi_elem__", elem_sort_ref)
+
+    arg_strs = []
+    for arg in fs.args_template:
+        if isinstance(arg, Var):
+            if arg.name == fs.elem_var:
+                arg_strs.append(fi_expr_str)
+            else:
+                arg_strs.append(_sanitize_dafny_id(arg.name))
+        else:
+            subst_arg = z3.substitute(arg, (elem_var_const, fi_const))
+            dfy_arg = z3_expr_to_dafny(subst_arg, ctx.expr_ctx)
+            dfy_arg = dfy_arg.replace(_sanitize_dafny_id("__fi_elem__"), fi_expr_str)
+            arg_strs.append(dfy_arg)
+    call_args = ", ".join(arg_strs)
+
+    foreach_pre_dsl = ""
+    foreach_contract = ctx.plan.contracts.get(fs.action)
+    if foreach_contract and not z3.is_true(foreach_contract.pre):
+        foreach_pre_dsl = str(foreach_contract.pre)
+    foreach_fix_parts = [
+        f"Precondition of '{fs.action}' cannot be proved for each element "
+        f"in the foreach loop at {t.src}->{t.dst}.",
+        f"Precondition: {foreach_pre_dsl}." if foreach_pre_dsl else "",
+        f"The loop iterates over '{z3_expr_to_dafny(fs.list_expr, ctx.expr_ctx)}' "
+        f"and calls {fs.action}({', '.join(call_args.split(', '))}).",
+        f"Fix: add an 'ensures' clause to the llm_eval or tool call "
+        f"that produces the iterated list, guaranteeing each element "
+        f"satisfies the precondition (e.g., all elements are non-empty).",
+    ]
+    vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=fs.action,
+                       msg=f"Precondition of {fs.action} may not hold in foreach at {t.src}->{t.dst}.",
+                       fix=" ".join(p for p in foreach_fix_parts if p))
+
+    if has_guard:
+        guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fi_const))
+        guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
+        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fi_elem__"), fi_expr_str)
+        lines.append(f"{indent}  if {guard_dfy} {{")
+        lines.append(f"{indent}    var fr := {safe_action}({call_args}); {vc_info}")
+        lines.append(f"{indent}    foreach_results := foreach_results + [fr];")
+        lines.append(f"{indent}  }}")
+    else:
+        lines.append(f"{indent}  var fr := {safe_action}({call_args}); {vc_info}")
+        lines.append(f"{indent}  foreach_results := foreach_results + [fr];")
+
+    lines.append(f"{indent}}}")
+    return lines
+
+
+def _build_foreach_post_invariant(
+    ctx: EmitterContext,
+    fs,
+    list_dfy: str,
+    elem_sort_ref: z3.SortRef,
+    has_guard: bool,
+) -> Optional[str]:
+    """Build a loop invariant asserting postcondition holds for all results."""
+    post = fs.tool_contract.post
+    if z3.is_true(post):
+        return None
+
+    # Substitute contract result with foreach_results[fj]
+    result_sort = fs.tool_contract.result.sort()
+    fj = z3.Const("__fj__", result_sort)
+    post_expr = z3.substitute(post, (fs.tool_contract.result, fj))
+
+    # Substitute contract params with args_template[list[fj_idx]]
+    elem_var_const = z3.Const(fs.elem_var, elem_sort_ref)
+    fj_idx = z3.Const("__fj_idx__", elem_sort_ref)
+    for i, arg in enumerate(fs.args_template):
+        if i >= len(fs.tool_contract.params):
+            break
+        param = fs.tool_contract.params[i]
+        if isinstance(arg, Var) and arg.name == fs.elem_var:
+            post_expr = z3.substitute(post_expr, (param, fj_idx))
+        elif isinstance(arg, z3.ExprRef):
+            subst_arg = z3.substitute(arg, (elem_var_const, fj_idx))
+            post_expr = z3.substitute(post_expr, (param, subst_arg))
+
+    post_dfy = z3_expr_to_dafny(post_expr, ctx.expr_ctx)
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj__"), "foreach_results[fj]")
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[fj]")
+
+    return f"forall fj :: 0 <= fj < |foreach_results| ==> {post_dfy}"
+
+
+def _emit_invoke(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
+    """Emit a sub-plan invocation as an axiom method call."""
+    indent = "  " * depth
+    lines: list[str] = []
+
+    safe_action = _sanitize_dafny_id(t.action)
+    arg_strs = []
+    for arg in t.args:
+        if isinstance(arg, Var):
+            arg_strs.append(_sanitize_dafny_id(arg.name))
+        else:
+            arg_strs.append(z3_expr_to_dafny(arg, ctx.expr_ctx))
+    args_str = ", ".join(arg_strs)
+
+    result_sort = z3_sort_to_dafny(t.return_type, ctx.decls)
+    invoke_pre_dsl = _format_precondition(ctx.plan, t)
+    invoke_args_summary = _format_call_args(t)
+    invoke_fix_parts = [
+        f"Precondition of sub-plan '{t.action}' cannot be proved at {t.src}->{t.dst}.",
+        f"Precondition: {invoke_pre_dsl}." if invoke_pre_dsl else "",
+        f"Called with: {t.action}({invoke_args_summary}).",
+        f"Fix: add guards or llm_eval ensures clauses that guarantee "
+        f"the sub-plan's requires() conditions are met.",
+    ]
+    vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=t.action,
+                       msg=f"Precondition of {t.action} may not hold at {t.src}->{t.dst}.",
+                       fix=" ".join(p for p in invoke_fix_parts if p))
+    lines.append(f"{indent}var r_{safe_action}: {result_sort} := {safe_action}({args_str}); {vc_info}")
+    return lines
+
+
+def _emit_accepting_state(
+    ctx: EmitterContext,
+    state: str,
+    specs: Optional[list],
+    depth: int,
+) -> list[str]:
+    """Emit spec assertions at an accepting state and assign outputs."""
+    indent = "  " * depth
+    lines: list[str] = []
+
+    # Spec assertions: quantified formulas over ghost call logs
+    if specs:
+        # Re-assert ghost index facts so triggers fire at this point
+        lines.extend(_emit_ghost_index_hints(ctx, indent))
+        from soteria.verify.dafny.spec_emitter import emit_spec_assertions
+        spec_lines = emit_spec_assertions(specs, ctx.plan, ctx.expr_ctx, indent)
+        lines.extend(spec_lines)
+
+    plan = ctx.plan
+    ensures_strs = [str(e) for e in plan.ensures] if plan.ensures else []
+    ensures_summary = " AND ".join(ensures_strs) if ensures_strs else "(none)"
+    for name in plan.output_vars:
+        safe = _sanitize_dafny_id(name)
+        ens_fix_parts = [
+            f"Plan postcondition may not hold at accepting state '{state}'.",
+            f"Postcondition: {ensures_summary}.",
+            f"Output variable: {name}.",
+            f"Fix: ensure '{name}' is assigned a value satisfying the "
+            f"ensures clause on every path to '{state}'. Check that the "
+            f"relevant tool call result or llm_eval output is correctly "
+            f"stored in '{name}' before reaching this state.",
+        ]
+        vc_info = _vc_json(spec="EnsuresPostcondition", state=state,
+                           msg=f"Plan postcondition may not hold at accepting state {state}.",
+                           fix=" ".join(ens_fix_parts))
+        lines.append(f"{indent}out_{safe} := {safe}; {vc_info}")
+
+    if plan.halting:
+        lines.append(f"{indent}accepted := true;")
+
+    if not plan.output_vars and not plan.halting:
+        lines.append(f"{indent}// accepting state {state} (no outputs)")
+
+    return lines
+
+
+def _emit_ghost_index_hints(ctx: EmitterContext, indent: str) -> list[str]:
+    """Re-assert ghost index facts at the accepting state.
+
+    Ghost lemma assertions are emitted inside per-state if-blocks when
+    call records are appended.  Although the ghost index variables are
+    method-scoped, Dafny's trigger-based quantifier instantiation needs
+    the facts restated near the quantified spec assertions to fire.
+    """
+    plan = ctx.plan
+    spec_actions = getattr(ctx, 'spec_actions', set())
+    if not spec_actions:
+        return []
+
+    from soteria.plan.transition import Var
+    lines: list[str] = []
+    for t in plan.transitions:
+        if t.action not in spec_actions:
+            continue
+        contract = plan.contracts.get(t.action)
+        if contract is None:
+            continue
+        safe = _sanitize_dafny_id(t.action)
+        gi = f"gi_{safe}_{ctx.tid(t)}"
+        log = f"gs.log_{safe}"
+        entry = f"{log}[{gi}]"
+        param_asserts = []
+        for i, p in enumerate(contract.params):
+            if i >= len(t.args):
+                break
+            pname = _sanitize_dafny_id(p.decl().name())
+            arg = t.args[i]
+            if isinstance(arg, Var):
+                arg_dfy = _sanitize_dafny_id(arg.name)
+            else:
+                arg_dfy = z3_expr_to_dafny(arg, ctx.expr_ctx)
+            param_asserts.append(f"{indent}  assert {entry}.in_{pname} == {arg_dfy};")
+        lines.append(f"{indent}if 0 <= {gi} < |{log}| {{")
+        for pa in param_asserts:
+            lines.append(pa)
+        lines.append(f"{indent}}}")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+# Utilities
+# ---------------------------------------------------------------------------
+
+def _topological_order(plan: Plan) -> list[str]:
+    """Return states in topological order (sources before targets)."""
+    in_degree: dict[str, int] = {s: 0 for s in plan.states}
+    for s in plan.states:
+        for t in plan.transitions_from(s):
+            if t.dst in in_degree:
+                in_degree[t.dst] += 1
+    queue = deque(s for s in plan.states if in_degree[s] == 0)
+    result = []
+    while queue:
+        s = queue.popleft()
+        result.append(s)
+        for t in plan.transitions_from(s):
+            if t.dst in in_degree:
+                in_degree[t.dst] -= 1
+                if in_degree[t.dst] == 0:
+                    queue.append(t.dst)
+    result_set = set(result)
+    for s in plan.states:
+        if s not in result_set:
+            result.append(s)
+    return result
+
+
+def _try_unroll_z3_quantifier(expr: z3.ExprRef) -> list[z3.ExprRef] | None:
+    """Unroll a ForAll/Exists over a concrete list into individual Z3 conjuncts/disjuncts.
+
+    Returns None if the expression is not an unrollable quantifier.
+    """
+    if not z3.is_quantifier(expr) or expr.num_vars() != 1:
+        return None
+    body = expr.body()
+    if not z3.is_implies(body):
+        return None
+    var_sort = expr.var_sort(0)
+    var_name = expr.var_name(0)
+    var_const = z3.Const(var_name, var_sort)
+    subst_body = z3.substitute_vars(body, var_const)
+    guard = subst_body.arg(0)
+    inner = subst_body.arg(1)
+
+    from soteria.verify.dafny.expressions import (
+        _extract_concrete_list_bound, _extract_list_from_bound,
+        _try_extract_list_elements,
+    )
+    concrete_len = _extract_concrete_list_bound(guard, var_const)
+    if concrete_len is None or concrete_len > 16:
+        return None
+    list_expr = _extract_list_from_bound(guard, var_const)
+    if list_expr is None:
+        return None
+    elements = _try_extract_list_elements(list_expr)
+    if elements is None or len(elements) != concrete_len:
+        return None
+
+    parts = []
+    for elem in elements:
+        parts.append(z3.simplify(z3.substitute(inner, (var_const, elem))))
+    return parts
+
+
+def _split_top_and(expr: z3.ExprRef) -> list[z3.ExprRef]:
+    """Flatten a top-level Z3 And into individual conjuncts."""
+    if z3.is_and(expr):
+        result = []
+        for i in range(expr.num_args()):
+            result.extend(_split_top_and(expr.arg(i)))
+        return result
+    return [expr]
+
+
+def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
+    """Find sequence index accesses and return bounds guards.
+
+    Walks the Z3 AST looking for Select(list_elems(s), i) where i is a
+    concrete integer.  Returns a list of ``list_len(s) > i`` guards that
+    Dafny needs to prove the access is well-formed.
+
+    Only emits guards for accesses that aren't already covered by a
+    top-level size equality on the same sequence (e.g. ``list_len(s) == 2``
+    already implies ``list_len(s) > 0`` and ``list_len(s) > 1``).
+    """
+    from soteria.utils.z3_types import is_list_sort as _is_list_sort
+
+    needed: dict[str, int] = {}  # seq_key -> max index needed
+
+    def _walk(e: z3.ExprRef) -> None:
+        if not z3.is_app(e):
+            return
+        if e.decl().kind() == z3.Z3_OP_SELECT:
+            arr = e.arg(0)
+            idx = e.arg(1)
+            if (z3.is_app(arr) and arr.decl().name() == "list_elems"
+                    and _is_list_sort(arr.arg(0).sort())
+                    and z3.is_int_value(idx)):
+                seq_key = arr.arg(0).sexpr()
+                iv = idx.as_long()
+                needed[seq_key] = max(needed.get(seq_key, -1), iv)
+        for i in range(e.num_args()):
+            _walk(e.arg(i))
+
+    _walk(expr)
+    if not needed:
+        return []
+
+    # Check if expr itself is a size equality that covers the access
+    # (e.g. list_len(s) == 2 covers index 0 and 1)
+    covered: dict[str, int] = {}
+    if z3.is_eq(expr) and expr.num_args() == 2:
+        for side, other in [(expr.arg(0), expr.arg(1)), (expr.arg(1), expr.arg(0))]:
+            if (z3.is_app(side) and side.decl().name() == "list_len"
+                    and _is_list_sort(side.arg(0).sort())
+                    and z3.is_int_value(other)):
+                sk = side.arg(0).sexpr()
+                covered[sk] = other.as_long()
+
+    guards = []
+    for seq_key, max_idx in needed.items():
+        if seq_key in covered and covered[seq_key] > max_idx:
+            continue
+        # Reconstruct guard: find the original list_elems arg
+        seq_expr = _find_seq_expr(expr, seq_key)
+        if seq_expr is not None:
+            from soteria.utils.z3_types import list_len as _list_len
+            guards.append(_list_len(seq_expr) > z3.IntVal(max_idx))
+    return guards
+
+
+def _find_seq_expr(expr: z3.ExprRef, target_sexpr: str) -> Optional[z3.ExprRef]:
+    """Find the Z3 list expression matching a given sexpr key."""
+    from soteria.utils.z3_types import is_list_sort as _is_list_sort
+    if not z3.is_app(expr):
+        return None
+    if _is_list_sort(expr.sort()) and expr.sexpr() == target_sexpr:
+        return expr
+    for i in range(expr.num_args()):
+        r = _find_seq_expr(expr.arg(i), target_sexpr)
+        if r is not None:
+            return r
+    if z3.is_quantifier(expr):
+        return _find_seq_expr(expr.body(), target_sexpr)
+    return None
+
+
+def _format_precondition(plan: Plan, t: Transition) -> str:
+    """Return the DSL precondition string for a transition's action."""
+    contract = plan.contracts.get(t.action)
+    if contract and not z3.is_true(contract.pre):
+        return str(contract.pre)
+    return "True"
+
+
+def _format_call_args(t: Transition) -> str:
+    """Return a human-readable summary of a transition's call arguments."""
+    parts = []
+    for arg in t.args:
+        if isinstance(arg, Var):
+            parts.append(arg.name)
+        else:
+            parts.append(str(arg))
+    return ", ".join(parts)
+
+
+def _vc_json(**kwargs) -> str:
+    """Build an inline @vc JSON comment for error mapping."""
+    return f"// @vc{json.dumps(kwargs)}"
+
+
+def _expr_free_names(expr: z3.ExprRef) -> set[str]:
+    """Collect free constant names from an expression."""
+    if z3.is_var(expr):
+        return set()
+    if z3.is_const(expr) and expr.decl().arity() == 0:
+        name = expr.decl().name()
+        if isinstance(name, str) and "!" not in name:
+            return {name}
+        return set()
+    if z3.is_quantifier(expr):
+        return _expr_free_names(expr.body())
+    if z3.is_app(expr):
+        result: set[str] = set()
+        for i in range(expr.num_args()):
+            result |= _expr_free_names(expr.arg(i))
+        return result
+    return set()
+
+
+def _has_back_edges(plan: Plan) -> bool:
+    """Check if the plan graph contains any cycles (back-edges)."""
+    visited: set[str] = set()
+    in_stack: set[str] = set()
+
+    def dfs(state: str) -> bool:
+        visited.add(state)
+        in_stack.add(state)
+        for t in plan.transitions_from(state):
+            if t.dst in in_stack:
+                return True
+            if t.dst not in visited and dfs(t.dst):
+                return True
+        in_stack.discard(state)
+        return False
+
+    for s in plan.initial_states:
+        if s not in visited and dfs(s):
+            return True
+    return False

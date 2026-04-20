@@ -129,6 +129,24 @@ def _is_list(sort: z3.SortRef) -> bool:
     )
 
 
+_NONE_SENTINEL = "$__none__"
+
+
+def _is_optional_sort(sort: z3.SortRef) -> bool:
+    return (
+        isinstance(sort, z3.DatatypeSortRef)
+        and sort.name().startswith("Optional_")
+        and sort.num_constructors() == 2
+    )
+
+
+def _optional_inner_sort(sort: z3.DatatypeSortRef) -> z3.SortRef | None:
+    for ci in range(sort.num_constructors()):
+        if sort.constructor(ci).arity() == 1:
+            return sort.accessor(ci, 0).range()
+    return None
+
+
 class _Token:
     __slots__ = ("kind", "value", "pos")
 
@@ -247,6 +265,8 @@ class _Parser:
         self.pos = 0
         self.source = source
         self.axioms: list[z3.BoolRef] = []  # accumulated UF axioms
+        from soteria.settings import resolve_count_encoding
+        self.count_encoding = resolve_count_encoding()
 
     def peek(self) -> _Token:
         return self.tokens[self.pos]
@@ -331,6 +351,10 @@ class _Parser:
             op_tok = self.advance()
             op = op_tok.value
             right = self.parse_add()
+            if op in ("==", "!="):
+                coerced = self._coerce_optional_cmp(left, right, op)
+                if coerced is not None:
+                    return coerced
             try:
                 if op == ">":
                     return left > right
@@ -352,6 +376,54 @@ class _Parser:
                     op_tok
                 )
         return left
+
+    def _coerce_optional_cmp(
+        self,
+        left: z3.ExprRef,
+        right: z3.ExprRef,
+        op: str,
+    ) -> z3.BoolRef | None:
+        """Coerce Optional comparisons using recognizers and accessors.
+
+        - ``x == None``  →  ``is_none(x)``
+        - ``x != None``  →  ``is_some(x)``
+        - ``x == val``   →  ``is_some(x) AND x.value == val``
+        - ``x != val``   →  ``is_none(x) OR x.value != val``
+        """
+        l_is_none = z3.is_const(left) and left.decl().name() == _NONE_SENTINEL
+        r_is_none = z3.is_const(right) and right.decl().name() == _NONE_SENTINEL
+
+        opt_expr = opt_sort = other = None
+        if r_is_none and _is_optional_sort(left.sort()):
+            opt_expr, opt_sort = left, left.sort()
+        elif l_is_none and _is_optional_sort(right.sort()):
+            opt_expr, opt_sort = right, right.sort()
+        elif _is_optional_sort(left.sort()) and not _is_optional_sort(right.sort()):
+            inner = _optional_inner_sort(left.sort())
+            if inner is not None and right.sort() == inner:
+                opt_expr, opt_sort, other = left, left.sort(), right
+        elif _is_optional_sort(right.sort()) and not _is_optional_sort(left.sort()):
+            inner = _optional_inner_sort(right.sort())
+            if inner is not None and left.sort() == inner:
+                opt_expr, opt_sort, other = right, right.sort(), left
+
+        if opt_sort is None:
+            return None
+
+        is_none = opt_sort.recognizer(0)(opt_expr)
+        is_some = opt_sort.recognizer(1)(opt_expr)
+
+        if other is None:
+            # x == None / x != None
+            return is_none if op == "==" else is_some
+
+        # x == val / x != val
+        accessor = opt_sort.accessor(1, 0)
+        val_cmp = accessor(opt_expr) == other if op == "==" else accessor(opt_expr) != other
+        if op == "==":
+            return z3.And(is_some, val_cmp)
+        else:
+            return z3.Or(is_none, val_cmp)
 
     def parse_add(self) -> z3.ExprRef:
         left = self.parse_mul()
@@ -593,6 +665,11 @@ class _Parser:
             self.advance()
             sort = self.env.get("$__result__", z3.IntSort())
             return z3.Const("$__result__", sort)
+
+        # $__none__ — None literal sentinel (from py_parser)
+        if tok.kind == "ID" and tok.value == "$__none__":
+            self.advance()
+            return z3.Const(_NONE_SENTINEL, z3.IntSort())
 
         # Variable / identifier
         if tok.kind == "ID":
@@ -1001,6 +1078,7 @@ class _Parser:
             list_elems, list_len, list_elem_sort,
             list_map_expr, list_mapi_expr,
             list_fold_uf, list_foldi_uf,
+            list_count_uf,
         )
 
         body_start = self.pos
@@ -1108,6 +1186,21 @@ class _Parser:
                     self.tokens[body_start],
                 )
             n = n_val.as_long()
+
+            if self.count_encoding == "seq_count":
+                lam_expr = z3.Lambda([x_var], body)
+                count_expr, axioms = list_count_uf(lam_expr, s)
+                self.axioms.extend(axioms)
+                if fn == "count_at_most":
+                    return count_expr <= z3.IntVal(n)
+                if fn == "count_at_least":
+                    return count_expr >= z3.IntVal(n)
+                if fn == "count_equals":
+                    return count_expr == z3.IntVal(n)
+                raise self._error(
+                    f"Unsupported count function '{fn}' with seq_count encoding",
+                    self.tokens[body_start],
+                )
 
             def _exists_k_distinct(k: int) -> z3.BoolRef:
                 """Exists k distinct indices in [0, length) satisfying pred."""

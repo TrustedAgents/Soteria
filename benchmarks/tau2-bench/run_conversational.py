@@ -358,6 +358,8 @@ def main():
                         help="Enable replanning on unrecoverable runtime failures")
     parser.add_argument("--max_replans", type=int, default=1,
                         help="Max replan attempts per sub-goal (requires --replan)")
+    parser.add_argument("--backend", type=str, default=None, choices=["z3", "dafny"],
+                        help="Verification backend (default: from settings.json)")
 
     # Task selection
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
@@ -434,6 +436,7 @@ def main():
         enable_replan=args.replan,
         max_replans=args.max_replans,
         terminal_actions={"transfer_to_human_agents"},
+        verification_backend=args.backend,
     )
 
     registry.register_agent_factory(
@@ -509,10 +512,11 @@ def main():
             orchestrator = build_text_orchestrator(config, task)
 
             # Run simulation + tau2 evaluation
-            # NL_ASSERTIONS is WIP in tau2-bench; use ACTION only.
+            # Use ENV to evaluate outcome only (DB state correctness),
+            # isolating from LLM phrasing (COMMUNICATE) and WIP NL_ASSERTIONS.
             simulation = run_simulation(
                 orchestrator,
-                evaluation_type=EvaluationType.ACTION,
+                evaluation_type=EvaluationType.ENV,
             )
 
             # Access agent and its state from the orchestrator

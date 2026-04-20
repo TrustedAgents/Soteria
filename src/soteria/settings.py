@@ -29,6 +29,10 @@ The ``default`` field selects which provider to use. Each provider entry
 must have a ``model`` string and an ``api_key``. Snowflake also requires
 ``base_url`` for the Cortex endpoint.
 
+The optional ``verifier_backend`` field selects the verification backend
+(``"z3"`` or ``"dafny"``; default ``"dafny"``).  The ``dafny_config``
+section configures the Dafny executable path and extra arguments.
+
 Override the default at runtime with ``--model`` on the CLI or by passing
 ``model=`` to ``configure_lm`` / ``create_lm``.
 """
@@ -37,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +62,15 @@ def _find_settings_file() -> Path | None:
         if parent == parent.parent:
             break
     return None
+
+
+def _load_raw_settings() -> dict[str, Any]:
+    """Load the raw settings dict (before provider resolution)."""
+    path = _find_settings_file()
+    if path is None:
+        return {}
+    with open(path) as f:
+        return json.load(f)
 
 
 def _resolve_provider(settings: dict[str, Any], provider_key: str | None = None) -> dict[str, Any]:
@@ -299,3 +313,79 @@ def setup_litellm_env(model: str | None = None) -> None:
             os.environ["OPENAI_API_KEY"] = api_key
         if base_url:
             os.environ["OPENAI_API_BASE"] = base_url
+
+
+# ---------------------------------------------------------------------------
+# Verifier backend
+# ---------------------------------------------------------------------------
+
+def resolve_count_encoding() -> str:
+    """Resolve the count_at_most/at_least/equals encoding.
+
+    ``"quantifier"``: expand to existential quantifiers (default for Z3).
+    ``"seq_count"``: use recursive ``list_count_uf`` (default for Dafny).
+
+    Derived from ``verifier_backend``: Dafny uses ``"seq_count"``,
+    Z3 uses ``"quantifier"``.  Can be overridden explicitly via
+    ``count_encoding`` in ``.soteria/settings.json``.
+    """
+    raw = _load_raw_settings()
+    explicit = raw.get("count_encoding")
+    if explicit is not None:
+        return explicit
+    backend = raw.get("verifier_backend", "dafny")
+    return "seq_count" if backend == "dafny" else "quantifier"
+
+
+def resolve_verifier_backend(override: str | None = None) -> str:
+    """Resolve the verifier backend (``"z3"`` or ``"dafny"``).
+
+    Resolution order:
+    1. Explicit *override* argument (returned as-is if not None).
+    2. ``verifier_backend`` field in ``.soteria/settings.json``.
+    3. Default: ``"dafny"``.
+    """
+    if override is not None:
+        result = override.lower()
+    else:
+        raw = _load_raw_settings()
+        result = raw.get("verifier_backend", "dafny").lower()
+    if result not in ("z3", "dafny"):
+        raise ValueError(
+            f"Unknown verifier backend {result!r}. Must be 'z3' or 'dafny'."
+        )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Dafny configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class DafnyConfig:
+    """Configuration for the Dafny verification backend."""
+    dafny_path: str = "dafny"
+    arguments: list[str] = field(default_factory=list)
+
+
+def load_dafny_config() -> DafnyConfig:
+    """Load Dafny configuration from ``.soteria/settings.json``.
+
+    Reads the ``dafny_config`` section.  Falls back to defaults (``dafny``
+    on PATH, no extra arguments) when the section or file is absent.
+
+    Example ``dafny_config``::
+
+        {
+            "dafny_config": {
+                "dafny_path": "/usr/local/bin/dafny",
+                "arguments": ["--cores:4", "--verification-time-limit:30"]
+            }
+        }
+    """
+    raw = _load_raw_settings()
+    section = raw.get("dafny_config", {})
+    return DafnyConfig(
+        dafny_path=section.get("dafny_path", "dafny"),
+        arguments=section.get("arguments", []),
+    )

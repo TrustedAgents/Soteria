@@ -39,7 +39,7 @@ def modify_order_items(email: str, first_name: str, last_name: str, zip: str, or
         item_ids, product_ids = llm_eval(
             infer(order),
             hint='From the order items, select the item_ids the customer wants to modify and their corresponding product_ids. Each item in the order has item_id and product_id fields. Return parallel lists of equal length.',
-            ensures=len(item_ids) >= 1 and len(item_ids) == len(product_ids) and all(iid in [i.item_id for i in order.items] for iid in item_ids),
+            ensures=len(item_ids) >= 1 and len(item_ids) == len(product_ids) and all(pid != '' for pid in product_ids) and all(iid in [i.item_id for i in order.items] for iid in item_ids),
         )
         goto(lookup_products)
 

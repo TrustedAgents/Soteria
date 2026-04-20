@@ -298,13 +298,7 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
             if isinstance(v, (int, float)):
                 return str(v)
             if v is None:
-                raise _error(
-                    "None is not supported in plan expressions. Use a typed "
-                    "default (e.g. '' for strings, 0 for integers) or split "
-                    "the logic across states so the variable is only referenced "
-                    "where it is defined.",
-                    node, source,
-                )
+                return "$__none__"
             return ast.get_source_segment(source, node) or ast.unparse(node)
 
         # -- Variable reference --
