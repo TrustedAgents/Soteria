@@ -270,35 +270,18 @@ class ToolRegistry:
 
             if params is None:
                 params = []
-                # Check if function has only *args/**kwargs (wrapper functions)
-                sig_param_names = [
-                    pname for pname, p in sig.parameters.items()
-                    if pname not in ("self", "cls")
-                    and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-                ]
-
-                if not sig_param_names and overrides:
-                    # Function has only *args/**kwargs but explicit param_types provided
-                    # Build params from overrides instead of signature
-                    for pname, ptype in overrides.items():
-                        type_map[ptype] = _type_to_sort(ptype, type_map)
-                        params.append(ParamDef(name=pname, type=ptype))
-                else:
-                    # Normal case: iterate over signature parameters
-                    for pname, _param in sig.parameters.items():
-                        if pname in ("self", "cls"):
-                            continue
-                        if _param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-                            continue  # Skip *args, **kwargs
-                        if pname in overrides:
-                            type_map[overrides[pname]] = _type_to_sort(overrides[pname], type_map)
-                            ptype = overrides[pname]
-                        elif pname in hints:
-                            type_map[hints[pname]] = _type_to_sort(hints[pname], type_map)
-                            ptype = hints[pname]
-                        else:
-                            ptype = Any
-                        params.append(ParamDef(name=pname, type=ptype))
+                for pname, _param in sig.parameters.items():
+                    if pname in ("self", "cls"):
+                        continue
+                    if pname in overrides:
+                        type_map[overrides[pname]] = _type_to_sort(overrides[pname], type_map)
+                        ptype = overrides[pname]
+                    elif pname in hints:
+                        type_map[hints[pname]] = _type_to_sort(hints[pname], type_map)
+                        ptype = hints[pname]
+                    else:
+                        ptype = Any
+                    params.append(ParamDef(name=pname, type=ptype))
 
             if result_type is None:
                 if "return" in hints:
