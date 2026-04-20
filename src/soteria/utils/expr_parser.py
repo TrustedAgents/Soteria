@@ -247,6 +247,8 @@ class _Parser:
         self.pos = 0
         self.source = source
         self.axioms: list[z3.BoolRef] = []  # accumulated UF axioms
+        from soteria.settings import resolve_count_encoding
+        self.count_encoding = resolve_count_encoding()
 
     def peek(self) -> _Token:
         return self.tokens[self.pos]
@@ -1001,6 +1003,7 @@ class _Parser:
             list_elems, list_len, list_elem_sort,
             list_map_expr, list_mapi_expr,
             list_fold_uf, list_foldi_uf,
+            list_count_uf,
         )
 
         body_start = self.pos
@@ -1108,6 +1111,21 @@ class _Parser:
                     self.tokens[body_start],
                 )
             n = n_val.as_long()
+
+            if self.count_encoding == "seq_count":
+                lam_expr = z3.Lambda([x_var], body)
+                count_expr, axioms = list_count_uf(lam_expr, s)
+                self.axioms.extend(axioms)
+                if fn == "count_at_most":
+                    return count_expr <= z3.IntVal(n)
+                if fn == "count_at_least":
+                    return count_expr >= z3.IntVal(n)
+                if fn == "count_equals":
+                    return count_expr == z3.IntVal(n)
+                raise self._error(
+                    f"Unsupported count function '{fn}' with seq_count encoding",
+                    self.tokens[body_start],
+                )
 
             def _exists_k_distinct(k: int) -> z3.BoolRef:
                 """Exists k distinct indices in [0, length) satisfying pred."""

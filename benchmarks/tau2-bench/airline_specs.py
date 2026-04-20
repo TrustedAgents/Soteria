@@ -599,23 +599,17 @@ def book_certificate_within_balance() -> Spec:
 
 def book_at_most_three_gift_cards() -> Spec:
     """A booking may use at most 3 gift cards."""
+    from soteria.utils.z3_types import list_count_uf
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
-        elems = list_elems(payments)
-        length = list_len(payments)
         user_methods = proj(user, "payment_methods")
-        idxs = [z3.FreshInt(f"g{k}") for k in range(4)]
-        def _in_range(idx):
-            return z3.And(idx >= 0, idx < length)
-        def _is_gc(idx):
-            pm_id = proj(z3.Select(elems, idx), "payment_id")
-            user_pm = dict_get(user_methods, pm_id)
-            return user_pm.sort().recognizer(1)(user_pm)  # is_mid = gift card
-        four_gcs = z3.Exists(idxs, z3.And(
-            *[_in_range(idx) for idx in idxs],
-            z3.Distinct(*idxs),
-            *[_is_gc(idx) for idx in idxs],
-        ))
-        return z3.Not(four_gcs)
+        elem_sort = list_elems(payments).sort().range()
+        pm = z3.Const("__gc_pm", elem_sort)
+        pm_id = proj(pm, "payment_id")
+        user_pm = dict_get(user_methods, pm_id)
+        is_gc = z3.And(has_key(user_methods, pm_id),
+                       user_pm.sort().recognizer(1)(user_pm))
+        count_expr, _ = list_count_uf(z3.Lambda([pm], is_gc), payments)
+        return count_expr <= 3
     return _book_payment_formula("gc3", _pred,
         desc="A booking may use at most 3 gift cards",
         fix="Ensure payment_methods contains at most 3 gift card entries.")
@@ -623,21 +617,17 @@ def book_at_most_three_gift_cards() -> Spec:
 
 def book_at_most_one_certificate() -> Spec:
     """A booking may use at most 1 certificate."""
+    from soteria.utils.z3_types import list_count_uf
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
-        elems = list_elems(payments)
-        length = list_len(payments)
         user_methods = proj(user, "payment_methods")
-        i0, i1 = z3.FreshInt("c0"), z3.FreshInt("c1")
-        def _is_cert(idx):
-            pm_id = proj(z3.Select(elems, idx), "payment_id")
-            user_pm = dict_get(user_methods, pm_id)
-            return user_pm.sort().recognizer(2)(user_pm)  # is_right = certificate
-        two_certs = z3.Exists([i0, i1], z3.And(
-            i0 >= 0, i0 < length, i1 >= 0, i1 < length,
-            z3.Distinct(i0, i1),
-            _is_cert(i0), _is_cert(i1),
-        ))
-        return z3.Not(two_certs)
+        elem_sort = list_elems(payments).sort().range()
+        pm = z3.Const("__cert_pm", elem_sort)
+        pm_id = proj(pm, "payment_id")
+        user_pm = dict_get(user_methods, pm_id)
+        is_cert = z3.And(has_key(user_methods, pm_id),
+                         user_pm.sort().recognizer(2)(user_pm))
+        count_expr, _ = list_count_uf(z3.Lambda([pm], is_cert), payments)
+        return count_expr <= 1
     return _book_payment_formula("cert1", _pred,
         desc="A booking may use at most 1 certificate",
         fix="Ensure payment_methods contains at most 1 certificate entry.")

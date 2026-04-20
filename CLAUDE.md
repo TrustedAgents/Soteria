@@ -27,6 +27,7 @@ cd benchmarks/tau2-bench
 python verify_plan.py plans/airline/modify_flight.plan --setup airline_setup
 python verify_plan.py plans/airline/modify_flight.plan --no-setup   # well-formedness only
 python verify_plan.py plans/airline/modify_flight.plan --setup airline_setup -v  # verbose
+python verify_plan.py plans/airline/cancel_flight.plan --setup airline_setup --backend dafny -v  # Dafny backend
 
 # Benchmark setup (first time only)
 git submodule update --init --recursive
@@ -73,6 +74,7 @@ Two CI jobs with different dependency requirements:
 - `test_planner_retry.py` — Planner retry loop
 - `test_path_variable_analysis.py` — Path-sensitive guard variable analysis
 - `test_foreach_spec.py` — Foreach-aware spec verification
+- `test_dafny_spec_emission.py` — Dafny backend codegen (call records, ghost state, spec assertions, cycle detection)
 - `test_time_travel.py` — partial (excludes `airline_tools`, `TestRewindSafety`, `TestTimeTravelIntegration`)
 
 **Integration tests** — require tau2-bench submodule + `TAU2_DATA_DIR`:
@@ -137,11 +139,76 @@ Key: `_apply_update()` uses `eval_z3()` (not `from_z3()`) for updates that may c
 - **`precondition_propagator.py`**, **`redundant_guard_detector.py`**, **`unrolling.py`**, **`contract_suggester.py`** — static-analysis helpers the planner / verifier use for guard cleanup and diagnostic generation.
 
 ### `src/soteria/verify/` — Verification Pipeline
+- **`verifier.py`**: Spec checker entry point. `Verifier` class creates `ProvGraph`, checks specs via Z3. `verify_plan()` is the unified pipeline entry point — runs well-formedness checks then dispatches to the Z3 or Dafny backend based on the `backend` parameter. Used by both `AgentLoop._verify_plan` and `verify_plan.py`.
 - **`progress.py`**: Well-formedness checks — `guard_feasible()`, `precondition_feasible()`, `ensures_hold()`. Each creates a fresh Z3 Solver per state (prevents global state leakage). Skips `$__result__` vars from solver context (eliminates duplicate quantified postconditions). `guard_feasible` processes states in topological order with per-arm fallback for complex PCs. `_relevant_axioms()` filters axioms to those sharing free variables with the current state context.
-- **`verifier.py`**: Spec checker entry point. Creates `ProvGraph`, checks specs.
 - **`language/pgraph.py`**: Provenance graph for dataflow analysis. `FlowPath-Chain` rule composes flow segments across action boundaries. `VarNode.constraint` is fully localized (all variable references state-qualified) after StateNode construction to avoid bare-name indirection in solver.
 - **`language/core.py`**: Spec DSL nodes — `ForAll`, `Exists`, `And`, `Or`, `Implies`, `HappensBefore`, `ValueFlows`, `Constraint`. Foreach-aware: `ForallCall` uses `_call_by_action` (effective action name) to find both direct and foreach call nodes. `Constraint._resolve` lifts foreach elem vars with the correct quantifier (ForAll-bound → universal, Exists-bound → existential) via `_FORALL_FOREACH_QCALLS` env tracking. `InputOf` handles foreach element variables by resolving to the list expression and its free variables.
 - **`trace.py`**: Runtime trace validation. `extract_trace` includes `Rule.LLM_EVAL` events for provenance chains. `effective_trace()` resolves cached WRITE events for TimeTravel.
+
+### `src/soteria/verify/dafny/` — Dafny Verification Backend
+
+Alternative verification backend that emits a `.dfy` file encoding the plan as a flat state machine and runs `dafny verify`. Checks progress properties (guard feasibility, precondition feasibility, postconditions) and safety specs in a single Dafny invocation. **Requires Dafny 4+ installed**; configure path in `.soteria/settings.json` under `dafny_config.dafny_path`.
+
+**Usage:**
+```bash
+# CLI
+python verify_plan.py plan.plan --setup airline_setup --backend dafny
+
+# Python
+from soteria.verify.verifier import verify_plan
+verify_plan(plan, specs=specs, backend="dafny")
+
+# Emit only (no Dafny invocation)
+from soteria.verify.dafny import emit_dafny
+dfy_source = emit_dafny(plan, specs=specs)
+```
+
+**Architecture — how the plan becomes a `.dfy` file:**
+
+1. **Type translation** (`types.py`): Z3 sorts → Dafny types. Primitives map directly; compound sorts (ListArr → `seq<T>`, DictMap → `map<K,V>`, Optional/Tuple/Union/custom datatypes) are translated recursively. `DeclTracker` accumulates datatype declarations in dependency order.
+
+2. **Tool contracts** (`contracts.py`): Each tool becomes a `method {:axiom}` with typed parameters, `requires` (pre), and `ensures` (post). `$llm_eval` transitions also get axiom methods with their `ensures` clause.
+
+3. **Ghost state** (`ghost_state.py`): Per-action typed `CallRecord_<action>` datatypes capture `step: int`, typed `in_<param>` fields, and `out_result`. A generated `GhostState` datatype holds per-action call log sequences, a monotonic step counter, and a provenance map (`map<string, set<string>>`). Only actions referenced in specs get call records/logs.
+
+4. **Spec assertions** (`spec_emitter.py`): Spec AST → Dafny quantified assertions placed at accepting states. Translation rules:
+   - `ForAll(c, body)` → `forall i :: 0 <= i < |gs.log_action| ==> body`
+   - `Exists(c, body)` → `exists i :: 0 <= i < |gs.log_action| && body`
+   - `HappensBefore(a, b)` → `log_a[i].step < log_b[j].step`
+   - `ValueFlows(from, to)` → provenance map check against plan variables (see below)
+   - `Constraint(pred, refs)` → Z3-to-Dafny predicate via `z3_expr_to_dafny`
+   - `And`/`Or`/`Not`/`Implies` → `&&`/`||`/`!`/`==>`
+   - Specs referencing actions absent from the plan are skipped (vacuously true).
+
+5. **Plan method** (`emitter.py`): Flat state machine — one `if cur_state == N` block per state in topological order. Accepting states get spec assertions + output assignments. Halting states use `accepted := false; return;` with `ensures accepted ==> P` gating. Cyclic plans are rejected (`_has_back_edges` check).
+
+6. **Driver** (`driver.py`): Writes `.dfy` to temp file, runs `dafny verify --allow-warnings`, parses output. Errors on lines with `@vc{...}` annotations map to structured `VerificationError`s. Unannotated errors are flagged as `DafnyTranslationError` (emitter bugs).
+
+**Key design decisions in the Dafny backend:**
+
+- **Provenance is path-global, not per-call-instance.** The provenance map tracks which actions' outputs contributed to each plan variable. `value_flows(output_of(c_src), input_of(c_dst, "param"))` resolves `param` to the plan variable(s) actually passed as that argument via `_build_arg_provenance_map` (static analysis of transitions), then checks `"src_action.result" in gs.provenance["plan_var"]`. This means `Exists` quantifiers whose body is purely a provenance check don't reference the bound variable — they are simplified to `|log| > 0 && check` to avoid Dafny trigger issues.
+
+- **`$llm_eval` provenance.** `$llm_eval` transitions have no Dafny method call but their output variables inherit provenance from input arguments (`_build_llm_eval_provenance`). This enables `value_flows` chains like `get_user_details → user → llm_eval → chosen_payment_id`.
+
+- **Ghost lemma assertions.** After each spec-action ghost update, the emitter adds trivially-true assertions tying call record fields to known plan values (e.g., `assert gs.log_X[|gs.log_X|-1].out_result == r_X`). These give Dafny stepping stones to find witnesses for nested existential quantifiers at accepting states. Provenance key/value assertions are similarly emitted after every ghost state update.
+
+- **Known limitation: opaque return fields.** Tool methods are `{:axiom}` with no postconditions constraining field values of the return type. Dafny cannot prove preconditions that depend on fields of opaque returns (e.g., `reservation.created_at != ""`). The Z3 backend handles these via satisfiability checks rather than proofs. This affects `book_flight`, `cancel_flight`, and `update_flights` plans.
+
+**Files:**
+
+| File | Role |
+|---|---|
+| `__init__.py` | Public API: `emit_dafny`, `verify_plan_dafny`, `VerificationBackend` enum |
+| `emitter.py` | Plan → Dafny source. Flat state machine, ghost wiring, cycle rejection |
+| `ghost_state.py` | Ghost state datatypes, per-transition ghost updates, provenance tracking |
+| `spec_emitter.py` | Spec AST → Dafny quantified assertions, arg provenance resolution |
+| `contracts.py` | Tool/llm_eval → Dafny `method {:axiom}` declarations |
+| `expressions.py` | `z3_expr_to_dafny` — Z3 AST → Dafny expression string |
+| `types.py` | `z3_sort_to_dafny` — Z3 sorts → Dafny type strings, `DeclTracker` |
+| `driver.py` | Subprocess invocation of `dafny verify`, output parsing |
+| `prelude.dfy` | Static Dafny helper functions (sequence utilities) |
+
+**Tests:** `tests/test_dafny_spec_emission.py` — 21 unit tests covering call record generation, ghost state, spec action collection, cycle detection, halting state fix, spec assertion translation, and end-to-end emission. Does not require Dafny installed.
 
 ### `src/soteria/api/` — Agent API
 - **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. Supports `Decomposer` (`use_decomposer=True`) and **TimeTravel** (`enable_time_travel=True`) with two-tier recovery (rewind + incremental replan).
@@ -195,6 +262,8 @@ Reads `.soteria/settings.json` (walked up from cwd).  `resolve_api_key`, `resolv
 19. **Foreach call nodes in specs** — `ForallCall` and `ExistsCall` both find foreach call nodes via `_call_by_action` (indexed by the inner tool name, not the `$foreach_*` container action). When `ForallCall` binds to a foreach node, it tracks the qcall name in `_FORALL_FOREACH_QCALLS`. `Constraint._resolve` uses this to produce `∀ k. bounds(k) → ∃ j. bounds(j) ∧ pred(L[k], M[j])` — ForAll-bound foreach gets universal lifting, Exists-bound gets existential. No structural filtering is applied; Z3 determines validity via the quantified formula. `HappensBefore` works at the transition level without foreach-specific handling.
 
 20. **`_state_eq` uses batched solver calls** — mismatched variables are collected first, then checked in a single `check_tauto(z3.And(...))` call instead of one solver invocation per variable.
+
+21. **`verify_plan()` is the unified verification pipeline** in `verifier.py`. Runs well-formedness checks (action existence, structural reachability, accepting/halting sanity), then dispatches to Z3 or Dafny backend based on the `backend` parameter. `AgentLoop._verify_plan` and `verify_plan.py` both delegate to it.
 
 ## Benchmarks (`benchmarks/tau2-bench/`)
 

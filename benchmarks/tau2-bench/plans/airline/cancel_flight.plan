@@ -23,9 +23,11 @@ def cancel_flight(user_id: str, reservation_id: str, reason: str) -> Outputs(can
     def check_flown():
         if no_flown == False:
             goto(already_flown)
-        else:
+        elif reservation.created_at != '':
             hours_since_booking = call(hours_difference, reservation.created_at, '2024-05-15T15:00:00')
             goto(check_age)
+        else:
+            goto(not_permitted)
 
     @state
     def check_age():

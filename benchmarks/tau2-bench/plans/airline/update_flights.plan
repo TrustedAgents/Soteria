@@ -28,9 +28,11 @@ def update_flights(user_id: str, reservation_id: str, new_cabin: Literal['busine
 
     @state
     def maybe_cabin():
-        if new_cabin != reservation.cabin:
+        if new_cabin != reservation.cabin and len(reservation.flights) >= 1:
             no_flown = call(check_no_flown, reservation.flights)
             goto(cabin_check)
+        elif new_cabin != reservation.cabin:
+            goto(not_allowed)
         else:
             goto(load_user)
 

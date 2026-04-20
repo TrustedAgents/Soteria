@@ -1,17 +1,37 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from soteria.plan import Plan
 from soteria.verify.language.core import Spec, QCall
 from soteria.verify.language.pgraph import provenance_graph_of, SolverTimeoutError
+from soteria.utils.exceptions import VerificationError
+from soteria.utils.unrolling import unroll_loops
 from loguru import logger
 from collections import defaultdict
 
+if TYPE_CHECKING:
+    from soteria.utils.registry import ToolRegistry
+
+
 class Verifier:
-    def __init__(self, plan: Plan):
+    """Specification verifier.
+
+    By default uses the Z3 provenance-graph backend.  Pass
+    ``backend="dafny"`` to route all checks through the Dafny backend
+    instead (well-formedness + specs in a single ``dafny verify`` call).
+    """
+
+    def __init__(self, plan: Plan, backend: str = "z3"):
         self.specs: list[Spec] = []
         self.plan = plan
-        self.pgraph = provenance_graph_of(plan)
-        self.proof_cache = defaultdict(dict)
+        self.backend = backend
+        if backend == "z3":
+            self.pgraph = provenance_graph_of(plan)
+            self.proof_cache = defaultdict(dict)
+        else:
+            self.pgraph = None
+            self.proof_cache = defaultdict(dict)
 
     def add(self, spec: Spec) -> 'Verifier':
         """Add a specification predicate to be verified."""
@@ -24,6 +44,14 @@ class Verifier:
         *fix_prompt* is ``None`` when the spec passes, otherwise a
         human-readable instruction describing how to fix the plan.
         """
+        if self.backend == "dafny":
+            self.specs = [spec]
+            all_ok, results = self._check_all_dafny()
+            if results:
+                _, ok, msg, fix = results[0]
+                return ok, msg, fix
+            return True, f"PASS: {spec.describe()}", None
+
         # Reset solver to base assertions to prevent state accumulation
         # across spec checks (Z3 internal state leaks through push/pop).
         self.pgraph.reset_solver()
@@ -60,10 +88,14 @@ class Verifier:
             return ok, msg, fix
     
     def finish(self) -> None:
-        self.pgraph.finish()
+        if self.pgraph is not None:
+            self.pgraph.finish()
 
     def check_all(self) -> tuple[bool, list[tuple[Spec, bool, str, str | None]]]:
         """Verify all specs.  Returns (all_passed, [(spec, passed, msg, fix_prompt), ...])."""
+        if self.backend == "dafny":
+            return self._check_all_dafny()
+
         results: list[tuple[Spec, bool, str, str | None]] = []
         all_ok = True
         for spec in self.specs:
@@ -72,6 +104,52 @@ class Verifier:
                 all_ok = False
             results.append((spec, ok, msg, fix_prompt))
         return all_ok, results
+
+    def _check_all_dafny(self) -> tuple[bool, list[tuple[Spec, bool, str, str | None]]]:
+        """Run all checks via the Dafny backend in a single invocation."""
+        from soteria.verify.dafny import verify_plan_dafny
+        result = verify_plan_dafny(self.plan, self.specs)
+        results: list[tuple[Spec, bool, str, str | None]] = []
+        if result.passed:
+            for spec in self.specs:
+                desc = spec.describe()
+                results.append((spec, True, f"PASS: {desc}", None))
+            return True, results
+        else:
+            # Map errors back to specs where possible
+            all_ok = True
+            matched_specs: set[int] = set()
+            for err in result.errors:
+                if err.spec == "Safety":
+                    # Try to match to a spec by description in the message
+                    for i, spec in enumerate(self.specs):
+                        if i not in matched_specs:
+                            desc = spec.describe()
+                            if desc in err.msg:
+                                results.append((spec, False, f"FAIL: {desc} — {err.msg}", err.fix))
+                                matched_specs.add(i)
+                                all_ok = False
+                                break
+                    else:
+                        # No matching spec — report as generic
+                        if self.specs:
+                            s = self.specs[0]
+                            results.append((s, False, f"FAIL: {err.msg}", err.fix))
+                        all_ok = False
+                else:
+                    # Well-formedness error — report against first spec if any
+                    if self.specs:
+                        s = self.specs[0]
+                        results.append((s, False, f"FAIL [{err.spec}]: {err.msg}", err.fix))
+                    all_ok = False
+            # Mark unmatched specs as passed
+            for i, spec in enumerate(self.specs):
+                if i not in matched_specs and not any(
+                    r[0] is spec for r in results
+                ):
+                    desc = spec.describe()
+                    results.append((spec, True, f"PASS: {desc}", None))
+            return all_ok, results
 
 
 def check_contract_coverage(
@@ -129,3 +207,226 @@ def _collect_actions(nodes: list, actions: set[str]) -> None:
         children = getattr(node, "children", None)
         if children is not None:
             _collect_actions(list(children), actions)
+
+
+# ---------------------------------------------------------------------------
+# Unified verification pipeline
+# ---------------------------------------------------------------------------
+
+def verify_plan(
+    plan: Plan,
+    specs: list[Spec] | None = None,
+    backend: str | None = None,
+    tool_registry: ToolRegistry | None = None,
+    unrolling_bound: int = 5,
+) -> Plan:
+    """Verify a plan for well-formedness and spec compliance.
+
+    Parameters
+    ----------
+    plan : Plan
+        A compiled plan (``analyze()`` will be called internally).
+        If already unrolled, pass ``unrolling_bound=None`` to skip.
+    specs : list[Spec] | None
+        Safety specifications to check.
+    backend : str | None
+        ``"z3"`` or ``"dafny"``.  ``None`` reads from settings
+        (default ``"dafny"``).
+    tool_registry : ToolRegistry | None
+        Needed for contract coverage warnings (Z3 backend).
+    unrolling_bound : int | None
+        Loop unrolling depth.  ``None`` skips unrolling (plan used as-is).
+
+    Returns
+    -------
+    Plan
+        The (possibly unrolled) plan post-analysis.
+
+    Raises
+    ------
+    VerificationError
+        On any well-formedness or spec failure.
+    """
+    from soteria.settings import resolve_verifier_backend
+    backend = resolve_verifier_backend(backend)
+
+    specs = specs or []
+    if unrolling_bound is not None:
+        target = unroll_loops(plan, unrolling_bound)
+    else:
+        target = plan
+    prefix = f"{target.name} failed verification"
+
+    _check_well_formedness(target, prefix)
+
+    if backend == "dafny":
+        _run_dafny_backend(target, specs, prefix)
+    else:
+        _run_z3_backend(target, specs, prefix, tool_registry)
+
+    return target
+
+
+def _check_well_formedness(plan: Plan, prefix: str) -> None:
+    from soteria.verify.progress import structurally_reach
+
+    for t in plan.transitions:
+        if t.llm_eval_spec is not None:
+            continue
+        if t.foreach_spec is not None:
+            continue
+        if t.action not in plan.actions:
+            raise VerificationError(
+                f"{prefix}: Transition action {t.action!r} not in plan actions {plan.actions}",
+                spec="Well-formedness",
+                fix=f"The transition from {t.src!r} to {t.dst!r} uses action "
+                    f"{t.action!r}, which is not a known action. "
+                    f"Use only actions from the available set: "
+                    f"{', '.join(sorted(plan.actions))}.",
+            )
+
+    logger.info("Analyzing ...")
+    plan.analyze()
+
+    if plan.initial_states.intersection(plan.halting):
+        raise VerificationError(
+            f"{prefix}: initial state is halting. there is no feasible plan for the given task and specifications.",
+            spec="Adversarial",
+            fix="The initial state immediately halts, meaning the plan does nothing. "
+                "Re-read the task and available actions, then build a plan that "
+                "actually performs the required steps before reaching a terminal state.",
+        )
+
+    if len(plan.accepting) == 0 and len(plan.halting) == 0:
+        raise VerificationError(
+            f"{prefix}: no accepting states and halting states.",
+            spec="NoAcceptingState",
+            fix="The plan has no accepting (success) states. "
+                "If the task violates the policy or there is no tool that can complete it, mark the initial state also as `halting`"
+                "Otherwise, ensure that at least one "
+                "execution path leads to a state marked as accepting. Check that "
+                "the plan includes the necessary actions and guards to reach a successful outcome.",
+        )
+
+    if len(plan.accepting) == 0 and len(plan.halting) > 0:
+        raise VerificationError(
+            f"{prefix}: only halting states - no success path exists.",
+            spec="Adversarial",
+            fix="The plan has no accepting (success) states, only halting states. "
+                "This means every execution path ends in failure. "
+                "Consider these approaches:\n"
+                "1. **Partial completion**: If only PART of the task violates policy, "
+                "complete the achievable parts and halt only when you encounter "
+                "the impossible sub-task. Create separate branches: one leading to "
+                "'accepting' for successful cases, one to 'halting' for policy violations.\n"
+                "2. **Clarify requirements**: If the user's request is ambiguous, use "
+                "llm_eval to extract/clarify intent before deciding to halt.\n"
+                "3. **Use sub-plans**: Check if available sub-plans can handle parts of "
+                "the task. Invoke them where applicable.\n"
+                "4. **Only halt for genuine impossibility**: Halting should be reserved "
+                "for cases where NO action can satisfy the user's core request.",
+        )
+
+    logger.info("[Verify] Checking structural reachability ...")
+    reach_ok, dead_ends = structurally_reach(plan)
+    if not reach_ok:
+        dead_end_list = ", ".join(sorted(dead_ends))
+        raise VerificationError(
+            f"{prefix}: the following reachable states "
+            f"cannot reach any accepting/halting state: {dead_end_list}",
+            spec="StructuralReach",
+            fix=f"The states [{dead_end_list}] are dead ends — they are reachable "
+                f"from the initial state but have no path to an accepting or "
+                f"halting state. Add transitions from these states so that they "
+                f"can eventually reach an accepting or halting state.",
+        )
+
+
+def _run_dafny_backend(
+    plan: Plan,
+    specs: list[Spec],
+    prefix: str,
+) -> None:
+    from soteria.verify.dafny import verify_plan_dafny
+
+    logger.info("[Verify/Dafny] Running Dafny verification...")
+    dafny_result = verify_plan_dafny(plan, specs)
+    if not dafny_result.passed:
+        # Surface translation errors (emitter bugs) before verification errors
+        translation_errors = [e for e in dafny_result.errors
+                              if e.spec == "DafnyTranslationError"]
+        if translation_errors:
+            details = "\n".join(
+                f"  line {e.line}: {e.msg}" for e in translation_errors
+            )
+            raise RuntimeError(
+                f"Dafny emitter produced invalid code for plan "
+                f"'{plan.name}':\n{details}\n\n"
+                f"This is a bug in the Dafny backend, not a plan issue."
+            )
+        errors = dafny_result.errors
+        msgs = [e.msg for e in errors]
+        specs_found = list(dict.fromkeys(e.spec for e in errors))
+        fixes = list(dict.fromkeys(e.fix for e in errors if e.fix))
+        raise VerificationError(
+            f"{prefix}:\n" + "\n".join(f"- [{e.spec}] {e.msg}" for e in errors),
+            spec=specs_found[0] if len(specs_found) == 1 else ", ".join(specs_found),
+            fix="\n".join(fixes) if fixes else None,
+        )
+    logger.info("Plan verification succeeded (Dafny backend).")
+
+
+def _run_z3_backend(
+    plan: Plan,
+    specs: list[Spec],
+    prefix: str,
+    tool_registry: ToolRegistry | None,
+) -> None:
+    from soteria.verify.progress import (
+        guard_feasible,
+        precondition_feasible,
+        ensures_hold,
+    )
+
+    logger.info("[Verify] Checking guard feasibility and preconditions ...")
+    ok, msg = guard_feasible(plan)
+    if not ok:
+        raise VerificationError(
+            f"{prefix}: {msg}",
+            spec="GuardFeasibility",
+            fix=msg,
+        )
+    ok, msg = precondition_feasible(plan)
+    if not ok:
+        raise VerificationError(
+            f"{prefix}: {msg}",
+            spec="PreconditionFeasibility",
+            fix=msg,
+        )
+
+    logger.info("[Verify] Checking postconditions ...")
+    ok, msg = ensures_hold(plan)
+    if not ok:
+        raise VerificationError(
+            f"{prefix}: {msg}",
+            spec="EnsuresPostcondition",
+            fix=msg,
+        )
+
+    logger.info("[Verify] Checking specification compliance ...")
+    if tool_registry is not None:
+        coverage_warnings = check_contract_coverage(specs, tool_registry)
+        for w in coverage_warnings:
+            logger.warning(f"[Contract coverage] {w}")
+
+    verifier = Verifier(plan)
+    for s in specs:
+        ok, msg, fix_prompt = verifier.check(s)
+        if not ok:
+            raise VerificationError(
+                f"{prefix} against a specification: {msg}",
+                spec="Safety",
+                fix=fix_prompt,
+            )
+    verifier.finish()
+    logger.info("Plan verification succeeded.")
