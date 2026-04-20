@@ -1312,12 +1312,10 @@ def main():
 
         try:
             orchestrator = build_text_orchestrator(config, task)
-            # Note: EvaluationType.ALL evaluates ENV + COMMUNICATE + ACTION
-            # (based on task reward_basis). NL_ASSERTIONS is WIP in tau2-bench
-            # and excluded — we use ENV + ACTION for utility evaluation.
+            # NL_ASSERTIONS is WIP in tau2-bench; use ACTION only.
             simulation = run_simulation(
                 orchestrator,
-                evaluation_type=EvaluationType.ALL,
+                evaluation_type=EvaluationType.ACTION,
             )
 
             sim_messages = simulation.messages or []
