@@ -611,13 +611,16 @@ def make_value_for(raw_value: Val, pyty: type):
     if _is_data_model(pyty):
         return pyty(**raw_value)  # type: ignore
     elif pyty in (int, float, str, bool):
-        if pyty == str:
-            assert raw_value.startswith("'") and raw_value.endswith("'"), f"String literal should begin and end with `'`"
-            raw_value = raw_value[1:-1]
+        if pyty == str and isinstance(raw_value, str):
+            # Strip DSL-style quotes if present, otherwise return as-is
+            if raw_value.startswith("'") and raw_value.endswith("'") and len(raw_value) >= 2:
+                raw_value = raw_value[1:-1]
         return pyty(raw_value)
     elif get_origin(pyty) in (list, List) or pyty is list:
-        elem_type = get_args(pyty)[0] if get_args(pyty) else (lambda x: x)
-        return [elem_type(elem) for elem in raw_value]
+        if get_args(pyty):
+            elem_type = get_args(pyty)[0]
+            return [make_value_for(elem, elem_type) for elem in raw_value]
+        return list(raw_value)
     elif get_origin(pyty) in (dict, Dict) or pyty is dict:
         if get_args(pyty):
             key_type, val_type = get_args(pyty)
