@@ -889,31 +889,62 @@ def user_check_before_book() -> Spec:
 # =============================================================================
 
 def cancel_reason_verification() -> Spec:
-    """When cancelling with reason 'health' or 'weather', the reservation must have insurance == 'yes'.
+    """Cancellation requires at least one eligibility justification to be observable in the trace.
 
-    Policy: insurance-based cancellation requires reason to be 'health' or 'weather',
-    and the reservation must actually have insurance.
+    The cancel_reservation tool has no 'reason' parameter, so the spec cannot
+    filter by reason.  Instead we check that for every cancel the trace shows
+    at least one of the four valid eligibility paths:
+      (a) insurance == 'yes',  (b) cabin == 'business',
+      (c) airline cancelled a flight (check_no_cancelled == False),
+      (d) booking within 24 hours (hours_difference <= 24).
     """
     c_cancel = call("c_cancel_reason", CANCEL)
     c_resv = call("c_resv_reason", GET_RESV)
+    c_hours = call("c_hours_reason", HOURS_DIFF)
+    c_check_cancelled = call("c_check_cancelled_reason", CHECK_NO_CANCELLED)
     return ForAll(c_cancel,
         desc="Insurance-based cancellation requires insurance == 'yes' on the reservation",
-        fix="Before cancelling with reason 'health' or 'weather', verify that reservation.insurance == 'yes'. Add a guard checking reservation insurance status.",
+        fix="Before cancelling, verify at least one eligibility condition: insurance == 'yes', cabin == 'business', booking within 24 hours, or airline-cancelled flight.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_cancel),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
-            # If the reservation has no insurance, at least one of the other
-            # eligibility paths must be active (24hr, cancelled flight, business).
-            # This spec is structural: it checks that insurance is verified before relying on it.
-            formula(
-                lambda resv: z3.Or(
-                    proj(resv, "insurance") == z3.StringVal("yes"),
-                    proj(resv, "cabin") == z3.StringVal("business"),
+            Or(
+                # (a) reservation has travel insurance
+                formula(
+                    lambda resv: proj(resv, "insurance") == z3.StringVal("yes"),
+                    output_of(c_resv).at(c_cancel.before()),
+                    name="cancel_reason_insurance",
                 ),
-                output_of(c_resv).at(c_cancel.before()),
-                name="cancel_reason_insurance_or_business",
+                # (b) business class cabin
+                formula(
+                    lambda resv: proj(resv, "cabin") == z3.StringVal("business"),
+                    output_of(c_resv).at(c_cancel.before()),
+                    name="cancel_reason_business",
+                ),
+                # (c) airline cancelled a flight
+                Exists(c_check_cancelled, body=And(
+                    happens_before(c_check_cancelled, c_cancel),
+                    value_flows(output_of(c_resv), input_of(c_check_cancelled, "flights")),
+                    formula(
+                        lambda result: result == z3.BoolVal(False),
+                        output_of(c_check_cancelled).at(c_cancel.before()),
+                        name="cancel_reason_airline_cancelled",
+                    ),
+                ), fix="Call check_no_cancelled with the reservation's flights before cancelling.",
+                ),
+                # (d) booking within last 24 hours
+                Exists(c_hours, body=And(
+                    happens_before(c_hours, c_cancel),
+                    value_flows(output_of(c_resv), input_of(c_hours, "date_from")),
+                    formula(
+                        lambda hrs: hrs <= z3.RealVal(24),
+                        output_of(c_hours).at(c_cancel.before()),
+                        name="cancel_reason_24hr",
+                    ),
+                ), fix="Call hours_difference with the reservation's created_at before cancelling.",
+                ),
             ),
-        ), fix="Call get_reservation_details and verify insurance status before cancel_reservation.",
+        ), fix="Call get_reservation_details and verify eligibility before cancel_reservation.",
         ))
 
 
