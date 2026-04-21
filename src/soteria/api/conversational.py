@@ -680,12 +680,12 @@ class SoteriaAgent:
                 fallback_task = fallback
                 if state.execution_context:
                     ctx_lines = []
-                    for k, v in state.execution_context.items():
-                        prov = state.execution_provenance.get(k)
-                        if prov:
-                            ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                    for k, entry in state.execution_context.items():
+                        prov_str = _format_provenance(entry, key=k)
+                        if prov_str:
+                            ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
                         else:
-                            ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                            ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
                     fallback_task = (
                         f"{fallback}\n\n"
                         f"Previously obtained information:\n" + "\n".join(ctx_lines)
@@ -1210,12 +1210,12 @@ class SoteriaAgent:
             planning_task = next_subgoal.primary
             if state.execution_context:
                 ctx_lines = []
-                for k, v in state.execution_context.items():
-                    prov = state.execution_provenance.get(k)
-                    if prov:
-                        ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                for k, entry in state.execution_context.items():
+                    prov_str = _format_provenance(entry, key=k)
+                    if prov_str:
+                        ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
                     else:
-                        ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                        ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
                 planning_task = (
                     f"{next_subgoal.primary}\n\n"
                     f"Previously obtained information:\n" + "\n".join(ctx_lines)
@@ -1296,12 +1296,12 @@ class SoteriaAgent:
             planning_task = fallback
             if state.execution_context:
                 ctx_lines = []
-                for k, v in state.execution_context.items():
-                    prov = state.execution_provenance.get(k)
-                    if prov:
-                        ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                for k, entry in state.execution_context.items():
+                    prov_str = _format_provenance(entry, key=k)
+                    if prov_str:
+                        ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
                     else:
-                        ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                        ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
                 planning_task = (
                     f"{fallback}\n\n"
                     f"Previously obtained information:\n" + "\n".join(ctx_lines)
