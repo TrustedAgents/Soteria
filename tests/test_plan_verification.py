@@ -1152,3 +1152,102 @@ def main(user_id: str):
             f"Foreach with postcondition failed Dafny verify:\n"
             + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
         )
+
+
+class TestDafnyTransferAfterSubgoals:
+    """A trivial transfer-to-human plan with a rich pre-call context
+    from prior subgoals should pass Dafny verification.
+
+    Reproduces the bug where pre-call ghost index variables (gi_*_pre)
+    were emitted in hints but never declared — because no spec had an
+    action overlapping with the plan's transitions.
+    """
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = airline_setup.setup(tr, pr)
+        all_specs_fn = result["specs"]["all"]
+        yield tr, pr, all_specs_fn
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_transfer_with_prior_subgoal_context(self, airline_env):
+        """A plan that only calls transfer_to_human_agents should pass
+        verification even when pre_called_context contains many prior
+        actions (get_reservation_details, check_no_flown, etc.) from
+        earlier subgoals."""
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.driver import run_dafny_verify
+        from soteria.api.conversational import ContextEntry
+
+        tr, pr, all_specs_fn = airline_env
+        specs = all_specs_fn()
+
+        plan_text = """
+def main(summary: str):
+    requires(summary != '')
+    @state
+    def start():
+        result = call(transfer_to_human_agents, summary)
+        goto(done)
+
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        # Simulate rich pre-call context from prior subgoals:
+        # get_user_details, get_reservation_details, check_no_flown,
+        # check_no_cancelled, hours_difference, cancel_reservation
+        pre_ctx = {
+            "$get_user_details_result": ContextEntry(
+                value="user", tag="auto_lookup",
+                provenance=frozenset({"user_id"}),
+                action="get_user_details",
+            ),
+            "$get_reservation_details_result": ContextEntry(
+                value="resv", tag="execution",
+                provenance=frozenset({"reservation_id"}),
+                action="get_reservation_details",
+            ),
+            "$check_no_flown_result": ContextEntry(
+                value=True, tag="execution",
+                provenance=frozenset({"reservation"}),
+                action="check_no_flown",
+            ),
+            "$check_no_cancelled_result": ContextEntry(
+                value=True, tag="execution",
+                provenance=frozenset({"reservation"}),
+                action="check_no_cancelled",
+            ),
+            "$hours_difference_result": ContextEntry(
+                value=48, tag="execution",
+                provenance=frozenset({"reservation", "current_time"}),
+                action="hours_difference",
+            ),
+            "$cancel_reservation_result": ContextEntry(
+                value=True, tag="execution",
+                provenance=frozenset({"reservation_id"}),
+                action="cancel_reservation",
+            ),
+        }
+
+        dfy = emit_dafny(plan, specs=specs,
+                         tool_registry=tr,
+                         pre_called_context=pre_ctx)
+
+        # No pre-call ghost index variables should be declared
+        # (no spec overlaps with transfer_to_human_agents)
+        assert "gi_" not in dfy or "gi_transfer" in dfy
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Transfer-to-human plan failed Dafny verify:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )

@@ -249,6 +249,8 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     hoisted = _emit_hoisted_vars(plan, ctx)
     lines.extend(hoisted)
 
+    ctx._specs_for_hints = specs or []  # type: ignore[attr-defined]
+
     # Hoist ghost index variables for spec-action call record lemmas
     spec_actions = getattr(ctx, 'spec_actions', set())
     if spec_actions:
@@ -284,7 +286,7 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     lines.append("")
 
     if pre_called_action_set:
-        lines.extend(_emit_pre_call_blocks(ctx, absent, pre_called))
+        lines.extend(_emit_pre_call_blocks(ctx, relevant_absent, pre_called))
         lines.append("")
 
     # Build state numbering in topological order
@@ -1171,10 +1173,23 @@ def _emit_ghost_index_hints(ctx: EmitterContext, indent: str) -> list[str]:
 
     # Re-assert pre-call ghost index facts for actions that were called
     # before this plan (e.g. auto-lookups from prior subgoals).
+    # Only for actions whose ghost index variables were actually declared
+    # (i.e., absent actions that co-occur in specs with plan actions).
     pcc = getattr(ctx, 'pre_called_context', None)
     if pcc:
+        plan_action_set = {t.action for t in plan.transitions
+                           if not t.action.startswith("$")}
         absent = getattr(ctx, 'absent_spec_actions', set())
-        pre_called_set = _derive_pre_called_actions(pcc, absent)
+        relevant_absent: set[str] = set()
+        specs_list = getattr(ctx, '_specs_for_hints', None)
+        if specs_list is None:
+            relevant_absent = absent
+        else:
+            for spec in specs_list:
+                sa = collect_spec_actions([spec])
+                if sa & plan_action_set:
+                    relevant_absent |= (sa & absent)
+        pre_called_set = _derive_pre_called_actions(pcc, relevant_absent)
         for action in sorted(pre_called_set):
             if plan.contracts.get(action):
                 safe = _sanitize_dafny_id(action)
