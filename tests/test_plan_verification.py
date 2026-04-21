@@ -1039,10 +1039,12 @@ class TestDafnyPreCallContext:
         tr, pr, result = airline_env
         # A plan that only calls book_reservation (no get_user_details)
         plan_text = """
-def main(user_id: str, reservation_id: str) -> Outputs(result=str):
+def main(user_id: str, reservation_id: str):
+    requires(user_id != '')
+    requires(reservation_id != '')
     @state
     def start():
-        result = call(get_reservation_details, reservation_id)
+        resv = call(get_reservation_details, reservation_id)
         goto(done)
 
     accepting(done)
