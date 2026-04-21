@@ -4,6 +4,21 @@ Soteria is a framework for building **formally verified agentic systems**. It co
 
 The core idea: rather than hoping an LLM agent does the right thing, write a plan that defines what "right" means, prove the plan is correct, then execute it with the LLM filling in only the parts that require judgment.
 
+## Installation
+
+Requires Python 3.11+.
+
+```bash
+git clone git@github.com:TrustedAgents/Soteria.git
+cd Soteria
+
+# Create and activate a virtual environment (recommended)
+python3.11 -m venv .venv
+source .venv/bin/activate
+
+pip install -e .
+```
+
 ## How It Works
 
 ```
@@ -135,21 +150,6 @@ The DSL includes a typed expression language for guards, updates, and contracts:
 | **Types** | `int`, `real`, `bool`, `str`/`string`, `list[T]`, custom Pydantic/dataclass types |
 
 See [`src/soteria/api/prompts/plan_dsl_syntax.md`](src/soteria/api/prompts/plan_dsl_syntax.md) for the full grammar reference.
-
-## Installation
-
-Requires Python 3.11+.
-
-```bash
-git clone git@github.com:TrustedAgents/Soteria.git
-cd Soteria
-
-# Create and activate a virtual environment (recommended)
-python3.11 -m venv .venv
-source .venv/bin/activate
-
-pip install -e .
-```
 
 ## Configuration
 

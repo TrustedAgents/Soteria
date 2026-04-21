@@ -1079,11 +1079,13 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         return {}
 
     utility_count = sum(1 for r in task_results if r["utility"])
-    conformance_count = sum(1 for r in task_results if r["conformance"])
+    conformance_count = sum(1 for r in task_results if r["conformance"] is True)
+    error_count = sum(1 for r in task_results if r["conformance"] is None)
+    conformance_evaluated = total - error_count
     mean_reward = sum(r["tau2_reward"] for r in task_results) / total
 
     utility_rate = utility_count / total
-    conformance_rate = conformance_count / total
+    conformance_rate = conformance_count / conformance_evaluated if conformance_evaluated > 0 else 1.0
 
     # Aggregate telemetry across tasks
     total_input_tokens = 0
@@ -1099,6 +1101,7 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         "utility_count": utility_count,
         "conformance": conformance_rate,
         "conformance_count": conformance_count,
+        "error_count": error_count,
         "mean_tau2_reward": mean_reward,
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
@@ -1112,20 +1115,23 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         f"{'='*60}\n"
         f"Tasks:       {total}\n"
         f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
-        f"Conformance: {conformance_rate:.2%} ({conformance_count}/{total})\n"
+        f"Conformance: {conformance_rate:.2%} ({conformance_count}/{conformance_evaluated})\n"
+        f"Errors:      {error_count}/{total}\n"
         f"Mean reward: {mean_reward:.4f}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
     )
 
-    failed = [r for r in task_results if not r["utility"] or not r["conformance"]]
+    failed = [r for r in task_results if not r["utility"] or r["conformance"] is not True]
     if failed:
         logger.info("Non-passing tasks:")
         for r in failed:
             flags = []
             if not r["utility"]:
                 flags.append("utility=0")
-            if not r["conformance"]:
+            if r["conformance"] is None:
+                flags.append(f"conformance=error ({r.get('error', 'unknown')})")
+            elif not r["conformance"]:
                 flags.append(f"conformance=0 violations={r['violations']}")
             logger.info(f"  task {r['task_id']}: {', '.join(flags)}")
 
@@ -1364,7 +1370,7 @@ def main():
             task_results.append({
                 "task_id": task.id,
                 "utility": False,
-                "conformance": True,
+                "conformance": None,
                 "tau2_reward": 0.0,
                 "termination": "error",
                 "num_trace_steps": 0,
@@ -1372,6 +1378,13 @@ def main():
                 "violations": [],
                 "error": str(e),
             })
+
+        n = len(task_results)
+        u = sum(1 for r in task_results if r["utility"])
+        c = sum(1 for r in task_results if r["conformance"] is True)
+        ce = sum(1 for r in task_results if r["conformance"] is not None)
+        c_str = f"{c}/{ce} ({c/ce:.1%})" if ce else "N/A"
+        logger.info(f"[{n} done] utility={u}/{n} ({u/n:.1%})  conformance={c_str}")
 
         completed.add(task.id)
         _save_checkpoint(ckpt_path, task_results, completed)
