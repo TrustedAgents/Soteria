@@ -230,6 +230,8 @@ def verify_plan(
     backend: str | None = None,
     tool_registry: ToolRegistry | None = None,
     unrolling_bound: int | None = 5,
+    pre_called_context: dict | None = None,
+    pre_call_var_map: dict | None = None,
 ) -> Plan:
     """Verify a plan for well-formedness and spec compliance.
 
@@ -244,9 +246,15 @@ def verify_plan(
         ``"z3"`` or ``"dafny"``.  ``None`` reads from settings
         (default ``"dafny"``).
     tool_registry : ToolRegistry | None
-        Needed for contract coverage warnings (Z3 backend).
+        Needed for contract coverage warnings (Z3 backend) and for
+        deriving contracts for pre-called actions (Dafny backend).
     unrolling_bound : int | None
         Loop unrolling depth.  ``None`` skips unrolling (plan used as-is).
+    pre_called_context : dict | None
+        Map of variable name → ContextEntry for actions that were
+        pre-called (e.g., via auto-lookup).  The Dafny backend uses
+        this to inject assumed call records so specs referencing absent
+        actions can still be verified.
 
     Returns
     -------
@@ -271,7 +279,10 @@ def verify_plan(
     _check_well_formedness(target, prefix)
 
     if backend == "dafny":
-        _run_dafny_backend(target, specs, prefix)
+        _run_dafny_backend(target, specs, prefix,
+                           tool_registry=tool_registry,
+                           pre_called_context=pre_called_context,
+                           pre_call_var_map=pre_call_var_map)
     else:
         _run_z3_backend(target, specs, prefix, tool_registry)
 
@@ -298,6 +309,25 @@ def _check_well_formedness(plan: Plan, prefix: str) -> None:
 
     logger.info("Analyzing ...")
     plan.analyze()
+
+    # Check that all declared output variables are actually assigned
+    if plan.output_vars:
+        all_declared: set[str] = set(plan.input_names or [])
+        for _sl, type_ctx in plan.typing_ctx.items():
+            all_declared.update(type_ctx.keys())
+        unassigned = [name for name in plan.output_vars if name not in all_declared]
+        if unassigned:
+            raise VerificationError(
+                f"{prefix}: output variable(s) {unassigned} declared in "
+                f"Outputs(...) but never assigned in the plan.",
+                spec="UnassignedOutput",
+                fix=f"The output variable(s) {unassigned} are declared in "
+                    f"Outputs(...) but no state assigns them. Use "
+                    f"'{unassigned[0]} = call(...)' or "
+                    f"'{unassigned[0]} = llm_eval(...)' to assign "
+                    f"{'each of them' if len(unassigned) > 1 else 'it'} "
+                    f"before reaching an accepting state.",
+            )
 
     if plan.initial_states.intersection(plan.halting):
         raise VerificationError(
@@ -357,11 +387,20 @@ def _run_dafny_backend(
     plan: Plan,
     specs: list[Spec],
     prefix: str,
+    *,
+    tool_registry: ToolRegistry | None = None,
+    pre_called_context: dict | None = None,
+    pre_call_var_map: dict | None = None,
 ) -> None:
     from soteria.verify.dafny import verify_plan_dafny
 
     logger.info("[Verify/Dafny] Running Dafny verification...")
-    dafny_result = verify_plan_dafny(plan, specs)
+    dafny_result = verify_plan_dafny(
+        plan, specs,
+        tool_registry=tool_registry,
+        pre_called_context=pre_called_context,
+        pre_call_var_map=pre_call_var_map,
+    )
     if not dafny_result.passed:
         # Surface translation errors (emitter bugs) before verification errors
         translation_errors = [e for e in dafny_result.errors

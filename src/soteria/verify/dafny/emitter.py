@@ -48,7 +48,14 @@ class EmitterContext:
         return self._transition_ids[id(t)]
 
 
-def emit_dafny(plan: Plan, specs: Optional[list] = None) -> str:
+def emit_dafny(
+    plan: Plan,
+    specs: Optional[list] = None,
+    *,
+    tool_registry=None,
+    pre_called_context: dict | None = None,
+    pre_call_var_map: dict | None = None,
+) -> str:
     """Generate a complete .dfy file for the given plan.
 
     Parameters
@@ -57,6 +64,13 @@ def emit_dafny(plan: Plan, specs: Optional[list] = None) -> str:
         A compiled, analyzed plan (must have been through ``analyze()``).
     specs : list[Spec] | None
         Optional list of safety specs to assert at accepting states.
+    tool_registry : ToolRegistry | None
+        Used to derive contracts for spec-referenced actions absent
+        from the plan.
+    pre_called_context : dict | None
+        Map of variable name → ContextEntry for pre-called actions.
+        The emitter injects assumed call records into the ghost state
+        so specs referencing these actions can still be verified.
 
     Returns
     -------
@@ -78,57 +92,109 @@ def emit_dafny(plan: Plan, specs: Optional[list] = None) -> str:
     ctx = EmitterContext(plan=plan)
     spec_actions = collect_spec_actions(specs)
     ctx.spec_actions = spec_actions  # type: ignore[attr-defined]
-    sections: list[str] = []
+    ctx.pre_called_context = pre_called_context  # type: ignore[attr-defined]
+    ctx.pre_call_var_map = pre_call_var_map  # type: ignore[attr-defined]
 
-    # 1. Prelude
-    sections.append(_load_prelude())
+    # For spec actions absent from the plan, derive contracts from the
+    # tool registry so ghost state can be generated for them.  Merge into
+    # a local copy so the original plan object is not mutated.
+    plan_actions = {t.action for t in plan.transitions}
+    absent_actions = spec_actions - plan_actions
+    original_contracts = plan.contracts
+    try:
+        if absent_actions and tool_registry:
+            supplementary = _supplement_contracts(plan, absent_actions, tool_registry)
+            if supplementary:
+                plan.contracts = {**plan.contracts, **supplementary}
+        ctx.absent_spec_actions = absent_actions  # type: ignore[attr-defined]
+        sections: list[str] = []
 
-    # 2. Tool contract methods
-    contracts_section = emit_tool_methods(plan, ctx.decls)
+        # 1. Prelude
+        sections.append(_load_prelude())
 
-    # 3. Plan execution method (triggers type discovery via z3_sort_to_dafny)
-    plan_method = _emit_plan_method(ctx, specs)
+        # 2. Tool contract methods
+        contracts_section = emit_tool_methods(plan, ctx.decls)
 
-    # 4. Ghost state datatypes (generated from spec-referenced actions)
-    ghost_sections: list[str] = []
-    if spec_actions:
-        call_records, gs_decl, empty_const = emit_ghost_state_datatype(
-            spec_actions, plan, ctx.decls,
+        # 3. Plan execution method (triggers type discovery via z3_sort_to_dafny)
+        plan_method = _emit_plan_method(ctx, specs)
+
+        # 4. Ghost state datatypes (generated from spec-referenced actions)
+        ghost_sections: list[str] = []
+        if spec_actions:
+            call_records, gs_decl, empty_const = emit_ghost_state_datatype(
+                spec_actions, plan, ctx.decls,
+            )
+            if call_records.strip():
+                ghost_sections.append(call_records)
+            ghost_sections.append(gs_decl)
+            ghost_sections.append(empty_const)
+        else:
+            ghost_sections.append(
+                "datatype GhostState = GhostState(step: int, "
+                "provenance: map<string, set<string>>)"
+            )
+            ghost_sections.append(
+                "ghost const EMPTY_GHOST_STATE: GhostState :=\n"
+                "  GhostState(0, map[])"
+            )
+
+        # Assemble: prelude, then type decls, ghost state, contracts, plan method
+        type_decls = "\n\n".join(ctx.decls.declarations())
+
+        parts = [sections[0]]  # prelude
+        if type_decls:
+            parts.append(f"// --- Plan-specific type declarations ---\n{type_decls}")
+        parts.append(
+            "// --- Ghost state datatypes ---\n" + "\n\n".join(ghost_sections)
         )
-        if call_records.strip():
-            ghost_sections.append(call_records)
-        ghost_sections.append(gs_decl)
-        ghost_sections.append(empty_const)
-    else:
-        ghost_sections.append(
-            "datatype GhostState = GhostState(step: int, "
-            "provenance: map<string, set<string>>)"
-        )
-        ghost_sections.append(
-            "ghost const EMPTY_GHOST_STATE: GhostState :=\n"
-            "  GhostState(0, map[])"
-        )
+        if contracts_section.strip():
+            parts.append(f"// --- Tool contract methods ---\n{contracts_section}")
 
-    # Assemble: prelude, then type decls, ghost state, contracts, plan method
-    type_decls = "\n\n".join(ctx.decls.declarations())
+        # LLM eval axiom methods (generated during plan emission)
+        llm_methods = getattr(ctx, '_llm_eval_methods', [])
+        if llm_methods:
+            parts.append("// --- LLM eval axiom methods ---\n" + "\n\n".join(llm_methods))
 
-    parts = [sections[0]]  # prelude
-    if type_decls:
-        parts.append(f"// --- Plan-specific type declarations ---\n{type_decls}")
-    parts.append(
-        "// --- Ghost state datatypes ---\n" + "\n\n".join(ghost_sections)
-    )
-    if contracts_section.strip():
-        parts.append(f"// --- Tool contract methods ---\n{contracts_section}")
+        parts.append(f"// --- Plan execution ---\n{plan_method}")
 
-    # LLM eval axiom methods (generated during plan emission)
-    llm_methods = getattr(ctx, '_llm_eval_methods', [])
-    if llm_methods:
-        parts.append("// --- LLM eval axiom methods ---\n" + "\n\n".join(llm_methods))
+        return "\n\n".join(parts)
+    finally:
+        plan.contracts = original_contracts
 
-    parts.append(f"// --- Plan execution ---\n{plan_method}")
 
-    return "\n\n".join(parts)
+def _supplement_contracts(
+    plan: Plan,
+    absent_actions: set[str],
+    tool_registry,
+) -> dict:
+    """Derive ActionContract for absent spec actions from the tool registry.
+
+    Returns a dict mapping action names to their derived contracts.
+    Does NOT mutate ``plan.contracts``.
+    """
+    from soteria.utils.compile import compile_contract
+
+    # Collect custom sorts from the plan's typing context
+    custom_sorts: dict[str, z3.SortRef] = {}
+    for state_types in plan.typing_ctx.values():
+        for sort in state_types.values():
+            if hasattr(sort, 'name') and callable(sort.name):
+                custom_sorts[sort.name()] = sort
+
+    supplementary: dict = {}
+    for action in absent_actions:
+        if action in plan.contracts:
+            continue
+        tdef = tool_registry.defs.get(action)
+        if tdef is None or tdef.contract_def is None:
+            continue
+        try:
+            contract = compile_contract(action, tdef.contract_def, custom_sorts)
+            supplementary[action] = contract
+        except Exception as e:
+            from loguru import logger
+            logger.debug(f"[Dafny] Could not compile contract for absent action {action!r}: {e}")
+    return supplementary
 
 
 def _load_prelude() -> str:
@@ -190,7 +256,24 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
             if t.action in spec_actions and plan.contracts.get(t.action):
                 safe = _sanitize_dafny_id(t.action)
                 lines.append(f"  ghost var gi_{safe}_{ctx.tid(t)}: int := -1;")
+
+    # Pre-call blocks for absent spec actions that were auto-looked-up.
+    # Injects nondeterministic call records so specs can be satisfied
+    # even though the action is not in the plan's transitions.
+    absent = getattr(ctx, 'absent_spec_actions', set())
+    pre_called = getattr(ctx, 'pre_called_context', None)
+    pre_called_action_set: set[str] = set()
+    if absent and pre_called:
+        pre_called_action_set = _derive_pre_called_actions(pre_called, absent)
+        for action in sorted(pre_called_action_set):
+            if plan.contracts.get(action):
+                safe = _sanitize_dafny_id(action)
+                lines.append(f"  ghost var gi_{safe}_pre: int := -1;")
     lines.append("")
+
+    if pre_called_action_set:
+        lines.extend(_emit_pre_call_blocks(ctx, absent, pre_called))
+        lines.append("")
 
     # Build state numbering in topological order
     topo = _topological_order(plan)
@@ -207,6 +290,125 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
 
     lines.append("}")
     return "\n".join(lines)
+
+
+def _emit_pre_call_blocks(
+    ctx: EmitterContext,
+    absent_actions: set[str],
+    pre_called_context: dict,
+) -> list[str]:
+    """Emit Dafny blocks that assume pre-existing call records for
+    absent spec actions that were auto-looked-up.
+
+    For each absent action with a contract, declares a nondeterministic
+    result variable, appends a call record to the ghost log, and seeds
+    provenance for plan input variables.
+    """
+    from soteria.verify.dafny.types import z3_sort_to_dafny
+    plan = ctx.plan
+    indent = "  "
+    lines: list[str] = []
+
+    # Determine which absent actions were actually pre-called.
+    # Preserve insertion order from pre_called_context (which follows
+    # the chronological trace order) so ghost record step values
+    # match actual execution ordering for HappensBefore specs.
+    pre_called_actions = _derive_pre_called_actions(
+        pre_called_context, absent_actions=absent_actions,
+    )
+    ordered_actions = [
+        key[1:-7] for key in pre_called_context
+        if key.startswith("$") and key.endswith("_result")
+        and key[1:-7] in pre_called_actions
+    ]
+
+    if ordered_actions:
+        lines.append(f"{indent}// --- Pre-call assumptions (auto-lookup actions) ---")
+
+    for action in ordered_actions:
+        contract = plan.contracts.get(action)
+        if contract is None:
+            continue
+        safe = _sanitize_dafny_id(action)
+        result_sort = z3_sort_to_dafny(contract.result.sort(), ctx.decls)
+
+        # Declare nondeterministic result.
+        # NOTE: nondeterministic results are sound for temporal specs
+        # (HappensBefore) but overapproximate for value-dependent specs
+        # (Constraint).  This matches the existing "opaque return fields"
+        # limitation for {:axiom} methods.
+        lines.append(f"{indent}var pre_r_{safe}: {result_sort} := *;")
+
+        # Build call record fields: step, params, result
+        record_fields = ["gs.step"]
+        for p in contract.params:
+            raw_pname = p.decl().name()
+            safe_pname = _sanitize_dafny_id(raw_pname)
+            psort = z3_sort_to_dafny(p.sort(), ctx.decls)
+            # Compare raw name against plan.input_names (unsanitized),
+            # but emit the sanitized identifier in Dafny code.
+            if raw_pname in (plan.input_names or []):
+                record_fields.append(safe_pname)
+            else:
+                lines.append(f"{indent}var pre_in_{safe_pname}_{safe}: {psort} := *;")
+                record_fields.append(f"pre_in_{safe_pname}_{safe}")
+        record_fields.append(f"pre_r_{safe}")
+
+        record_type = f"CallRecord_{safe}"
+        record_expr = f"{record_type}({', '.join(record_fields)})"
+
+        # Update ghost state: increment step, append record, seed provenance.
+        # Use pre_call_var_map (if available) to seed provenance only for
+        # plan input variables that actually derive from this pre-call,
+        # rather than blanket-seeding all inputs.  When no plan input has
+        # transitive provenance from this lookup, target_vars is empty and
+        # no provenance is seeded — this is intentional: ValueFlows specs
+        # will only pass when the execution context genuinely contains
+        # plan-named variables with provenance chains reaching the lookup.
+        # For HappensBefore specs (the primary use case), provenance is
+        # irrelevant and this doesn't matter.
+        prov_updates: list[str] = []
+        var_map = getattr(ctx, 'pre_call_var_map', None)
+        lookup_key = f"${action}_result"
+        if var_map and lookup_key in var_map:
+            derived_vars = var_map[lookup_key]
+            target_vars = sorted(
+                v for v in (plan.input_names or [])
+                if v in derived_vars
+            )
+        else:
+            target_vars = sorted(plan.input_names or [])
+        for iname in target_vars:
+            safe_iname = _sanitize_dafny_id(iname)
+            # Union with existing provenance so multiple pre-calls
+            # accumulate rather than overwrite.
+            prov_updates.append(
+                f'["{safe_iname}" := (if "{safe_iname}" in gs.provenance '
+                f'then gs.provenance["{safe_iname}"] else {{}}) '
+                f'+ {{"{safe}.result"}}]'
+            )
+
+        lines.append(f"{indent}gs := gs.(")
+        lines.append(f"{indent}  step := gs.step + 1,")
+        lines.append(f"{indent}  log_{safe} := gs.log_{safe} + [{record_expr}]")
+        if prov_updates:
+            lines[-1] += ","
+            lines.append(f"{indent}  provenance := gs.provenance")
+            for pu in prov_updates:
+                lines.append(f"{indent}    {pu}")
+        lines.append(f"{indent});")
+
+        # Ghost lemma assertions: tie the pre-call record to known values
+        # so Dafny can find witnesses for existential quantifiers at
+        # accepting states.  Uses a saved index that survives subsequent
+        # ghost state mutations (append-only log: index stays valid).
+        log = f"gs.log_{safe}"
+        idx_var = f"gi_{safe}_pre"
+        lines.append(f"{indent}{idx_var} := |{log}| - 1;")
+        lines.append(f"{indent}assert 0 <= {idx_var} < |{log}|;")
+        lines.append(f"{indent}assert {log}[{idx_var}].step == gs.step - 1;")
+
+    return lines
 
 
 def _build_input_params(plan: Plan, ctx: EmitterContext) -> list[str]:
@@ -771,7 +973,16 @@ def _emit_accepting_state(
         # Re-assert ghost index facts so triggers fire at this point
         lines.extend(_emit_ghost_index_hints(ctx, indent))
         from soteria.verify.dafny.spec_emitter import emit_spec_assertions
-        spec_lines = emit_spec_assertions(specs, ctx.plan, ctx.expr_ctx, indent)
+        # Derive the set of actions actually pre-called from the context
+        # keys (pattern: $<action>_result → action name).
+        pre_called_set: set[str] | None = None
+        pcc = getattr(ctx, 'pre_called_context', None)
+        if pcc:
+            pre_called_set = _derive_pre_called_actions(pcc)
+        spec_lines = emit_spec_assertions(
+            specs, ctx.plan, ctx.expr_ctx, indent,
+            pre_called_actions=pre_called_set,
+        )
         lines.extend(spec_lines)
 
     plan = ctx.plan
@@ -842,6 +1053,22 @@ def _emit_ghost_index_hints(ctx: EmitterContext, indent: str) -> list[str]:
         for pa in param_asserts:
             lines.append(pa)
         lines.append(f"{indent}}}")
+
+    # Re-assert pre-call ghost index facts for actions that were called
+    # before this plan (e.g. auto-lookups from prior subgoals).
+    pcc = getattr(ctx, 'pre_called_context', None)
+    if pcc:
+        absent = getattr(ctx, 'absent_spec_actions', set())
+        pre_called_set = _derive_pre_called_actions(pcc, absent)
+        for action in sorted(pre_called_set):
+            if plan.contracts.get(action):
+                safe = _sanitize_dafny_id(action)
+                idx_var = f"gi_{safe}_pre"
+                log = f"gs.log_{safe}"
+                lines.append(f"{indent}if 0 <= {idx_var} < |{log}| {{")
+                lines.append(f"{indent}  assert {log}[{idx_var}].step < gs.step;")
+                lines.append(f"{indent}}}")
+
     return lines
 
 
@@ -1034,6 +1261,24 @@ def _expr_free_names(expr: z3.ExprRef) -> set[str]:
             result |= _expr_free_names(expr.arg(i))
         return result
     return set()
+
+
+def _derive_pre_called_actions(
+    pre_called_context: dict,
+    absent_actions: set[str] | None = None,
+) -> set[str]:
+    """Derive action names from pre_called_context keys.
+
+    Keys follow the ``$<action>_result`` pattern.  If *absent_actions*
+    is provided, only actions in that set are returned.
+    """
+    actions: set[str] = set()
+    for key in pre_called_context:
+        if key.startswith("$") and key.endswith("_result"):
+            action = key[1:-7]  # strip $ and _result
+            if absent_actions is None or action in absent_actions:
+                actions.add(action)
+    return actions
 
 
 def _has_back_edges(plan: Plan) -> bool:

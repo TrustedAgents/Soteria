@@ -433,6 +433,370 @@ class TestEndToEndEmission:
 
 
 # ---------------------------------------------------------------------------
+# Pre-call context: absent spec actions with auto-lookup assumptions
+# ---------------------------------------------------------------------------
+
+class TestPreCallContext:
+    """When a spec references an action absent from the plan but
+    pre-called via auto-lookup, the Dafny backend should:
+    1. NOT skip the spec (generate the VC faithfully)
+    2. Inject a pre-call ghost record for the absent action
+    """
+
+    def test_absent_action_spec_not_skipped_with_pre_call(self, airline_tools, pr):
+        """A spec referencing get_reservation_details on a plan that
+        only has book_reservation should still emit the VC when
+        pre_called_context provides the absent action's contract."""
+        plan = compile_plan(BOOK_PLAN, airline_tools, pr)
+        c_book = call("c_book", "book_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        spec = ForAll(c_book,
+            body=Exists(c_resv, body=happens_before(c_resv, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        # Without pre_called_context, spec should be skipped (no contract)
+        dfy_no_pre = emit_dafny(plan, specs=[spec])
+        assert "SKIP" in dfy_no_pre or "CallRecord_get_reservation_details" not in dfy_no_pre
+
+        # With pre_called_context, spec should be emitted
+        from soteria.api.conversational import ContextEntry
+        pre_ctx = {
+            "$get_reservation_details_result": ContextEntry(
+                value="fake_result",
+                tag="auto_lookup",
+                provenance=frozenset({"reservation_id"}),
+            ),
+        }
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=airline_tools,
+                         pre_called_context=pre_ctx)
+        assert "CallRecord_get_reservation_details" in dfy
+        assert "log_get_reservation_details" in dfy
+        assert "pre_r_get_reservation_details" in dfy
+        # The spec assertion should be present (not skipped)
+        assert "forall" in dfy
+
+    def test_pre_call_seeds_provenance(self, airline_tools, pr):
+        """Pre-call blocks should seed provenance for plan input vars."""
+        plan = compile_plan(BOOK_PLAN, airline_tools, pr)
+        c_book = call("c_book", "book_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        spec = ForAll(c_book,
+            body=Exists(c_resv, body=happens_before(c_resv, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        from soteria.api.conversational import ContextEntry
+        pre_ctx = {
+            "$get_reservation_details_result": ContextEntry(
+                value="fake",
+                tag="auto_lookup",
+                provenance=frozenset({"reservation_id"}),
+            ),
+        }
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=airline_tools,
+                         pre_called_context=pre_ctx)
+        # Provenance should be seeded for plan input variables
+        assert 'get_reservation_details.result' in dfy
+
+
+# ---------------------------------------------------------------------------
+# Multi-subgoal provenance tracking
+# ---------------------------------------------------------------------------
+
+class TestMultiSubgoalProvenance:
+    """Simulate the conversational agent flow across multiple subgoals
+    with interleaved auto-lookups and plan executions.
+
+    Verifies:
+    - The incremental provenance graph tracks precise per-variable chains
+    - The $context_seed event links injected variables only to the lookup
+      results they actually derive from (not all lookups)
+    - Plans verified with pre_called_context pass Dafny verification
+    - Specs referencing actions never called are correctly skipped
+    """
+
+    def _make_state(self):
+        """Create a fresh SoteriaAgentState for testing."""
+        from soteria.api.conversational import SoteriaAgentState
+        return SoteriaAgentState()
+
+    def _add_lookup(self, state, action, args_dict, result):
+        """Simulate an auto-lookup: append trace event, update provenance graph."""
+        from soteria.system import Rule, TraceEvent
+        from soteria.api.conversational import ContextEntry
+        result_key = f"${action}_result"
+        provenance = {result_key: frozenset(args_dict.keys())}
+        state.accumulated_trace.append(TraceEvent(
+            rule=Rule.CALL,
+            src_label="$lookup",
+            dst_label="$lookup",
+            action=action,
+            args=tuple(args_dict.values()),
+            result=result,
+            provenance=provenance,
+        ))
+        state.provenance_graph.add_event(provenance)
+        state.execution_context[result_key] = ContextEntry(
+            value=result, tag="auto_lookup",
+            provenance=frozenset(args_dict.keys()),
+        )
+
+    def _add_plan_execution(self, state, events):
+        """Simulate plan execution: append multiple trace events."""
+        from soteria.system import Rule, TraceEvent
+        from soteria.api.conversational import ContextEntry
+        for ev in events:
+            action, prov_dict, updates = ev
+            te = TraceEvent(
+                rule=Rule.CALL,
+                src_label="plan_state",
+                dst_label="plan_state",
+                action=action,
+                args=(),
+                result="result",
+                provenance=prov_dict,
+            )
+            state.accumulated_trace.append(te)
+            state.provenance_graph.add_event(prov_dict)
+            for var_name, deps in updates.items():
+                state.execution_context[var_name] = ContextEntry(
+                    value=f"value_of_{var_name}",
+                    tag="execution",
+                    provenance=deps,
+                )
+
+    def test_provenance_precision_two_lookups(self):
+        """Two auto-lookups: get_user_details and get_reservation_details.
+
+        After an llm_eval that derives payment_methods from
+        $get_user_details_result, the provenance graph should show:
+        - payment_methods → $get_user_details_result (yes)
+        - payment_methods → $get_reservation_details_result (no)
+        - reservation → $get_reservation_details_result (yes)
+        - reservation → $get_user_details_result (no)
+        """
+        state = self._make_state()
+
+        # Auto-lookup 1: get_user_details
+        self._add_lookup(state, "get_user_details",
+                         {"user_id": "u1"}, {"name": "Alice"})
+
+        # Auto-lookup 2: get_reservation_details
+        self._add_lookup(state, "get_reservation_details",
+                         {"reservation_id": "r1"}, {"flights": []})
+
+        # Simulate plan execution with an llm_eval that derives
+        # payment_methods from $get_user_details_result
+        self._add_plan_execution(state, [
+            ("$llm_eval_extract",
+             {"payment_methods": frozenset({"$get_user_details_result"})},
+             {"payment_methods": frozenset({"$get_user_details_result"})}),
+        ])
+        # Simulate plan execution that derives reservation from
+        # $get_reservation_details_result
+        self._add_plan_execution(state, [
+            ("$llm_eval_resv",
+             {"reservation": frozenset({"$get_reservation_details_result"})},
+             {"reservation": frozenset({"$get_reservation_details_result"})}),
+        ])
+
+        pg = state.provenance_graph
+
+        # payment_methods derives from get_user_details, NOT reservation_details
+        pm_chain = pg._provenance_of("payment_methods")
+        assert "$get_user_details_result" in pm_chain
+        assert "$get_reservation_details_result" not in pm_chain
+
+        # reservation derives from reservation_details, NOT user_details
+        resv_chain = pg._provenance_of("reservation")
+        assert "$get_reservation_details_result" in resv_chain
+        assert "$get_user_details_result" not in resv_chain
+
+        # origin has no provenance chain (never defined in trace)
+        origin_chain = pg._provenance_of("origin")
+        assert origin_chain == {"origin"}
+
+    def test_context_seed_precise_linking(self):
+        """The $context_seed event should link each injected variable
+        only to the lookup results it derives from, not all lookups."""
+        from soteria.system import Rule, TraceEvent
+        state = self._make_state()
+
+        # Two auto-lookups
+        self._add_lookup(state, "get_user_details",
+                         {"user_id": "u1"}, {"name": "Alice"})
+        self._add_lookup(state, "get_reservation_details",
+                         {"reservation_id": "r1"}, {"flights": []})
+
+        # llm_eval derives payment_methods from user details only
+        self._add_plan_execution(state, [
+            ("$llm_eval",
+             {"payment_methods": frozenset({"$get_user_details_result"})},
+             {"payment_methods": frozenset({"$get_user_details_result"})}),
+        ])
+
+        # Now simulate _init_pgas context seeding:
+        # user_ctx has payment_methods (derived from user details)
+        # and reservation_id (not derived from any lookup)
+        user_ctx = {"payment_methods": "pay_val", "reservation_id": "r1"}
+        lookup_result_vars = frozenset(
+            k for k, entry in state.execution_context.items()
+            if entry.tag == "auto_lookup"
+        )
+        assert lookup_result_vars == {
+            "$get_user_details_result",
+            "$get_reservation_details_result",
+        }
+
+        # Build precise seed provenance using the provenance graph
+        seed_provenance: dict[str, frozenset[str]] = {}
+        for var_name in user_ctx:
+            chain = state.provenance_graph._provenance_of(var_name)
+            sources = frozenset(chain & lookup_result_vars)
+            if sources:
+                seed_provenance[var_name] = sources
+
+        # payment_methods links to user_details only
+        assert "payment_methods" in seed_provenance
+        assert seed_provenance["payment_methods"] == frozenset(
+            {"$get_user_details_result"}
+        )
+        # reservation_id has no lookup ancestry — not in seed
+        assert "reservation_id" not in seed_provenance
+
+    def test_dafny_emission_with_multi_precall(self, airline_tools, pr):
+        """A plan with only book_reservation, specs referencing both
+        get_reservation_details and get_user_details (both pre-called).
+        Ghost records for both absent actions should be injected."""
+        from soteria.api.conversational import ContextEntry
+
+        # Plan: only book_reservation
+        plan = compile_plan(BOOK_PLAN, airline_tools, pr)
+
+        # Specs: book must be preceded by both get_resv and cancel
+        c_book = call("c_book", "book_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        c_cancel = call("c_cancel", "cancel_reservation")
+        spec1 = ForAll(c_book,
+            body=Exists(c_resv, body=happens_before(c_resv, c_book),
+                        fix="fix"),
+            fix="fix")
+        spec2 = ForAll(c_book,
+            body=Exists(c_cancel, body=happens_before(c_cancel, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        pre_ctx = {
+            "$get_reservation_details_result": ContextEntry(
+                value="resv_data", tag="auto_lookup",
+                provenance=frozenset({"reservation_id"}),
+            ),
+            "$cancel_reservation_result": ContextEntry(
+                value=True, tag="execution",
+                provenance=frozenset({"reservation_id"}),
+            ),
+        }
+
+        dfy = emit_dafny(plan, specs=[spec1, spec2],
+                         tool_registry=airline_tools,
+                         pre_called_context=pre_ctx)
+
+        # Both absent actions should have ghost records
+        assert "CallRecord_get_reservation_details" in dfy
+        assert "CallRecord_cancel_reservation" in dfy
+        assert "pre_r_get_reservation_details" in dfy
+        assert "pre_r_cancel_reservation" in dfy
+
+        # Both specs should be emitted (not skipped)
+        assert dfy.count("@vc") >= 2  # at least 2 spec VCs
+        # Step ordering: first pre-call gets step 0, second step 1
+        assert "gs.step + 1" in dfy
+
+    def test_spec_for_never_called_action_still_skipped(self, airline_tools, pr):
+        """A spec referencing check_no_flown (never pre-called, not in plan)
+        should still be skipped even when other pre-calls exist."""
+        from soteria.api.conversational import ContextEntry
+
+        plan = compile_plan(BOOK_PLAN, airline_tools, pr)
+        c_book = call("c_book", "book_reservation")
+        c_check = call("c_check", "check_no_flown")
+        spec = ForAll(c_book,
+            body=Exists(c_check, body=happens_before(c_check, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        pre_ctx = {
+            "$get_reservation_details_result": ContextEntry(
+                value="resv_data", tag="auto_lookup",
+                provenance=frozenset({"reservation_id"}),
+            ),
+        }
+
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=airline_tools,
+                         pre_called_context=pre_ctx)
+        # check_no_flown was never pre-called, so spec should be skipped
+        assert "SKIP" in dfy
+        # No pre-call block for check_no_flown
+        assert "pre_r_check_no_flown" not in dfy
+
+    @pytest.mark.slow
+    def test_dafny_verify_multi_precall_happens_before(self, airline_tools, pr):
+        """End-to-end Dafny verification: pre-called actions satisfy
+        HappensBefore specs for a plan that doesn't include them."""
+        from soteria.api.conversational import ContextEntry
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        # Plan with properly wired output variable
+        plan_text = """
+def booking(origin: str, destination: str) -> Outputs(result=bool):
+    @state
+    def start():
+        search_result = call(search_direct_flight, origin, destination)
+        goto(do_book)
+
+    @state
+    def do_book():
+        result = call(book_reservation, search_result)
+        goto(done)
+
+    accepting(done)
+"""
+        plan = compile_plan(plan_text, airline_tools, pr)
+        c_book = call("c_book", "book_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        spec = ForAll(c_book,
+            body=Exists(c_resv, body=happens_before(c_resv, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        # With pre_called_context: should pass
+        pre_ctx = {
+            "$get_reservation_details_result": ContextEntry(
+                value="resv_data", tag="auto_lookup",
+                provenance=frozenset({"reservation_id"}),
+            ),
+        }
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=airline_tools,
+                         pre_called_context=pre_ctx)
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Dafny verification failed with pre-call context:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+        # Without pre_called_context: spec should be skipped (no VC failure)
+        dfy_no_pre = emit_dafny(plan, specs=[spec])
+        assert "SKIP" in dfy_no_pre
+        result_no_pre = run_dafny_verify(dfy_no_pre, timeout_sec=120)
+        assert result_no_pre.passed, "Plan without specs should pass"
+
+
+# ---------------------------------------------------------------------------
 # Sanitization: leading-underscore identifiers must not leave dangling refs
 # ---------------------------------------------------------------------------
 

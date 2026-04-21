@@ -144,6 +144,29 @@ class AgentResponse:
 # ---------------------------------------------------------------------------
 
 @dataclass
+class ContextEntry:
+    """A variable in the cross-subgoal execution context.
+
+    Attributes
+    ----------
+    value : Any
+        The concrete Python value.
+    tag : ``"auto_lookup"`` | ``"execution"``
+        How this entry was produced — auto-lookup (read-only pre-planning
+        lookup) or execution (plan PGAS execution).
+    provenance : frozenset[str]
+        Source variable names this entry derives from (matches the
+        ``TraceEvent.provenance`` representation).
+    action : str | None
+        The tool/action name that last produced this value (if known).
+    """
+    value: Any
+    tag: Literal["auto_lookup", "execution"]
+    provenance: frozenset[str] = frozenset()
+    action: str | None = None
+
+
+@dataclass
 class SoteriaAgentState:
     """Mutable state carried across conversational turns."""
 
@@ -172,17 +195,17 @@ class SoteriaAgentState:
 
     # Trace accumulation across sub-goals
     accumulated_trace: list[TraceEvent] = field(default_factory=list)
+    # Incremental provenance graph — updated as trace events are
+    # appended.  Used to compute precise per-variable provenance
+    # at plan init time (which lookup results each variable derives from).
+    provenance_graph: Any = field(default_factory=lambda: _make_provenance())
     subgoal_count: int = 0
 
     # Execution context carried across sub-goals.  After each sub-goal
     # completes, the final PGAS variable bindings (sigma) are merged in
     # so that subsequent plans can reference previously looked-up data
     # (e.g., user details, reservation objects).
-    execution_context: dict[str, Any] = field(default_factory=dict)
-
-    # Provenance: maps variable names to how they were obtained, e.g.
-    # "user_details" → "from get_user_details(user_id)"
-    execution_provenance: dict[str, str] = field(default_factory=dict)
+    execution_context: dict[str, ContextEntry] = field(default_factory=dict)
 
     # Tracks completed read-only lookups to avoid redundant calls.
     # Each entry is "tool_name:{json args}".  Reset after plan
@@ -206,6 +229,8 @@ class SoteriaAgentState:
     error_counts: dict[str, int] = field(default_factory=dict)
     current_subgoal: str | None = None
     write_cache: list[tuple] = field(default_factory=list)
+    last_pre_called_context: dict | None = None
+    last_pre_call_var_map: dict | None = None
 
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
@@ -370,6 +395,10 @@ class SoteriaAgent:
         self.specs = specs or []
         self.policy_desc = policy_desc or domain_policy
         self.plan_retries = plan_retries
+
+        # Actions referenced in safety specs — used to identify which
+        # auto-lookup results should be passed as pre-call context to
+        # the Dafny verifier so it can assume those calls exist.
         self.max_consecutive_stalls = max_consecutive_stalls
         self._enable_replan = enable_replan
         self._max_replans = max_replans
@@ -506,22 +535,73 @@ class SoteriaAgent:
         planning_task = subgoal
         if state.execution_context:
             ctx_lines = []
-            for k, v in state.execution_context.items():
-                prov = state.execution_provenance.get(k)
-                if prov:
-                    ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+            for k, entry in state.execution_context.items():
+                prov_str = _format_provenance(entry, key=k)
+                if prov_str:
+                    ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
                 else:
-                    ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                    ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
             planning_task = (
                 f"{subgoal}\n\n"
                 f"Previously obtained information:\n" + "\n".join(ctx_lines)
             )
+
+        # Collect ALL actions called in prior subgoals (auto-lookup OR
+        # plan execution) from the accumulated trace, preserving
+        # chronological order.  The Dafny backend injects pre-call
+        # records whose step ordering must match actual execution order
+        # for HappensBefore specs.
+        pre_called: dict[str, ContextEntry] = {}
+        for event in state.accumulated_trace:
+            if event.rule != Rule.CALL or not event.action:
+                continue
+            if event.action.startswith("$") or event.action == "noop":
+                continue
+            result_key = f"${event.action}_result"
+            tag = "auto_lookup" if event.src_label == "$lookup" else "execution"
+            # Provenance: union of all input variable dependencies
+            # (event.provenance maps output_var → {input_vars})
+            input_deps: frozenset[str] = frozenset()
+            if event.provenance:
+                input_deps = frozenset().union(*event.provenance.values())
+            pre_called[result_key] = ContextEntry(
+                value=event.result,
+                tag=tag,
+                provenance=input_deps,
+                action=event.action,
+            )
+        pre_called = pre_called if pre_called else None
+
+        # Compute which execution-context variables derive from each
+        # pre-call result (using the incremental provenance graph).  The
+        # Dafny emitter uses this to seed provenance only for the plan
+        # input variables that actually trace back to each pre-call,
+        # rather than blanket-seeding all inputs.
+        pre_call_var_map: dict[str, set[str]] | None = None
+        if pre_called:
+            pre_call_var_map = {}
+            for lookup_key in pre_called:
+                derived: set[str] = set()
+                for var_name in state.execution_context:
+                    if var_name == lookup_key:
+                        continue
+                    chain = state.provenance_graph._provenance_of(var_name)
+                    if lookup_key in chain:
+                        derived.add(var_name)
+                if derived:
+                    pre_call_var_map[lookup_key] = derived
+            pre_call_var_map = pre_call_var_map if pre_call_var_map else None
+
+        state.last_pre_called_context = pre_called
+        state.last_pre_call_var_map = pre_call_var_map
 
         # Generate and verify a plan for this sub-goal
         try:
             self._agent_loop.reset()
             plans = self._agent_loop.make_plan(
                 task=planning_task, num_retries=self.plan_retries,
+                pre_called_context=pre_called,
+                pre_call_var_map=pre_call_var_map,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except VerificationError as e:
@@ -762,23 +842,58 @@ class SoteriaAgent:
             else set(plan.concrete_initial_ctx.keys())
         )
         user_ctx = {
-            k: v for k, v in state.execution_context.items()
+            k: entry.value for k, entry in state.execution_context.items()
             if k in plan_declared and k not in plan.concrete_initial_ctx
         }
 
         preamble = f"Task: {subgoal}"
         if state.execution_context:
             ctx_lines = []
-            for k, v in state.execution_context.items():
-                prov = state.execution_provenance.get(k)
-                if prov:
-                    ctx_lines.append(f"  {k} ({prov}): {_summarize_val(v)}")
+            for k, entry in state.execution_context.items():
+                prov_str = _format_provenance(entry, key=k)
+                if prov_str:
+                    ctx_lines.append(f"  {k} ({prov_str}): {_summarize_val(entry.value)}")
                 else:
-                    ctx_lines.append(f"  {k}: {_summarize_val(v)}")
+                    ctx_lines.append(f"  {k}: {_summarize_val(entry.value)}")
             preamble += "\nPreviously obtained:\n" + "\n".join(ctx_lines)
         state.pgas_config = state.pgas.initial_config(
             state.executor_agent, user_ctx, preamble,
         )
+
+        # Seed provenance for context-injected variables.  Use the
+        # incremental provenance graph to compute the precise transitive
+        # closure: each injected variable is linked only to the lookup
+        # results it actually derives from (through llm_eval chains, etc.),
+        # not to ALL lookup results.
+        # Remove any prior $context_seed events (e.g., from a previous
+        # _init_pgas call during replan) — they are always re-computed
+        # from the current provenance graph state.
+        state.accumulated_trace = [
+            e for e in state.accumulated_trace if e.action != "$context_seed"
+        ]
+        if user_ctx:
+            lookup_result_vars = frozenset(
+                k for k, entry in state.execution_context.items()
+                if entry.tag == "auto_lookup"
+            )
+            if lookup_result_vars:
+                seed_provenance: dict[str, frozenset[str]] = {}
+                for var_name in user_ctx:
+                    chain = state.provenance_graph._provenance_of(var_name)
+                    sources = frozenset((chain - {var_name}) & lookup_result_vars)
+                    if sources:
+                        seed_provenance[var_name] = sources
+                if seed_provenance:
+                    state.accumulated_trace.append(TraceEvent(
+                        rule=Rule.CALL,
+                        src_label="$context_seed",
+                        dst_label="$context_seed",
+                        action="$context_seed",
+                        args=(),
+                        result=None,
+                        provenance=seed_provenance,
+                    ))
+                    state.provenance_graph.add_event(seed_provenance)
 
     # ------------------------------------------------------------------
     # PGAS stepping
@@ -1055,12 +1170,12 @@ class SoteriaAgent:
         planning_task = subgoal or ""
         if state.execution_context:
             ctx_lines = []
-            for k, v in state.execution_context.items():
-                prov = state.execution_provenance.get(k)
-                if prov:
-                    ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+            for k, entry in state.execution_context.items():
+                prov_str = _format_provenance(entry, key=k)
+                if prov_str:
+                    ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
                 else:
-                    ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                    ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
             planning_task += (
                 "\n\nPreviously obtained information:\n"
                 + "\n".join(ctx_lines)
@@ -1088,6 +1203,8 @@ class SoteriaAgent:
             plans = self._agent_loop.make_plan(
                 task=planning_task + fix_feedback,
                 num_retries=self.plan_retries,
+                pre_called_context=state.last_pre_called_context,
+                pre_call_var_map=state.last_pre_call_var_map,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except Exception as e:
@@ -1133,6 +1250,9 @@ class SoteriaAgent:
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
         # Flush any unaccumulated trace events before clearing.
         if state.pgas_config is not None and state.pgas_config.trace:
+            for event in state.pgas_config.trace:
+                if event.provenance:
+                    state.provenance_graph.add_event(event.provenance)
             state.accumulated_trace.extend(state.pgas_config.trace)
             state.pgas_config.trace.clear()
         # Accumulate per-subgoal telemetry into the state-level totals.
@@ -1147,13 +1267,13 @@ class SoteriaAgent:
         state.write_cache.clear()
 
     @staticmethod
-    def _extract_provenance(trace: list[TraceEvent]) -> dict[str, str]:
-        """Build provenance strings from trace events.
+    def _extract_provenance(trace: list[TraceEvent]) -> dict[str, frozenset[str]]:
+        """Build provenance map from trace events.
 
-        Returns a dict mapping variable names to descriptions of how
-        they were produced, e.g. ``"user_details" → "from get_user_details(user_id)"``.
+        Returns a dict mapping variable names to the set of source
+        variable names they depend on.
         """
-        provenance: dict[str, str] = {}
+        provenance: dict[str, frozenset[str]] = {}
         for event in trace:
             if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
                 continue
@@ -1162,8 +1282,7 @@ class SoteriaAgent:
             for var_name, input_vars in event.provenance.items():
                 if var_name.startswith("$__"):
                     continue
-                inputs = ", ".join(sorted(input_vars)) if input_vars else ""
-                provenance[var_name] = f"from {event.action}({inputs})"
+                provenance[var_name] = frozenset(input_vars) if input_vars else frozenset()
         return provenance
 
     @staticmethod
@@ -1176,12 +1295,30 @@ class SoteriaAgent:
         execution context.  Internal variables (``$__`` prefixed) are
         excluded.  If *trace* is provided, also extracts provenance."""
         sigma = config.plan_id.context
+        prov_map: dict[str, frozenset[str]] = {}
+        action_map: dict[str, str] = {}
+        if trace:
+            prov_map = SoteriaAgent._extract_provenance(trace)
+            for event in trace:
+                if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                    continue
+                if not event.provenance or not event.action:
+                    continue
+                for var_name in event.provenance:
+                    if not var_name.startswith("$__"):
+                        action_map[var_name] = event.action
         for k, v in sigma.items():
             if not k.startswith("$__"):
-                state.execution_context[k] = v
-        if trace:
-            prov = SoteriaAgent._extract_provenance(trace)
-            state.execution_provenance.update(prov)
+                prov = prov_map.get(k, frozenset())
+                existing = state.execution_context.get(k)
+                if existing is not None and existing.tag == "auto_lookup":
+                    tag = existing.tag
+                else:
+                    tag = "execution"
+                state.execution_context[k] = ContextEntry(
+                    value=v, tag=tag, provenance=prov,
+                    action=action_map.get(k),
+                )
 
     # ------------------------------------------------------------------
     # Sub-goal extraction
@@ -1314,12 +1451,12 @@ class SoteriaAgent:
         if not state.execution_context:
             return ""
         lines = ["Known information:"]
-        for k, v in state.execution_context.items():
-            prov = state.execution_provenance.get(k)
-            if prov:
-                lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+        for k, entry in state.execution_context.items():
+            prov_str = _format_provenance(entry, key=k)
+            if prov_str:
+                lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
             else:
-                lines.append(f"- {k}: {_summarize_val(v)}")
+                lines.append(f"- {k}: {_summarize_val(entry.value)}")
         return "\n".join(lines)
 
     def _respond_or_route(
@@ -1619,12 +1756,15 @@ class SoteriaAgent:
                 result=tool_result,
                 provenance=provenance,
             ))
+            state.provenance_graph.add_event(provenance)
 
             # Store result in execution context with provenance
             result_key = f"${tool_name}_result"
-            state.execution_context[result_key] = tool_result
-            state.execution_provenance[result_key] = (
-                f"from {tool_name}({input_vars})"
+            state.execution_context[result_key] = ContextEntry(
+                value=tool_result,
+                tag="auto_lookup",
+                provenance=frozenset(args_dict.keys()),
+                action=tool_name,
             )
             logger.info(
                 f"[SoteriaAgent] Read-only lookup: {tool_name}({input_vars}) "
@@ -1638,6 +1778,37 @@ class SoteriaAgent:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _make_provenance():
+    from soteria.verify.trace import Provenance
+    return Provenance()
+
+
+def _format_provenance(entry: ContextEntry, key: str = "") -> str:
+    """Format a ContextEntry's provenance as a human-readable string.
+
+    Parameters
+    ----------
+    entry : ContextEntry
+        The context entry to format.
+    key : str
+        The execution-context key (e.g. ``$get_user_details_result``).
+        For auto-lookup entries whose key matches ``$<action>_result``,
+        the action name is included in the output.
+    """
+    if not entry.provenance:
+        return ""
+    sources = ", ".join(sorted(entry.provenance))
+    # Use the action field if available for a consistent "from tool(args)" format
+    if entry.action and entry.provenance:
+        return f"from {entry.action}({sources})"
+    # Fallback: for auto-lookup entries, derive the tool name from the key
+    if entry.tag == "auto_lookup" and key.startswith("$") and key.endswith("_result"):
+        action = key[1:-7]
+        return f"from {action}({sources})"
+    tag = entry.tag.replace("_", " ")
+    return f"{tag}: {sources}"
+
 
 def _make_deferred_eval_action():
     """Create an ``eval_action`` that raises :class:`_ToolCallYield`.
