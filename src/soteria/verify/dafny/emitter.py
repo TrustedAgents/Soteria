@@ -638,10 +638,10 @@ def _emit_transition_body(
         args_summary = _format_call_args(t)
         fix_parts = [
             f"Precondition of '{t.action}' cannot be proved at {t.src}->{t.dst}.",
-            f"Precondition: {pre_dsl}." if pre_dsl else "",
             f"Called with: {t.action}({args_summary}).",
-            f"Fix: add a guard at state '{t.src}' that ensures the "
-            f"precondition holds before calling '{t.action}', or "
+            f"The following requires() clauses must all hold:\n{pre_dsl}" if pre_dsl else "",
+            f"Fix: add a guard (if/elif) at state '{t.src}' that checks "
+            f"the failing condition before calling '{t.action}', or "
             f"strengthen an llm_eval 'ensures' clause in a preceding "
             f"state to guarantee valid argument values.",
         ]
@@ -958,10 +958,12 @@ def _emit_invoke(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     invoke_args_summary = _format_call_args(t)
     invoke_fix_parts = [
         f"Precondition of sub-plan '{t.action}' cannot be proved at {t.src}->{t.dst}.",
-        f"Precondition: {invoke_pre_dsl}." if invoke_pre_dsl else "",
         f"Called with: {t.action}({invoke_args_summary}).",
-        f"Fix: add guards or llm_eval ensures clauses that guarantee "
-        f"the sub-plan's requires() conditions are met.",
+        f"The following requires() clauses must all hold:\n{invoke_pre_dsl}" if invoke_pre_dsl else "",
+        f"Fix: add a guard (if/elif) that checks the failing condition "
+        f"before invoking '{t.action}', or strengthen an llm_eval "
+        f"'ensures' clause in a preceding state to guarantee valid "
+        f"argument values.",
     ]
     vc_info = _vc_json(spec="PreconditionFeasibility", state=t.src, action=t.action,
                        msg=f"Precondition of {t.action} may not hold at {t.src}->{t.dst}.",
@@ -1233,11 +1235,46 @@ def _find_seq_expr(expr: z3.ExprRef, target_sexpr: str) -> Optional[z3.ExprRef]:
 
 
 def _format_precondition(plan: Plan, t: Transition) -> str:
-    """Return the DSL precondition string for a transition's action."""
+    """Return the precondition as a list of Pythonic ``requires(...)``
+    clauses for the LLM fix prompt.
+
+    Splits top-level conjuncts and translates each via
+    ``z3_expr_to_dafny`` (produces readable infix), then post-processes
+    to Python/DSL syntax.
+    """
     contract = plan.contracts.get(t.action)
-    if contract and not z3.is_true(contract.pre):
-        return str(contract.pre)
-    return "True"
+    if not contract or z3.is_true(contract.pre):
+        return ""
+    from soteria.verify.dafny.contracts import _split_and
+    conjuncts = _split_and(contract.pre)
+    ctx = ExprContext(decls=DeclTracker())
+    lines = []
+    for c in conjuncts:
+        dfy = z3_expr_to_dafny(c, ctx)
+        py = _dafny_to_python(dfy)
+        lines.append(f"  requires({py})")
+    return "\n".join(lines)
+
+
+def _dafny_to_python(dfy: str) -> str:
+    """Post-process Dafny syntax to Python/DSL syntax for LLM readability."""
+    import re
+    s = dfy
+    s = s.replace(' && ', ' and ')
+    s = s.replace(' || ', ' or ')
+    s = s.replace(' ==> ', ' implies ')
+    s = re.sub(r'(?<![!=<>])!(?!=)', 'not ', s)
+    s = s.replace('""', "''")
+    # Strip _p_ or p_ prefix from parameter names (added during contract
+    # compilation via compile_contract / derive_plan_contract)
+    s = re.sub(r'\b_?p_(\w+)', r'\1', s)
+    # Simplify negated equality: not (x == y) → x != y
+    s = re.sub(r"not\s*\(\(''\s*==\s*(\w+)\)\)", r"\1 != ''", s)
+    s = re.sub(r"not\s*\(\((\w+)\s*==\s*''\)\)", r"\1 != ''", s)
+    s = re.sub(r"not\s*\(\((\w+)\s*==\s*(\w+)\)\)", r"\1 != \2", s)
+    # |seq| → len(seq)
+    s = re.sub(r'\|(\w+)\|', r'len(\1)', s)
+    return s
 
 
 def _format_call_args(t: Transition) -> str:

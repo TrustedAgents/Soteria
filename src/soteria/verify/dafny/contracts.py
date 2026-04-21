@@ -59,7 +59,12 @@ def _emit_one_method(
     parts.append(f"  returns ({result_name}: {result_sort})")
 
     if not _is_trivial(contract.pre):
-        parts.append(f"  requires {pre_str}")
+        # Split top-level conjuncts into separate requires clauses
+        # so Dafny pinpoints the specific clause that fails.
+        pre_conjuncts = _split_and(contract.pre)
+        for conj in pre_conjuncts:
+            conj_str = _translate_contract_expr(conj, contract, ctx)
+            parts.append(f"  requires {conj_str}")
     if not _is_trivial(contract.post):
         parts.append(f"  ensures {post_str}")
 
@@ -112,3 +117,13 @@ def _collect_const_names(expr: z3.ExprRef) -> set[str]:
 def _is_trivial(expr: z3.BoolRef) -> bool:
     """Check if a contract clause is trivially true."""
     return z3.is_true(expr)
+
+
+def _split_and(expr: z3.ExprRef) -> list[z3.ExprRef]:
+    """Flatten a top-level Z3 And into individual conjuncts."""
+    if z3.is_and(expr):
+        result = []
+        for i in range(expr.num_args()):
+            result.extend(_split_and(expr.arg(i)))
+        return result
+    return [expr]
