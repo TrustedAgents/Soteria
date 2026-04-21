@@ -734,7 +734,7 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     lines: list[str] = []
     spec = t.llm_eval_spec
 
-    method_name = f"llm_eval_{_sanitize_dafny_id(t.src)}_{_sanitize_dafny_id(t.dst)}"
+    method_name = f"llm_eval_{_sanitize_dafny_id(t.src)}_{_sanitize_dafny_id(t.dst)}_{ctx.tid(t)}"
 
     from soteria import RESULT_VAR_NAME
 
