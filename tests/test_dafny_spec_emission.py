@@ -115,6 +115,25 @@ def book_flow(origin: str, destination: str) -> Outputs(result=bool):
     accepting(done)
 """
 
+LLM_EVAL_PLAN = """
+def llm_flow(origin: str, destination: str):
+    @state
+    def start():
+        search_result = call(search_direct_flight, origin, destination)
+        goto(select)
+
+    @state
+    def select():
+        chosen: str = llm_eval(
+            infer(search_result),
+            hint='Pick a flight',
+            ensures=chosen != '' and chosen in search_result,
+        )
+        goto(done)
+
+    accepting(done)
+"""
+
 
 # ---------------------------------------------------------------------------
 # 1. Call record datatype generation
@@ -430,6 +449,40 @@ class TestEndToEndEmission:
             if in_accept and "return;" in line:
                 break
         assert found_assert_in_accept, "Spec assertion not found in accepting state block"
+
+    def test_llm_eval_ensures_not_split(self, airline_tools, pr):
+        """llm_eval ensures conjuncts must be emitted as a SINGLE ensures
+        clause, not split into independent clauses.  Splitting breaks
+        interdependent conjuncts (e.g., 'x in dict' guarding 'dict[x]').
+
+        The ensures 'chosen != "" and chosen in search_result' should
+        produce exactly one ensures line with both conjuncts joined by &&."""
+        plan = compile_plan(LLM_EVAL_PLAN, airline_tools, pr)
+        dfy = emit_dafny(plan, specs=None)
+
+        # Extract ensures lines from the llm_eval axiom method
+        in_axiom = False
+        axiom_ensures: list[str] = []
+        for line in dfy.split("\n"):
+            stripped = line.strip()
+            if "method {:axiom} llm_eval_" in stripped:
+                in_axiom = True
+            elif in_axiom and stripped.startswith("ensures"):
+                axiom_ensures.append(stripped)
+            elif in_axiom and (stripped == "" or stripped.startswith("method")):
+                if axiom_ensures:
+                    break
+
+        assert len(axiom_ensures) == 1, (
+            f"llm_eval ensures should be exactly 1 clause, "
+            f"got {len(axiom_ensures)}: {axiom_ensures}"
+        )
+
+        # The single clause should be the conjunction of both conjuncts
+        ens = axiom_ensures[0]
+        assert ens == 'ensures ((result != "")) && (SeqContains(search_result, result))', (
+            f"Unexpected llm_eval ensures content: {ens}"
+        )
 
 
 # ---------------------------------------------------------------------------
