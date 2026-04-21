@@ -310,6 +310,25 @@ def _check_well_formedness(plan: Plan, prefix: str) -> None:
     logger.info("Analyzing ...")
     plan.analyze()
 
+    # Check that all declared output variables are actually assigned
+    if plan.output_vars:
+        all_declared: set[str] = set(plan.input_names or [])
+        for _sl, type_ctx in plan.typing_ctx.items():
+            all_declared.update(type_ctx.keys())
+        unassigned = [name for name in plan.output_vars if name not in all_declared]
+        if unassigned:
+            raise VerificationError(
+                f"{prefix}: output variable(s) {unassigned} declared in "
+                f"Outputs(...) but never assigned in the plan.",
+                spec="UnassignedOutput",
+                fix=f"The output variable(s) {unassigned} are declared in "
+                    f"Outputs(...) but no state assigns them. Use "
+                    f"'{unassigned[0]} = call(...)' or "
+                    f"'{unassigned[0]} = llm_eval(...)' to assign "
+                    f"{'each of them' if len(unassigned) > 1 else 'it'} "
+                    f"before reaching an accepting state.",
+            )
+
     if plan.initial_states.intersection(plan.halting):
         raise VerificationError(
             f"{prefix}: initial state is halting. there is no feasible plan for the given task and specifications.",

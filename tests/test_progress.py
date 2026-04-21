@@ -511,3 +511,51 @@ class TestSubPlansVerified:
         """, no_tools, pr)
         ok, msg = sub_plans_verified(plan, None)
         assert ok
+
+
+# ===========================================================================
+# UnassignedOutput — output variable declared but never assigned
+# ===========================================================================
+
+class TestUnassignedOutput:
+
+    def test_unassigned_output_raises(self, simple_tools, pr):
+        """A plan with Outputs(result=int) where 'result' is never
+        assigned should raise VerificationError at well-formedness time."""
+        from soteria.utils.exceptions import VerificationError
+        from soteria.verify.verifier import verify_plan
+
+        plan_text = """
+def main(id: str) -> Outputs(result=int):
+    @state
+    def start():
+        x = call(fetch, id)
+        goto(done)
+
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, simple_tools, pr)
+        plan = plans["main"]
+        with pytest.raises(VerificationError, match="never assigned") as exc_info:
+            verify_plan(plan, backend="z3", unrolling_bound=None)
+        assert exc_info.value.spec == "UnassignedOutput"
+        assert "result" in exc_info.value.message
+
+    def test_assigned_output_passes(self, simple_tools):
+        """A plan that correctly assigns its output variable should
+        pass the well-formedness check."""
+        from soteria.verify.verifier import verify_plan
+
+        plan_text = """
+def main(id: str) -> Outputs(result=int):
+    requires(id != '')
+    @state
+    def start():
+        result = call(fetch, id)
+        goto(done)
+
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, simple_tools, PlanRegistry())
+        plan = plans["main"]
+        verify_plan(plan, backend="z3", unrolling_bound=None)

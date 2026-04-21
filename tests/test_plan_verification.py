@@ -1042,7 +1042,7 @@ class TestDafnyPreCallContext:
 def main(user_id: str, reservation_id: str) -> Outputs(result=str):
     @state
     def start():
-        resv = call(get_reservation_details, reservation_id)
+        result = call(get_reservation_details, reservation_id)
         goto(done)
 
     accepting(done)
