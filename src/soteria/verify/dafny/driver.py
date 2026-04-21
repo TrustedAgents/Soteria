@@ -215,6 +215,28 @@ def _parse_dafny_errors(dfy_source: str, dafny_output: str) -> list[Verification
                 ))
                 continue
 
+            # Index-out-of-range errors are legitimate verification
+            # failures (plan indexes a list without proving bounds),
+            # not emitter bugs.  Classify with an actionable fix.
+            if dafny_detail and "index out of range" in dafny_detail.lower():
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Index may be out of range at line {lineno + 1}: "
+                        f"{src_snippet}"
+                    ),
+                    spec="IndexOutOfRange",
+                    fix=(
+                        f"A list/sequence index in the plan may be out of "
+                        f"bounds. The expression '{src_snippet}' accesses "
+                        f"an element without a guard ensuring the list is "
+                        f"long enough. Fix: add a guard checking "
+                        f"len(list) >= N before accessing list[N-1]."
+                    ),
+                    line=lineno + 1,
+                ))
+                continue
+
             vc_match = re.search(r'// @vc(\{.*\})', line)
             if vc_match:
                 try:
