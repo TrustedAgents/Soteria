@@ -817,9 +817,10 @@ class SoteriaAgent:
         )
         state.executor_agent._pgas = state.pgas
 
-        # Set the _in_subplan flag during sub-plan execution so
-        # _smart_eval routes external tools through _env_eval instead
-        # of raising _ToolCallYield.
+        # Set the _in_subplan flag during sub-plan and foreach execution
+        # so _smart_eval routes external tools through _env_eval instead
+        # of raising _ToolCallYield.  Both run synchronously within a
+        # single PGAS step and can't be interrupted by yield.
         original_execute_sub_plan = state.pgas._execute_sub_plan
 
         def _patched_execute_sub_plan(tau, V_bar, parent_config):
@@ -830,6 +831,17 @@ class SoteriaAgent:
                 _smart_eval._in_subplan = False
 
         state.pgas._execute_sub_plan = _patched_execute_sub_plan
+
+        original_execute_foreach = state.pgas._execute_foreach
+
+        def _patched_execute_foreach(tau, sigma, config):
+            _smart_eval._in_subplan = True
+            try:
+                return original_execute_foreach(tau, sigma, config)
+            finally:
+                _smart_eval._in_subplan = False
+
+        state.pgas._execute_foreach = _patched_execute_foreach
 
         # Seed PGAS with prior execution context — only inject values
         # for declared variables that the plan does NOT already provide
