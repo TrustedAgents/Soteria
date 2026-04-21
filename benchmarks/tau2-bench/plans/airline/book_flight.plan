@@ -74,9 +74,11 @@ def book_flight(user_id: str, trip_type: Literal['round_trip', 'one_way'], origi
     @state
     def select_flights():
         flights: list[FlightInfo] = llm_eval(
-            infer(outbound_results, onestop_outbound, return_results, onestop_return, trip_type, cabin),
-            hint='Select flights from the search results. outbound_results contains direct flights; onestop_outbound contains connecting flight pairs (first_leg, second_leg). return_results contains direct return flights; onestop_return contains connecting return flight pairs. For one_way, pick one outbound flight (or one connecting pair). For round_trip, also pick one return flight (or one return connecting pair). Each FlightInfo needs flight_number and date. For a connecting flight pair, include BOTH legs as separate FlightInfo entries. Choose flights with available seats in the requested cabin class. Prefer direct flights when available.',
-            ensures=len(flights) >= 1,
+            infer(outbound_results, onestop_outbound, return_results, onestop_return, trip_type, cabin, outbound_date, return_date),
+            hint='Select flights from the search results for this booking. outbound_results contains direct flights; onestop_outbound contains connecting flight pairs (first_leg, second_leg). return_results contains direct return flights; onestop_return contains connecting return flight pairs. For one_way: pick one outbound flight (or one connecting pair). For round_trip: pick one outbound flight + one return flight (or connecting pairs for either). IMPORTANT: Each FlightInfo needs flight_number and date. For a connecting pair, include BOTH legs as separate FlightInfo entries in the list. Select flights that: (1) have available_seats[cabin] >= number of passengers, (2) match the requested dates. Prefer direct flights over connecting when available.',
+            ensures=len(flights) >= 1
+                and all(f.flight_number != '' and f.date != '' for f in flights)
+                and all(f.date == outbound_date or f.date == return_date for f in flights),
         )
         goto(load_user)
 
@@ -95,8 +97,9 @@ def book_flight(user_id: str, trip_type: Literal['round_trip', 'one_way'], origi
                     and all(pm.amount > 0 for pm in payment_methods)
                     and all(not Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]) or pm.amount <= user.payment_methods[pm.payment_id].mid_value.amount for pm in payment_methods)
                     and all(not Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]) or pm.amount <= user.payment_methods[pm.payment_id].right_value.amount for pm in payment_methods)
-                    and at_most(lambda pm: (pm.payment_id in user.payment_methods) and Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]), payment_methods, 3)
-                    and at_most(lambda pm: (pm.payment_id in user.payment_methods) and Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]), payment_methods, 1),
+                    and at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_left(user.payment_methods[pm.payment_id]), payment_methods, 1)
+                    and at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]), payment_methods, 3)
+                    and at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]), payment_methods, 1),
         )
         goto(allowance_check)
 

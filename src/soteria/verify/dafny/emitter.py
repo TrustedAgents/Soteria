@@ -554,6 +554,13 @@ def _emit_state_block(
     vc_info = _vc_json(spec="GuardFeasibility", state=state,
                        msg=f"Guard infeasible at state {state}: no outgoing guard is satisfiable.",
                        fix=" ".join(fix_parts))
+    # Call the totality lemma for any lexicographic string comparisons
+    # in the guards so Dafny can prove exhaustiveness.
+    for a, b in _collect_string_comparisons([t.guard for t in outgoing]):
+        a_dfy = z3_expr_to_dafny(a, ctx.expr_ctx)
+        b_dfy = z3_expr_to_dafny(b, ctx.expr_ctx)
+        lines.append(f"{di}StringOrder_Total({a_dfy}, {b_dfy});")
+        lines.append(f"{di}StringOrder_Total({b_dfy}, {a_dfy});")
     lines.append(f"{di}assert {' || '.join(guard_exprs)}; {vc_info}")
 
     # Emit if/elif/else for each outgoing transition
@@ -791,6 +798,15 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     method_lines = [f"method {{:axiom}} {method_name}({', '.join(input_params)})"]
     method_lines.append(f"  returns (result: {result_dfy_sort})")
     if not z3.is_true(ens_expr):
+        # Emit ensures as a SINGLE clause (not split into conjuncts).
+        # Unlike tool requires (where splitting helps pinpoint failures),
+        # llm_eval ensures conjuncts are often interdependent: e.g.,
+        # "all(pm.payment_id in user.payment_methods ...)" guards
+        # "at_most(lambda pm: user.payment_methods[pm.payment_id].Mid?, ...)".
+        # Splitting breaks this because Dafny checks each clause independently.
+        #
+        # Still unroll quantifiers and wrap index-dependent clauses with
+        # bounds guards, but combine everything into one ensures.
         raw_conjuncts = _split_top_and(ens_expr)
         expanded: list[z3.ExprRef] = []
         for c in raw_conjuncts:
@@ -799,6 +815,7 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
                 expanded.extend(unrolled)
             else:
                 expanded.append(c)
+        parts: list[str] = []
         for c in expanded:
             c_dfy = z3_expr_to_dafny(c, ctx.expr_ctx)
             guards = _collect_seq_index_guards(c)
@@ -806,9 +823,11 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
                 guards_dfy = " && ".join(
                     z3_expr_to_dafny(g, ctx.expr_ctx) for g in guards
                 )
-                method_lines.append(f"  ensures {guards_dfy} ==> ({c_dfy})")
+                parts.append(f"({guards_dfy} ==> ({c_dfy}))")
             else:
-                method_lines.append(f"  ensures {c_dfy}")
+                parts.append(f"({c_dfy})")
+        if parts:
+            method_lines.append(f"  ensures {' && '.join(parts)}")
     ctx._llm_eval_methods.append("\n".join(method_lines))
 
     # Emit call — store in a variable that _emit_variable_updates will substitute
@@ -1444,6 +1463,31 @@ def _derive_pre_called_actions(
             if absent_actions is None or action in absent_actions:
                 actions.add(action)
     return actions
+
+
+def _collect_string_comparisons(
+    guards: list[z3.ExprRef],
+) -> list[tuple[z3.ExprRef, z3.ExprRef]]:
+    """Extract unique (a, b) argument pairs from ``str.<=`` / ``str.<`` nodes."""
+    seen: set[tuple[str, str]] = set()
+    pairs: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+
+    def _walk(e: z3.ExprRef) -> None:
+        if not z3.is_app(e):
+            return
+        if e.decl().name() in ("str.<=", "str.<") and e.num_args() == 2:
+            a, b = e.arg(0), e.arg(1)
+            key = (a.sexpr(), b.sexpr())
+            rev = (b.sexpr(), a.sexpr())
+            if key not in seen and rev not in seen:
+                seen.add(key)
+                pairs.append((a, b))
+        for i in range(e.num_args()):
+            _walk(e.arg(i))
+
+    for g in guards:
+        _walk(g)
+    return pairs
 
 
 def _has_back_edges(plan: Plan) -> bool:

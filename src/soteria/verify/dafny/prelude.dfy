@@ -52,6 +52,35 @@ function SeqReverse<T>(s: seq<T>): seq<T>
   seq(|s|, (i: int) requires 0 <= i < |s| => s[|s| - 1 - i])
 }
 
+// --- Lexicographic string ordering ---
+// Dafny's built-in <=, < on seq<char> is the *prefix* relation, not
+// lexicographic.  Z3's str.<=, str.< are lexicographic, so we need
+// explicit helpers.
+
+function StringLt(a: string, b: string): bool
+  decreases |a|
+{
+  if |b| == 0 then false
+  else if |a| == 0 then true
+  else if a[0] != b[0] then a[0] < b[0]
+  else StringLt(a[1..], b[1..])
+}
+
+function StringLe(a: string, b: string): bool {
+  a == b || StringLt(a, b)
+}
+
+lemma StringOrder_Total(a: string, b: string)
+  ensures StringLe(a, b) || StringLt(b, a)
+  decreases |a| + |b|
+{
+  if |a| == 0 || |b| == 0 {
+  } else if a[0] != b[0] {
+  } else {
+    StringOrder_Total(a[1..], b[1..]);
+  }
+}
+
 predicate SeqContains<T(==)>(s: seq<T>, sub: seq<T>)
 {
   exists i :: 0 <= i <= |s| - |sub| && s[i..i + |sub|] == sub

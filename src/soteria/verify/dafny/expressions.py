@@ -54,7 +54,11 @@ def z3_expr_to_dafny(expr: z3.ExprRef, ctx: ExprContext) -> str:
         return _translate_quantifier(expr, ctx)
 
     # --- Variables (uninterpreted constants) ---
+    # Nullary datatype constructors (e.g., Optional.none()) are also
+    # is_const with arity 0, so check the decl kind first.
     if z3.is_const(expr) and expr.decl().arity() == 0:
+        if expr.decl().kind() == z3.Z3_OP_DT_CONSTRUCTOR:
+            return _translate_constructor(expr, [], ctx)
         name = expr.decl().name()
         if isinstance(name, str) and not name.startswith("__"):
             return _sanitize_dafny_id(name)
@@ -205,6 +209,14 @@ def _translate_app(expr: z3.ExprRef, ctx: ExprContext) -> str:
         # seq_indexof UF
         if name == "seq_indexof":
             return _translate_indexof(args, ctx)
+
+        # String lexicographic ordering — Z3 emits str.<=, str.< but
+        # Dafny's built-in <=, < on seq<char> is the prefix relation,
+        # not lexicographic.  Use prelude helpers instead.
+        if name == "str.<=":
+            return f"StringLe({_e(args[0], ctx)}, {_e(args[1], ctx)})"
+        if name == "str.<":
+            return f"StringLt({_e(args[0], ctx)}, {_e(args[1], ctx)})"
 
         # dict accessors
         if name == "dict_vals" or name == "dict_keys":

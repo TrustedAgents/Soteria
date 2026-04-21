@@ -1,0 +1,32 @@
+Select the cheapest available flights for a given route and cabin class.
+
+Inputs (in order):
+  1. origin: str - Origin airport code
+  2. destination: str - Destination airport code
+  3. cabin: Literal['business', 'economy', 'basic_economy'] - Desired cabin class
+  4. outbound_date: str - Date for outbound flight (YYYY-MM-DD format)
+  5. return_date: str - Date for return flight (YYYY-MM-DD format), empty for one-way
+  6. trip_type: Literal['round_trip', 'one_way'] - Type of trip
+  7. num_passengers: int - Number of passengers (1-5)
+
+Preconditions:
+  - origin != ''
+  - destination != ''
+  - origin != destination
+  - outbound_date != ''
+  - trip_type == 'one_way' or trip_type == 'round_trip'
+  - cabin in ('basic_economy', 'economy', 'business')
+  - 1 <= num_passengers <= 5
+
+Output:
+  - selected_flights: list[FlightInfo] - List of FlightInfo objects for the selected flights
+
+Postconditions (guaranteed at accepting states):
+  - len(selected_flights) >= 1
+  - all(f.flight_number != '' and f.date != '' for f in selected_flights)
+
+This sub-plan searches for outbound flights (trying direct first, then one-stop if
+unavailable), then for round trips searches return flights. It uses llm_eval to
+select the cheapest flights with sufficient capacity. The ensures clauses guarantee
+that all selected flight numbers and dates are non-empty. The plan halts if no
+flights are available for the requested route.

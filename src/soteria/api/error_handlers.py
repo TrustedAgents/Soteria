@@ -36,6 +36,7 @@ _SPEC_TO_MISTAKE_CATEGORIES: dict[str, list[str]] = {
     "UndefinedVariable": ["variables", "guards"],
     "PaymentFailure": ["invoke", "policy"],
     "IndexOutOfRange": ["guards", "expressions"],
+    "MapKeyNotInDomain": ["guards", "expressions"],
     "UnassignedOutput": ["variables"],
 }
 

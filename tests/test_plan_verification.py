@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.requires_tau2
+
 # Add benchmarks dir so airline_setup / tools are importable
 _bench = Path(__file__).resolve().parent.parent / "benchmarks" / "tau2-bench"
 if str(_bench) not in sys.path:
@@ -917,6 +919,7 @@ class TestValidateInvokeBranches:
 # DAFNY BACKEND: BUILT-IN PLAN VERIFICATION
 # ===========================================================================
 
+@pytest.mark.requires_dafny
 class TestDafnyBuiltinPlans:
     """Verify built-in airline and retail plans pass with the Dafny backend.
 
@@ -1004,6 +1007,7 @@ class TestDafnyBuiltinPlans:
         self._verify_builtin_plan("return_order", *retail_env)
 
 
+@pytest.mark.requires_dafny
 class TestDafnyPreCallContext:
     """Verify that the Dafny backend handles pre-called actions correctly.
 
@@ -1090,6 +1094,7 @@ def main(user_id: str, reservation_id: str):
         assert result.passed, f"Dafny verification failed: {[e.msg for e in result.errors]}"
 
 
+@pytest.mark.requires_dafny
 class TestDafnyForeachInvariant:
     """Foreach loops calling tools with postconditions should pass
     Dafny verification.  The emitter generates a loop invariant and
@@ -1154,6 +1159,7 @@ def main(user_id: str):
         )
 
 
+@pytest.mark.requires_dafny
 class TestDafnyTransferAfterSubgoals:
     """A trivial transfer-to-human plan with a rich pre-call context
     from prior subgoals should pass Dafny verification.
@@ -1250,4 +1256,299 @@ def main(summary: str):
         assert result.passed, (
             f"Transfer-to-human plan failed Dafny verify:\n"
             + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+
+@pytest.mark.requires_dafny
+class TestConversationalStateLifecycle:
+    """End-to-end test exercising the full SoteriaAgentState lifecycle
+    across multiple subgoals with the real airline domain.
+
+    Simulates the state transitions that happen during a conversational
+    evaluation: auto-lookups → plan verification → PGAS init →
+    execution context merge → next subgoal planning → replan.
+
+    This catches API mismatches between ContextEntry and any code that
+    still references the removed execution_provenance field, or treats
+    execution_context values as raw Any instead of ContextEntry.
+    """
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = airline_setup.setup(tr, pr)
+        all_specs_fn = result["specs"]["all"]
+        yield tr, pr, all_specs_fn
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_multi_subgoal_state_no_crash(self, airline_env):
+        """Simulate 3 subgoals with execution context accumulation,
+        then verify a plan for the 4th subgoal.  Exercises every
+        execution_context formatting code path."""
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.driver import run_dafny_verify
+        from soteria.api.conversational import (
+            SoteriaAgentState, ContextEntry,
+            _format_provenance, _summarize_val, _make_provenance,
+        )
+        from soteria.system import Rule, TraceEvent
+
+        tr, pr, all_specs_fn = airline_env
+        specs = all_specs_fn()
+
+        # --- Build state as if 3 subgoals have executed ---
+        state = SoteriaAgentState()
+
+        # Subgoal 1: auto-lookup get_user_details
+        lookup_prov = {"$get_user_details_result": frozenset({"user_id"})}
+        state.accumulated_trace.append(TraceEvent(
+            rule=Rule.CALL, src_label="$lookup", dst_label="$lookup",
+            action="get_user_details",
+            args=("amelia_sanchez_4739",),
+            result={"user_id": "amelia_sanchez_4739", "reservations": ["3FRNFB"]},
+            provenance=lookup_prov,
+        ))
+        state.provenance_graph.add_event(lookup_prov)
+        state.execution_context["$get_user_details_result"] = ContextEntry(
+            value={"user_id": "amelia_sanchez_4739", "reservations": ["3FRNFB"]},
+            tag="auto_lookup",
+            provenance=frozenset({"user_id"}),
+            action="get_user_details",
+        )
+        state.execution_context["user_id"] = ContextEntry(
+            value="amelia_sanchez_4739", tag="execution",
+            provenance=frozenset(),
+        )
+
+        # Subgoal 2: plan executed get_reservation_details + check_no_flown
+        resv_prov = {"$get_reservation_details_result": frozenset({"reservation_id"}),
+                     "reservation": frozenset({"reservation_id"})}
+        state.accumulated_trace.append(TraceEvent(
+            rule=Rule.CALL, src_label="lookup", dst_label="check",
+            action="get_reservation_details",
+            args=("3FRNFB",),
+            result={"reservation_id": "3FRNFB", "origin": "MCO", "destination": "CLT"},
+            provenance=resv_prov,
+        ))
+        state.provenance_graph.add_event(resv_prov)
+        state.execution_context["reservation"] = ContextEntry(
+            value={"reservation_id": "3FRNFB", "origin": "MCO"},
+            tag="execution",
+            provenance=frozenset({"reservation_id"}),
+            action="get_reservation_details",
+        )
+
+        check_prov = {"no_flown": frozenset({"reservation"})}
+        state.accumulated_trace.append(TraceEvent(
+            rule=Rule.CALL, src_label="check", dst_label="decide",
+            action="check_no_flown",
+            args=({"reservation_id": "3FRNFB"},),
+            result=True,
+            provenance=check_prov,
+        ))
+        state.provenance_graph.add_event(check_prov)
+        state.execution_context["no_flown"] = ContextEntry(
+            value=True, tag="execution",
+            provenance=frozenset({"reservation"}),
+            action="check_no_flown",
+        )
+
+        # Subgoal 3: cancel_reservation executed
+        cancel_prov = {"cancel_result": frozenset({"reservation_id"})}
+        state.accumulated_trace.append(TraceEvent(
+            rule=Rule.CALL, src_label="do_cancel", dst_label="done",
+            action="cancel_reservation",
+            args=("3FRNFB",),
+            result=True,
+            provenance=cancel_prov,
+        ))
+        state.provenance_graph.add_event(cancel_prov)
+        state.execution_context["cancel_result"] = ContextEntry(
+            value=True, tag="execution",
+            provenance=frozenset({"reservation_id"}),
+            action="cancel_reservation",
+        )
+
+        # --- Exercise ALL formatting code paths ---
+        # This is the pattern used in _plan_and_prepare, _attempt_replan,
+        # _try_fallback, and _handle_conditional_subgoal.
+        ctx_lines = []
+        for k, entry in state.execution_context.items():
+            prov_str = _format_provenance(entry, key=k)
+            if prov_str:
+                ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
+            else:
+                ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
+        planning_context = "\n".join(ctx_lines)
+
+        # All entries should format without crash
+        assert len(ctx_lines) == 5  # user_id, $get_user_details_result, reservation, no_flown, cancel_result
+        assert "get_user_details" in planning_context
+        assert "get_reservation_details" in planning_context
+        assert "check_no_flown" in planning_context
+
+        # --- Verify SoteriaAgentState has no stale attributes ---
+        assert not hasattr(state, "execution_provenance"), \
+            "execution_provenance was removed — provenance is on ContextEntry"
+
+        # --- Build pre_called context from trace (same logic as _plan_and_prepare) ---
+        pre_called: dict[str, ContextEntry] = {}
+        for event in state.accumulated_trace:
+            if event.rule != Rule.CALL or not event.action:
+                continue
+            if event.action.startswith("$") or event.action == "noop":
+                continue
+            result_key = f"${event.action}_result"
+            tag = "auto_lookup" if event.src_label == "$lookup" else "execution"
+            input_deps: frozenset[str] = frozenset()
+            if event.provenance:
+                input_deps = frozenset().union(*event.provenance.values())
+            pre_called[result_key] = ContextEntry(
+                value=event.result, tag=tag,
+                provenance=input_deps, action=event.action,
+            )
+        assert "$get_user_details_result" in pre_called
+        assert "$cancel_reservation_result" in pre_called
+        assert pre_called["$get_user_details_result"].tag == "auto_lookup"
+        assert pre_called["$cancel_reservation_result"].tag == "execution"
+
+        # --- Build pre_call_var_map (same logic as _plan_and_prepare) ---
+        pre_call_var_map: dict[str, set[str]] = {}
+        for lookup_key in pre_called:
+            derived: set[str] = set()
+            for var_name in state.execution_context:
+                if var_name == lookup_key:
+                    continue
+                chain = state.provenance_graph._provenance_of(var_name)
+                if lookup_key in chain:
+                    derived.add(var_name)
+            if derived:
+                pre_call_var_map[lookup_key] = derived
+
+        # --- Verify a trivial transfer plan with this full context ---
+        plan_text = """
+def main(summary: str):
+    requires(summary != '')
+    @state
+    def start():
+        result = call(transfer_to_human_agents, summary)
+        goto(done)
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        dfy = emit_dafny(plan, specs=specs,
+                         tool_registry=tr,
+                         pre_called_context=pre_called,
+                         pre_call_var_map=pre_call_var_map)
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Plan with rich prior context failed:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+        # --- Also verify a cancel plan with specs ---
+        cancel_text = """
+def main(user_id: str, reservation_id: str):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    @state
+    def start():
+        resv = call(get_reservation_details, reservation_id)
+        goto(check)
+    @state
+    def check():
+        if len(resv.flights) >= 1:
+            ok = call(check_no_flown, resv.flights)
+            goto(decide)
+        else:
+            goto(fail)
+    @state
+    def decide():
+        if ok == True:
+            cr = call(cancel_reservation, reservation_id)
+            goto(done)
+        else:
+            goto(fail)
+    accepting(done)
+    halting(fail)
+"""
+        plans2 = Plan.parse_from(cancel_text, tr, pr)
+        plan2 = plans2["main"]
+        plan2.analyze()
+
+        dfy2 = emit_dafny(plan2, specs=specs,
+                          tool_registry=tr,
+                          pre_called_context=pre_called,
+                          pre_call_var_map=pre_call_var_map)
+        result2 = run_dafny_verify(dfy2, timeout_sec=120)
+        assert result2.passed, (
+            f"Cancel plan with pre-call context failed:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result2.errors)
+        )
+
+
+@pytest.mark.requires_dafny
+class TestDafnyStringComparison:
+    """String comparison guards (>=, <) must emit lexicographic helpers
+    (StringLe/StringLt), not raw Z3 ``str.<=``/``str.<`` or Dafny's
+    built-in ``<=``/``<`` (which is prefix on ``seq<char>``)."""
+
+    @pytest.fixture(scope="class")
+    def retail_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import retail_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        retail_setup.setup(tr, pr)
+        yield tr, pr
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_string_comparison_guards(self, retail_env):
+        """Plan with string >= / < guards should emit StringLe/StringLt
+        calls and pass Dafny verification via the totality lemma."""
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr, pr = retail_env
+        plan_text = """
+def main(date_a: str, date_b: str):
+    requires(date_a != '')
+    requires(date_b != '')
+
+    @state
+    def compare():
+        if date_a >= date_b:
+            result_id = 'a'
+            goto(done)
+        else:
+            result_id = 'b'
+            goto(done)
+
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        dfy = emit_dafny(plan, specs=None, tool_registry=tr)
+        assert "str.<(" not in dfy, "Raw Z3 str.< leaked into Dafny output"
+        assert "str.<=(" not in dfy, "Raw Z3 str.<= leaked into Dafny output"
+        assert "StringLe(" in dfy, "Expected StringLe helper call"
+        assert "StringLt(" in dfy, "Expected StringLt helper call"
+        assert "StringOrder_Total(" in dfy, "Expected totality lemma call"
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"String comparison plan failed Dafny verify:\n"
+            + "\n".join(f"  {e.msg}" for e in result.errors)
         )

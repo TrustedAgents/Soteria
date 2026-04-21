@@ -22,9 +22,12 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
             " AND seq_len(flights) >= 1"
             " AND seq_len(passengers) >= 1 AND seq_len(passengers) <= 5"
             " AND seq_len(payment_methods) >= 1"
-            " AND count_at_most(pm -> seq_contains(pm.payment_id, 'certificate'), payment_methods, 1)"
-            " AND count_at_most(pm -> seq_contains(pm.payment_id, 'credit_card'), payment_methods, 1)"
-            " AND count_at_most(pm -> seq_contains(pm.payment_id, 'gift_card'), payment_methods, 3)"
+            # Payment type counts are enforced by safety specs (which
+            # use type-recognizer predicates via the user's payment_methods
+            # dict).  Removed from the tool precondition because the tool
+            # doesn't have access to the user dict, forcing a weaker
+            # string-containment encoding that can't be proved from the
+            # plan's type-recognizer ensures.
             " AND seq_all(pm -> pm.amount > 0, payment_methods)"
             " AND total_baggages >= 0"
             " AND nonfree_baggages >= 0"
