@@ -540,7 +540,7 @@ class PGAS:
                 err_msg = self.err_tool_call(f, V_bar, error)
                 if delta.correction is not None:
                     err_msg = f"{delta.correction} {err_msg}"
-                return _next(
+                result_cfg = _next(
                     TraceEvent(
                         rule=Rule.EXEC_FAIL, src_label=label,
                         action=f, args=V_bar, error=error,
@@ -549,6 +549,13 @@ class PGAS:
                     new_pending=None,
                     new_in=[err_msg] + In,
                 )
+                # Append sub-plan inner trace so the replanner can see
+                # what actually failed inside the sub-plan (e.g.
+                # "Too many reservations"), not just the wrapper message.
+                # tr is the same list referenced by result_cfg.trace.
+                if child_trace:
+                    tr.extend(child_trace)
+                return result_cfg
 
             # Check postcondition
             if contract is not None and not _check_post(contract, V_bar, result):
@@ -948,7 +955,11 @@ class PGAS:
                 return result_sort.constructor(1)(), None, child_trace
             return None, f"Sub-plan '{name}' halted but has no declared halting states", child_trace
 
-        return None, f"Sub-plan '{name}' did not reach a terminal state", child_trace
+        inner_error = _last_child_error(child_trace)
+        msg = f"Sub-plan '{name}' did not reach a terminal state"
+        if inner_error:
+            msg += f" (inner error: {inner_error})"
+        return None, msg, child_trace
 
     # ------------------------------------------------------------------
     # Foreach execution
@@ -1734,6 +1745,14 @@ def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
         logger.warning(f"[_check_pre] Type mismatch: {exc}")
         return False
     return check_tauto(z3.substitute(contract.pre, *subs))
+
+
+def _last_child_error(child_trace: list[TraceEvent]) -> str | None:
+    """Extract the last error message from a sub-plan's trace."""
+    for ev in reversed(child_trace):
+        if ev.error is not None:
+            return ev.error
+    return None
 
 
 def _transition_provenance(

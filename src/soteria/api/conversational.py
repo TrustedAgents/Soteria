@@ -239,6 +239,7 @@ class SoteriaAgentState:
 
     # Replan state (per sub-goal, reset at sub-goal boundaries)
     replan_count: int = 0
+    global_replan_count: int = 0
     error_counts: dict[str, int] = field(default_factory=dict)
     current_subgoal: str | None = None
     write_cache: list[tuple] = field(default_factory=list)
@@ -420,6 +421,7 @@ class SoteriaAgent:
         max_consecutive_stalls: int = 5,
         enable_replan: bool = False,
         max_replans: int = 3,
+        max_global_replans: int = 10,
         terminal_actions: set[str] | None = None,
         verification_backend: str | None = None,
     ) -> None:
@@ -436,6 +438,7 @@ class SoteriaAgent:
         self.max_consecutive_stalls = max_consecutive_stalls
         self._enable_replan = enable_replan
         self._max_replans = max_replans
+        self._max_global_replans = max_global_replans
         self._terminal_actions: set[str] = terminal_actions or set()
 
         # Tools available in the external environment (e.g. tau2-bench).
@@ -1373,6 +1376,9 @@ class SoteriaAgent:
         if state.replan_count >= self._max_replans:
             logger.warning("[SoteriaAgent] Replan budget exhausted")
             return self._abort_execution(state, error)
+        if state.global_replan_count >= self._max_global_replans:
+            logger.warning("[SoteriaAgent] Global replan budget exhausted")
+            return self._abort_execution(state, error)
 
         plan_source = state.plan.source if state.plan else None
         if not plan_source:
@@ -1400,6 +1406,7 @@ class SoteriaAgent:
         self._clear_pgas(state)
 
         state.replan_count = replan_count
+        state.global_replan_count += 1
         state.current_subgoal = subgoal
         state.write_cache = write_cache
 
@@ -1417,16 +1424,30 @@ class SoteriaAgent:
                 + "\n".join(ctx_lines)
             )
 
+        # Collect failing sub-plan sources from the trace so the
+        # replanner can see what went wrong inside invoked sub-plans.
+        failed_subplan_sources = self._collect_failed_subplan_sources(trace)
+
         fix_feedback = (
             f"\n\nThe plan failed at RUNTIME and needs to be FIXED.\n\n"
             f"## Runtime error\n{error}\n\n"
-            f"## Execution trace\n{trace_summary}\n\n"
-            f"## Current plan\n```\n{plan_source}\n```\n\n"
-            f"## Instructions\n"
-            f"Fix the plan to avoid the runtime error. "
-            f"Keep the structure the same where possible.\n"
-            f"Common fixes: stronger ensures/hint in llm_eval, "
-            f"guard conditions, intermediate validation states.\n"
+            f"## Execution trace (including sub-plan internals)\n"
+            f"{trace_summary}\n\n"
+            f"## Failed plan\n```\n{plan_source}\n```\n"
+        )
+        if failed_subplan_sources:
+            for sp_name, sp_source in failed_subplan_sources.items():
+                fix_feedback += (
+                    f"\n## Failed sub-plan '{sp_name}'\n"
+                    f"```\n{sp_source}\n```\n"
+                )
+        fix_feedback += (
+            f"\n## Instructions\n"
+            f"Fix the plan to handle the runtime error above. "
+            f"If a sub-plan failed with an unrecoverable error "
+            f"(e.g. 'Too many reservations', account limits), "
+            f"do NOT retry the same call — instead route to a "
+            f"halting state.\n"
             f"Output the complete fixed plan."
         )
 
@@ -1456,6 +1477,34 @@ class SoteriaAgent:
             f"[SoteriaAgent] Replan #{replan_count} succeeded, resuming"
         )
         return self._step_until_yield(state)
+
+    def _collect_failed_subplan_sources(
+        self,
+        trace: list[TraceEvent],
+    ) -> dict[str, str]:
+        """Extract DSL sources for sub-plans that failed during execution.
+
+        Invoke action names follow ``__invoke_{N}_{plan_name}`` (see
+        compile.py).  We strip the prefix and number to recover the
+        plan name, then look it up in the plan registry.
+        """
+        import re
+        failed: dict[str, str] = {}
+        for ev in trace:
+            if ev.error is None or not ev.action:
+                continue
+            m = re.match(r"^__invoke_\d+_(.+)$", ev.action)
+            if not m:
+                continue
+            plan_name = m.group(1)
+            if plan_name in failed:
+                continue
+            pr = self.plan_registry
+            if pr and pr.contains(plan_name):
+                source = pr._dsl_sources.get(plan_name, "")
+                if source:
+                    failed[plan_name] = source
+        return failed
 
     @staticmethod
     def _build_trace_summary(trace: list[TraceEvent]) -> str:
