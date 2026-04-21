@@ -1088,3 +1088,67 @@ def main(user_id: str, reservation_id: str):
         # satisfies the HappensBefore existential
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, f"Dafny verification failed: {[e.msg for e in result.errors]}"
+
+
+class TestDafnyForeachInvariant:
+    """Foreach loops calling tools with postconditions should pass
+    Dafny verification.  The emitter generates a loop invariant and
+    a per-iteration hint assertion that connects the axiom method's
+    ensures to the invariant."""
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        airline_setup.setup(tr, pr)
+        yield tr, pr
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_foreach_get_reservation_details(self, airline_env):
+        """A plan that fetches user details then for_each's over
+        reservations calling get_reservation_details (which has
+        post=$__result__.reservation_id == reservation_id) should
+        pass Dafny verification."""
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr, pr = airline_env
+        plan_text = """
+def main(user_id: str):
+    requires(user_id != '')
+    @state
+    def lookup():
+        user = call(get_user_details, user_id)
+        goto(fetch)
+
+    @state
+    def fetch():
+        if len(user.reservations) >= 1:
+            reservations = for_each(rid, user.reservations,
+                when=rid != '',
+                do=get_reservation_details(rid))
+            goto(done)
+        else:
+            goto(done)
+
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        dfy = emit_dafny(plan, specs=None)
+        # Verify the ghost witness invariant and post-loop proof are present
+        assert "src_idx" in dfy
+        assert "forall fj" in dfy
+        assert "forall i |" in dfy
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Foreach with postcondition failed Dafny verify:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )

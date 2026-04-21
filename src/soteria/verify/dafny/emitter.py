@@ -839,13 +839,24 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     size_inv = "|foreach_results| <= fi" if has_guard else "|foreach_results| == fi"
 
     lines.append(f"{indent}var foreach_results: seq<{result_elem_sort}> := [];")
+
+    # Ghost witness sequence: src_idx[j] records which input list index
+    # produced foreach_results[j].  Avoids existential quantifiers in
+    # the loop invariant — Dafny maintains it via parallel append.
+    post = fs.tool_contract.post
+    has_post = not z3.is_true(post)
+    if has_post:
+        lines.append(f"{indent}ghost var src_idx: seq<int> := [];")
+
     lines.append(f"{indent}for fi := 0 to |{list_dfy}|")
     lines.append(f"{indent}  invariant {size_inv}")
-
-    # Build postcondition invariant: forall j in results, post holds
-    post_inv = _build_foreach_post_invariant(ctx, fs, list_dfy, elem_sort_ref, has_guard)
-    if post_inv:
-        lines.append(f"{indent}  invariant {post_inv}")
+    if has_post:
+        lines.append(f"{indent}  invariant |foreach_results| == |src_idx|")
+        witness_inv = _build_foreach_witness_invariant(
+            ctx, fs, list_dfy, elem_sort_ref,
+        )
+        if witness_inv:
+            lines.append(f"{indent}  invariant {witness_inv}")
 
     lines.append(f"{indent}{{")
 
@@ -868,16 +879,13 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
             arg_strs.append(dfy_arg)
     call_args = ", ".join(arg_strs)
 
-    foreach_pre_dsl = ""
-    foreach_contract = ctx.plan.contracts.get(fs.action)
-    if foreach_contract and not z3.is_true(foreach_contract.pre):
-        foreach_pre_dsl = str(foreach_contract.pre)
+    foreach_pre_dsl = _format_precondition(ctx.plan, t)
     foreach_fix_parts = [
         f"Precondition of '{fs.action}' cannot be proved for each element "
         f"in the foreach loop at {t.src}->{t.dst}.",
-        f"Precondition: {foreach_pre_dsl}." if foreach_pre_dsl else "",
         f"The loop iterates over '{z3_expr_to_dafny(fs.list_expr, ctx.expr_ctx)}' "
         f"and calls {fs.action}({', '.join(call_args.split(', '))}).",
+        f"The following requires() clauses must hold for each element:\n{foreach_pre_dsl}" if foreach_pre_dsl else "",
         f"Fix: add an 'ensures' clause to the llm_eval or tool call "
         f"that produces the iterated list, guaranteeing each element "
         f"satisfies the precondition (e.g., all elements are non-empty).",
@@ -886,6 +894,8 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
                        msg=f"Precondition of {fs.action} may not hold in foreach at {t.src}->{t.dst}.",
                        fix=" ".join(p for p in foreach_fix_parts if p))
 
+    src_append = f"src_idx := src_idx + [fi];" if has_post else ""
+
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fi_const))
         guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
@@ -893,23 +903,43 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
         lines.append(f"{indent}  if {guard_dfy} {{")
         lines.append(f"{indent}    var fr := {safe_action}({call_args}); {vc_info}")
         lines.append(f"{indent}    foreach_results := foreach_results + [fr];")
+        if src_append:
+            lines.append(f"{indent}    {src_append}")
         lines.append(f"{indent}  }}")
     else:
         lines.append(f"{indent}  var fr := {safe_action}({call_args}); {vc_info}")
         lines.append(f"{indent}  foreach_results := foreach_results + [fr];")
+        if src_append:
+            lines.append(f"{indent}  {src_append}")
 
     lines.append(f"{indent}}}")
+
+    # Post-loop proof: derive the existential form from the ghost witness
+    # so downstream code can use ``exists j :: ... && post(results[i], list[j])``.
+    if has_post:
+        post_proof = _build_foreach_post_proof(ctx, fs, list_dfy, elem_sort_ref, has_guard, indent)
+        if post_proof:
+            lines.extend(post_proof)
+
     return lines
 
 
-def _build_foreach_post_invariant(
+def _build_foreach_witness_invariant(
     ctx: EmitterContext,
     fs,
     list_dfy: str,
     elem_sort_ref: z3.SortRef,
-    has_guard: bool,
 ) -> Optional[str]:
-    """Build a loop invariant asserting postcondition holds for all results."""
+    """Build a witness-based loop invariant using ``src_idx``.
+
+    Instead of an existential quantifier (which Dafny can't maintain
+    across seq-append), uses a ghost parallel sequence ``src_idx``
+    that directly records the input index for each result::
+
+        forall fj :: 0 <= fj < |foreach_results| ==>
+            0 <= src_idx[fj] < fi && src_idx[fj] < |list| &&
+            guard(list[src_idx[fj]]) && post(results[fj], list[src_idx[fj]])
+    """
     post = fs.tool_contract.post
     if z3.is_true(post):
         return None
@@ -919,7 +949,7 @@ def _build_foreach_post_invariant(
     fj = z3.Const("__fj__", result_sort)
     post_expr = z3.substitute(post, (fs.tool_contract.result, fj))
 
-    # Substitute contract params with args_template[list[fj_idx]]
+    # Substitute contract params: elem_var → list[src_idx[fj]]
     elem_var_const = z3.Const(fs.elem_var, elem_sort_ref)
     fj_idx = z3.Const("__fj_idx__", elem_sort_ref)
     for i, arg in enumerate(fs.args_template):
@@ -934,9 +964,85 @@ def _build_foreach_post_invariant(
 
     post_dfy = z3_expr_to_dafny(post_expr, ctx.expr_ctx)
     post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj__"), "foreach_results[fj]")
-    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[fj]")
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[src_idx[fj]]")
 
-    return f"forall fj :: 0 <= fj < |foreach_results| ==> {post_dfy}"
+    # Build guard clause for the witness element
+    has_guard = fs.elem_guard is not None and not z3.is_true(fs.elem_guard)
+    guard_clause = ""
+    if has_guard:
+        guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fj_idx))
+        guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
+        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[src_idx[fj]]")
+        guard_clause = f"{guard_dfy} && "
+
+    return (
+        f"forall fj :: 0 <= fj < |foreach_results| ==> "
+        f"0 <= src_idx[fj] < fi && src_idx[fj] < |{list_dfy}| && "
+        f"{guard_clause}"
+        f"{post_dfy}"
+    )
+
+
+def _build_foreach_post_proof(
+    ctx: EmitterContext,
+    fs,
+    list_dfy: str,
+    elem_sort_ref: z3.SortRef,
+    has_guard: bool,
+    indent: str,
+) -> list[str]:
+    """Build a post-loop ``forall`` proof block that derives the
+    existential form from the ghost witness ``src_idx``.
+
+    After the loop, the invariant gives us ``src_idx[i]`` as the
+    concrete witness for each result.  This proof block converts that
+    to ``exists j :: 0 <= j < |list| && guard(list[j]) && post(r, list[j])``
+    which is the form downstream specs expect.
+    """
+    post = fs.tool_contract.post
+    if z3.is_true(post):
+        return []
+
+    result_sort = fs.tool_contract.result.sort()
+    fj = z3.Const("__fj__", result_sort)
+    post_expr = z3.substitute(post, (fs.tool_contract.result, fj))
+
+    elem_var_const = z3.Const(fs.elem_var, elem_sort_ref)
+    fj_idx = z3.Const("__fj_idx__", elem_sort_ref)
+    for i, arg in enumerate(fs.args_template):
+        if i >= len(fs.tool_contract.params):
+            break
+        param = fs.tool_contract.params[i]
+        if isinstance(arg, Var) and arg.name == fs.elem_var:
+            post_expr = z3.substitute(post_expr, (param, fj_idx))
+        elif isinstance(arg, z3.ExprRef):
+            subst_arg = z3.substitute(arg, (elem_var_const, fj_idx))
+            post_expr = z3.substitute(post_expr, (param, subst_arg))
+
+    post_dfy = z3_expr_to_dafny(post_expr, ctx.expr_ctx)
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj__"), "foreach_results[i]")
+    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[j]")
+
+    guard_clause = ""
+    if has_guard:
+        guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fj_idx))
+        guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
+        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[j]")
+        guard_clause = f" && {guard_dfy}"
+
+    lines = [
+        f"{indent}forall i | 0 <= i < |foreach_results|",
+        f"{indent}  ensures exists j :: 0 <= j < |{list_dfy}|{guard_clause} && {post_dfy}",
+        f"{indent}{{",
+        f"{indent}  assert 0 <= src_idx[i] < |{list_dfy}|;",
+    ]
+    if has_guard:
+        guard_witness = guard_clause.replace("[j]", "[src_idx[i]]").lstrip(" && ")
+        lines.append(f"{indent}  assert {guard_witness};")
+    post_witness = post_dfy.replace("[j]", "[src_idx[i]]").replace("foreach_results[i]", "foreach_results[i]")
+    lines.append(f"{indent}  assert {post_witness};")
+    lines.append(f"{indent}}}")
+    return lines
 
 
 def _emit_invoke(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
