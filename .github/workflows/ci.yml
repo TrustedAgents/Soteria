@@ -41,7 +41,7 @@ jobs:
           tests/test_dafny_spec_emission.py
           tests/test_verifier_fixes.py
           tests/test_time_travel.py
-          -v -k "not airline_tools and not TestRewindSafety and not TestTimeTravelIntegration and not test_dafny_verify_multi_precall"
+          -v -m "not requires_dafny" -k "not airline_tools and not TestRewindSafety and not TestTimeTravelIntegration"
 
   # ------------------------------------------------------------------
   # Integration tests — full plan verification against the airline
@@ -69,7 +69,7 @@ jobs:
       - name: Run integration tests
         env:
           TAU2_DATA_DIR: ${{ github.workspace }}/benchmarks/dependencies/tau2-bench/data
-        run: python -m pytest tests/test_plan_verification.py tests/test_trace_evaluator.py tests/test_time_travel.py -v -k "not TestTimeTravelIntegration and not TestDafnyBuiltinPlans and not TestDafnyPreCallContext and not TestDafnyForeachInvariant and not TestDafnyTransferAfterSubgoals and not TestConversationalStateLifecycle"
+        run: python -m pytest tests/test_plan_verification.py tests/test_trace_evaluator.py tests/test_time_travel.py -v -m "not requires_dafny" -k "not TestTimeTravelIntegration"
 
   # ------------------------------------------------------------------
   # Dafny integration tests — verify built-in airline + retail plans
@@ -107,4 +107,4 @@ jobs:
       - name: Run Dafny integration tests
         env:
           TAU2_DATA_DIR: ${{ github.workspace }}/benchmarks/dependencies/tau2-bench/data
-        run: python -m pytest tests/test_plan_verification.py::TestDafnyBuiltinPlans tests/test_plan_verification.py::TestDafnyPreCallContext tests/test_plan_verification.py::TestDafnyForeachInvariant tests/test_plan_verification.py::TestDafnyTransferAfterSubgoals tests/test_plan_verification.py::TestConversationalStateLifecycle tests/test_dafny_spec_emission.py::TestMultiSubgoalProvenance::test_dafny_verify_multi_precall_happens_before -v
+        run: python -m pytest tests/ -v -m "requires_dafny"

@@ -797,6 +797,7 @@ class TestMultiSubgoalProvenance:
         assert "pre_r_check_no_flown" not in dfy
 
     @pytest.mark.slow
+    @pytest.mark.requires_dafny
     def test_dafny_verify_multi_precall_happens_before(self, airline_tools, pr):
         """End-to-end Dafny verification: pre-called actions satisfy
         HappensBefore specs for a plan that doesn't include them."""
@@ -847,6 +848,188 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
         assert "SKIP" in dfy_no_pre
         result_no_pre = run_dafny_verify(dfy_no_pre, timeout_sec=120)
         assert result_no_pre.passed, "Plan without specs should pass"
+
+
+# ---------------------------------------------------------------------------
+# Datatype constructor/accessor/recognizer translation
+# ---------------------------------------------------------------------------
+
+class TestDatatypeTranslation:
+    """Z3 datatype operations must translate to valid, compilable Dafny."""
+
+    def _ctx(self):
+        from soteria.verify.dafny.expressions import ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+        return ExprContext(decls=DeclTracker())
+
+    def _translate(self, expr, ctx=None):
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny
+        return z3_expr_to_dafny(expr, ctx or self._ctx())
+
+    def test_optional_none(self):
+        dt = z3.Datatype("Optional_Literal")
+        dt.declare("none"); dt.declare("some", ("value", z3.StringSort()))
+        sort = dt.create()
+        assert self._translate(sort.constructor(0)()) == "Optional_Literal.None_Optional_Literal"
+
+    def test_optional_some(self):
+        dt = z3.Datatype("Optional_Literal")
+        dt.declare("none"); dt.declare("some", ("value", z3.StringSort()))
+        sort = dt.create()
+        assert self._translate(sort.constructor(1)(z3.StringVal("hi"))) == 'Optional_Literal.Some_Optional_Literal("hi")'
+
+    def test_optional_recognizers(self):
+        dt = z3.Datatype("Optional_Literal")
+        dt.declare("none"); dt.declare("some", ("value", z3.StringSort()))
+        sort = dt.create()
+        x = z3.Const("x", sort)
+        assert self._translate(sort.recognizer(0)(x)) == "x.None_Optional_Literal?"
+        assert self._translate(sort.recognizer(1)(x)) == "x.Some_Optional_Literal?"
+
+    def test_optional_accessor(self):
+        dt = z3.Datatype("Optional_Count")
+        dt.declare("none"); dt.declare("some", ("value", z3.IntSort()))
+        sort = dt.create()
+        x = z3.Const("x", sort)
+        assert self._translate(sort.accessor(1, 0)(x)) == "x.value"
+
+    def test_union2(self):
+        dt = z3.Datatype("Union2_A_B")
+        dt.declare("left", ("left_value", z3.IntSort()))
+        dt.declare("right", ("right_value", z3.StringSort()))
+        sort = dt.create()
+        y = z3.Const("y", sort)
+        assert self._translate(sort.constructor(0)(z3.IntVal(42))) == "Union2_A_B.Left(42)"
+        assert self._translate(sort.constructor(1)(z3.StringVal("x"))) == 'Union2_A_B.Right("x")'
+        assert self._translate(sort.recognizer(0)(y)) == "y.Left?"
+        assert self._translate(sort.recognizer(1)(y)) == "y.Right?"
+
+    def test_union3(self):
+        dt = z3.Datatype("Union3_X_Y_Z")
+        dt.declare("left", ("lv", z3.IntSort()))
+        dt.declare("mid", ("mv", z3.IntSort()))
+        dt.declare("right", ("rv", z3.IntSort()))
+        sort = dt.create()
+        w = z3.Const("w", sort)
+        assert self._translate(sort.constructor(0)(z3.IntVal(1))) == "Union3_X_Y_Z.Left(1)"
+        assert self._translate(sort.constructor(1)(z3.IntVal(2))) == "Union3_X_Y_Z.Mid(2)"
+        assert self._translate(sort.constructor(2)(z3.IntVal(3))) == "Union3_X_Y_Z.Right(3)"
+        assert self._translate(sort.recognizer(1)(w)) == "w.Mid?"
+        assert self._translate(sort.recognizer(2)(w)) == "w.Right?"
+
+    def test_regular_datatype(self):
+        dt = z3.Datatype("Point")
+        dt.declare("make", ("x", z3.IntSort()), ("y", z3.IntSort()))
+        sort = dt.create()
+        assert self._translate(sort.constructor(0)(z3.IntVal(3), z3.IntVal(4))) == "Point.make(3, 4)"
+
+    def test_nullary_constructors(self):
+        dt = z3.Datatype("Status")
+        dt.declare("active"); dt.declare("inactive")
+        sort = dt.create()
+        assert self._translate(sort.constructor(0)()) == "Status.active"
+        assert self._translate(sort.constructor(1)()) == "Status.inactive"
+
+    def test_presult(self):
+        dt = z3.Datatype("PResult_test")
+        dt.declare("accepted", ("result", z3.IntSort()))
+        dt.declare("halted")
+        sort = dt.create()
+        assert self._translate(sort.constructor(0)(z3.IntVal(99))) == "PResult_test.accepted(99)"
+        assert self._translate(sort.constructor(1)()) == "PResult_test.halted"
+
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
+    def test_all_translated_expressions_compile_in_dafny(self):
+        """Use the translator to generate Dafny expressions for every
+        datatype pattern, wrap them in a compilable Dafny file, and
+        verify it compiles without errors."""
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny
+        from soteria.verify.dafny.types import z3_sort_to_dafny, DeclTracker
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        decls = DeclTracker()
+        ctx = self._ctx()
+        ctx.decls = decls
+
+        # Build all Z3 datatypes and expressions
+        # Optional
+        dt_opt = z3.Datatype("Optional_Lit")
+        dt_opt.declare("none"); dt_opt.declare("some", ("value", z3.StringSort()))
+        opt = dt_opt.create()
+        x_opt = z3.Const("x_opt", opt)
+
+        # Union3
+        dt_u3 = z3.Datatype("Union3_C_G_Cert")
+        dt_u3.declare("left", ("left_value", z3.IntSort()))
+        dt_u3.declare("mid", ("mid_value", z3.IntSort()))
+        dt_u3.declare("right", ("right_value", z3.IntSort()))
+        u3 = dt_u3.create()
+        w_u3 = z3.Const("w_u3", u3)
+
+        # Regular
+        dt_pt = z3.Datatype("Coord")
+        dt_pt.declare("make", ("cx", z3.IntSort()), ("cy", z3.IntSort()))
+        pt = dt_pt.create()
+
+        # PResult with nullary halted
+        dt_pr = z3.Datatype("PResult_sub")
+        dt_pr.declare("accepted", ("out", z3.IntSort()))
+        dt_pr.declare("halted")
+        pr = dt_pr.create()
+
+        # Translate all expressions
+        exprs = {
+            "opt_none": self._translate(opt.constructor(0)(), ctx),
+            "opt_some": self._translate(opt.constructor(1)(z3.StringVal("v")), ctx),
+            "opt_is_none": self._translate(opt.recognizer(0)(x_opt), ctx),
+            "opt_is_some": self._translate(opt.recognizer(1)(x_opt), ctx),
+            "opt_value": self._translate(opt.accessor(1, 0)(x_opt), ctx),
+            "u3_left": self._translate(u3.constructor(0)(z3.IntVal(10)), ctx),
+            "u3_mid": self._translate(u3.constructor(1)(z3.IntVal(20)), ctx),
+            "u3_right": self._translate(u3.constructor(2)(z3.IntVal(30)), ctx),
+            "u3_is_mid": self._translate(u3.recognizer(1)(w_u3), ctx),
+            "pt": self._translate(pt.constructor(0)(z3.IntVal(5), z3.IntVal(6)), ctx),
+            "pr_acc": self._translate(pr.constructor(0)(z3.IntVal(42)), ctx),
+            "pr_halt": self._translate(pr.constructor(1)(), ctx),
+        }
+
+        # Get type declarations from the DeclTracker
+        type_decls = "\n".join(decls.declarations())
+
+        # Build Dafny file using ONLY translated expressions
+        lines = [type_decls, "", "method Test() {"]
+        # Declare typed variables for recognizer/accessor tests
+        opt_type = z3_sort_to_dafny(opt, decls)
+        u3_type = z3_sort_to_dafny(u3, decls)
+        lines.append(f"  var x_opt: {opt_type} := {exprs['opt_some']};")
+        lines.append(f"  var w_u3: {u3_type} := {exprs['u3_mid']};")
+        # Test each expression compiles
+        lines.append(f"  var v_opt_none := {exprs['opt_none']};")
+        lines.append(f"  var v_opt_some := {exprs['opt_some']};")
+        lines.append(f"  var v_opt_is_none: bool := {exprs['opt_is_none']};")
+        lines.append(f"  var v_opt_is_some: bool := {exprs['opt_is_some']};")
+        lines.append(f"  if {exprs['opt_is_some']} {{")
+        lines.append(f"    var v_opt_value: string := {exprs['opt_value']};")
+        lines.append(f"  }}")
+        lines.append(f"  var v_u3_left := {exprs['u3_left']};")
+        lines.append(f"  var v_u3_mid := {exprs['u3_mid']};")
+        lines.append(f"  var v_u3_right := {exprs['u3_right']};")
+        lines.append(f"  var v_u3_is_mid: bool := {exprs['u3_is_mid']};")
+        lines.append(f"  var v_pt := {exprs['pt']};")
+        lines.append(f"  var v_pr_acc := {exprs['pr_acc']};")
+        lines.append(f"  var v_pr_halt := {exprs['pr_halt']};")
+        lines.append(f"  assert {exprs['pr_acc']}.accepted?;")
+        lines.append(f"  assert {exprs['pr_halt']}.halted?;")
+        lines.append("}")
+
+        dfy_source = "\n".join(lines)
+        result = run_dafny_verify(dfy_source, timeout_sec=60)
+        assert result.passed, (
+            f"Dafny compilation failed for translated datatype expressions:\n"
+            f"{dfy_source}\n\n"
+            + "\n".join(f"  {e.msg}" for e in result.errors)
+        )
 
 
 # ---------------------------------------------------------------------------

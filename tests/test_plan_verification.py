@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.requires_tau2
+
 # Add benchmarks dir so airline_setup / tools are importable
 _bench = Path(__file__).resolve().parent.parent / "benchmarks" / "tau2-bench"
 if str(_bench) not in sys.path:
@@ -917,6 +919,7 @@ class TestValidateInvokeBranches:
 # DAFNY BACKEND: BUILT-IN PLAN VERIFICATION
 # ===========================================================================
 
+@pytest.mark.requires_dafny
 class TestDafnyBuiltinPlans:
     """Verify built-in airline and retail plans pass with the Dafny backend.
 
@@ -1004,6 +1007,7 @@ class TestDafnyBuiltinPlans:
         self._verify_builtin_plan("return_order", *retail_env)
 
 
+@pytest.mark.requires_dafny
 class TestDafnyPreCallContext:
     """Verify that the Dafny backend handles pre-called actions correctly.
 
@@ -1090,6 +1094,7 @@ def main(user_id: str, reservation_id: str):
         assert result.passed, f"Dafny verification failed: {[e.msg for e in result.errors]}"
 
 
+@pytest.mark.requires_dafny
 class TestDafnyForeachInvariant:
     """Foreach loops calling tools with postconditions should pass
     Dafny verification.  The emitter generates a loop invariant and
@@ -1154,6 +1159,7 @@ def main(user_id: str):
         )
 
 
+@pytest.mark.requires_dafny
 class TestDafnyTransferAfterSubgoals:
     """A trivial transfer-to-human plan with a rich pre-call context
     from prior subgoals should pass Dafny verification.
@@ -1253,6 +1259,7 @@ def main(summary: str):
         )
 
 
+@pytest.mark.requires_dafny
 class TestConversationalStateLifecycle:
     """End-to-end test exercising the full SoteriaAgentState lifecycle
     across multiple subgoals with the real airline domain.
@@ -1488,49 +1495,43 @@ def main(user_id: str, reservation_id: str):
         )
 
 
+@pytest.mark.requires_dafny
 class TestDafnyStringComparison:
-    """String comparison guards (>=, <) must emit valid Dafny infix operators,
-    not raw Z3 s-expr names like ``str.<=``."""
+    """String comparison guards (>=, <) must emit lexicographic helpers
+    (StringLe/StringLt), not raw Z3 ``str.<=``/``str.<`` or Dafny's
+    built-in ``<=``/``<`` (which is prefix on ``seq<char>``)."""
 
     @pytest.fixture(scope="class")
-    def airline_env(self):
+    def retail_env(self):
         from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
-        import airline_setup
+        import retail_setup
         tr = ToolRegistry()
         pr = PlanRegistry()
-        airline_setup.setup(tr, pr)
+        retail_setup.setup(tr, pr)
         yield tr, pr
         reset_solver()
 
     @pytest.mark.slow
-    def test_string_comparison_guards(self, airline_env):
-        """Plan comparing created_at fields should emit valid Dafny."""
+    def test_string_comparison_guards(self, retail_env):
+        """Plan with string >= / < guards should emit StringLe/StringLt
+        calls and pass Dafny verification via the totality lemma."""
         from soteria.plan import Plan
         from soteria.verify.dafny import emit_dafny
         from soteria.verify.dafny.driver import run_dafny_verify
 
-        tr, pr = airline_env
+        tr, pr = retail_env
         plan_text = """
-def main():
-    reservation_ids: list[str] = ['SDZQKO', '4OG6T3']
+def main(date_a: str, date_b: str):
+    requires(date_a != '')
+    requires(date_b != '')
 
     @state
-    def lookup_first():
-        reservation_a = call(get_reservation_details, reservation_ids[0])
-        goto(lookup_second)
-
-    @state
-    def lookup_second():
-        reservation_b = call(get_reservation_details, reservation_ids[1])
-        goto(compare_recent)
-
-    @state
-    def compare_recent():
-        if reservation_a.created_at >= reservation_b.created_at:
-            most_recent_reservation_id = reservation_a.reservation_id
+    def compare():
+        if date_a >= date_b:
+            result_id = 'a'
             goto(done)
         else:
-            most_recent_reservation_id = reservation_b.reservation_id
+            result_id = 'b'
             goto(done)
 
     accepting(done)
@@ -1540,8 +1541,11 @@ def main():
         plan.analyze()
 
         dfy = emit_dafny(plan, specs=None, tool_registry=tr)
-        assert "str.<" not in dfy, "Raw Z3 str.< leaked into Dafny output"
-        assert "str.<=" not in dfy, "Raw Z3 str.<= leaked into Dafny output"
+        assert "str.<(" not in dfy, "Raw Z3 str.< leaked into Dafny output"
+        assert "str.<=(" not in dfy, "Raw Z3 str.<= leaked into Dafny output"
+        assert "StringLe(" in dfy, "Expected StringLe helper call"
+        assert "StringLt(" in dfy, "Expected StringLt helper call"
+        assert "StringOrder_Total(" in dfy, "Expected totality lemma call"
 
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, (
