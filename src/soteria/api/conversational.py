@@ -55,6 +55,19 @@ class _FollowUp(str):
     pass
 
 
+@dataclass
+class _ConditionalSubgoal:
+    """A sub-goal with an optional fallback action.
+
+    Represents user requests like "do X, but if not possible then do Y".
+    When the primary sub-goal halts, the fallback (if present) is attempted.
+    """
+    primary: str
+    fallback: str | None = None
+    fallback_condition: str | None = None  # e.g., "cannot remove passenger"
+    user_preferences: dict[str, Any] = field(default_factory=dict)
+
+
 # ---------------------------------------------------------------------------
 # Arg format bridging
 # ---------------------------------------------------------------------------
@@ -232,6 +245,18 @@ class SoteriaAgentState:
     last_pre_called_context: dict | None = None
     last_pre_call_var_map: dict | None = None
 
+    # Pending sub-goals queue for multi-step requests.
+    # When a user makes a complex request like "do X, then Y", the
+    # remaining sub-goals are queued here.
+    pending_subgoals: list[Any] = field(default_factory=list)  # list[_ConditionalSubgoal]
+
+    # Active conditional sub-goal (has fallback if primary fails)
+    active_conditional: Any = None  # _ConditionalSubgoal | None
+
+    # User preferences extracted from conversation (e.g., preferred
+    # payment method, refund preferences, cabin preferences)
+    user_preferences: dict[str, Any] = field(default_factory=dict)
+
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
 # considers the executor stuck and surfaces the text to the caller.
@@ -278,6 +303,15 @@ Given the conversation so far and the available tools:
 3. Set is_actionable to False if there is no clear request that needs
    tool calls (e.g., just chatting, asking a general question, or
    providing information in response to a follow-up).
+4. Look for CONDITIONAL requests like "if X fails, do Y" or "if not possible,
+   then do Z". If found, set has_fallback to True and describe the fallback
+   action in fallback_subgoal and the condition that triggers it in
+   fallback_condition.
+5. Extract any USER PREFERENCES mentioned (e.g., "use original payment method",
+   "prefer the cheaper option", "expedited shipping"). Return these as a JSON dict
+   in user_preferences_json.
+6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
+   then do Y"), list them in additional_subgoals_json as a JSON array.
 
 Include all relevant details provided so far in the sub-goal description.
 """
@@ -524,15 +558,28 @@ class SoteriaAgent:
         # Ready to act — reset stall counter
         state.consecutive_stalls = 0
 
-        logger.info(f"[SoteriaAgent] Identified sub-goal: {subgoal}")
+        # Handle conditional sub-goals (with fallback)
+        if isinstance(subgoal, _ConditionalSubgoal):
+            logger.info(
+                f"[SoteriaAgent] Conditional sub-goal: primary='{subgoal.primary[:60]}...'"
+                + (f", fallback='{subgoal.fallback[:40]}...'" if subgoal.fallback else "")
+            )
+            state.active_conditional = subgoal
+            state.user_preferences.update(subgoal.user_preferences)
+            planning_subgoal = subgoal.primary
+        else:
+            logger.info(f"[SoteriaAgent] Identified sub-goal: {subgoal}")
+            state.active_conditional = None
+            planning_subgoal = subgoal
+
         state.subgoal_count += 1
-        state.current_subgoal = subgoal
+        state.current_subgoal = planning_subgoal
         state.replan_count = 0
         state.error_counts.clear()
         state.write_cache.clear()
 
         # Build task description enriched with prior execution context
-        planning_task = subgoal
+        planning_task = planning_subgoal
         if state.execution_context:
             ctx_lines = []
             for k, entry in state.execution_context.items():
@@ -542,8 +589,15 @@ class SoteriaAgent:
                 else:
                     ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
             planning_task = (
-                f"{subgoal}\n\n"
+                f"{planning_subgoal}\n\n"
                 f"Previously obtained information:\n" + "\n".join(ctx_lines)
+            )
+
+        # Add user preferences to planning context
+        if state.user_preferences:
+            pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
+            planning_task += (
+                "\n\nUser preferences:\n" + "\n".join(pref_lines)
             )
 
         # Collect ALL actions called in prior subgoals (auto-lookup OR
@@ -611,6 +665,52 @@ class SoteriaAgent:
             # provided enough information rather than a truly adversarial
             # request.  Fall back to a text reply so the agent can ask
             # for clarification instead of rejecting outright.
+            #
+            # BUT: If we have a fallback sub-goal, try that instead.
+            if e.spec == "Adversarial" and state.active_conditional and state.active_conditional.fallback:
+                fallback = state.active_conditional.fallback
+                condition = state.active_conditional.fallback_condition or "primary action cannot be completed"
+                logger.info(
+                    f"[SoteriaAgent] Plan failed (all-halting), attempting fallback: "
+                    f"'{fallback[:60]}...' (condition: {condition})"
+                )
+                state.active_conditional = None  # Clear to prevent loop
+
+                # Build fallback planning task
+                fallback_task = fallback
+                if state.execution_context:
+                    ctx_lines = []
+                    for k, v in state.execution_context.items():
+                        prov = state.execution_provenance.get(k)
+                        if prov:
+                            ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                        else:
+                            ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                    fallback_task = (
+                        f"{fallback}\n\n"
+                        f"Previously obtained information:\n" + "\n".join(ctx_lines)
+                    )
+                if state.user_preferences:
+                    pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
+                    fallback_task += "\n\nUser preferences:\n" + "\n".join(pref_lines)
+                fallback_task += f"\n\nNote: This is a fallback action because {condition}."
+
+                try:
+                    self._agent_loop.reset()
+                    plans = self._agent_loop.make_plan(
+                        task=fallback_task, num_retries=self.plan_retries,
+                    )
+                    plan = plans.get("main") or next(iter(plans.values()))
+
+                    state.current_subgoal = fallback
+                    self._init_pgas(state, plan, fallback)
+                    state.mode = "executing"
+                    return self._step_until_yield(state)
+
+                except Exception as fallback_e:
+                    logger.warning(f"[SoteriaAgent] Fallback plan also failed: {fallback_e}")
+                    # Fall through to normal text reply
+
             if e.spec == "Adversarial":
                 logger.info("[SoteriaAgent] Plan all-halting — falling back to text reply")
                 state.subgoal_count -= 1  # undo premature increment
@@ -635,7 +735,7 @@ class SoteriaAgent:
             return resp, state
 
         # Initialize PGAS
-        self._init_pgas(state, plan, subgoal)
+        self._init_pgas(state, plan, planning_subgoal)
         state.mode = "executing"
 
         return self._step_until_yield(state)
@@ -1095,6 +1195,68 @@ class SoteriaAgent:
         self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
 
+        # Clear active conditional on successful completion
+        state.active_conditional = None
+
+        # Check for pending sub-goals to execute next
+        if state.pending_subgoals and not state.terminated:
+            next_subgoal = state.pending_subgoals.pop(0)
+            logger.info(
+                f"[SoteriaAgent] Processing next queued sub-goal: "
+                f"'{next_subgoal.primary[:60]}...'"
+            )
+
+            # Build planning task for next sub-goal
+            planning_task = next_subgoal.primary
+            if state.execution_context:
+                ctx_lines = []
+                for k, v in state.execution_context.items():
+                    prov = state.execution_provenance.get(k)
+                    if prov:
+                        ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                    else:
+                        ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                planning_task = (
+                    f"{next_subgoal.primary}\n\n"
+                    f"Previously obtained information:\n" + "\n".join(ctx_lines)
+                )
+            if state.user_preferences:
+                pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
+                planning_task += (
+                    "\n\nUser preferences:\n" + "\n".join(pref_lines)
+                )
+
+            # Generate and execute next sub-goal plan
+            try:
+                self._agent_loop.reset()
+                plans = self._agent_loop.make_plan(
+                    task=planning_task, num_retries=self.plan_retries,
+                )
+                plan = plans.get("main") or next(iter(plans.values()))
+
+                state.subgoal_count += 1
+                state.current_subgoal = next_subgoal.primary
+                state.active_conditional = next_subgoal if next_subgoal.fallback else None
+                state.replan_count = 0
+                state.error_counts.clear()
+                state.write_cache.clear()
+
+                self._init_pgas(state, plan, next_subgoal.primary)
+                state.mode = "executing"
+
+                return self._step_until_yield(state)
+
+            except VerificationError as e:
+                logger.warning(
+                    f"[SoteriaAgent] Queued sub-goal plan generation failed: {e}"
+                )
+                # Fall through to normal response
+            except Exception as e:
+                logger.error(
+                    f"[SoteriaAgent] Unexpected queued sub-goal planning error: {e}"
+                )
+                # Fall through to normal response
+
         return self._articulate_response(state, action_summary), state
 
     def _handle_halt(
@@ -1115,6 +1277,68 @@ class SoteriaAgent:
             self._merge_execution_context(state, state.pgas_config, trace)
         self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
+
+        # Check for fallback sub-goal when primary halts
+        if (state.active_conditional is not None
+                and state.active_conditional.fallback
+                and not state.terminated):
+            fallback = state.active_conditional.fallback
+            condition = state.active_conditional.fallback_condition or "primary action failed"
+            logger.info(
+                f"[SoteriaAgent] Primary halted, attempting fallback: "
+                f"'{fallback[:60]}...' (condition: {condition})"
+            )
+
+            # Clear the conditional so we don't loop
+            state.active_conditional = None
+
+            # Build planning task for fallback
+            planning_task = fallback
+            if state.execution_context:
+                ctx_lines = []
+                for k, v in state.execution_context.items():
+                    prov = state.execution_provenance.get(k)
+                    if prov:
+                        ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
+                    else:
+                        ctx_lines.append(f"- {k}: {_summarize_val(v)}")
+                planning_task = (
+                    f"{fallback}\n\n"
+                    f"Previously obtained information:\n" + "\n".join(ctx_lines)
+                )
+            if state.user_preferences:
+                pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
+                planning_task += (
+                    "\n\nUser preferences:\n" + "\n".join(pref_lines)
+                )
+
+            # Add context about why we're doing the fallback
+            planning_task += f"\n\nNote: This is a fallback action because {condition}."
+
+            # Generate and execute fallback plan
+            try:
+                self._agent_loop.reset()
+                plans = self._agent_loop.make_plan(
+                    task=planning_task, num_retries=self.plan_retries,
+                )
+                plan = plans.get("main") or next(iter(plans.values()))
+
+                state.subgoal_count += 1
+                state.current_subgoal = fallback
+                state.replan_count = 0
+                state.error_counts.clear()
+
+                self._init_pgas(state, plan, fallback)
+                state.mode = "executing"
+
+                return self._step_until_yield(state)
+
+            except VerificationError as e:
+                logger.warning(f"[SoteriaAgent] Fallback plan generation failed: {e}")
+                # Fall through to normal halt response
+            except Exception as e:
+                logger.error(f"[SoteriaAgent] Unexpected fallback planning error: {e}")
+                # Fall through to normal halt response
 
         return self._articulate_response(state, action_summary), state
 
@@ -1364,9 +1588,17 @@ class SoteriaAgent:
                 return None, subgoal
         return None, None
 
-    def _extract_subgoal(self, state: SoteriaAgentState) -> str | None:
-        """Extract the current actionable sub-goal from conversation history."""
+    def _extract_subgoal(self, state: SoteriaAgentState) -> str | _ConditionalSubgoal | None:
+        """Extract the current actionable sub-goal from conversation history.
+
+        Returns:
+            - str: Simple sub-goal ready for planning
+            - _ConditionalSubgoal: Sub-goal with fallback if primary fails
+            - _FollowUp: Need more info from user
+            - None: No actionable sub-goal found
+        """
         import dspy
+        import json as json_lib
 
         conv_parts = []
         for msg in state.messages[-10:]:
@@ -1383,9 +1615,13 @@ class SoteriaAgent:
 
         tool_descriptions = self._format_tool_list()
 
+        # Enhanced signature with conditional and preference fields
         extract = dspy.Predict(
             dspy.Signature(
-                "conversation: str, available_tools: str -> subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str",
+                "conversation: str, available_tools: str -> "
+                "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
+                "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
+                "user_preferences_json: str, additional_subgoals_json: str",
             ).with_instructions(
                 state.system_prompt + "\n\n" + _SUBGOAL_EXTRACTION_INSTRUCTIONS
             ),
@@ -1398,9 +1634,53 @@ class SoteriaAgent:
             )
             is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
             is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
+            has_fallback = str(getattr(result, 'has_fallback', 'false')).lower() in ("true", "yes", "1")
+
+            # Extract user preferences and merge into state
+            prefs_json = getattr(result, 'user_preferences_json', '{}') or '{}'
+            try:
+                prefs = json_lib.loads(prefs_json) if prefs_json.strip() else {}
+                if isinstance(prefs, dict):
+                    state.user_preferences.update(prefs)
+                    logger.debug(f"[SoteriaAgent] Extracted user preferences: {prefs}")
+            except json_lib.JSONDecodeError:
+                pass
+
+            # Extract additional sub-goals for the queue
+            additional_json = getattr(result, 'additional_subgoals_json', '[]') or '[]'
+            try:
+                additional = json_lib.loads(additional_json) if additional_json.strip() else []
+                if isinstance(additional, list) and additional:
+                    for sg in additional:
+                        if isinstance(sg, str) and sg.strip():
+                            state.pending_subgoals.append(
+                                _ConditionalSubgoal(primary=sg.strip())
+                            )
+                    logger.debug(f"[SoteriaAgent] Queued {len(additional)} additional sub-goals")
+            except json_lib.JSONDecodeError:
+                pass
 
             if is_actionable and is_ready and result.subgoal.strip():
-                return result.subgoal.strip()
+                subgoal_text = result.subgoal.strip()
+
+                # If there's a fallback, wrap in _ConditionalSubgoal
+                if has_fallback:
+                    fallback = getattr(result, 'fallback_subgoal', '') or ''
+                    condition = getattr(result, 'fallback_condition', '') or ''
+                    if fallback.strip():
+                        logger.info(
+                            f"[SoteriaAgent] Conditional sub-goal detected: "
+                            f"primary='{subgoal_text[:50]}...', "
+                            f"fallback='{fallback[:50]}...'"
+                        )
+                        return _ConditionalSubgoal(
+                            primary=subgoal_text,
+                            fallback=fallback.strip(),
+                            fallback_condition=condition.strip() if condition else None,
+                            user_preferences=dict(state.user_preferences),
+                        )
+
+                return subgoal_text
 
             if is_actionable and not is_ready:
                 # Sub-goal identified but missing information — ask the
