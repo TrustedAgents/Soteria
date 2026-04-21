@@ -633,9 +633,11 @@ def book_at_most_three_gift_cards() -> Spec:
         desc="A booking may use at most 3 gift cards",
         fix="Ensure payment_methods contains at most 3 gift card entries. "
             "Add this to your llm_eval ensures clause:\n"
-            "  at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_mid("
+            "  at_most(lambda pm: pm.payment_id in <user>.payment_methods and "
+            "Union3_CreditCard_GiftCard_Certificate.is_mid("
             "<user>.payment_methods[pm.payment_id]), <payment_methods>, 3)\n"
             "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The 'pm.payment_id in <user>.payment_methods' guard is REQUIRED inside the lambda. "
             "Do NOT use string matching like 'gift_card' in pm.payment_id — "
             "use the type recognizer .is_mid() which checks the Union3 variant.")
 
@@ -657,9 +659,11 @@ def book_at_most_one_certificate() -> Spec:
         desc="A booking may use at most 1 certificate",
         fix="Ensure payment_methods contains at most 1 certificate entry. "
             "Add this to your llm_eval ensures clause:\n"
-            "  at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_right("
+            "  at_most(lambda pm: pm.payment_id in <user>.payment_methods and "
+            "Union3_CreditCard_GiftCard_Certificate.is_right("
             "<user>.payment_methods[pm.payment_id]), <payment_methods>, 1)\n"
             "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The 'pm.payment_id in <user>.payment_methods' guard is REQUIRED inside the lambda. "
             "Do NOT use string matching like 'certificate' in pm.payment_id — "
             "use the type recognizer .is_right() which checks the Union3 variant.")
 
@@ -993,9 +997,11 @@ def book_at_most_one_credit_card() -> Spec:
         desc="A booking may use at most 1 credit card",
         fix="Ensure payment_methods contains at most 1 credit card entry. "
             "Add this to your llm_eval ensures clause:\n"
-            "  at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_left("
+            "  at_most(lambda pm: pm.payment_id in <user>.payment_methods and "
+            "Union3_CreditCard_GiftCard_Certificate.is_left("
             "<user>.payment_methods[pm.payment_id]), <payment_methods>, 1)\n"
             "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The 'pm.payment_id in <user>.payment_methods' guard is REQUIRED inside the lambda. "
             "Do NOT use string matching like 'credit_card' in pm.payment_id — "
             "use the type recognizer .is_left() which checks the Union3 variant.")
 

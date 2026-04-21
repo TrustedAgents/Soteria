@@ -237,6 +237,31 @@ def _parse_dafny_errors(dfy_source: str, dafny_output: str) -> list[Verification
                 ))
                 continue
 
+            if dafny_detail and "element might not be in domain" in dafny_detail.lower():
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Map key may not exist at line {lineno + 1}: "
+                        f"{src_snippet}"
+                    ),
+                    spec="MapKeyNotInDomain",
+                    fix=(
+                        f"A dictionary/map access in the plan may use a key "
+                        f"that doesn't exist. The expression '{src_snippet}' "
+                        f"accesses a map without proving the key is present. "
+                        f"Fix: add a 'key in dict' guard INSIDE the lambda "
+                        f"or expression that accesses the map. For example, "
+                        f"in at_most/at_least lambdas, use:\n"
+                        f"  at_most(lambda pm: pm.payment_id in <user>.payment_methods "
+                        f"and <predicate>(<user>.payment_methods[pm.payment_id]), "
+                        f"<payment_methods>, N)\n"
+                        f"The 'in' guard must be inside the lambda — Dafny "
+                        f"checks each ensures clause independently."
+                    ),
+                    line=lineno + 1,
+                ))
+                continue
+
             vc_match = re.search(r'// @vc(\{.*\})', line)
             if vc_match:
                 try:
