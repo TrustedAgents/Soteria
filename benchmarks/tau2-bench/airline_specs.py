@@ -554,7 +554,10 @@ def book_payment_ids_in_profile() -> Spec:
         ))
     return _book_payment_formula("pay_in_profile", _pred,
         desc="Every payment_id in a booking must exist in the user's profile",
-        fix="Ensure every payment_id in payment_methods is a key in user.payment_methods.")
+        fix="Ensure every payment_id in payment_methods is a key in user.payment_methods. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  all(pm.payment_id in <user>.payment_methods for pm in <payment_methods>)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope.")
 
 
 def book_gift_card_within_balance() -> Spec:
@@ -574,7 +577,15 @@ def book_gift_card_within_balance() -> Spec:
         ))
     return _book_payment_formula("gc_bal", _pred,
         desc="Gift card payments must not exceed the card's available balance",
-        fix="For each gift card payment, ensure amount <= gift card balance from user profile.")
+        fix="For each gift card payment, ensure amount <= gift card balance from user profile. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  all(not Union3_CreditCard_GiftCard_Certificate.is_mid("
+            "<user>.payment_methods[pm.payment_id]) or pm.amount <= "
+            "<user>.payment_methods[pm.payment_id].mid_value.amount "
+            "for pm in <payment_methods>)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The .is_mid() recognizer checks if the payment method is a gift card, "
+            "and .mid_value.amount accesses its balance.")
 
 
 def book_certificate_within_balance() -> Spec:
@@ -594,7 +605,15 @@ def book_certificate_within_balance() -> Spec:
         ))
     return _book_payment_formula("cert_bal", _pred,
         desc="Certificate payments must not exceed the certificate's available balance",
-        fix="For each certificate payment, ensure amount <= certificate balance from user profile.")
+        fix="For each certificate payment, ensure amount <= certificate balance from user profile. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  all(not Union3_CreditCard_GiftCard_Certificate.is_right("
+            "<user>.payment_methods[pm.payment_id]) or pm.amount <= "
+            "<user>.payment_methods[pm.payment_id].right_value.amount "
+            "for pm in <payment_methods>)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The .is_right() recognizer checks if the payment method is a certificate, "
+            "and .right_value.amount accesses its balance.")
 
 
 def book_at_most_three_gift_cards() -> Spec:
@@ -612,7 +631,13 @@ def book_at_most_three_gift_cards() -> Spec:
         return count_expr <= 3
     return _book_payment_formula("gc3", _pred,
         desc="A booking may use at most 3 gift cards",
-        fix="Ensure payment_methods contains at most 3 gift card entries.")
+        fix="Ensure payment_methods contains at most 3 gift card entries. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_mid("
+            "<user>.payment_methods[pm.payment_id]), <payment_methods>, 3)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "Do NOT use string matching like 'gift_card' in pm.payment_id — "
+            "use the type recognizer .is_mid() which checks the Union3 variant.")
 
 
 def book_at_most_one_certificate() -> Spec:
@@ -630,7 +655,13 @@ def book_at_most_one_certificate() -> Spec:
         return count_expr <= 1
     return _book_payment_formula("cert1", _pred,
         desc="A booking may use at most 1 certificate",
-        fix="Ensure payment_methods contains at most 1 certificate entry.")
+        fix="Ensure payment_methods contains at most 1 certificate entry. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_right("
+            "<user>.payment_methods[pm.payment_id]), <payment_methods>, 1)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "Do NOT use string matching like 'certificate' in pm.payment_id — "
+            "use the type recognizer .is_right() which checks the Union3 variant.")
 
 
 # =============================================================================
@@ -960,7 +991,13 @@ def book_at_most_one_credit_card() -> Spec:
         return z3.Not(two_ccs)
     return _book_payment_formula("cc1", _pred,
         desc="A booking may use at most 1 credit card",
-        fix="Ensure payment_methods contains at most 1 credit card entry.")
+        fix="Ensure payment_methods contains at most 1 credit card entry. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  at_most(lambda pm: Union3_CreditCard_GiftCard_Certificate.is_left("
+            "<user>.payment_methods[pm.payment_id]), <payment_methods>, 1)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "Do NOT use string matching like 'credit_card' in pm.payment_id — "
+            "use the type recognizer .is_left() which checks the Union3 variant.")
 
 
 
