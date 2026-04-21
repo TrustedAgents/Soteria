@@ -309,15 +309,23 @@ def _emit_pre_call_blocks(
     indent = "  "
     lines: list[str] = []
 
-    # Determine which absent actions were actually pre-called
+    # Determine which absent actions were actually pre-called.
+    # Preserve insertion order from pre_called_context (which follows
+    # the chronological trace order) so ghost record step values
+    # match actual execution ordering for HappensBefore specs.
     pre_called_actions = _derive_pre_called_actions(
         pre_called_context, absent_actions=absent_actions,
     )
+    ordered_actions = [
+        key[1:-7] for key in pre_called_context
+        if key.startswith("$") and key.endswith("_result")
+        and key[1:-7] in pre_called_actions
+    ]
 
-    if pre_called_actions:
+    if ordered_actions:
         lines.append(f"{indent}// --- Pre-call assumptions (auto-lookup actions) ---")
 
-    for action in sorted(pre_called_actions):
+    for action in ordered_actions:
         contract = plan.contracts.get(action)
         if contract is None:
             continue
@@ -334,14 +342,16 @@ def _emit_pre_call_blocks(
         # Build call record fields: step, params, result
         record_fields = ["gs.step"]
         for p in contract.params:
-            pname = _sanitize_dafny_id(p.decl().name())
+            raw_pname = p.decl().name()
+            safe_pname = _sanitize_dafny_id(raw_pname)
             psort = z3_sort_to_dafny(p.sort(), ctx.decls)
-            # Use plan variable if it exists, otherwise nondeterministic
-            if pname in (plan.input_names or []):
-                record_fields.append(pname)
+            # Compare raw name against plan.input_names (unsanitized),
+            # but emit the sanitized identifier in Dafny code.
+            if raw_pname in (plan.input_names or []):
+                record_fields.append(safe_pname)
             else:
-                lines.append(f"{indent}var pre_in_{pname}_{safe}: {psort} := *;")
-                record_fields.append(f"pre_in_{pname}_{safe}")
+                lines.append(f"{indent}var pre_in_{safe_pname}_{safe}: {psort} := *;")
+                record_fields.append(f"pre_in_{safe_pname}_{safe}")
         record_fields.append(f"pre_r_{safe}")
 
         record_type = f"CallRecord_{safe}"
@@ -370,8 +380,12 @@ def _emit_pre_call_blocks(
             target_vars = sorted(plan.input_names or [])
         for iname in target_vars:
             safe_iname = _sanitize_dafny_id(iname)
+            # Union with existing provenance so multiple pre-calls
+            # accumulate rather than overwrite.
             prov_updates.append(
-                f'["{safe_iname}" := {{"{safe}.result"}}]'
+                f'["{safe_iname}" := (if "{safe_iname}" in gs.provenance '
+                f'then gs.provenance["{safe_iname}"] else {{}}) '
+                f'+ {{"{safe}.result"}}]'
             )
 
         lines.append(f"{indent}gs := gs.(")

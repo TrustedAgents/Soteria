@@ -559,10 +559,15 @@ class SoteriaAgent:
                 continue
             result_key = f"${event.action}_result"
             tag = "auto_lookup" if event.src_label == "$lookup" else "execution"
+            # Provenance: union of all input variable dependencies
+            # (event.provenance maps output_var → {input_vars})
+            input_deps: frozenset[str] = frozenset()
+            if event.provenance:
+                input_deps = frozenset().union(*event.provenance.values())
             pre_called[result_key] = ContextEntry(
                 value=event.result,
                 tag=tag,
-                provenance=frozenset(event.provenance.keys()) if event.provenance else frozenset(),
+                provenance=input_deps,
                 action=event.action,
             )
         pre_called = pre_called if pre_called else None
