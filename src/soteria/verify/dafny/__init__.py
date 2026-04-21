@@ -29,6 +29,10 @@ def verify_plan_dafny(
     timeout_sec: int = 120,
     dafny_path: str | None = None,
     extra_args: list[str] | None = None,
+    *,
+    tool_registry=None,
+    pre_called_context: dict | None = None,
+    pre_call_var_map: dict | None = None,
 ) -> DafnyResult:
     """Generate Dafny code from *plan* and run ``dafny verify``.
 
@@ -53,6 +57,12 @@ def verify_plan_dafny(
         Override for the Dafny executable path.
     extra_args : list[str] | None
         Override for extra Dafny CLI arguments.
+    tool_registry : ToolRegistry | None
+        Used to derive contracts for spec-referenced actions absent
+        from the plan.
+    pre_called_context : dict | None
+        Map of variable name → ContextEntry for pre-called actions.
+        These are injected as assumed call records in the ghost state.
 
     Returns
     -------
@@ -60,7 +70,12 @@ def verify_plan_dafny(
         Structured result with pass/fail, errors, and raw output.
     """
     logger.info("[Dafny] Emitting Dafny code...")
-    dfy_source = emit_dafny(plan, specs)
+    dfy_source = emit_dafny(
+        plan, specs,
+        tool_registry=tool_registry,
+        pre_called_context=pre_called_context,
+        pre_call_var_map=pre_call_var_map,
+    )
     logger.info(f"[Dafny] Generated {len(dfy_source)} chars of Dafny code.")
 
     logger.info("[Dafny] Running dafny verify...")

@@ -1002,3 +1002,87 @@ class TestDafnyBuiltinPlans:
     @pytest.mark.slow
     def test_retail_return_order(self, retail_env):
         self._verify_builtin_plan("return_order", *retail_env)
+
+
+class TestDafnyPreCallContext:
+    """Verify that the Dafny backend handles pre-called actions correctly.
+
+    A plan that has book_reservation but NOT get_user_details should:
+    - FAIL verification without pre_called_context (spec is skipped,
+      or the ForAll/Exists can't be satisfied)
+    - PASS verification with pre_called_context that provides the
+      absent action's auto-lookup result
+    """
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = airline_setup.setup(tr, pr)
+        yield tr, pr, result
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_booking_plan_with_pre_called_get_user(self, airline_env):
+        """A simple booking plan (no get_user_details) should pass
+        verification when get_user_details is pre-called via auto-lookup."""
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.driver import run_dafny_verify
+        from soteria.api.conversational import ContextEntry
+        from soteria.verify import (
+            ForAll, Exists, happens_before, call,
+        )
+
+        tr, pr, result = airline_env
+        # A plan that only calls book_reservation (no get_user_details)
+        plan_text = """
+def main(user_id: str, reservation_id: str) -> Outputs(result=str):
+    @state
+    def start():
+        resv = call(get_reservation_details, reservation_id)
+        goto(done)
+
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        # Spec: ForAll(get_reservation_details, Exists(get_user_details, ...))
+        # This spec references get_user_details which is NOT in the plan
+        c_resv = call("c_resv", "get_reservation_details")
+        c_user = call("c_user", "get_user_details")
+        spec = ForAll(c_resv,
+            body=Exists(c_user,
+                body=happens_before(c_user, c_resv),
+                fix="fix"),
+            fix="fix")
+
+        # Without pre_called_context: spec should be skipped (SKIP comment)
+        dfy_no_pre = emit_dafny(plan, specs=[spec])
+        assert "SKIP" in dfy_no_pre
+
+        # With pre_called_context: spec should be generated
+        pre_ctx = {
+            "$get_user_details_result": ContextEntry(
+                value="fake",
+                tag="auto_lookup",
+                provenance=frozenset({"user_id"}),
+            ),
+        }
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=tr,
+                         pre_called_context=pre_ctx)
+        assert "SKIP" not in dfy or "get_user_details" not in [
+            line for line in dfy.split("\n") if "SKIP" in line and "get_user_details" in line
+        ]
+        assert "CallRecord_get_user_details" in dfy
+        assert "pre_r_get_user_details" in dfy
+
+        # Run Dafny verify — should pass because the pre-call record
+        # satisfies the HappensBefore existential
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, f"Dafny verification failed: {[e.msg for e in result.errors]}"

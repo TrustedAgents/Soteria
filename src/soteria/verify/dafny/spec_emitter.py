@@ -138,22 +138,31 @@ def emit_spec_assertions(
     plan: Plan,
     expr_ctx: ExprContext,
     indent: str = "    ",
+    pre_called_actions: set[str] | None = None,
 ) -> list[str]:
     """Generate Dafny assertion strings for all specs.
 
     Called at accepting states.  Each spec becomes one ``assert ...;``
     statement with appropriate quantifier nesting.
+
+    *pre_called_actions* is the set of actions that were pre-called
+    (e.g., via auto-lookup) and whose contracts were injected into
+    ``plan.contracts`` by the emitter.  Specs referencing only plan
+    actions and pre-called actions are emitted; others are skipped.
     """
     from soteria.verify.dafny.ghost_state import collect_spec_actions
 
     plan_actions = {t.action for t in plan.transitions
                     if not t.action.startswith("$")}
+    available_actions = plan_actions | (pre_called_actions or set())
 
     lines: list[str] = []
     for spec in specs:
         spec_actions = collect_spec_actions([spec])
-        absent = spec_actions - plan_actions
+        absent = spec_actions - available_actions
         if absent:
+            desc = spec.describe() if hasattr(spec, 'describe') else str(spec)
+            lines.append(f"{indent}// SKIP: actions {absent} not available: {desc}")
             continue
 
         ctx = _EmitCtx(plan, expr_ctx)
@@ -382,12 +391,26 @@ def _emit_value_flows(spec, ctx: _EmitCtx) -> str | None:
     plan_vars = ctx.arg_prov.get((dst_b.action, param_name), set())
 
     if not plan_vars:
-        raise RuntimeError(
-            f"value_flows emitter: no plan variable found for "
-            f"{dst_b.action}.{param_name} — the plan has no transition "
-            f"calling {dst_b.action} with a traceable argument for "
-            f"parameter '{param_name}'"
-        )
+        # For pre-called actions (absent from plan transitions), derive
+        # the target variable from the pre-call block's naming: plan
+        # input variables are used directly, others get a nondeterministic
+        # variable.  The provenance check will naturally fail for
+        # temporally impossible flows (plan output → pre-call input).
+        contract = ctx.plan.contracts.get(dst_b.action)
+        if contract is not None:
+            safe_param = _sanitize_dafny_id(param_name)
+            if param_name in (ctx.plan.input_names or []):
+                plan_vars = {_sanitize_dafny_id(param_name)}
+            else:
+                safe_action = _sanitize_dafny_id(dst_b.action)
+                plan_vars = {f"pre_in_{safe_param}_{safe_action}"}
+        else:
+            raise RuntimeError(
+                f"value_flows emitter: no plan variable found for "
+                f"{dst_b.action}.{param_name} — the plan has no transition "
+                f"calling {dst_b.action} with a traceable argument for "
+                f"parameter '{param_name}'"
+            )
 
     parts = []
     for v in sorted(plan_vars):
