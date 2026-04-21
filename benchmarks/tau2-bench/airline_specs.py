@@ -977,22 +977,22 @@ def book_at_most_one_credit_card() -> Spec:
     """A booking may use at most 1 credit card in the payment_methods list.
 
     Policy: bookings are limited to a single credit card payment method.
+
+    Uses ``list_count_uf`` (same encoding as the gift card and certificate
+    count specs) so the Dafny translation produces ``SeqCount <= 1``
+    which is provable from the plan's ``at_most`` ensures clause.
     """
+    from soteria.utils.z3_types import list_count_uf
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
-        elems = list_elems(payments)
-        length = list_len(payments)
         user_methods = proj(user, "payment_methods")
-        i0, i1 = z3.FreshInt("cc0"), z3.FreshInt("cc1")
-        def _is_cc(idx):
-            pm_id = proj(z3.Select(elems, idx), "payment_id")
-            user_pm = dict_get(user_methods, pm_id)
-            return user_pm.sort().recognizer(0)(user_pm)  # is_left = credit_card
-        two_ccs = z3.Exists([i0, i1], z3.And(
-            i0 >= 0, i0 < length, i1 >= 0, i1 < length,
-            z3.Distinct(i0, i1),
-            _is_cc(i0), _is_cc(i1),
-        ))
-        return z3.Not(two_ccs)
+        elem_sort = list_elems(payments).sort().range()
+        pm = z3.Const("__cc_pm", elem_sort)
+        pm_id = proj(pm, "payment_id")
+        user_pm = dict_get(user_methods, pm_id)
+        is_cc = z3.And(has_key(user_methods, pm_id),
+                       user_pm.sort().recognizer(0)(user_pm))
+        count_expr, _ = list_count_uf(z3.Lambda([pm], is_cc), payments)
+        return count_expr <= 1
     return _book_payment_formula("cc1", _pred,
         desc="A booking may use at most 1 credit card",
         fix="Ensure payment_methods contains at most 1 credit card entry. "
