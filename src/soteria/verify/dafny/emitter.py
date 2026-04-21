@@ -260,11 +260,23 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     # Pre-call blocks for absent spec actions that were auto-looked-up.
     # Injects nondeterministic call records so specs can be satisfied
     # even though the action is not in the plan's transitions.
+    # Only inject for absent actions that co-occur in specs with at
+    # least one plan action — otherwise trivial plans inherit phantom
+    # ghost records from prior subgoals.
     absent = getattr(ctx, 'absent_spec_actions', set())
     pre_called = getattr(ctx, 'pre_called_context', None)
     pre_called_action_set: set[str] = set()
-    if absent and pre_called:
-        pre_called_action_set = _derive_pre_called_actions(pre_called, absent)
+    plan_action_set = {t.action for t in plan.transitions
+                       if not t.action.startswith("$")}
+    if absent and pre_called and specs:
+        relevant_absent: set[str] = set()
+        for spec in specs:
+            sa = collect_spec_actions([spec])
+            if sa & plan_action_set:
+                relevant_absent |= (sa & absent)
+        pre_called_action_set = _derive_pre_called_actions(
+            pre_called, relevant_absent,
+        )
         for action in sorted(pre_called_action_set):
             if plan.contracts.get(action):
                 safe = _sanitize_dafny_id(action)

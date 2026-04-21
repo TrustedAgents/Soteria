@@ -159,6 +159,13 @@ def emit_spec_assertions(
     lines: list[str] = []
     for spec in specs:
         spec_actions = collect_spec_actions([spec])
+        # A spec is only relevant if at least one of its actions is
+        # actually in the plan's transitions.  Pre-called actions can
+        # supplement missing actions (e.g., Exists-side), but cannot
+        # be the sole reason to emit a spec — otherwise trivial plans
+        # (no tool calls) would inherit all prior subgoal specs.
+        if not (spec_actions & plan_actions):
+            continue
         absent = spec_actions - available_actions
         if absent:
             desc = spec.describe() if hasattr(spec, 'describe') else str(spec)
