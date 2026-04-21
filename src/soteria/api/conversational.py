@@ -249,10 +249,10 @@ class SoteriaAgentState:
     # Pending sub-goals queue for multi-step requests.
     # When a user makes a complex request like "do X, then Y", the
     # remaining sub-goals are queued here.
-    pending_subgoals: list[Any] = field(default_factory=list)  # list[_ConditionalSubgoal]
+    pending_subgoals: list[_ConditionalSubgoal] = field(default_factory=list)
 
     # Active conditional sub-goal (has fallback if primary fails)
-    active_conditional: Any = None  # _ConditionalSubgoal | None
+    active_conditional: _ConditionalSubgoal | None = None
 
     # User preferences extracted from conversation (e.g., preferred
     # payment method, refund preferences, cabin preferences)
@@ -1493,15 +1493,18 @@ class SoteriaAgent:
         for ev in trace:
             if ev.error is None or not ev.action:
                 continue
-            m = re.match(r"^__invoke_\d+_(.+)$", ev.action)
+            # Support both invoke naming schemes:
+            #   __invoke_{N}_{plan}  (multi-outcome)
+            #   __invoke__{plan}     (single-outcome)
+            m = re.match(r"^__invoke_(?:\d+_|_)(.+)$", ev.action)
             if not m:
                 continue
             plan_name = m.group(1)
             if plan_name in failed:
                 continue
             pr = self.plan_registry
-            if pr and pr.contains(plan_name):
-                source = pr._dsl_sources.get(plan_name, "")
+            if pr and pr.has(plan_name):
+                source = pr.get_dsl_source(plan_name)
                 if source:
                     failed[plan_name] = source
         return failed
@@ -1637,7 +1640,7 @@ class SoteriaAgent:
                 return None, subgoal
         return None, None
 
-    def _extract_subgoal(self, state: SoteriaAgentState) -> str | _ConditionalSubgoal | None:
+    def _extract_subgoal(self, state: SoteriaAgentState) -> str | _FollowUp | _ConditionalSubgoal | None:
         """Extract the current actionable sub-goal from conversation history.
 
         Returns:
