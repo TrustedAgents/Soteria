@@ -1054,6 +1054,7 @@ class SoteriaAgent:
         """
         max_internal_steps = 50
         consecutive_text_steps = 0
+        noop_visited_labels: set[str] = set()
         pgas = state.pgas
         config = state.pgas_config
 
@@ -1119,6 +1120,25 @@ class SoteriaAgent:
                         return resp, state
             else:
                 consecutive_text_steps = 0
+
+            # Detect noop routing cycles.  Linear chains of noop routing
+            # states are valid (Phase 0 auto-fires them), but revisiting a
+            # label means the plan is stuck in a cycle.
+            if (config.trace
+                    and config.trace[-1].rule == Rule.CALL
+                    and config.trace[-1].action == "noop"):
+                cur_label = config.plan_id.label
+                if cur_label in noop_visited_labels:
+                    logger.warning(
+                        f"[SoteriaAgent] Noop routing cycle detected at "
+                        f"state {cur_label!r}"
+                    )
+                    if self._enable_replan:
+                        return self._try_replan(state, "Noop routing cycle")
+                    return self._abort_execution(state, "Noop routing cycle")
+                noop_visited_labels.add(cur_label)
+            else:
+                noop_visited_labels.clear()
 
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
         if self._enable_replan:
@@ -1278,7 +1298,12 @@ class SoteriaAgent:
         action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config, trace)
-        self._check_terminal_actions(state, trace)
+        # Do NOT call _check_terminal_actions here.  A halted sub-goal
+        # means the plan couldn't complete — transfer_to_human_agents in
+        # a halted plan path is an escalation for *this* sub-goal, not a
+        # permanent agent termination.  The agent should remain available
+        # for remaining sub-goals.  _handle_acceptance still checks for
+        # terminal actions when a sub-goal completes successfully.
         self._clear_pgas(state)
 
         # Check for fallback sub-goal when primary halts

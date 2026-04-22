@@ -52,6 +52,31 @@ _SETTINGS_DIR = ".soteria"
 _SETTINGS_FILE = "settings.json"
 
 
+def _normalize_snowflake_url(url: str) -> str:
+    """Replace underscores with dashes in the hostname only.
+
+    Snowflake SSL certs are issued for dash-separated account names.
+    Only the hostname is touched — userinfo, port, and path are preserved.
+    """
+    from urllib.parse import urlparse, urlunparse
+
+    parsed = urlparse(url)
+    hostname = parsed.hostname or ""
+    if "_" not in hostname:
+        return url
+    fixed_hostname = hostname.replace("_", "-")
+    # Rebuild netloc preserving userinfo and port
+    netloc = fixed_hostname
+    if parsed.port:
+        netloc = f"{fixed_hostname}:{parsed.port}"
+    if parsed.username:
+        userinfo = parsed.username
+        if parsed.password:
+            userinfo = f"{userinfo}:{parsed.password}"
+        netloc = f"{userinfo}@{netloc}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
 def _find_settings_file() -> Path | None:
     """Walk up from cwd looking for .soteria/settings.json."""
     cur = Path.cwd().resolve()
@@ -221,11 +246,13 @@ def resolve_base_url(
     1. Explicit *base_url* argument (returned as-is if not None)
     2. ``base_url`` from settings file (matching provider inferred from *model*)
     """
-    if base_url:
-        return base_url
+    if not base_url:
+        settings = load_settings(provider=_provider_key_from_model(model))
+        base_url = settings.get("base_url")
 
-    settings = load_settings(provider=_provider_key_from_model(model))
-    return settings.get("base_url")
+    if base_url and _provider_key_from_model(model) == "snowflake":
+        base_url = _normalize_snowflake_url(base_url)
+    return base_url
 
 
 def setup_litellm_env(model: str | None = None) -> None:
@@ -274,6 +301,7 @@ def setup_litellm_env(model: str | None = None) -> None:
         if api_key:
             os.environ["SNOWFLAKE_JWT"] = api_key
         if base_url:
+            base_url = _normalize_snowflake_url(base_url)
             os.environ["SNOWFLAKE_API_BASE"] = base_url
             # Extract account_id from base_url for litellm
             import re
