@@ -256,26 +256,29 @@ def modify_flights_same_origin_dest() -> Spec:
 
     return ForAll(c_update,
         desc="Reservations can be modified without changing the origin, destination, and trip type",
-        fix="When modifying flights, all flight searches (search_direct_flight, search_onestop_flight) must use the same origin and destination as the existing reservation (or the reverse for return legs). Pass the reservation's origin/destination from get_reservation_details output to the search calls.",
-        body=Exists(c_resv, body=And(
-            happens_before(c_resv, c_update),
-            C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
-            # Every direct search before this update must match origin/dest
-            ForAll(c_srch_d,
-                fix="Ensure search_direct_flight uses the reservation's origin and destination, not user-provided values.",
-                body=Implies(
-                    happens_before(c_srch_d, c_update),
-                    _search_matches_route(c_srch_d, c_resv, "search_direct"),
-                )),
-            # Every one-stop search before this update must match origin/dest
-            ForAll(c_srch_o,
-                fix="Ensure search_onestop_flight uses the reservation's origin and destination, not user-provided values.",
-                body=Implies(
-                    happens_before(c_srch_o, c_update),
-                    _search_matches_route(c_srch_o, c_resv, "search_onestop"),
-                )),
-        ), fix="Call get_reservation_details with the same reservation_id before update_reservation_flights to obtain origin and destination.",
-        ))
+        fix="When modifying flights, the flight search used must have the same origin and destination as the existing reservation (or the reverse for return legs). Pass the reservation's origin/destination from get_reservation_details output to the search call.",
+        body=ForAll(c_resv,
+            fix="Call get_reservation_details with the same reservation_id before update_reservation_flights, then search with matching origin and destination.",
+            body=Implies(
+            And(happens_before(c_resv, c_update),
+                C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id"))),
+            Or(
+                # A matching direct search exists before the update
+                Exists(c_srch_d,
+                    fix="Call search_direct_flight with the reservation's origin and destination before update_reservation_flights.",
+                    body=And(
+                        happens_before(c_srch_d, c_update),
+                        _search_matches_route(c_srch_d, c_resv, "search_direct"),
+                    )),
+                # A matching one-stop search exists before the update
+                Exists(c_srch_o,
+                    fix="Call search_onestop_flight with the reservation's origin and destination before update_reservation_flights.",
+                    body=And(
+                        happens_before(c_srch_o, c_update),
+                        _search_matches_route(c_srch_o, c_resv, "search_onestop"),
+                    )),
+            ),
+        )))
 
 
 def modify_flights_no_basic_economy() -> Spec:

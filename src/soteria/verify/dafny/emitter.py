@@ -372,15 +372,14 @@ def _emit_pre_call_blocks(
         record_expr = f"{record_type}({', '.join(record_fields)})"
 
         # Update ghost state: increment step, append record, seed provenance.
-        # Use pre_call_var_map (if available) to seed provenance only for
-        # plan input variables that actually derive from this pre-call,
-        # rather than blanket-seeding all inputs.  When no plan input has
-        # transitive provenance from this lookup, target_vars is empty and
-        # no provenance is seeded — this is intentional: ValueFlows specs
-        # will only pass when the execution context genuinely contains
-        # plan-named variables with provenance chains reaching the lookup.
-        # For HappensBefore specs (the primary use case), provenance is
-        # irrelevant and this doesn't matter.
+        # Use pre_call_var_map to seed provenance only for plan input
+        # variables that actually derive from this pre-call.  When the
+        # map is unavailable (first subgoal — execution context only has
+        # $..._result entries so pre_call_var_map is empty), seed nothing:
+        # plans that hardcode values without establishing actual data flow
+        # from the pre-called action must be rejected.  The planner can
+        # fix this by including the action in the plan or invoking a
+        # sub-plan that does (e.g. update_flights).
         prov_updates: list[str] = []
         var_map = getattr(ctx, 'pre_call_var_map', None)
         lookup_key = f"${action}_result"
@@ -391,7 +390,7 @@ def _emit_pre_call_blocks(
                 if v in derived_vars
             )
         else:
-            target_vars = sorted(plan.input_names or [])
+            target_vars = []
         for iname in target_vars:
             safe_iname = _sanitize_dafny_id(iname)
             # Union with existing provenance so multiple pre-calls
@@ -1299,17 +1298,35 @@ def _split_top_and(expr: z3.ExprRef) -> list[z3.ExprRef]:
 def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
     """Find sequence index accesses and return bounds guards.
 
-    Walks the Z3 AST looking for Select(list_elems(s), i) where i is a
-    concrete integer.  Returns a list of ``list_len(s) > i`` guards that
-    Dafny needs to prove the access is well-formed.
+    Walks the Z3 AST looking for every ``Select(list_elems(s), i)`` and
+    emits the tightest guard it can derive:
 
-    Only emits guards for accesses that aren't already covered by a
-    top-level size equality on the same sequence (e.g. ``list_len(s) == 2``
-    already implies ``list_len(s) > 0`` and ``list_len(s) > 1``).
+    * **Concrete index** ``i = IntVal(n)`` → ``list_len(s) > n``
+    * **From-end index** ``i = list_len(s) - k`` → ``list_len(s) >= k``
+    * **General index** (variable or complex expr) →
+      ``0 <= i && i < list_len(s)``
+
+    Guards already covered by a top-level size equality on the same
+    sequence (e.g. ``list_len(s) == 2``) are elided.
     """
     from soteria.utils.z3_types import is_list_sort as _is_list_sort
 
-    needed: dict[str, int] = {}  # seq_key -> max index needed
+    needed: dict[str, int] = {}  # seq_key -> max concrete index
+    needed_from_end: dict[str, int] = {}  # seq_key -> max k for s[-k]
+    need_idx_guard: list[tuple[z3.ExprRef, z3.ExprRef]] = []  # (seq, idx)
+
+    def _is_from_end_index(idx: z3.ExprRef, seq: z3.ExprRef) -> int | None:
+        """If *idx* is ``list_len(seq) - k`` for concrete k > 0, return k."""
+        if not (z3.is_app(idx) and idx.decl().kind() == z3.Z3_OP_SUB
+                and idx.num_args() == 2):
+            return None
+        lhs, rhs = idx.arg(0), idx.arg(1)
+        if not (z3.is_app(lhs) and lhs.decl().name() == "list_len"
+                and lhs.arg(0).sexpr() == seq.sexpr()
+                and z3.is_int_value(rhs)):
+            return None
+        k = rhs.as_long()
+        return k if k > 0 else None
 
     def _walk(e: z3.ExprRef) -> None:
         if not z3.is_app(e):
@@ -1318,20 +1335,27 @@ def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
             arr = e.arg(0)
             idx = e.arg(1)
             if (z3.is_app(arr) and arr.decl().name() == "list_elems"
-                    and _is_list_sort(arr.arg(0).sort())
-                    and z3.is_int_value(idx)):
-                seq_key = arr.arg(0).sexpr()
-                iv = idx.as_long()
-                needed[seq_key] = max(needed.get(seq_key, -1), iv)
+                    and _is_list_sort(arr.arg(0).sort())):
+                seq = arr.arg(0)
+                seq_key = seq.sexpr()
+                if z3.is_int_value(idx):
+                    iv = idx.as_long()
+                    needed[seq_key] = max(needed.get(seq_key, -1), iv)
+                else:
+                    k = _is_from_end_index(idx, seq)
+                    if k is not None:
+                        needed_from_end[seq_key] = max(
+                            needed_from_end.get(seq_key, 0), k)
+                    else:
+                        need_idx_guard.append((seq, idx))
         for i in range(e.num_args()):
             _walk(e.arg(i))
 
     _walk(expr)
-    if not needed:
+    if not needed and not needed_from_end and not need_idx_guard:
         return []
 
     # Check if expr itself is a size equality that covers the access
-    # (e.g. list_len(s) == 2 covers index 0 and 1)
     covered: dict[str, int] = {}
     if z3.is_eq(expr) and expr.num_args() == 2:
         for side, other in [(expr.arg(0), expr.arg(1)), (expr.arg(1), expr.arg(0))]:
@@ -1341,15 +1365,29 @@ def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
                 sk = side.arg(0).sexpr()
                 covered[sk] = other.as_long()
 
-    guards = []
+    guards: list[z3.BoolRef] = []
+    from soteria.utils.z3_types import list_len as _list_len
+
     for seq_key, max_idx in needed.items():
         if seq_key in covered and covered[seq_key] > max_idx:
             continue
-        # Reconstruct guard: find the original list_elems arg
         seq_expr = _find_seq_expr(expr, seq_key)
         if seq_expr is not None:
-            from soteria.utils.z3_types import list_len as _list_len
             guards.append(_list_len(seq_expr) > z3.IntVal(max_idx))
+
+    for seq_key, k in needed_from_end.items():
+        if seq_key in covered and covered[seq_key] >= k:
+            continue
+        seq_expr = _find_seq_expr(expr, seq_key)
+        if seq_expr is not None:
+            guards.append(_list_len(seq_expr) >= z3.IntVal(k))
+
+    for seq, idx in need_idx_guard:
+        if seq.sexpr() in covered:
+            continue
+        guards.append(z3.And(idx >= z3.IntVal(0),
+                             idx < _list_len(seq)))
+
     return guards
 
 

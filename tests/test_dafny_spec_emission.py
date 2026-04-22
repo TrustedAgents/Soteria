@@ -486,6 +486,62 @@ class TestEndToEndEmission:
 
 
 # ---------------------------------------------------------------------------
+# From-end index guards in llm_eval ensures
+# ---------------------------------------------------------------------------
+
+class TestFromEndIndexGuards:
+    """_collect_seq_index_guards must emit bounds guards for from-end
+    indexing patterns (s[-k] → Select(list_elems(s), list_len(s) - k))."""
+
+    def test_from_end_index_guard(self):
+        """list_last(s) = s[len(s)-1] should produce list_len(s) >= 1."""
+        from soteria.verify.dafny.emitter import _collect_seq_index_guards
+        from soteria.utils.z3_types import (
+            list_sort, list_last, list_len,
+        )
+        S = list_sort(z3.IntSort())
+        s = z3.Const("s", S)
+        # s[-1].  The ensures clause: list_last(s) != IntVal(0)
+        expr = list_last(s) != z3.IntVal(0)
+        guards = _collect_seq_index_guards(expr)
+        assert len(guards) >= 1
+        # Guard should be list_len(s) >= 1
+        g = guards[0]
+        solver = z3.Solver()
+        solver.add(z3.Not(g == (list_len(s) >= z3.IntVal(1))))
+        assert solver.check() == z3.unsat, f"Expected list_len(s) >= 1, got {g}"
+
+    def test_concrete_index_still_works(self):
+        """s[0] should still produce list_len(s) > 0."""
+        from soteria.verify.dafny.emitter import _collect_seq_index_guards
+        from soteria.utils.z3_types import list_sort, list_get, list_len
+        S = list_sort(z3.IntSort())
+        s = z3.Const("s", S)
+        expr = list_get(s, z3.IntVal(0)) != z3.IntVal(0)
+        guards = _collect_seq_index_guards(expr)
+        assert len(guards) >= 1
+        g = guards[0]
+        solver = z3.Solver()
+        solver.add(z3.Not(g == (list_len(s) > z3.IntVal(0))))
+        assert solver.check() == z3.unsat, f"Expected list_len(s) > 0, got {g}"
+
+    def test_both_concrete_and_from_end(self):
+        """s[0] and s[-1] in the same expression should produce both guards."""
+        from soteria.verify.dafny.emitter import _collect_seq_index_guards
+        from soteria.utils.z3_types import (
+            list_sort, list_get, list_last, list_len,
+        )
+        S = list_sort(z3.IntSort())
+        s = z3.Const("s", S)
+        expr = z3.And(
+            list_get(s, z3.IntVal(0)) != z3.IntVal(0),
+            list_last(s) != z3.IntVal(0),
+        )
+        guards = _collect_seq_index_guards(expr)
+        assert len(guards) == 2
+
+
+# ---------------------------------------------------------------------------
 # Pre-call context: absent spec actions with auto-lookup assumptions
 # ---------------------------------------------------------------------------
 
@@ -531,7 +587,9 @@ class TestPreCallContext:
         assert "forall" in dfy
 
     def test_pre_call_seeds_provenance(self, airline_tools, pr):
-        """Pre-call blocks should seed provenance for plan input vars."""
+        """Pre-call blocks should seed provenance only when pre_call_var_map
+        identifies derived variables.  Without the map (first subgoal),
+        no provenance is seeded — plans must establish their own data flow."""
         plan = compile_plan(BOOK_PLAN, airline_tools, pr)
         c_book = call("c_book", "book_reservation")
         c_resv = call("c_resv", "get_reservation_details")
@@ -548,10 +606,23 @@ class TestPreCallContext:
                 provenance=frozenset({"reservation_id"}),
             ),
         }
+        # Without pre_call_var_map: no provenance seeding (avoids
+        # blanket-seeding that lets hardcoded values pass ValueFlows).
         dfy = emit_dafny(plan, specs=[spec],
                          tool_registry=airline_tools,
                          pre_called_context=pre_ctx)
-        # Provenance should be seeded for plan input variables
+        assert 'get_reservation_details.result' not in dfy
+
+        # With pre_call_var_map: provenance seeded for derived vars.
+        # "origin" is in plan.input_names and marked as derived from
+        # get_reservation_details, so it gets provenance seeded.
+        var_map = {
+            "$get_reservation_details_result": {"origin"},
+        }
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=airline_tools,
+                         pre_called_context=pre_ctx,
+                         pre_call_var_map=var_map)
         assert 'get_reservation_details.result' in dfy
 
 
@@ -848,6 +919,77 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
         assert "SKIP" in dfy_no_pre
         result_no_pre = run_dafny_verify(dfy_no_pre, timeout_sec=120)
         assert result_no_pre.passed, "Plan without specs should pass"
+
+
+# ---------------------------------------------------------------------------
+# End-to-end Dafny: from-end index guards in llm_eval ensures
+# ---------------------------------------------------------------------------
+
+class TestDafnyFromEndIndex:
+    """Dafny verification must pass when llm_eval ensures uses s[-1]
+    (from-end indexing) and the plan guards len(s) >= N upstream."""
+
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
+    def test_dafny_verify_negative_index_in_ensures(self):
+        """Plan with llm_eval ensures referencing items[-1] should pass
+        Dafny when a guard ensures the list is non-empty."""
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+
+        def get_items(key: str) -> list[str]:
+            return []
+        tool_def_from_callable(get_items, tr,
+                               pre="key != ''",
+                               post="true")
+
+        plan_text = """
+def main():
+    key: str = 'test'
+
+    @state
+    def fetch():
+        items = call(get_items, key)
+        goto(check_len)
+
+    @state
+    def check_len():
+        if len(items) >= 2:
+            goto(pick)
+        else:
+            goto(halt_state)
+
+    @state
+    def pick():
+        first: str
+        last: str
+        first, last = llm_eval(
+            infer(items),
+            hint='Return the first and last items.',
+            ensures=first == items[0] and last == items[-1],
+        )
+        goto(done)
+
+    accepting(done)
+    halting(halt_state)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+        dfy = emit_dafny(plan, specs=None, tool_registry=tr)
+
+        # The ensures should have bounds guards wrapping index accesses
+        assert "==> (" in dfy, (
+            "Expected bounds guard for index access in ensures"
+        )
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Dafny verification failed — index guard missing:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
 
 
 # ---------------------------------------------------------------------------

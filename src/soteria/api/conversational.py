@@ -988,8 +988,8 @@ class SoteriaAgent:
         ]
         if user_ctx:
             lookup_result_vars = frozenset(
-                k for k, entry in state.execution_context.items()
-                if entry.tag == "auto_lookup"
+                k for k in state.execution_context
+                if k.startswith("$") and k.endswith("_result")
             )
             if lookup_result_vars:
                 seed_provenance: dict[str, frozenset[str]] = {}
@@ -1541,6 +1541,17 @@ class SoteriaAgent:
             for event in state.pgas_config.trace:
                 if event.provenance:
                     state.provenance_graph.add_event(event.provenance)
+                # Mirror the auto-lookup provenance pattern for plan-executed
+                # actions: create a $<action>_result entry so the cross-subgoal
+                # provenance chain can be established via $context_seed.
+                if (event.rule == Rule.CALL
+                        and event.action
+                        and not event.action.startswith("$")
+                        and event.action != "noop"
+                        and event.provenance):
+                    result_key = f"${event.action}_result"
+                    input_deps = frozenset().union(*event.provenance.values())
+                    state.provenance_graph.add_event({result_key: input_deps})
             state.accumulated_trace.extend(state.pgas_config.trace)
             state.pgas_config.trace.clear()
         # Accumulate per-subgoal telemetry into the state-level totals.
