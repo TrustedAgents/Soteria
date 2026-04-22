@@ -631,6 +631,7 @@ class PGAS:
                     rule=Rule.CALL, src_label=label, dst_label=tau.dst,
                     action=f, args=V_bar, result=result,
                     provenance=prov, input_vars=prov_input_vars,
+                    update=tau.update if tau.update else None,
                 ),
                 new_label=tau.dst,
                 new_sigma=new_sigma,
@@ -1271,6 +1272,8 @@ class PGAS:
                     action=tau.action, args=tuple(arg_values.values()),
                     result=parsed_values,
                     provenance=prov, input_vars=prov_input_vars,
+                    update=tau.update if tau.update else None,
+                    ensures=[spec.ensures] if spec.ensures is not None else None,
                 ))
                 return SystemConfig(
                     agent=config.agent,

@@ -830,9 +830,9 @@ class SoteriaAgent:
                 continue
             if event.action == "noop":
                 continue
-            # LLM_EVAL events carry provenance but have no tool contract.
-            # Include them so their provenance edges (e.g., llm_eval
-            # output → tool input) are preserved in the replay.
+            # LLM_EVAL events carry provenance and ensures but have no
+            # tool contract.  Include them so provenance edges and
+            # verified constraints are preserved in the replay.
             if event.rule == Rule.LLM_EVAL:
                 if event.provenance:
                     steps.append(ReplayStep(
@@ -841,6 +841,9 @@ class SoteriaAgent:
                         input_vars=(),
                         result_concrete=event.result,
                         provenance=event.provenance,
+                        update=event.update,
+                        ensures=event.ensures,
+                        is_llm_eval=True,
                     ))
                 continue
             if event.action.startswith("$"):
@@ -857,6 +860,7 @@ class SoteriaAgent:
                 input_vars=iv,
                 result_concrete=event.result,
                 provenance=event.provenance or {},
+                update=event.update,
             ))
 
         if not steps:

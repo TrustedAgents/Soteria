@@ -39,16 +39,18 @@ from soteria.verify.dafny.ghost_state import (
 class ReplayStep:
     """One replayed action from the prior trajectory.
 
-    Built from a :class:`TraceEvent` with ``rule == Rule.CALL``.
+    Built from a :class:`TraceEvent` with ``rule == Rule.CALL`` or
+    ``Rule.LLM_EVAL``.
 
     Attributes
     ----------
     action : str
-        Tool name.
+        Tool name (or ``$llm_eval_*`` for LLM eval steps).
     arg_concrete : tuple[Any, ...]
         Concrete Python values for each argument.  Parallel with
         *input_vars*: ``arg_concrete[j]`` is the value of the variables
         in ``input_vars[j]``.  Length equals the tool's parameter count.
+        Empty for LLM_EVAL steps.
     input_vars : tuple[frozenset[str], ...]
         Per-parameter plan variable names from the trace event.  Parallel
         with *arg_concrete*.  The emitter uses these to resolve argument
@@ -57,12 +59,25 @@ class ReplayStep:
         Concrete return value from the execution.
     provenance : dict[str, frozenset[str]]
         Output-var → input-vars dependency map from the trace event.
+    update : dict | None
+        Transition update expressions (var_name → Z3 expr).  Replayed
+        as variable assignments so intermediate variables are available
+        to subsequent replay steps.
+    ensures : list | None
+        Verified ensures clauses (list of Z3 BoolRef).  For LLM_EVAL
+        steps, these are emitted as ``assume`` statements since the
+        runtime already checked them.
+    is_llm_eval : bool
+        True for LLM_EVAL steps (no tool contract / method call).
     """
     action: str
     arg_concrete: tuple[Any, ...]
     input_vars: tuple[frozenset[str], ...]
     result_concrete: Any
     provenance: dict[str, frozenset[str]]
+    update: dict | None = None
+    ensures: list | None = None
+    is_llm_eval: bool = False
 
 
 @dataclass
@@ -305,6 +320,22 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     hoisted = _emit_hoisted_vars(plan, ctx)
     lines.extend(hoisted)
 
+    # Hoist variables introduced by replay updates that aren't in the
+    # new plan's declarations (intermediate variables from the old plan).
+    replay_for_hoist: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
+    if replay_for_hoist:
+        declared = set(plan.input_names or [])
+        for sl in plan.states:
+            declared |= set(plan.typing_ctx.get(sl, {}).keys())
+        for step in replay_for_hoist.steps:
+            if step.update:
+                for uname, expr in step.update.items():
+                    safe = _sanitize_dafny_id(uname)
+                    if uname not in declared and not uname.startswith("$"):
+                        dfy_type = z3_sort_to_dafny(expr.sort(), ctx.decls)
+                        lines.append(f"  var {safe}: {dfy_type};")
+                        declared.add(uname)
+
     ctx._specs_for_hints = specs or []  # type: ignore[attr-defined]
 
     # Hoist ghost index variables for spec-action call record lemmas
@@ -362,6 +393,113 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     return "\n".join(lines)
 
 
+def _emit_replay_updates(
+    ctx: EmitterContext,
+    step: ReplayStep,
+    step_idx: int,
+    indent: str,
+) -> list[str]:
+    """Emit variable assignments from a replay step's ``update`` dict.
+
+    Translates each Z3 update expression to Dafny and substitutes
+    ``$__result__`` references with the replay result variable.
+    """
+    if not step.update:
+        return []
+
+    from soteria import RESULT_VAR_NAME
+
+    lines: list[str] = []
+    result_var = f"r_replay_{step_idx}"
+
+    # Determine the return-type sort for $__result__ substitution.
+    contract = ctx.plan.contracts.get(step.action)
+    result_sort = contract.result.sort() if contract else None
+
+    for uname, expr in step.update.items():
+        safe = _sanitize_dafny_id(uname)
+        subst = expr
+        # Replace $__result__ (and accessor-prefixed variants like
+        # $__result__._f_field) with the replay result variable.
+        if result_sort is not None:
+            for fv_name in _expr_free_names(subst):
+                if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
+                    try:
+                        old_c = z3.Const(fv_name, result_sort)
+                        new_c = z3.Const(result_var, result_sort)
+                        subst = z3.substitute(subst, (old_c, new_c))
+                    except Exception:
+                        pass
+        try:
+            dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
+            lines.append(f"{indent}{safe} := {dfy};")
+        except Exception:
+            lines.append(f"{indent}// WARN: could not translate update for {uname}")
+    return lines
+
+
+def _emit_replay_provenance_only(
+    ctx: EmitterContext,
+    step: ReplayStep,
+    indent: str,
+    plan_input_set: set[str],
+) -> list[str]:
+    """Seed ghost provenance from a replay step without a ghost record.
+
+    Used for LLM_EVAL steps that don't produce call records but carry
+    provenance edges linking variables across calls.
+    """
+    if not step.provenance:
+        return []
+
+    lines: list[str] = []
+    prov_updates: list[str] = []
+    for out_var, deps in step.provenance.items():
+        if out_var.startswith("$"):
+            continue
+        safe_var = _sanitize_dafny_id(out_var)
+        # Collect the action.result tags from the deps' provenance.
+        # LLM_EVAL provenance maps output vars → input vars.
+        # The input vars inherit provenance from preceding replay steps.
+        dep_tags: set[str] = set()
+        for dep in deps:
+            if dep.startswith("$__result__"):
+                dep_tags.add(f'"{_sanitize_dafny_id(step.action)}.result"')
+            else:
+                dep_tags.add(f'(if "{_sanitize_dafny_id(dep)}" in gs.provenance '
+                             f'then gs.provenance["{_sanitize_dafny_id(dep)}"] '
+                             f'else {{}})')
+        if dep_tags:
+            union = " + ".join(sorted(dep_tags))
+            prov_updates.append(
+                f'["{safe_var}" := (if "{safe_var}" in gs.provenance '
+                f'then gs.provenance["{safe_var}"] else {{}}) '
+                f'+ {union}]'
+            )
+
+    if prov_updates:
+        lines.append(f"{indent}gs := gs.(")
+        lines.append(f"{indent}  provenance := gs.provenance")
+        for pu in prov_updates:
+            lines.append(f"{indent}    {pu}")
+        lines.append(f"{indent});")
+
+    return lines
+
+
+def _expr_free_names(expr: z3.ExprRef) -> set[str]:
+    """Extract free variable names from a Z3 expression."""
+    names: set[str] = set()
+    if z3.is_const(expr) and expr.decl().arity() == 0:
+        name = expr.decl().name()
+        if isinstance(name, str) and "!" not in name:
+            names.add(name)
+    elif z3.is_app(expr):
+        for i in range(expr.num_args()):
+            names |= _expr_free_names(expr.arg(i))
+    return names
+
+
 def _emit_trajectory_replay(
     ctx: EmitterContext,
     replay: TrajectoryReplay,
@@ -384,26 +522,52 @@ def _emit_trajectory_replay(
     lines: list[str] = []
 
     replay_act_set = getattr(ctx, '_replay_action_set', set())
-    active_steps = [
-        (i, s) for i, s in enumerate(replay.steps)
-        if s.action in replay_act_set and plan.contracts.get(s.action)
-    ]
+    has_content = any(
+        (s.action in replay_act_set and plan.contracts.get(s.action))
+        or s.is_llm_eval or s.update
+        for s in replay.steps
+    )
 
-    if active_steps:
+    if has_content:
         lines.append(f"{indent}// === TRAJECTORY REPLAY (prior subgoal calls) ===")
 
     for i, step in enumerate(replay.steps):
+        # --- LLM_EVAL steps: provenance + updates + assume ensures ---
+        if step.is_llm_eval:
+            lines.append(f"{indent}// Replay step {i}: llm_eval ({step.action})")
+            lines.extend(_emit_replay_updates(ctx, step, i, indent))
+            if step.ensures:
+                for ens_expr in step.ensures:
+                    try:
+                        dfy = z3_expr_to_dafny(ens_expr, ctx.expr_ctx)
+                        if dfy != "true":
+                            lines.append(f"{indent}assume {dfy};")
+                    except Exception:
+                        pass
+            lines.extend(
+                _emit_replay_provenance_only(ctx, step, indent, plan_input_set)
+            )
+            continue
+
+        # --- CALL steps: method call + ghost record ---
         contract = plan.contracts.get(step.action)
         if contract is None:
+            # No contract — only replay updates if present.
+            if step.update:
+                lines.append(f"{indent}// Replay step {i}: {step.action} (no contract, updates only)")
+                lines.extend(_emit_replay_updates(ctx, step, i, indent))
             continue
         if step.action not in replay_act_set:
+            # Not spec-relevant — only replay updates.
+            if step.update:
+                lines.append(f"{indent}// Replay step {i}: {step.action} (not spec-relevant, updates only)")
+                lines.extend(_emit_replay_updates(ctx, step, i, indent))
             continue
+
         safe = _sanitize_dafny_id(step.action)
         result_sort = z3_sort_to_dafny(contract.result.sort(), ctx.decls)
 
-        # Resolve argument bindings: if the trace event's input_vars[j]
-        # contains a variable in plan.input_names, use the plan variable;
-        # otherwise emit a concrete literal from arg_concrete[j].
+        # Resolve argument bindings.
         arg_exprs: list[str] = []
         record_fields: list[str] = ["gs.step"]
         n_params = len(contract.params)
@@ -415,12 +579,12 @@ def _emit_trajectory_replay(
             )
         for j in range(n_params):
             param_sort = contract.params[j].sort()
-            # Try to bind to a plan input variable via input_vars.
+            iv = step.input_vars[j]
             plan_var: str | None = None
-            for vname in step.input_vars[j]:
+            if len(iv) == 1:
+                (vname,) = iv
                 if vname in plan_input_set:
                     plan_var = vname
-                    break
             if plan_var is not None:
                 arg_exprs.append(_sanitize_dafny_id(plan_var))
                 record_fields.append(_sanitize_dafny_id(plan_var))
@@ -429,7 +593,7 @@ def _emit_trajectory_replay(
                     literal = _val_to_dafny(
                         step.arg_concrete[j], param_sort, ctx.expr_ctx,
                     )
-                except (TypeError, ValueError, z3.Z3Exception):
+                except (TypeError, ValueError, z3.z3.Z3Exception):
                     psort = z3_sort_to_dafny(param_sort, ctx.decls)
                     lines.append(
                         f"{indent}var replay_arg_{j}_{safe}: {psort} := *; "
@@ -452,21 +616,18 @@ def _emit_trajectory_replay(
         record_type = f"CallRecord_{safe}"
         record_expr = f"{record_type}({', '.join(record_fields)})"
 
-        # Provenance: for each key in the trace event's provenance dict
-        # that matches a plan input name, seed ghost provenance with
-        # "{action}.result".  Follows the trace's dependency edges.
+        # Provenance seeding in ghost state.
         prov_updates: list[str] = []
         if step.provenance:
             for out_var, deps in step.provenance.items():
                 if out_var.startswith("$"):
                     continue
-                if out_var in plan_input_set:
-                    safe_var = _sanitize_dafny_id(out_var)
-                    prov_updates.append(
-                        f'["{safe_var}" := (if "{safe_var}" in gs.provenance '
-                        f'then gs.provenance["{safe_var}"] else {{}}) '
-                        f'+ {{"{safe}.result"}}]'
-                    )
+                safe_var = _sanitize_dafny_id(out_var)
+                prov_updates.append(
+                    f'["{safe_var}" := (if "{safe_var}" in gs.provenance '
+                    f'then gs.provenance["{safe_var}"] else {{}}) '
+                    f'+ {{"{safe}.result"}}]'
+                )
 
         lines.append(f"{indent}gs := gs.(")
         lines.append(f"{indent}  step := gs.step + 1,")
@@ -484,6 +645,9 @@ def _emit_trajectory_replay(
         lines.append(f"{indent}{idx_var} := |{log}| - 1;")
         lines.append(f"{indent}assert 0 <= {idx_var} < |{log}|;")
         lines.append(f"{indent}assert {log}[{idx_var}].step == gs.step - 1;")
+
+        # Variable updates from the transition.
+        lines.extend(_emit_replay_updates(ctx, step, i, indent))
 
     # Ground values: pin seeded plan inputs to concrete execution values.
     # Only ground variables that are declared plan inputs.
