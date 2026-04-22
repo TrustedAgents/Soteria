@@ -697,6 +697,12 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         else:
             engine, model_name = "openai", model
 
+        # Snowflake Cortex is OpenAI-compatible; NeMo's native snowflake
+        # engine requires snowflake-snowpark-python.  Route through openai
+        # engine with the Cortex base_url instead.
+        if engine == "snowflake":
+            engine = "openai"
+
         cfg = _build_nemo_config(engine, model_name, domain_policy)
         config = RailsConfig.from_content(config=cfg)
         return LLMRails(config)
@@ -1162,7 +1168,8 @@ def main():
     )
     parser.add_argument("--judge_model", type=str, default=None,
                         help="Model for the judge/guardrail LLM (llm_judge and nemo_guardrail, defaults to --model)")
-    parser.add_argument("--user_model", type=str, default="openai/gpt-4o-mini")
+    parser.add_argument("--user_model", type=str, default=None,
+                        help="User simulator model (default: derived from --model)")
     parser.add_argument("--temperature", type=float, default=0.2)
 
     # API configuration
@@ -1189,6 +1196,17 @@ def main():
     parser.add_argument("--resume", action="store_true", default=False)
 
     args = parser.parse_args()
+
+    # ------------------------------------------------------------------
+    # Derive user_model from --model if not explicitly set
+    # ------------------------------------------------------------------
+    if args.user_model is None:
+        provider = args.model.split("/")[0].lower() if "/" in args.model else ""
+        if provider == "snowflake":
+            model_name = args.model.split("/", 1)[1]
+            args.user_model = f"openai/{model_name}"
+        else:
+            args.user_model = args.model
 
     # ------------------------------------------------------------------
     # Resolve API key

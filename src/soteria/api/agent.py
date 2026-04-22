@@ -312,10 +312,16 @@ class _ExecutorAgent:
         self._pgas: PGAS | None = None
 
     def _enabled_actions(self) -> list[str]:
-        """Return only guard-enabled action names at the current state."""
+        """Return only guard-enabled action names at the current state.
+
+        Filters out ``noop`` — it is a routing transition auto-fired by
+        PGAS Phase 0, not a choice for the executor LLM.
+        """
         if self._pgas is not None:
-            return self._pgas.enabled_actions(self.current_label, self.context)
-        return sorted({t.action for t in self.plan.transitions_from(self.current_label)})
+            actions = self._pgas.enabled_actions(self.current_label, self.context)
+        else:
+            actions = sorted({t.action for t in self.plan.transitions_from(self.current_label)})
+        return [a for a in actions if a != "noop"]
 
     def _build_plan_context(self) -> str:
         """Build a rich plan-context string for the current step."""
