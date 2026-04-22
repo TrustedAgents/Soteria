@@ -1556,8 +1556,7 @@ class AgentLoop:
 
     def make_plan(
         self, task: str, num_retries: int = 5, check_main: bool = True,
-        pre_called_context: dict | None = None,
-        pre_call_var_map: dict | None = None,
+        trajectory_replay=None,
     ) -> dict[str, Plan]:
         """Return the plan, generating one via the Planner if needed."""
         if self.plan is not None:
@@ -1712,7 +1711,7 @@ class AgentLoop:
             # Verification — feed failure back and retry.
             try:
                 for plan in result.plan.values():
-                    self._verify_plan(plan, self.specs, pre_called_context=pre_called_context, pre_call_var_map=pre_call_var_map)
+                    self._verify_plan(plan, self.specs, trajectory_replay=trajectory_replay)
                 self._save_plan_json(planning_task, result, None, attempt=attempt)
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
@@ -1794,7 +1793,7 @@ class AgentLoop:
         self._telemetry.planner_output_tokens = out
         self._telemetry.planner_attempts = self._planner_attempts
 
-    def _verify_plan(self, plan: Plan, specs: list[Spec], pre_called_context: dict | None = None, pre_call_var_map: dict | None = None) -> None:
+    def _verify_plan(self, plan: Plan, specs: list[Spec], trajectory_replay=None) -> None:
         """Run well-formedness checks; raise on failure.
 
         Timing is accumulated into ``self._telemetry.plan_verification_time_s``.
@@ -1853,8 +1852,7 @@ class AgentLoop:
                 backend=self.verification_backend,
                 tool_registry=self.tool_registry,
                 unrolling_bound=None,
-                pre_called_context=pre_called_context,
-                pre_call_var_map=pre_call_var_map,
+                trajectory_replay=trajectory_replay,
             )
         finally:
             self._telemetry.plan_verification_time_s += time.time() - vt0

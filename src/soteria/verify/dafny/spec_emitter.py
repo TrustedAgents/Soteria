@@ -187,6 +187,36 @@ def emit_spec_assertions(
     return lines
 
 
+def emit_replay_sanity_assertions(
+    specs: list,
+    plan: "Plan",
+    expr_ctx: "ExprContext",
+    indent: str,
+    replay_actions: set[str],
+) -> list[str]:
+    """Assert specs whose actions are all within the replayed trajectory.
+
+    These are sanity checks: if any fails, the replay encoding is
+    inconsistent with the prior trajectory (an emitter bug, not a plan
+    violation).  Only specs fully satisfiable by the replay are emitted.
+    """
+    from soteria.verify.dafny.ghost_state import collect_spec_actions
+
+    lines: list[str] = []
+    for spec in specs:
+        sa = collect_spec_actions([spec])
+        if not sa or not sa <= replay_actions:
+            continue
+        ctx = _EmitCtx(plan, expr_ctx)
+        body = _emit_spec(spec, ctx)
+        if body is None:
+            continue
+        desc = spec.describe() if hasattr(spec, 'describe') else str(spec)
+        vc_data = {"spec": "ReplaySanity", "msg": _escape(desc)}
+        lines.append(f'{indent}assert {body}; // @vc{json.dumps(vc_data)}')
+    return lines
+
+
 def _escape(s: str) -> str:
     return s.replace('"', '\\"').replace('\n', ' ')
 
@@ -398,19 +428,16 @@ def _emit_value_flows(spec, ctx: _EmitCtx) -> str | None:
     plan_vars = ctx.arg_prov.get((dst_b.action, param_name), set())
 
     if not plan_vars:
-        # For pre-called actions (absent from plan transitions), derive
-        # the target variable from the pre-call block's naming: plan
-        # input variables are used directly, others get a nondeterministic
-        # variable.  The provenance check will naturally fail for
-        # temporally impossible flows (plan output → pre-call input).
+        # For replayed actions (absent from plan transitions), resolve
+        # the target variable.  Only plan input variables have provenance
+        # tracked in the ghost state — parameters not in plan inputs
+        # can't participate in value_flows checks.
         contract = ctx.plan.contracts.get(dst_b.action)
         if contract is not None:
-            safe_param = _sanitize_dafny_id(param_name)
             if param_name in (ctx.plan.input_names or []):
                 plan_vars = {_sanitize_dafny_id(param_name)}
             else:
-                safe_action = _sanitize_dafny_id(dst_b.action)
-                plan_vars = {f"pre_in_{safe_param}_{safe_action}"}
+                return None
         else:
             raise RuntimeError(
                 f"value_flows emitter: no plan variable found for "

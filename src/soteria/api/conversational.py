@@ -243,8 +243,7 @@ class SoteriaAgentState:
     error_counts: dict[str, int] = field(default_factory=dict)
     current_subgoal: str | None = None
     write_cache: list[tuple] = field(default_factory=list)
-    last_pre_called_context: dict | None = None
-    last_pre_call_var_map: dict | None = None
+    last_trajectory_replay: Any = None
 
     # Pending sub-goals queue for multi-step requests.
     # When a user makes a complex request like "do X, then Y", the
@@ -257,6 +256,12 @@ class SoteriaAgentState:
     # User preferences extracted from conversation (e.g., preferred
     # payment method, refund preferences, cabin preferences)
     user_preferences: dict[str, Any] = field(default_factory=dict)
+
+    # Debug: per-subgoal snapshots of (execution_context, trajectory_replay)
+    # taken after each subgoal completes.  Deep-copied so mutations to the
+    # live state don't affect snapshots.  Only populated when
+    # ``SoteriaAgent.debug_snapshots`` is True.
+    subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
 
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
@@ -424,6 +429,7 @@ class SoteriaAgent:
         max_global_replans: int = 10,
         terminal_actions: set[str] | None = None,
         verification_backend: str | None = None,
+        debug_snapshots: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -440,6 +446,7 @@ class SoteriaAgent:
         self._max_replans = max_replans
         self._max_global_replans = max_global_replans
         self._terminal_actions: set[str] = terminal_actions or set()
+        self.debug_snapshots = debug_snapshots
 
         # Tools available in the external environment (e.g. tau2-bench).
         # Tool calls for these are yielded to the orchestrator; all other
@@ -603,62 +610,18 @@ class SoteriaAgent:
                 "\n\nUser preferences:\n" + "\n".join(pref_lines)
             )
 
-        # Collect ALL actions called in prior subgoals (auto-lookup OR
-        # plan execution) from the accumulated trace, preserving
-        # chronological order.  The Dafny backend injects pre-call
-        # records whose step ordering must match actual execution order
-        # for HappensBefore specs.
-        pre_called: dict[str, ContextEntry] = {}
-        for event in state.accumulated_trace:
-            if event.rule != Rule.CALL or not event.action:
-                continue
-            if event.action.startswith("$") or event.action == "noop":
-                continue
-            result_key = f"${event.action}_result"
-            tag = "auto_lookup" if event.src_label == "$lookup" else "execution"
-            # Provenance: union of all input variable dependencies
-            # (event.provenance maps output_var → {input_vars})
-            input_deps: frozenset[str] = frozenset()
-            if event.provenance:
-                input_deps = frozenset().union(*event.provenance.values())
-            pre_called[result_key] = ContextEntry(
-                value=event.result,
-                tag=tag,
-                provenance=input_deps,
-                action=event.action,
-            )
-        pre_called = pre_called if pre_called else None
-
-        # Compute which execution-context variables derive from each
-        # pre-call result (using the incremental provenance graph).  The
-        # Dafny emitter uses this to seed provenance only for the plan
-        # input variables that actually trace back to each pre-call,
-        # rather than blanket-seeding all inputs.
-        pre_call_var_map: dict[str, set[str]] | None = None
-        if pre_called:
-            pre_call_var_map = {}
-            for lookup_key in pre_called:
-                derived: set[str] = set()
-                for var_name in state.execution_context:
-                    if var_name == lookup_key:
-                        continue
-                    chain = state.provenance_graph._provenance_of(var_name)
-                    if lookup_key in chain:
-                        derived.add(var_name)
-                if derived:
-                    pre_call_var_map[lookup_key] = derived
-            pre_call_var_map = pre_call_var_map if pre_call_var_map else None
-
-        state.last_pre_called_context = pre_called
-        state.last_pre_call_var_map = pre_call_var_map
+        # Build trajectory replay from accumulated trace.  The Dafny
+        # backend replays prior calls as actual method invocations,
+        # establishing postconditions, ghost state, and provenance.
+        trajectory_replay = self._build_trajectory_replay(state)
+        state.last_trajectory_replay = trajectory_replay
 
         # Generate and verify a plan for this sub-goal
         try:
             self._agent_loop.reset()
             plans = self._agent_loop.make_plan(
                 task=planning_task, num_retries=self.plan_retries,
-                pre_called_context=pre_called,
-                pre_call_var_map=pre_call_var_map,
+                trajectory_replay=trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except VerificationError as e:
@@ -838,6 +801,74 @@ class SoteriaAgent:
                 f"to {result_type}: {e}"
             )
             return result
+
+    # ------------------------------------------------------------------
+    # Trajectory replay construction
+    # ------------------------------------------------------------------
+
+    def _build_trajectory_replay(
+        self, state: SoteriaAgentState,
+    ):
+        """Build a :class:`TrajectoryReplay` from the accumulated trace.
+
+        Iterates all CALL events in ``state.accumulated_trace``,
+        skipping internal actions (``$``-prefixed, ``noop``).  Only
+        includes events whose action has a known contract in the tool
+        registry.  Ground values are drawn from the execution context
+        for variables matching plan input names (resolved later by the
+        emitter).
+
+        Returns ``None`` when no replay-worthy events exist.
+        """
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
+        steps: list[ReplayStep] = []
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action:
+                continue
+            if event.action == "noop":
+                continue
+            # LLM_EVAL events carry provenance but have no tool contract.
+            # Include them so their provenance edges (e.g., llm_eval
+            # output → tool input) are preserved in the replay.
+            if event.rule == Rule.LLM_EVAL:
+                if event.provenance:
+                    steps.append(ReplayStep(
+                        action=event.action,
+                        arg_concrete=(),
+                        input_vars=(),
+                        result_concrete=event.result,
+                        provenance=event.provenance,
+                    ))
+                continue
+            if event.action.startswith("$"):
+                continue
+            if not self.tool_registry.defs.get(event.action):
+                continue
+            concrete = tuple(event.args) if event.args else ()
+            iv = event.input_vars
+            if iv is None:
+                iv = tuple(frozenset() for _ in concrete)
+            steps.append(ReplayStep(
+                action=event.action,
+                arg_concrete=concrete,
+                input_vars=iv,
+                result_concrete=event.result,
+                provenance=event.provenance or {},
+            ))
+
+        if not steps:
+            return None
+
+        ground_values: dict[str, Any] = {
+            k: entry.value
+            for k, entry in state.execution_context.items()
+            if not k.startswith("$")
+        }
+
+        return TrajectoryReplay(steps=steps, ground_values=ground_values)
 
     # ------------------------------------------------------------------
     # PGAS initialisation
@@ -1485,8 +1516,7 @@ class SoteriaAgent:
             plans = self._agent_loop.make_plan(
                 task=planning_task + fix_feedback,
                 num_retries=self.plan_retries,
-                pre_called_context=state.last_pre_called_context,
-                pre_call_var_map=state.last_pre_call_var_map,
+                trajectory_replay=state.last_trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except Exception as e:
@@ -1581,6 +1611,15 @@ class SoteriaAgent:
             state.pgas_config.trace.clear()
         # Accumulate per-subgoal telemetry into the state-level totals.
         state.telemetry.accumulate(self._agent_loop.telemetry)
+
+        # Debug snapshot: deep-copy execution context and trajectory replay
+        # so later mutations don't corrupt the snapshot.
+        if self.debug_snapshots:
+            import copy
+            snapshot_ctx = copy.deepcopy(dict(state.execution_context))
+            snapshot_replay = copy.deepcopy(state.last_trajectory_replay)
+            state.subgoal_snapshots.append((snapshot_ctx, snapshot_replay))
+
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None
@@ -2122,10 +2161,24 @@ class SoteriaAgent:
 
             state.completed_lookups.add(lookup_key)
 
-            # Record in trajectory
-            input_vars = ", ".join(sorted(args_dict.keys()))
+            # Record in trajectory.  Build input_vars by matching each
+            # concrete arg value against execution context entries
+            # (overapproximate: all context vars with matching value).
+            lookup_input_vars: list[frozenset[str]] = []
+            for a in args:
+                matches: set[str] = set()
+                for cname, centry in state.execution_context.items():
+                    if cname.startswith("$"):
+                        continue
+                    try:
+                        if centry.value == a:
+                            matches.add(cname)
+                    except Exception:
+                        pass
+                lookup_input_vars.append(frozenset(matches))
+            dep_vars = frozenset().union(*lookup_input_vars) if lookup_input_vars else frozenset()
             provenance = {
-                f"${tool_name}_result": frozenset(args_dict.keys())
+                f"${tool_name}_result": dep_vars if dep_vars else frozenset(args_dict.keys())
             }
             state.accumulated_trace.append(TraceEvent(
                 rule=Rule.CALL,
@@ -2135,6 +2188,7 @@ class SoteriaAgent:
                 args=args,
                 result=tool_result,
                 provenance=provenance,
+                input_vars=tuple(lookup_input_vars),
             ))
             state.provenance_graph.add_event(provenance)
 
@@ -2143,11 +2197,11 @@ class SoteriaAgent:
             state.execution_context[result_key] = ContextEntry(
                 value=tool_result,
                 tag="auto_lookup",
-                provenance=frozenset(args_dict.keys()),
+                provenance=dep_vars if dep_vars else frozenset(args_dict.keys()),
                 action=tool_name,
             )
             logger.info(
-                f"[SoteriaAgent] Read-only lookup: {tool_name}({input_vars}) "
+                f"[SoteriaAgent] Read-only lookup: {tool_name}({', '.join(sorted(args_dict.keys()))}) "
                 f"-> {_summarize_val(tool_result)}"
             )
 

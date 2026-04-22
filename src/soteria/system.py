@@ -120,6 +120,13 @@ class TraceEvent:
     provenance: dict[str, frozenset[str]] | None = None
     input_vars: tuple[frozenset[str], ...] | None = None
     cached_from: 'TraceEvent | None' = None
+    # Transition update expressions (var_name → Z3 expr).  Recorded for
+    # CALL and LLM_EVAL so the trajectory replay can reconstruct
+    # variable assignments across subgoal boundaries.
+    update: dict | None = None
+    # Verified ensures clauses (list of Z3 BoolRef).  Recorded for
+    # LLM_EVAL so the trajectory replay can assume them.
+    ensures: list | None = None
 
 
 # ---------------------------------------------------------------------------

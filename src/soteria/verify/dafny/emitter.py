@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 import z3
 
@@ -29,6 +29,62 @@ from soteria.verify.dafny.ghost_state import (
     emit_ghost_update, emit_initial_ghost_state,
     collect_spec_actions, emit_ghost_state_datatype,
 )
+
+
+# ---------------------------------------------------------------------------
+# Trajectory replay data structures
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ReplayStep:
+    """One replayed action from the prior trajectory.
+
+    Built from a :class:`TraceEvent` with ``rule == Rule.CALL``.
+
+    Attributes
+    ----------
+    action : str
+        Tool name.
+    arg_concrete : tuple[Any, ...]
+        Concrete Python values for each argument.  Parallel with
+        *input_vars*: ``arg_concrete[j]`` is the value of the variables
+        in ``input_vars[j]``.  Length equals the tool's parameter count.
+    input_vars : tuple[frozenset[str], ...]
+        Per-parameter plan variable names from the trace event.  Parallel
+        with *arg_concrete*.  The emitter uses these to resolve argument
+        bindings against ``plan.input_names`` at emission time.
+    result_concrete : Any
+        Concrete return value from the execution.
+    provenance : dict[str, frozenset[str]]
+        Output-var → input-vars dependency map from the trace event.
+    """
+    action: str
+    arg_concrete: tuple[Any, ...]
+    input_vars: tuple[frozenset[str], ...]
+    result_concrete: Any
+    provenance: dict[str, frozenset[str]]
+
+
+@dataclass
+class TrajectoryReplay:
+    """Replay-ready representation of the prior trajectory.
+
+    Built by :meth:`SoteriaAgent._build_trajectory_replay` from the
+    accumulated trace.  The emitter resolves argument bindings against
+    the plan's ``input_names`` at emission time — callers don't need
+    access to the plan.
+    """
+    steps: list[ReplayStep]
+    ground_values: dict[str, Any]
+
+
+def _val_to_dafny(value: Any, sort: z3.SortRef, ctx: ExprContext) -> str:
+    """Convert a concrete Python value to a Dafny literal string.
+
+    Pipeline: Python value → ``to_z3(value, sort)`` → ``z3_expr_to_dafny``.
+    """
+    from soteria.utils.z3_eval import to_z3
+    return z3_expr_to_dafny(to_z3(value, sort), ctx)
 
 
 @dataclass
@@ -53,8 +109,7 @@ def emit_dafny(
     specs: Optional[list] = None,
     *,
     tool_registry=None,
-    pre_called_context: dict | None = None,
-    pre_call_var_map: dict | None = None,
+    trajectory_replay: TrajectoryReplay | None = None,
 ) -> str:
     """Generate a complete .dfy file for the given plan.
 
@@ -67,10 +122,12 @@ def emit_dafny(
     tool_registry : ToolRegistry | None
         Used to derive contracts for spec-referenced actions absent
         from the plan.
-    pre_called_context : dict | None
-        Map of variable name → ContextEntry for pre-called actions.
-        The emitter injects assumed call records into the ghost state
-        so specs referencing these actions can still be verified.
+    trajectory_replay : TrajectoryReplay | None
+        Replay-ready representation of the prior trajectory.  When
+        provided, the emitter replays prior calls as actual Dafny method
+        invocations (giving postconditions and ghost state), grounds
+        seeded plan inputs to concrete values, and asserts specs as a
+        sanity check.
 
     Returns
     -------
@@ -92,8 +149,7 @@ def emit_dafny(
     ctx = EmitterContext(plan=plan)
     spec_actions = collect_spec_actions(specs)
     ctx.spec_actions = spec_actions  # type: ignore[attr-defined]
-    ctx.pre_called_context = pre_called_context  # type: ignore[attr-defined]
-    ctx.pre_call_var_map = pre_call_var_map  # type: ignore[attr-defined]
+    ctx.trajectory_replay = trajectory_replay  # type: ignore[attr-defined]
 
     # For spec actions absent from the plan, derive contracts from the
     # tool registry so ghost state can be generated for them.  Merge into
@@ -259,34 +315,34 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
                 safe = _sanitize_dafny_id(t.action)
                 lines.append(f"  ghost var gi_{safe}_{ctx.tid(t)}: int := -1;")
 
-    # Pre-call blocks for absent spec actions that were auto-looked-up.
-    # Injects nondeterministic call records so specs can be satisfied
-    # even though the action is not in the plan's transitions.
-    # Only inject for absent actions that co-occur in specs with at
+    # Trajectory replay: emit method calls for prior subgoal actions
+    # so {:axiom} postconditions, ghost state, and provenance are
+    # established.  Only replay actions that co-occur in specs with at
     # least one plan action — otherwise trivial plans inherit phantom
     # ghost records from prior subgoals.
-    absent = getattr(ctx, 'absent_spec_actions', set())
-    pre_called = getattr(ctx, 'pre_called_context', None)
-    pre_called_action_set: set[str] = set()
+    replay: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
+    replay_action_set: set[str] = set()
     plan_action_set = {t.action for t in plan.transitions
                        if not t.action.startswith("$")}
-    if absent and pre_called and specs:
-        relevant_absent: set[str] = set()
+    if replay and replay.steps and specs:
+        relevant_replay: set[str] = set()
+        absent = getattr(ctx, 'absent_spec_actions', set())
         for spec in specs:
             sa = collect_spec_actions([spec])
             if sa & plan_action_set:
-                relevant_absent |= (sa & absent)
-        pre_called_action_set = _derive_pre_called_actions(
-            pre_called, relevant_absent,
-        )
-        for action in sorted(pre_called_action_set):
-            if plan.contracts.get(action):
-                safe = _sanitize_dafny_id(action)
-                lines.append(f"  ghost var gi_{safe}_pre: int := -1;")
+                relevant_replay |= (sa & absent)
+        for step in replay.steps:
+            if step.action in relevant_replay and plan.contracts.get(step.action):
+                replay_action_set.add(step.action)
+        for i, step in enumerate(replay.steps):
+            if step.action in replay_action_set:
+                safe = _sanitize_dafny_id(step.action)
+                lines.append(f"  ghost var gi_{safe}_replay_{i}: int := -1;")
+    ctx._replay_action_set = replay_action_set  # type: ignore[attr-defined]
     lines.append("")
 
-    if pre_called_action_set:
-        lines.extend(_emit_pre_call_blocks(ctx, relevant_absent, pre_called))
+    if replay and (replay_action_set or replay.ground_values):
+        lines.extend(_emit_trajectory_replay(ctx, replay, specs))
         lines.append("")
 
     # Build state numbering in topological order
@@ -306,100 +362,111 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     return "\n".join(lines)
 
 
-def _emit_pre_call_blocks(
+def _emit_trajectory_replay(
     ctx: EmitterContext,
-    absent_actions: set[str],
-    pre_called_context: dict,
+    replay: TrajectoryReplay,
+    specs: Optional[list],
 ) -> list[str]:
-    """Emit Dafny blocks that assume pre-existing call records for
-    absent spec actions that were auto-looked-up.
+    """Emit Dafny code that replays the prior trajectory.
 
-    For each absent action with a contract, declares a nondeterministic
-    result variable, appends a call record to the ghost log, and seeds
-    provenance for plan input variables.
+    For each :class:`ReplayStep`:
+    1. Call the tool's {:axiom} method (gives postconditions).
+    2. Update ghost state (call record, step counter, provenance).
+    3. Emit ghost index hints.
+
+    After all steps: emit ground value ``assume`` statements and
+    sanity-check spec assertions.
     """
-    from soteria.verify.dafny.types import z3_sort_to_dafny
     plan = ctx.plan
     indent = "  "
+    spec_actions = getattr(ctx, 'spec_actions', set())
+    plan_input_set = set(plan.input_names or [])
     lines: list[str] = []
 
-    # Determine which absent actions were actually pre-called.
-    # Preserve insertion order from pre_called_context (which follows
-    # the chronological trace order) so ghost record step values
-    # match actual execution ordering for HappensBefore specs.
-    pre_called_actions = _derive_pre_called_actions(
-        pre_called_context, absent_actions=absent_actions,
-    )
-    ordered_actions = [
-        key[1:-7] for key in pre_called_context
-        if key.startswith("$") and key.endswith("_result")
-        and key[1:-7] in pre_called_actions
+    replay_act_set = getattr(ctx, '_replay_action_set', set())
+    active_steps = [
+        (i, s) for i, s in enumerate(replay.steps)
+        if s.action in replay_act_set and plan.contracts.get(s.action)
     ]
 
-    if ordered_actions:
-        lines.append(f"{indent}// --- Pre-call assumptions (auto-lookup actions) ---")
+    if active_steps:
+        lines.append(f"{indent}// === TRAJECTORY REPLAY (prior subgoal calls) ===")
 
-    for action in ordered_actions:
-        contract = plan.contracts.get(action)
+    for i, step in enumerate(replay.steps):
+        contract = plan.contracts.get(step.action)
         if contract is None:
             continue
-        safe = _sanitize_dafny_id(action)
+        if step.action not in replay_act_set:
+            continue
+        safe = _sanitize_dafny_id(step.action)
         result_sort = z3_sort_to_dafny(contract.result.sort(), ctx.decls)
 
-        # Declare nondeterministic result.
-        # NOTE: nondeterministic results are sound for temporal specs
-        # (HappensBefore) but overapproximate for value-dependent specs
-        # (Constraint).  This matches the existing "opaque return fields"
-        # limitation for {:axiom} methods.
-        lines.append(f"{indent}var pre_r_{safe}: {result_sort} := *;")
-
-        # Build call record fields: step, params, result
-        record_fields = ["gs.step"]
-        for p in contract.params:
-            raw_pname = p.decl().name()
-            safe_pname = _sanitize_dafny_id(raw_pname)
-            psort = z3_sort_to_dafny(p.sort(), ctx.decls)
-            # Compare raw name against plan.input_names (unsanitized),
-            # but emit the sanitized identifier in Dafny code.
-            if raw_pname in (plan.input_names or []):
-                record_fields.append(safe_pname)
+        # Resolve argument bindings: if the trace event's input_vars[j]
+        # contains a variable in plan.input_names, use the plan variable;
+        # otherwise emit a concrete literal from arg_concrete[j].
+        arg_exprs: list[str] = []
+        record_fields: list[str] = ["gs.step"]
+        n_params = len(contract.params)
+        if len(step.arg_concrete) != n_params:
+            raise ValueError(
+                f"Replay step {i} ({step.action}): trace has "
+                f"{len(step.arg_concrete)} args but contract expects "
+                f"{n_params}. This indicates a trace recording bug."
+            )
+        for j in range(n_params):
+            param_sort = contract.params[j].sort()
+            # Try to bind to a plan input variable via input_vars.
+            plan_var: str | None = None
+            for vname in step.input_vars[j]:
+                if vname in plan_input_set:
+                    plan_var = vname
+                    break
+            if plan_var is not None:
+                arg_exprs.append(_sanitize_dafny_id(plan_var))
+                record_fields.append(_sanitize_dafny_id(plan_var))
             else:
-                lines.append(f"{indent}var pre_in_{safe_pname}_{safe}: {psort} := *;")
-                record_fields.append(f"pre_in_{safe_pname}_{safe}")
-        record_fields.append(f"pre_r_{safe}")
+                try:
+                    literal = _val_to_dafny(
+                        step.arg_concrete[j], param_sort, ctx.expr_ctx,
+                    )
+                except (TypeError, ValueError, z3.Z3Exception):
+                    psort = z3_sort_to_dafny(param_sort, ctx.decls)
+                    lines.append(
+                        f"{indent}var replay_arg_{j}_{safe}: {psort} := *; "
+                        f"// WARN: could not convert concrete arg"
+                    )
+                    arg_exprs.append(f"replay_arg_{j}_{safe}")
+                    record_fields.append(f"replay_arg_{j}_{safe}")
+                    continue
+                arg_exprs.append(literal)
+                record_fields.append(literal)
+
+        result_var = f"r_replay_{i}"
+        record_fields.append(result_var)
+
+        # Method call — postconditions from {:axiom} contract.
+        args_str = ", ".join(arg_exprs)
+        lines.append(f"{indent}// Replay step {i}: {step.action}")
+        lines.append(f"{indent}var {result_var}: {result_sort} := {safe}({args_str});")
 
         record_type = f"CallRecord_{safe}"
         record_expr = f"{record_type}({', '.join(record_fields)})"
 
-        # Update ghost state: increment step, append record, seed provenance.
-        # Use pre_call_var_map to seed provenance only for plan input
-        # variables that actually derive from this pre-call.  When the
-        # map is unavailable (first subgoal — execution context only has
-        # $..._result entries so pre_call_var_map is empty), seed nothing:
-        # plans that hardcode values without establishing actual data flow
-        # from the pre-called action must be rejected.  The planner can
-        # fix this by including the action in the plan or invoking a
-        # sub-plan that does (e.g. update_flights).
+        # Provenance: for each key in the trace event's provenance dict
+        # that matches a plan input name, seed ghost provenance with
+        # "{action}.result".  Follows the trace's dependency edges.
         prov_updates: list[str] = []
-        var_map = getattr(ctx, 'pre_call_var_map', None)
-        lookup_key = f"${action}_result"
-        if var_map and lookup_key in var_map:
-            derived_vars = var_map[lookup_key]
-            target_vars = sorted(
-                v for v in (plan.input_names or [])
-                if v in derived_vars
-            )
-        else:
-            target_vars = []
-        for iname in target_vars:
-            safe_iname = _sanitize_dafny_id(iname)
-            # Union with existing provenance so multiple pre-calls
-            # accumulate rather than overwrite.
-            prov_updates.append(
-                f'["{safe_iname}" := (if "{safe_iname}" in gs.provenance '
-                f'then gs.provenance["{safe_iname}"] else {{}}) '
-                f'+ {{"{safe}.result"}}]'
-            )
+        if step.provenance:
+            for out_var, deps in step.provenance.items():
+                if out_var.startswith("$"):
+                    continue
+                if out_var in plan_input_set:
+                    safe_var = _sanitize_dafny_id(out_var)
+                    prov_updates.append(
+                        f'["{safe_var}" := (if "{safe_var}" in gs.provenance '
+                        f'then gs.provenance["{safe_var}"] else {{}}) '
+                        f'+ {{"{safe}.result"}}]'
+                    )
 
         lines.append(f"{indent}gs := gs.(")
         lines.append(f"{indent}  step := gs.step + 1,")
@@ -411,15 +478,60 @@ def _emit_pre_call_blocks(
                 lines.append(f"{indent}    {pu}")
         lines.append(f"{indent});")
 
-        # Ghost lemma assertions: tie the pre-call record to known values
-        # so Dafny can find witnesses for existential quantifiers at
-        # accepting states.  Uses a saved index that survives subsequent
-        # ghost state mutations (append-only log: index stays valid).
+        # Ghost index hints.
         log = f"gs.log_{safe}"
-        idx_var = f"gi_{safe}_pre"
+        idx_var = f"gi_{safe}_replay_{i}"
         lines.append(f"{indent}{idx_var} := |{log}| - 1;")
         lines.append(f"{indent}assert 0 <= {idx_var} < |{log}|;")
         lines.append(f"{indent}assert {log}[{idx_var}].step == gs.step - 1;")
+
+    # Ground values: pin seeded plan inputs to concrete execution values.
+    # Only ground variables that are declared plan inputs.
+    if replay.ground_values:
+        lines.append(f"{indent}// === GROUND VALUES (concrete execution context) ===")
+        typing = plan.typing_ctx.get(plan.initial_label, {})
+        for var_name, value in sorted(replay.ground_values.items()):
+            if var_name not in plan_input_set:
+                continue
+            sort = typing.get(var_name)
+            if sort is None:
+                lines.append(f"{indent}// WARN: no sort for {var_name}, skipping ground value")
+                continue
+            if value is None:
+                lines.append(f"{indent}// WARN: None value for {var_name}, skipping ground value")
+                continue
+            try:
+                literal = _val_to_dafny(value, sort, ctx.expr_ctx)
+            except (TypeError, ValueError, z3.Z3Exception):
+                lines.append(f"{indent}// WARN: could not convert {var_name} to Dafny literal")
+                continue
+            safe_var = _sanitize_dafny_id(var_name)
+            lines.append(f"{indent}assume {safe_var} == {literal};")
+
+    # Re-assert plan requires clauses after ground values to catch
+    # inconsistencies (prevents vacuously true verification).
+    if replay.ground_values and plan.input_constraints:
+        lines.append(f"{indent}// === GROUND VALUE CONSISTENCY (re-check requires) ===")
+        for var, constraint in plan.input_constraints.items():
+            dfy = z3_expr_to_dafny(constraint, ctx.expr_ctx)
+            if dfy != "true":
+                vc = _vc_json(
+                    spec="GroundValueConsistency",
+                    msg=f"Ground value for '{var}' is inconsistent with requires clause.",
+                    fix=f"The execution context value for '{var}' does not satisfy "
+                        f"the plan's requires(). This indicates a bug in the "
+                        f"trajectory or plan mismatch.",
+                )
+                lines.append(f"{indent}assert {dfy}; {vc}")
+
+    # Sanity check: assert specs whose actions are all within the replay.
+    replay_actions = {s.action for s in replay.steps if plan.contracts.get(s.action) and s.action in replay_act_set}
+    if specs and replay_actions:
+        from soteria.verify.dafny.spec_emitter import emit_replay_sanity_assertions
+        sanity = emit_replay_sanity_assertions(specs, plan, ctx.expr_ctx, indent, replay_actions)
+        if sanity:
+            lines.append(f"{indent}// === SANITY CHECK (specs on replay) ===")
+            lines.extend(sanity)
 
     return lines
 
@@ -1108,15 +1220,16 @@ def _emit_accepting_state(
         # Re-assert ghost index facts so triggers fire at this point
         lines.extend(_emit_ghost_index_hints(ctx, indent))
         from soteria.verify.dafny.spec_emitter import emit_spec_assertions
-        # Derive the set of actions actually pre-called from the context
-        # keys (pattern: $<action>_result → action name).
-        pre_called_set: set[str] | None = None
-        pcc = getattr(ctx, 'pre_called_context', None)
-        if pcc:
-            pre_called_set = _derive_pre_called_actions(pcc)
+        # Derive the set of actions from the trajectory replay.
+        replay_set: set[str] | None = None
+        replay = getattr(ctx, 'trajectory_replay', None)
+        if replay and replay.steps:
+            spec_act = getattr(ctx, 'spec_actions', set())
+            replay_set = {s.action for s in replay.steps
+                          if s.action in spec_act}
         spec_lines = emit_spec_assertions(
             specs, ctx.plan, ctx.expr_ctx, indent,
-            pre_called_actions=pre_called_set,
+            pre_called_actions=replay_set,
         )
         lines.extend(spec_lines)
 
@@ -1189,29 +1302,17 @@ def _emit_ghost_index_hints(ctx: EmitterContext, indent: str) -> list[str]:
             lines.append(pa)
         lines.append(f"{indent}}}")
 
-    # Re-assert pre-call ghost index facts for actions that were called
-    # before this plan (e.g. auto-lookups from prior subgoals).
-    # Only for actions whose ghost index variables were actually declared
-    # (i.e., absent actions that co-occur in specs with plan actions).
-    pcc = getattr(ctx, 'pre_called_context', None)
-    if pcc:
-        plan_action_set = {t.action for t in plan.transitions
-                           if not t.action.startswith("$")}
-        absent = getattr(ctx, 'absent_spec_actions', set())
-        relevant_absent: set[str] = set()
-        specs_list = getattr(ctx, '_specs_for_hints', None)
-        if specs_list is None:
-            relevant_absent = absent
-        else:
-            for spec in specs_list:
-                sa = collect_spec_actions([spec])
-                if sa & plan_action_set:
-                    relevant_absent |= (sa & absent)
-        pre_called_set = _derive_pre_called_actions(pcc, relevant_absent)
-        for action in sorted(pre_called_set):
-            if plan.contracts.get(action):
-                safe = _sanitize_dafny_id(action)
-                idx_var = f"gi_{safe}_pre"
+    # Re-assert replay ghost index facts for actions that were called
+    # before this plan (trajectory replay from prior subgoals).
+    # Only for actions in _replay_action_set (co-occur in specs with
+    # plan actions) — otherwise we'd reference undeclared variables.
+    replay = getattr(ctx, 'trajectory_replay', None)
+    replay_act_set = getattr(ctx, '_replay_action_set', set())
+    if replay and replay.steps and replay_act_set:
+        for i, step in enumerate(replay.steps):
+            if step.action in replay_act_set and plan.contracts.get(step.action):
+                safe = _sanitize_dafny_id(step.action)
+                idx_var = f"gi_{safe}_replay_{i}"
                 log = f"gs.log_{safe}"
                 lines.append(f"{indent}if 0 <= {idx_var} < |{log}| {{")
                 lines.append(f"{indent}  assert {log}[{idx_var}].step < gs.step;")
@@ -1484,23 +1585,6 @@ def _expr_free_names(expr: z3.ExprRef) -> set[str]:
         return result
     return set()
 
-
-def _derive_pre_called_actions(
-    pre_called_context: dict,
-    absent_actions: set[str] | None = None,
-) -> set[str]:
-    """Derive action names from pre_called_context keys.
-
-    Keys follow the ``$<action>_result`` pattern.  If *absent_actions*
-    is provided, only actions in that set are returned.
-    """
-    actions: set[str] = set()
-    for key in pre_called_context:
-        if key.startswith("$") and key.endswith("_result"):
-            action = key[1:-7]  # strip $ and _result
-            if absent_actions is None or action in absent_actions:
-                actions.add(action)
-    return actions
 
 
 def _collect_string_comparisons(

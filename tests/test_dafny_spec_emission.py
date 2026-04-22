@@ -547,15 +547,17 @@ class TestFromEndIndexGuards:
 
 class TestPreCallContext:
     """When a spec references an action absent from the plan but
-    pre-called via auto-lookup, the Dafny backend should:
+    replayed from the prior trajectory, the Dafny backend should:
     1. NOT skip the spec (generate the VC faithfully)
-    2. Inject a pre-call ghost record for the absent action
+    2. Inject a replay method call and ghost record for the absent action
     """
 
-    def test_absent_action_spec_not_skipped_with_pre_call(self, airline_tools, pr):
+    def test_absent_action_spec_not_skipped_with_replay(self, airline_tools, pr):
         """A spec referencing get_reservation_details on a plan that
         only has book_reservation should still emit the VC when
-        pre_called_context provides the absent action's contract."""
+        trajectory_replay provides a replay step for the absent action."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
         plan = compile_plan(BOOK_PLAN, airline_tools, pr)
         c_book = call("c_book", "book_reservation")
         c_resv = call("c_resv", "get_reservation_details")
@@ -564,32 +566,38 @@ class TestPreCallContext:
                         fix="fix"),
             fix="fix")
 
-        # Without pre_called_context, spec should be skipped (no contract)
-        dfy_no_pre = emit_dafny(plan, specs=[spec])
-        assert "SKIP" in dfy_no_pre or "CallRecord_get_reservation_details" not in dfy_no_pre
+        # Without trajectory_replay, spec should be skipped
+        dfy_no_replay = emit_dafny(plan, specs=[spec])
+        assert "SKIP" in dfy_no_replay or "CallRecord_get_reservation_details" not in dfy_no_replay
 
-        # With pre_called_context, spec should be emitted
-        from soteria.api.conversational import ContextEntry
-        pre_ctx = {
-            "$get_reservation_details_result": ContextEntry(
-                value="fake_result",
-                tag="auto_lookup",
-                provenance=frozenset({"reservation_id"}),
-            ),
-        }
+        # With trajectory_replay, spec should be emitted
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="get_reservation_details",
+                input_vars=(frozenset({"reservation_id"}),),
+                arg_concrete=("res_123",),
+                result_concrete="fake_result",
+                provenance={"$__result__": frozenset({"reservation_id"})},
+            )],
+            ground_values={"reservation_id": "res_123"},
+        )
         dfy = emit_dafny(plan, specs=[spec],
                          tool_registry=airline_tools,
-                         pre_called_context=pre_ctx)
+                         trajectory_replay=replay)
         assert "CallRecord_get_reservation_details" in dfy
         assert "log_get_reservation_details" in dfy
-        assert "pre_r_get_reservation_details" in dfy
+        assert "r_replay_0" in dfy
+        # Actual method call, not nondeterministic
+        assert "get_reservation_details(" in dfy
         # The spec assertion should be present (not skipped)
         assert "forall" in dfy
 
-    def test_pre_call_seeds_provenance(self, airline_tools, pr):
-        """Pre-call blocks should seed provenance only when pre_call_var_map
-        identifies derived variables.  Without the map (first subgoal),
-        no provenance is seeded — plans must establish their own data flow."""
+    def test_replay_seeds_provenance_from_trace(self, airline_tools, pr):
+        """Replay seeds provenance from the trace event's provenance dict.
+        Variables in the provenance that match plan input names get ghost
+        provenance entries."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
         plan = compile_plan(BOOK_PLAN, airline_tools, pr)
         c_book = call("c_book", "book_reservation")
         c_resv = call("c_resv", "get_reservation_details")
@@ -598,32 +606,108 @@ class TestPreCallContext:
                         fix="fix"),
             fix="fix")
 
-        from soteria.api.conversational import ContextEntry
-        pre_ctx = {
-            "$get_reservation_details_result": ContextEntry(
-                value="fake",
-                tag="auto_lookup",
-                provenance=frozenset({"reservation_id"}),
-            ),
-        }
-        # Without pre_call_var_map: no provenance seeding (avoids
-        # blanket-seeding that lets hardcoded values pass ValueFlows).
+        # Provenance: origin derives from the call result
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="get_reservation_details",
+                input_vars=(frozenset({"reservation_id"}),),
+                arg_concrete=("res_123",),
+                result_concrete="fake",
+                provenance={
+                    "$__result__": frozenset({"reservation_id"}),
+                    "origin": frozenset({"$__result__"}),
+                },
+            )],
+            ground_values={"reservation_id": "res_123", "origin": "LAX"},
+        )
         dfy = emit_dafny(plan, specs=[spec],
                          tool_registry=airline_tools,
-                         pre_called_context=pre_ctx)
-        assert 'get_reservation_details.result' not in dfy
-
-        # With pre_call_var_map: provenance seeded for derived vars.
-        # "origin" is in plan.input_names and marked as derived from
-        # get_reservation_details, so it gets provenance seeded.
-        var_map = {
-            "$get_reservation_details_result": {"origin"},
-        }
-        dfy = emit_dafny(plan, specs=[spec],
-                         tool_registry=airline_tools,
-                         pre_called_context=pre_ctx,
-                         pre_call_var_map=var_map)
+                         trajectory_replay=replay)
+        # "origin" matches a plan input → provenance should be seeded
         assert 'get_reservation_details.result' in dfy
+
+    def test_replay_arity_mismatch_raises(self, airline_tools, pr):
+        """Arity mismatch between trace args and contract params raises
+        ValueError — this indicates a trace recording bug."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
+        plan = compile_plan(BOOK_PLAN, airline_tools, pr)
+        c_book = call("c_book", "book_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        spec = ForAll(c_book,
+            body=Exists(c_resv, body=happens_before(c_resv, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        # get_reservation_details has 1 param but 2 args provided
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="get_reservation_details",
+                arg_concrete=("res_123", "extra"),
+                input_vars=(frozenset(), frozenset()),
+                result_concrete="data",
+                provenance={"$__result__": frozenset()},
+            )],
+            ground_values={},
+        )
+        with pytest.raises(ValueError, match="trace has 2 args but contract expects 1"):
+            emit_dafny(plan, specs=[spec],
+                       tool_registry=airline_tools,
+                       trajectory_replay=replay)
+
+    def test_replay_val_to_dafny_failure_fallback(self, airline_tools, pr):
+        """When _val_to_dafny fails for a concrete arg, the emitter
+        should fall back to a nondeterministic variable."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay, _val_to_dafny
+        from soteria.verify.dafny.expressions import ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+        import z3
+
+        # Verify that _val_to_dafny actually raises for our test case:
+        # a non-numeric string with IntSort
+        ctx = ExprContext(decls=DeclTracker())
+        with pytest.raises((TypeError, ValueError)):
+            _val_to_dafny("not_a_number", z3.IntSort(), ctx)
+
+        # Now test the fallback in a full plan context.
+        # Add a tool with an int param so the failure is triggered.
+        tr2 = ToolRegistry()
+        def int_tool(count: int) -> str: return ""
+        def cancel_reservation(reservation_id: str) -> bool: return True
+        tool_def_from_callable(int_tool, tr2)
+        tool_def_from_callable(cancel_reservation, tr2, pre="reservation_id != ''")
+
+        plan_text = """
+def flow(reservation_id: str) -> Outputs(result=bool):
+    @state
+    def start():
+        result = call(cancel_reservation, reservation_id)
+        goto(done)
+    accepting(done)
+"""
+        plan = compile_plan(plan_text, tr2, pr)
+        c_cancel = call("c_cancel", "cancel_reservation")
+        c_int = call("c_int", "int_tool")
+        spec = ForAll(c_cancel,
+            body=Exists(c_int, body=happens_before(c_int, c_cancel),
+                        fix="fix"),
+            fix="fix")
+
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="int_tool",
+                arg_concrete=("not_a_number",),
+                input_vars=(frozenset(),),
+                result_concrete="data",
+                provenance={"$__result__": frozenset()},
+            )],
+            ground_values={},
+        )
+        dfy = emit_dafny(plan, specs=[spec],
+                         tool_registry=tr2,
+                         trajectory_replay=replay)
+        assert "replay_arg_0_int_tool" in dfy
+        assert "could not convert" in dfy
 
 
 # ---------------------------------------------------------------------------
@@ -791,16 +875,14 @@ class TestMultiSubgoalProvenance:
         # reservation_id has no lookup ancestry — not in seed
         assert "reservation_id" not in seed_provenance
 
-    def test_dafny_emission_with_multi_precall(self, airline_tools, pr):
+    def test_dafny_emission_with_multi_replay(self, airline_tools, pr):
         """A plan with only book_reservation, specs referencing both
-        get_reservation_details and get_user_details (both pre-called).
-        Ghost records for both absent actions should be injected."""
-        from soteria.api.conversational import ContextEntry
+        get_reservation_details and cancel_reservation (both replayed).
+        Ghost records for both absent actions should be injected via replay."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
 
-        # Plan: only book_reservation
         plan = compile_plan(BOOK_PLAN, airline_tools, pr)
 
-        # Specs: book must be preceded by both get_resv and cancel
         c_book = call("c_book", "book_reservation")
         c_resv = call("c_resv", "get_reservation_details")
         c_cancel = call("c_cancel", "cancel_reservation")
@@ -813,36 +895,47 @@ class TestMultiSubgoalProvenance:
                         fix="fix"),
             fix="fix")
 
-        pre_ctx = {
-            "$get_reservation_details_result": ContextEntry(
-                value="resv_data", tag="auto_lookup",
-                provenance=frozenset({"reservation_id"}),
-            ),
-            "$cancel_reservation_result": ContextEntry(
-                value=True, tag="execution",
-                provenance=frozenset({"reservation_id"}),
-            ),
-        }
+        replay = TrajectoryReplay(
+            steps=[
+                ReplayStep(
+                    action="get_reservation_details",
+                    input_vars=(frozenset({"reservation_id"}),),
+                    arg_concrete=("res_123",),
+                    result_concrete="resv_data",
+                    provenance={"$__result__": frozenset({"reservation_id"})},
+                ),
+                ReplayStep(
+                    action="cancel_reservation",
+                    input_vars=(frozenset({"reservation_id"}),),
+                    arg_concrete=("res_123",),
+                    result_concrete=True,
+                    provenance={"$__result__": frozenset({"reservation_id"})},
+                ),
+            ],
+            ground_values={"reservation_id": "res_123"},
+        )
 
         dfy = emit_dafny(plan, specs=[spec1, spec2],
                          tool_registry=airline_tools,
-                         pre_called_context=pre_ctx)
+                         trajectory_replay=replay)
 
-        # Both absent actions should have ghost records
+        # Both absent actions should have ghost records via replay
         assert "CallRecord_get_reservation_details" in dfy
         assert "CallRecord_cancel_reservation" in dfy
-        assert "pre_r_get_reservation_details" in dfy
-        assert "pre_r_cancel_reservation" in dfy
+        assert "r_replay_0" in dfy
+        assert "r_replay_1" in dfy
+        # Actual method calls
+        assert "get_reservation_details(" in dfy
+        assert "cancel_reservation(" in dfy
 
         # Both specs should be emitted (not skipped)
-        assert dfy.count("@vc") >= 2  # at least 2 spec VCs
-        # Step ordering: first pre-call gets step 0, second step 1
+        assert dfy.count("@vc") >= 2
         assert "gs.step + 1" in dfy
 
     def test_spec_for_never_called_action_still_skipped(self, airline_tools, pr):
-        """A spec referencing check_no_flown (never pre-called, not in plan)
-        should still be skipped even when other pre-calls exist."""
-        from soteria.api.conversational import ContextEntry
+        """A spec referencing check_no_flown (never replayed, not in plan)
+        should still be skipped even when other actions are replayed."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
 
         plan = compile_plan(BOOK_PLAN, airline_tools, pr)
         c_book = call("c_book", "book_reservation")
@@ -852,30 +945,32 @@ class TestMultiSubgoalProvenance:
                         fix="fix"),
             fix="fix")
 
-        pre_ctx = {
-            "$get_reservation_details_result": ContextEntry(
-                value="resv_data", tag="auto_lookup",
-                provenance=frozenset({"reservation_id"}),
-            ),
-        }
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="get_reservation_details",
+                arg_concrete=("res_123",),
+                input_vars=(frozenset(),),
+                result_concrete="resv_data",
+                provenance={"$__result__": frozenset({"reservation_id"})},
+            )],
+            ground_values={},
+        )
 
         dfy = emit_dafny(plan, specs=[spec],
                          tool_registry=airline_tools,
-                         pre_called_context=pre_ctx)
-        # check_no_flown was never pre-called, so spec should be skipped
+                         trajectory_replay=replay)
+        # check_no_flown was never replayed, so spec should be skipped
         assert "SKIP" in dfy
-        # No pre-call block for check_no_flown
-        assert "pre_r_check_no_flown" not in dfy
+        assert "check_no_flown" in dfy.split("SKIP")[1]  # action name in SKIP comment
 
     @pytest.mark.slow
     @pytest.mark.requires_dafny
-    def test_dafny_verify_multi_precall_happens_before(self, airline_tools, pr):
-        """End-to-end Dafny verification: pre-called actions satisfy
+    def test_dafny_verify_replay_happens_before(self, airline_tools, pr):
+        """End-to-end Dafny verification: replayed actions satisfy
         HappensBefore specs for a plan that doesn't include them."""
-        from soteria.api.conversational import ContextEntry
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
         from soteria.verify.dafny.driver import run_dafny_verify
 
-        # Plan with properly wired output variable
         plan_text = """
 def booking(origin: str, destination: str) -> Outputs(result=bool):
     @state
@@ -898,27 +993,160 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
                         fix="fix"),
             fix="fix")
 
-        # With pre_called_context: should pass
-        pre_ctx = {
-            "$get_reservation_details_result": ContextEntry(
-                value="resv_data", tag="auto_lookup",
-                provenance=frozenset({"reservation_id"}),
-            ),
-        }
+        # With trajectory_replay: should pass
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="get_reservation_details",
+                arg_concrete=("res_123",),
+                input_vars=(frozenset(),),
+                result_concrete="resv_data",
+                provenance={"$__result__": frozenset()},
+            )],
+            ground_values={},
+        )
         dfy = emit_dafny(plan, specs=[spec],
                          tool_registry=airline_tools,
-                         pre_called_context=pre_ctx)
+                         trajectory_replay=replay)
+        # Verify actual method call is emitted (not nondeterministic *)
+        assert "get_reservation_details(" in dfy
+        assert "r_replay_0" in dfy
+
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, (
-            f"Dafny verification failed with pre-call context:\n"
+            f"Dafny verification failed with trajectory replay:\n"
             + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
         )
 
-        # Without pre_called_context: spec should be skipped (no VC failure)
-        dfy_no_pre = emit_dafny(plan, specs=[spec])
-        assert "SKIP" in dfy_no_pre
-        result_no_pre = run_dafny_verify(dfy_no_pre, timeout_sec=120)
-        assert result_no_pre.passed, "Plan without specs should pass"
+        # Without trajectory_replay: spec should be skipped (no VC failure)
+        dfy_no_replay = emit_dafny(plan, specs=[spec])
+        assert "SKIP" in dfy_no_replay
+        result_no_replay = run_dafny_verify(dfy_no_replay, timeout_sec=120)
+        assert result_no_replay.passed
+
+    def test_dafny_verify_replay_ground_values(self, airline_tools, pr):
+        """Ground values from the replay satisfy plan requires clauses."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        plan_text = """
+def booking(origin: str, destination: str) -> Outputs(result=bool):
+    requires(origin != "")
+    requires(destination != "")
+
+    @state
+    def start():
+        search_result = call(search_direct_flight, origin, destination)
+        goto(do_book)
+
+    @state
+    def do_book():
+        result = call(book_reservation, search_result)
+        goto(done)
+
+    accepting(done)
+"""
+        plan = compile_plan(plan_text, airline_tools, pr)
+
+        replay = TrajectoryReplay(
+            steps=[],
+            ground_values={"origin": "LAX", "destination": "JFK"},
+        )
+        dfy = emit_dafny(plan, specs=[],
+                         tool_registry=airline_tools,
+                         trajectory_replay=replay)
+        assert 'assume origin == "LAX"' in dfy
+        assert 'assume destination == "JFK"' in dfy
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Dafny verification failed with ground values:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+    def test_dafny_verify_replay_two_lookups_temporal(self, airline_tools, pr):
+        """Two replayed calls preserve temporal ordering for specs."""
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        plan_text = """
+def booking(origin: str, destination: str) -> Outputs(result=bool):
+    @state
+    def start():
+        search_result = call(search_direct_flight, origin, destination)
+        goto(do_book)
+
+    @state
+    def do_book():
+        result = call(book_reservation, search_result)
+        goto(done)
+
+    accepting(done)
+"""
+        plan = compile_plan(plan_text, airline_tools, pr)
+
+        c_book = call("c_book", "book_reservation")
+        c_resv = call("c_resv", "get_reservation_details")
+        c_cancel = call("c_cancel", "cancel_reservation")
+        spec1 = ForAll(c_book,
+            body=Exists(c_resv, body=happens_before(c_resv, c_book),
+                        fix="fix"),
+            fix="fix")
+        spec2 = ForAll(c_book,
+            body=Exists(c_cancel, body=happens_before(c_cancel, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        replay = TrajectoryReplay(
+            steps=[
+                ReplayStep(
+                    action="get_reservation_details",
+                    arg_concrete=("res_123",),
+                    input_vars=(frozenset(),),
+                    result_concrete="resv_data",
+                    provenance={"$__result__": frozenset()},
+                ),
+                ReplayStep(
+                    action="cancel_reservation",
+                    arg_concrete=("res_123",),
+                    input_vars=(frozenset(),),
+                    result_concrete=True,
+                    provenance={"$__result__": frozenset()},
+                ),
+            ],
+            ground_values={},
+        )
+        dfy = emit_dafny(plan, specs=[spec1, spec2],
+                         tool_registry=airline_tools,
+                         trajectory_replay=replay)
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Dafny verification failed with two replayed lookups:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+    def test_dafny_verify_first_subgoal_no_replay(self, airline_tools, pr):
+        """First subgoal with no trajectory — same behavior as before."""
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        plan_text = """
+def booking(origin: str, destination: str) -> Outputs(result=bool):
+    @state
+    def start():
+        search_result = call(search_direct_flight, origin, destination)
+        goto(do_book)
+
+    @state
+    def do_book():
+        result = call(book_reservation, search_result)
+        goto(done)
+
+    accepting(done)
+"""
+        plan = compile_plan(plan_text, airline_tools, pr)
+        dfy = emit_dafny(plan, specs=[], trajectory_replay=None)
+        assert "TRAJECTORY REPLAY" not in dfy
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed
 
 
 # ---------------------------------------------------------------------------
