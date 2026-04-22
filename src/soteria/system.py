@@ -513,13 +513,15 @@ class PGAS:
                     typing_ctx,
                     self.tool_registry.nominal_pyty_ctx,
                 )
+                prov, prov_input_vars = _transition_provenance(t, set(sigma.keys()))
                 logger.info(
                     f"[Rule 6] Auto-fire noop  {label} -> {t.dst}"
                 )
                 return _next(
                     TraceEvent(
                         rule=Rule.CALL, src_label=label, action="noop",
-                        args=(), dst_label=t.dst,
+                        args=(), result=0, dst_label=t.dst,
+                        provenance=prov, input_vars=prov_input_vars,
                     ),
                     new_label=t.dst,
                     new_sigma=new_sigma,

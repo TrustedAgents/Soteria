@@ -263,9 +263,6 @@ class SoteriaAgentState:
 # considers the executor stuck and surfaces the text to the caller.
 _TEXT_STEP_THRESHOLD = 5
 
-# Maximum consecutive noop calls before the executor is considered stuck.
-_NOOP_STEP_THRESHOLD = 3
-
 # Maximum number of read-only tool lookups the response agent can chain
 # in a single turn before falling through to the planner.
 _MAX_READ_ONLY_LOOKUPS = 5
@@ -1057,7 +1054,7 @@ class SoteriaAgent:
         """
         max_internal_steps = 50
         consecutive_text_steps = 0
-        consecutive_noops = 0
+        noop_visited_labels: set[str] = set()
         pgas = state.pgas
         config = state.pgas_config
 
@@ -1124,23 +1121,24 @@ class SoteriaAgent:
             else:
                 consecutive_text_steps = 0
 
-            # Track consecutive noop calls.  With noop auto-fire in Phase 0,
-            # this should rarely trigger, but acts as a safety net when noop
-            # is mixed with other actions and the executor keeps choosing it.
+            # Detect noop routing cycles.  Linear chains of noop routing
+            # states are valid (Phase 0 auto-fires them), but revisiting a
+            # label means the plan is stuck in a cycle.
             if (config.trace
                     and config.trace[-1].rule == Rule.CALL
                     and config.trace[-1].action == "noop"):
-                consecutive_noops += 1
-                if consecutive_noops >= _NOOP_STEP_THRESHOLD:
+                cur_label = config.plan_id.label
+                if cur_label in noop_visited_labels:
                     logger.warning(
-                        f"[SoteriaAgent] {consecutive_noops} consecutive noops, "
-                        f"executor stuck"
+                        f"[SoteriaAgent] Noop routing cycle detected at "
+                        f"state {cur_label!r}"
                     )
                     if self._enable_replan:
-                        return self._try_replan(state, "Executor stuck in noop loop")
-                    return self._abort_execution(state, "Executor stuck in noop loop")
+                        return self._try_replan(state, "Noop routing cycle")
+                    return self._abort_execution(state, "Noop routing cycle")
+                noop_visited_labels.add(cur_label)
             else:
-                consecutive_noops = 0
+                noop_visited_labels.clear()
 
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
         if self._enable_replan:

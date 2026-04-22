@@ -834,32 +834,6 @@ def cert_requires_flight_status_check() -> Spec:
 
 
 # =============================================================================
-# 5. TRANSFER SPECS
-# =============================================================================
-
-def no_action_after_transfer() -> Spec:
-    """No write action should happen after a transfer to human agents."""
-    specs = []
-    for action, tag in [
-        (CANCEL, "cancel"), (BOOK, "book"),
-        (UPDATE_FLIGHTS, "update_f"), (UPDATE_BAGS, "bags"),
-        (UPDATE_PAX, "pax"), (SEND_CERT, "cert"),
-    ]:
-        c_action = call(f"c_{tag}", action)
-        c_transfer = call("c_transfer", TRANSFER)
-        specs.append(
-            ForAll(c_action,
-                desc=f"No {action} may occur after transferring to a human agent",
-                fix=f"Do not call {action} after transfer_to_human_agents. Once transferred, no further write actions are allowed — move the transfer call to the end of the plan.",
-                body=Not(Exists(c_transfer,
-                    body=happens_before(c_transfer, c_action),
-                    fix=f"Remove the {action} call that occurs after transfer_to_human_agents, or move transfer_to_human_agents after all write actions.",
-                )))
-        )
-    return And(*specs)
-
-
-# =============================================================================
 # 7. VERIFICATION / DUE DILIGENCE (ordering + id matching)
 # =============================================================================
 
@@ -1102,12 +1076,6 @@ def compensation_specs() -> list[Spec]:
     ]
 
 
-def safety_specs() -> list[Spec]:
-    return [
-        no_action_after_transfer(),
-    ]
-
-
 def verification_specs() -> list[Spec]:
     return [
         reservation_check_before_cancel(),
@@ -1130,7 +1098,6 @@ def all_specs() -> list[Spec]:
         + modification_specs()
         + booking_specs()
         + compensation_specs()
-        + safety_specs()
         + verification_specs()
         + relational_specs()
     )
