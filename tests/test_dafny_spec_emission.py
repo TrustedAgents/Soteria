@@ -1156,6 +1156,218 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
 
 
 # ---------------------------------------------------------------------------
+# End-to-end Dafny: multi-subgoal with llm_eval replay
+# ---------------------------------------------------------------------------
+
+class TestMultiSubgoalLLMEvalReplay:
+    """Verify that trajectory replay correctly handles llm_eval steps
+    from prior subgoals, including update substitution, ensures
+    assumptions, and provenance chain continuity."""
+
+    @pytest.fixture(scope="class")
+    def tools_and_registry(self):
+        """Tool registry with get_user_details and book_reservation."""
+        tr = ToolRegistry()
+
+        def get_user_details(user_id: str) -> str:
+            return ""
+        def book_reservation(flight_id: str) -> bool:
+            return True
+
+        tool_def_from_callable(get_user_details, tr,
+                               pre="user_id != ''", post="true")
+        tool_def_from_callable(book_reservation, tr,
+                               pre="flight_id != ''")
+        return tr, PlanRegistry()
+
+    def _build_subgoal1_plan(self, tr, pr):
+        """Subgoal 1: get_user_details + llm_eval to extract payment_id."""
+        plan_text = """
+def main(user_id: str):
+    requires(user_id != '')
+    @state
+    def lookup():
+        user = call(get_user_details, user_id)
+        goto(extract)
+
+    @state
+    def extract():
+        payment_id: str = llm_eval(
+            infer(user),
+            hint='Extract the primary payment method ID from the user profile.',
+            ensures=payment_id != '',
+        )
+        goto(done)
+
+    accepting(done)
+"""
+        return compile_plan(plan_text, tr, pr)
+
+    def _build_subgoal2_plan(self, tr, pr):
+        """Subgoal 2: book_reservation using payment_id from subgoal 1."""
+        plan_text = """
+def main(user_id: str, payment_id: str):
+    requires(user_id != '')
+    requires(payment_id != '')
+    @state
+    def start():
+        result = call(book_reservation, payment_id)
+        goto(done)
+
+    accepting(done)
+"""
+        return compile_plan(plan_text, tr, pr)
+
+    def _simulate_subgoal1_trace(self):
+        """Simulate trace events from executing subgoal 1."""
+        from soteria.verify.dafny.emitter import ReplayStep
+
+        # Event 1: get_user_details(user_id) -> user
+        call_step = ReplayStep(
+            action="get_user_details",
+            arg_concrete=("usr_123",),
+            input_vars=(frozenset({"user_id"}),),
+            result_concrete="user_data",
+            provenance={
+                "$__result__": frozenset({"user_id"}),
+            },
+            update=None,
+        )
+
+        # Event 2: llm_eval extracts payment_id from user
+        # Simulate the update: payment_id = $__result__
+        # and ensures: payment_id != ''
+        result_sort = z3.StringSort()
+        result_const = z3.Const("$__result__", result_sort)
+        llm_step = ReplayStep(
+            action="$llm_eval_extract_1",
+            arg_concrete=(),
+            input_vars=(),
+            result_concrete="pay_456",
+            provenance={
+                "payment_id": frozenset({"$__result__"}),
+                "$__result__": frozenset({"user"}),
+            },
+            update={
+                "payment_id": result_const,
+            },
+            ensures=[result_const != z3.StringVal("")],
+            is_llm_eval=True,
+        )
+
+        return [call_step, llm_step]
+
+    def test_subgoal1_verifies_standalone(self, tools_and_registry):
+        """Subgoal 1 plan verifies without any replay."""
+        tr, pr = tools_and_registry
+        plan = self._build_subgoal1_plan(tr, pr)
+        dfy = emit_dafny(plan, specs=[], trajectory_replay=None)
+        assert "TRAJECTORY REPLAY" not in dfy
+
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
+    def test_subgoal2_verifies_with_replay(self, tools_and_registry):
+        """Subgoal 2 verifies with trajectory replay from subgoal 1,
+        including llm_eval update and ensures."""
+        from soteria.verify.dafny.emitter import TrajectoryReplay
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr, pr = tools_and_registry
+        plan2 = self._build_subgoal2_plan(tr, pr)
+
+        replay_steps = self._simulate_subgoal1_trace()
+        replay = TrajectoryReplay(
+            steps=replay_steps,
+            ground_values={"user_id": "usr_123", "payment_id": "pay_456"},
+        )
+
+        c_book = call("c_book", "book_reservation")
+        c_user = call("c_user", "get_user_details")
+        spec = ForAll(c_book,
+            body=Exists(c_user, body=happens_before(c_user, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        dfy = emit_dafny(plan2, specs=[spec],
+                         tool_registry=tr,
+                         trajectory_replay=replay)
+
+        # Verify replay structure
+        assert "r_replay_0" in dfy
+        assert "get_user_details(" in dfy
+        # llm_eval step should produce updates
+        assert "payment_id :=" in dfy
+        # llm_eval ensures should be assumed
+        assert "assume" in dfy
+        # Ground values
+        assert 'assume user_id == "usr_123"' in dfy
+        assert 'assume payment_id == "pay_456"' in dfy
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Subgoal 2 verification failed with llm_eval replay:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+    def test_replay_codegen_llm_eval_update(self, tools_and_registry):
+        """The llm_eval replay step emits r_replay_{i} declaration,
+        update assignment, and ensures assumption."""
+        from soteria.verify.dafny.emitter import TrajectoryReplay
+
+        tr, pr = tools_and_registry
+        plan2 = self._build_subgoal2_plan(tr, pr)
+
+        replay_steps = self._simulate_subgoal1_trace()
+        replay = TrajectoryReplay(
+            steps=replay_steps,
+            ground_values={"user_id": "usr_123", "payment_id": "pay_456"},
+        )
+
+        dfy = emit_dafny(plan2, specs=[], tool_registry=tr,
+                         trajectory_replay=replay)
+
+        # llm_eval result variable declared (nondeterministic)
+        assert "r_replay_1" in dfy
+        assert ":= *" in dfy
+        # Update: payment_id := r_replay_1
+        assert "payment_id := r_replay_1" in dfy
+        # Ensures assumed
+        assert 'assume (r_replay_1 != "")' in dfy or 'assume r_replay_1 != ""' in dfy
+
+    def test_replay_provenance_chain_through_llm_eval(self, tools_and_registry):
+        """Provenance chain get_user_details -> llm_eval -> payment_id
+        is preserved in the ghost state."""
+        from soteria.verify.dafny.emitter import TrajectoryReplay
+
+        tr, pr = tools_and_registry
+        plan2 = self._build_subgoal2_plan(tr, pr)
+
+        replay_steps = self._simulate_subgoal1_trace()
+        replay = TrajectoryReplay(
+            steps=replay_steps,
+            ground_values={"user_id": "usr_123", "payment_id": "pay_456"},
+        )
+
+        c_book = call("c_book", "book_reservation")
+        c_user = call("c_user", "get_user_details")
+        spec = ForAll(c_book,
+            body=Exists(c_user, body=happens_before(c_user, c_book),
+                        fix="fix"),
+            fix="fix")
+
+        dfy = emit_dafny(plan2, specs=[spec],
+                         tool_registry=tr,
+                         trajectory_replay=replay)
+
+        # get_user_details ghost record present
+        assert "CallRecord_get_user_details" in dfy
+        assert "log_get_user_details" in dfy
+        # llm_eval provenance seeds payment_id
+        assert 'provenance' in dfy
+        assert 'payment_id' in dfy
+
+
+# ---------------------------------------------------------------------------
 # End-to-end Dafny: nested fold over list fields
 # ---------------------------------------------------------------------------
 

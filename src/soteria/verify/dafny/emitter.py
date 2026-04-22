@@ -291,6 +291,19 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     plan = ctx.plan
     lines: list[str] = []
 
+    # Determine which plan inputs are assigned by replay updates —
+    # these become local variables instead of method parameters.
+    replay_obj: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
+    replay_assigned: set[str] = set()
+    if replay_obj:
+        plan_input_set_ra = set(plan.input_names or [])
+        for step in replay_obj.steps:
+            if step.update:
+                for uname in step.update:
+                    if uname in plan_input_set_ra:
+                        replay_assigned.add(uname)
+    ctx._replay_assigned_inputs = replay_assigned  # type: ignore[attr-defined]
+
     # Method signature
     input_params = _build_input_params(plan, ctx)
     output_params = _build_output_params(plan, ctx)
@@ -323,10 +336,11 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     lines.extend(hoisted)
 
     # Hoist variables introduced by replay updates that aren't in the
-    # new plan's declarations (intermediate variables from the old plan).
+    # new plan's declarations (intermediate variables from the old plan),
+    # plus replay-assigned inputs (removed from method parameters).
     replay_for_hoist: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
     if replay_for_hoist:
-        declared = set(plan.input_names or [])
+        declared = set(plan.input_names or []) - replay_assigned
         for sl in plan.states:
             declared |= set(plan.typing_ctx.get(sl, {}).keys())
         for step in replay_for_hoist.steps:
@@ -716,8 +730,13 @@ def _emit_trajectory_replay(
 
 
 def _build_input_params(plan: Plan, ctx: EmitterContext) -> list[str]:
+    # Plan inputs that are assigned by replay updates become local
+    # variables, not method parameters.
+    replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
     params = []
     for name in plan.input_names:
+        if name in replay_assigned:
+            continue
         if name in plan.typing_ctx.get(plan.initial_label, {}):
             sort = plan.typing_ctx[plan.initial_label][name]
             dfy_type = z3_sort_to_dafny(sort, ctx.decls)
@@ -734,9 +753,27 @@ def _build_output_params(plan: Plan, ctx: EmitterContext) -> list[str]:
 
 
 def _build_requires(plan: Plan, ctx: EmitterContext) -> list[str]:
+    replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
+    replay = getattr(ctx, 'trajectory_replay', None)
+    typing = plan.typing_ctx.get(plan.initial_label, {})
     clauses = []
     for var, constraint in plan.input_constraints.items():
-        dfy = z3_expr_to_dafny(constraint, ctx.expr_ctx)
+        subst = constraint
+        # For replay-assigned inputs, substitute the variable with its
+        # concrete ground value so the requires becomes a tautology
+        # (the variable is no longer a method parameter).
+        if var in replay_assigned and replay and var in replay.ground_values:
+            sort = typing.get(var)
+            if sort is not None:
+                try:
+                    from soteria.utils.z3_eval import to_z3
+                    concrete = to_z3(replay.ground_values[var], sort)
+                    var_const = z3.Const(var, sort)
+                    subst = z3.substitute(subst, (var_const, concrete))
+                    subst = z3.simplify(subst)
+                except Exception:
+                    pass
+        dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
         if dfy != "true":
             clauses.append(dfy)
     return clauses
@@ -759,7 +796,8 @@ def _build_ensures(plan: Plan, ctx: EmitterContext) -> list[str]:
 def _emit_hoisted_vars(plan: Plan, ctx: EmitterContext) -> list[str]:
     """Declare all non-input plan variables at method top level."""
     lines = []
-    declared: set[str] = set(plan.input_names)
+    replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
+    declared: set[str] = set(plan.input_names) - replay_assigned
 
     for state_label in plan.states:
         type_ctx = plan.typing_ctx.get(state_label, {})
