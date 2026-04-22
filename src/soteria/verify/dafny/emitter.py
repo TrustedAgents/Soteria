@@ -423,15 +423,22 @@ def _emit_replay_updates(
         subst = expr
         # Replace $__result__ (and accessor-prefixed variants like
         # $__result__._f_field) with the replay result variable.
-        if result_sort is not None:
-            for fv_name in _free_vars(subst):
-                if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
-                    try:
-                        old_c = z3.Const(fv_name, result_sort)
-                        new_c = z3.Const(result_var, result_sort)
-                        subst = z3.substitute(subst, (old_c, new_c))
-                    except Exception:
-                        pass
+        # The sort may come from the contract, or be inferred from
+        # the Z3 constant itself (needed for llm_eval steps that
+        # have no tool contract).
+        for fv_name in _free_vars(subst):
+            if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
+                fv_sort = result_sort
+                if fv_sort is None:
+                    fv_sort = _find_const_sort(subst, fv_name)
+                if fv_sort is None:
+                    continue
+                try:
+                    old_c = z3.Const(fv_name, fv_sort)
+                    new_c = z3.Const(result_var, fv_sort)
+                    subst = z3.substitute(subst, (old_c, new_c))
+                except Exception:
+                    pass
         try:
             dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
             lines.append(f"{indent}{safe} := {dfy};")
@@ -464,6 +471,25 @@ def _emit_replay_provenance_only(
         lines.append(f"{indent}    {pu}")
     lines.append(f"{indent});")
     return lines
+
+
+def _find_const_sort(expr: z3.ExprRef, name: str) -> z3.SortRef | None:
+    """Find the sort of a named constant in a Z3 expression tree."""
+    if z3.is_const(expr) and expr.decl().arity() == 0:
+        if expr.decl().name() == name:
+            return expr.sort()
+        return None
+    if z3.is_app(expr):
+        # Check if any child is an application of the named constant
+        # (e.g., accessor applied to it).
+        for i in range(expr.num_args()):
+            child = expr.arg(i)
+            if z3.is_const(child) and child.decl().name() == name:
+                return child.sort()
+            found = _find_const_sort(child, name)
+            if found is not None:
+                return found
+    return None
 
 
 def _emit_trajectory_replay(
@@ -500,12 +526,34 @@ def _emit_trajectory_replay(
     for i, step in enumerate(replay.steps):
         # --- LLM_EVAL steps: provenance + updates + assume ensures ---
         if step.is_llm_eval:
+            from soteria import RESULT_VAR_NAME
             lines.append(f"{indent}// Replay step {i}: llm_eval ({step.action})")
+            # Declare r_replay_{i} if updates or ensures reference $__result__.
+            result_var = f"r_replay_{i}"
+            result_sort_llm: z3.SortRef | None = None
+            all_exprs = list((step.update or {}).values()) + (step.ensures or [])
+            for _expr in all_exprs:
+                result_sort_llm = _find_const_sort(_expr, RESULT_VAR_NAME)
+                if result_sort_llm is not None:
+                    break
+            if result_sort_llm is not None:
+                dfy_sort = z3_sort_to_dafny(result_sort_llm, ctx.decls)
+                lines.append(f"{indent}var {result_var}: {dfy_sort} := *;")
             lines.extend(_emit_replay_updates(ctx, step, i, indent))
             if step.ensures:
                 for ens_expr in step.ensures:
+                    subst_ens = ens_expr
+                    if result_sort_llm is not None:
+                        for fv_name in _free_vars(subst_ens):
+                            if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
+                                try:
+                                    old_c = z3.Const(fv_name, result_sort_llm)
+                                    new_c = z3.Const(result_var, result_sort_llm)
+                                    subst_ens = z3.substitute(subst_ens, (old_c, new_c))
+                                except Exception:
+                                    pass
                     try:
-                        dfy = z3_expr_to_dafny(ens_expr, ctx.expr_ctx)
+                        dfy = z3_expr_to_dafny(subst_ens, ctx.expr_ctx)
                         if dfy != "true":
                             lines.append(f"{indent}assume {dfy};")
                     except Exception:
