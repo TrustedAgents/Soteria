@@ -1196,8 +1196,7 @@ class SoteriaAgent:
                 # write actions were accomplished in this sub-goal (the
                 # transfer was purely a fallback), allow the agent to
                 # continue.  But if write actions happened before the
-                # transfer, or the specs prohibit actions after transfer,
-                # respect the termination to maintain conformance.
+                # transfer, respect the termination.
                 write_actions = self.tool_registry.write_actions
                 has_writes = any(
                     ev.rule == Rule.CALL
@@ -1354,7 +1353,7 @@ class SoteriaAgent:
             logger.info(
                 f"[SoteriaAgent] Halt → attempting replan: {halt_reason}"
             )
-            return self._try_replan(state, halt_reason)
+            return self._try_replan(state, halt_reason, is_halt=True)
 
         self._clear_pgas(state)
 
@@ -1448,6 +1447,8 @@ class SoteriaAgent:
         self,
         state: SoteriaAgentState,
         error: str,
+        *,
+        is_halt: bool = False,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
         """Fix the plan and retry.  Falls back to _abort_execution."""
         if state.replan_count >= self._max_replans:
@@ -1504,8 +1505,6 @@ class SoteriaAgent:
         # Collect failing sub-plan sources from the trace so the
         # replanner can see what went wrong inside invoked sub-plans.
         failed_subplan_sources = self._collect_failed_subplan_sources(trace)
-
-        is_halt = "Plan halted" in error
 
         fix_feedback = (
             f"\n\nThe plan failed at RUNTIME and needs to be FIXED.\n\n"
