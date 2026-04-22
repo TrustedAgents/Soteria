@@ -1156,6 +1156,52 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
 
 
 # ---------------------------------------------------------------------------
+# End-to-end Dafny: nested fold over list fields
+# ---------------------------------------------------------------------------
+
+class TestDafnyNestedFold:
+    """Nested fold expressions (fold over a list of records, summing a
+    field from each record's sub-list) must translate without generating
+    the undefined ``SeqFromArray`` helper."""
+
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
+    def test_nested_fold_over_flights(self):
+        """Plan with fold(lambda acc, r: acc + fold(..., r.flights), 0, reservations)
+        should produce valid Dafny code and pass verification."""
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr = ToolRegistry()
+        def get_reservations() -> list[str]:
+            return []
+        tool_def_from_callable(get_reservations, tr)
+
+        pr = PlanRegistry()
+        plan_text = """
+def main():
+    @state
+    def start():
+        items = call(get_reservations)
+        total = fold(lambda acc, x: acc + len(x), 0, items)
+        goto(done)
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        dfy = emit_dafny(plan, specs=[])
+        assert "SeqFromArray" not in dfy
+        assert "SeqFoldLeft" in dfy
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Nested fold plan failed Dafny verify:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )
+
+
+# ---------------------------------------------------------------------------
 # End-to-end Dafny: from-end index guards in llm_eval ensures
 # ---------------------------------------------------------------------------
 

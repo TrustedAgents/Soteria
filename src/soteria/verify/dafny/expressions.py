@@ -328,6 +328,13 @@ def _translate_list_constructor(
     elems_arg = args[0]
     len_arg = args[1]
 
+    # Identity: mk_list(list_elems(x), list_len(x)) → x
+    if (_is_list_elems_access(elems_arg)
+            and z3.is_app(len_arg) and len_arg.decl().name() == "list_len"
+            and len_arg.num_args() == 1
+            and elems_arg.arg(0).eq(len_arg.arg(0))):
+        return _e(elems_arg.arg(0), ctx)
+
     # Store pattern → append or set
     if z3.is_app(elems_arg) and elems_arg.decl().kind() == z3.Z3_OP_STORE:
         return _translate_list_store(elems_arg, len_arg, ctx)
@@ -784,13 +791,14 @@ def _translate_fold(name: str, args: list[z3.ExprRef], ctx: ExprContext) -> str:
     ctx.helpers_needed.add(helper)
 
     init_dfy = _e(init, ctx)
-    # args[2] is the elems array, args[3] is the length
-    # We need to pass a seq to the helper — reconstruct via list expression
-    elems_dfy = _e(args[2], ctx)
-    len_dfy = _e(args[3], ctx)
+    # args[2] is list_elems(s), args[3] is list_len(s).
+    # Recover the source list variable (already seq<T> in Dafny).
+    list_dfy = _recover_list_var(args[2], args[3], ctx)
+    if list_dfy is None:
+        list_dfy = _e(args[2], ctx)
 
     lam_dfy = _translate_lambda_as_fn(lam, is_foldi, ctx)
-    return f"{helper}({lam_dfy}, {init_dfy}, SeqFromArray({elems_dfy}, {len_dfy}))"
+    return f"{helper}({lam_dfy}, {init_dfy}, {list_dfy})"
 
 
 def _translate_count(name: str, args: list[z3.ExprRef], ctx: ExprContext) -> str:
