@@ -351,6 +351,19 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
                         dfy_type = z3_sort_to_dafny(expr.sort(), ctx.decls)
                         lines.append(f"  var {safe}: {dfy_type};")
                         declared.add(uname)
+            # Hoist variables referenced in ensures that aren't yet
+            # declared — these were constants or inputs in the old plan.
+            if step.ensures:
+                for ens in step.ensures:
+                    for fv_name in _free_vars(ens):
+                        if fv_name in declared or fv_name.startswith("$"):
+                            continue
+                        fv_sort = _find_const_sort(ens, fv_name)
+                        if fv_sort is not None:
+                            safe = _sanitize_dafny_id(fv_name)
+                            dfy_type = z3_sort_to_dafny(fv_sort, ctx.decls)
+                            lines.append(f"  var {safe}: {dfy_type};")
+                            declared.add(fv_name)
 
     ctx._specs_for_hints = specs or []  # type: ignore[attr-defined]
 
@@ -678,15 +691,42 @@ def _emit_trajectory_replay(
         # Variable updates from the transition.
         lines.extend(_emit_replay_updates(ctx, step, i, indent))
 
-    # Ground values: pin seeded plan inputs to concrete execution values.
-    # Only ground variables that are declared plan inputs.
+    # Ground values: pin seeded plan inputs and replay-referenced
+    # variables to concrete execution values.
+    # Collect all variable names that were hoisted from the replay
+    # (updates + ensures refs) — these also need grounding.
+    replay_hoisted = getattr(ctx, '_replay_assigned_inputs', set()).copy()
+    if replay:
+        for step in replay.steps:
+            if step.update:
+                for uname in step.update:
+                    replay_hoisted.add(uname)
+            if step.ensures:
+                for ens in step.ensures:
+                    replay_hoisted |= _free_vars(ens)
+    groundable = plan_input_set | replay_hoisted
     if replay.ground_values:
         lines.append(f"{indent}// === GROUND VALUES (concrete execution context) ===")
         typing = plan.typing_ctx.get(plan.initial_label, {})
         for var_name, value in sorted(replay.ground_values.items()):
-            if var_name not in plan_input_set:
+            if var_name not in groundable:
                 continue
             sort = typing.get(var_name)
+            # For variables hoisted from replay ensures/updates,
+            # the sort may not be in the plan's typing context.
+            # Search the replay expressions for it.
+            if sort is None and replay:
+                for rs in replay.steps:
+                    if rs.update and var_name in rs.update:
+                        sort = rs.update[var_name].sort()
+                        break
+                    if rs.ensures:
+                        for ens in rs.ensures:
+                            sort = _find_const_sort(ens, var_name)
+                            if sort is not None:
+                                break
+                    if sort is not None:
+                        break
             if sort is None:
                 lines.append(f"{indent}// WARN: no sort for {var_name}, skipping ground value")
                 continue

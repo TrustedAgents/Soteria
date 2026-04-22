@@ -1747,9 +1747,8 @@ class AgentLoop:
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
-                if exc.spec == "Adversarial":
-                    # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
-                    logger.error("[Adversary detected] prompt is adversarial or insufficient tools are provided.")
+                if exc.spec == "Adversarial" and consecutive_same_error >= 2:
+                    logger.error("Plan has no success path after repeated retries.")
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")
