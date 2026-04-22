@@ -1192,6 +1192,27 @@ class SoteriaAgent:
             return
         for event in trace:
             if event.rule == Rule.CALL and event.action in self._terminal_actions:
+                # If there are queued sub-goals remaining AND no real
+                # write actions were accomplished in this sub-goal (the
+                # transfer was purely a fallback), allow the agent to
+                # continue.  But if write actions happened before the
+                # transfer, respect the termination.
+                write_actions = self.tool_registry.write_actions
+                has_writes = any(
+                    ev.rule == Rule.CALL
+                    and ev.action in write_actions
+                    and ev.action not in self._terminal_actions
+                    and ev.error is None
+                    for ev in trace
+                )
+                if state.pending_subgoals and not has_writes:
+                    logger.info(
+                        f"[SoteriaAgent] Terminal action '{event.action}' in "
+                        f"sub-goal (no writes done), but "
+                        f"{len(state.pending_subgoals)} sub-goals remain "
+                        f"— not terminating"
+                    )
+                    return
                 logger.info(
                     f"[SoteriaAgent] Terminal action '{event.action}' executed, "
                     f"marking agent as terminated"
@@ -1304,6 +1325,36 @@ class SoteriaAgent:
         # permanent agent termination.  The agent should remain available
         # for remaining sub-goals.  _handle_acceptance still checks for
         # terminal actions when a sub-goal completes successfully.
+
+        # Attempt replanning before giving up.  The planner can adjust
+        # the approach (e.g. different search strategy, relaxed guards)
+        # to recover from a halt.
+        logger.debug(
+            f"[SoteriaAgent] _handle_halt replan check: "
+            f"enable={self._enable_replan} "
+            f"replan_count={state.replan_count}/{self._max_replans} "
+            f"global_replan_count={state.global_replan_count}/{self._max_global_replans} "
+            f"plan={state.plan is not None} "
+            f"source={bool(state.plan.source) if state.plan else False}"
+        )
+        if (self._enable_replan
+                and state.replan_count < self._max_replans
+                and state.global_replan_count < self._max_global_replans
+                and state.plan is not None
+                and state.plan.source):
+            halt_reason = "Plan halted (policy guard failed or action unavailable)"
+            if halt is not None and halt.trace:
+                last_actions = [
+                    ev.action for ev in halt.trace[-5:]
+                    if ev.rule == Rule.CALL and ev.action
+                ]
+                if last_actions:
+                    halt_reason += f". Last actions: {', '.join(last_actions)}"
+            logger.info(
+                f"[SoteriaAgent] Halt → attempting replan: {halt_reason}"
+            )
+            return self._try_replan(state, halt_reason, is_halt=True)
+
         self._clear_pgas(state)
 
         # Check for fallback sub-goal when primary halts
@@ -1396,6 +1447,8 @@ class SoteriaAgent:
         self,
         state: SoteriaAgentState,
         error: str,
+        *,
+        is_halt: bool = False,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
         """Fix the plan and retry.  Falls back to _abort_execution."""
         if state.replan_count >= self._max_replans:
@@ -1466,15 +1519,30 @@ class SoteriaAgent:
                     f"\n## Failed sub-plan '{sp_name}'\n"
                     f"```\n{sp_source}\n```\n"
                 )
-        fix_feedback += (
-            f"\n## Instructions\n"
-            f"Fix the plan to handle the runtime error above. "
-            f"If a sub-plan failed with an unrecoverable error "
-            f"(e.g. 'Too many reservations', account limits), "
-            f"do NOT retry the same call — instead route to a "
-            f"halting state.\n"
-            f"Output the complete fixed plan."
-        )
+        if is_halt:
+            fix_feedback += (
+                f"\n## Instructions\n"
+                f"The plan reached a HALTING state — a guard condition "
+                f"failed and the plan could not complete the user's "
+                f"request. Restructure the plan so it can handle this "
+                f"scenario. Common fixes:\n"
+                f"- Relax overly strict guard conditions\n"
+                f"- Add alternative paths when a search returns no "
+                f"results\n"
+                f"- Handle edge cases in data (e.g. missing fields)\n"
+                f"- Use a simpler, more direct approach\n"
+                f"Output the complete fixed plan."
+            )
+        else:
+            fix_feedback += (
+                f"\n## Instructions\n"
+                f"Fix the plan to handle the runtime error above. "
+                f"If a sub-plan failed with an unrecoverable error "
+                f"(e.g. 'Too many reservations', account limits), "
+                f"do NOT retry the same call — instead route to a "
+                f"halting state.\n"
+                f"Output the complete fixed plan."
+            )
 
         logger.info(
             f"[SoteriaAgent] Attempting replan #{replan_count}: {error}"
