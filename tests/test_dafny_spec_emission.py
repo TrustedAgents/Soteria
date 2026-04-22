@@ -1023,6 +1023,8 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
         result_no_replay = run_dafny_verify(dfy_no_replay, timeout_sec=120)
         assert result_no_replay.passed
 
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
     def test_dafny_verify_replay_ground_values(self, airline_tools, pr):
         """Ground values from the replay satisfy plan requires clauses."""
         from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
@@ -1063,6 +1065,8 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
             + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
         )
 
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
     def test_dafny_verify_replay_two_lookups_temporal(self, airline_tools, pr):
         """Two replayed calls preserve temporal ordering for specs."""
         from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
@@ -1124,6 +1128,8 @@ def booking(origin: str, destination: str) -> Outputs(result=bool):
             + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
         )
 
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
     def test_dafny_verify_first_subgoal_no_replay(self, airline_tools, pr):
         """First subgoal with no trajectory — same behavior as before."""
         from soteria.verify.dafny.driver import run_dafny_verify

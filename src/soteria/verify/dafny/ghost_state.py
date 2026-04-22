@@ -271,83 +271,107 @@ def _emit_provenance_hints(
     return lines
 
 
+def build_provenance_updates_from_dict(
+    provenance: dict[str, frozenset[str]],
+    safe_action: str,
+) -> list[str]:
+    """Build Dafny provenance map update fragments from a provenance dict.
+
+    Shared by both normal plan ghost updates and trajectory replay.
+
+    Parameters
+    ----------
+    provenance : dict[str, frozenset[str]]
+        Output-var → input-vars dependency map (same format as
+        ``TraceEvent.provenance``).
+    safe_action : str
+        Sanitized action name for the ``"{action}.result"`` tag.
+
+    Returns
+    -------
+    list[str]
+        Dafny map-update fragments like
+        ``["{var}" := {"{action}.result"}]``.
+    """
+    from soteria import RESULT_VAR_NAME
+    updates: list[str] = []
+    for out_var, deps in provenance.items():
+        if out_var.startswith("$"):
+            continue
+        safe_var = _sanitize_dafny_id(out_var)
+        # Determine provenance sources: deps that reference $__result__
+        # trace to the action result; other deps inherit from their
+        # own provenance entries.
+        has_result_dep = any(
+            d == RESULT_VAR_NAME or d.startswith(RESULT_VAR_NAME)
+            or d.startswith("$__foreach")
+            for d in deps
+        )
+        non_result_deps = sorted(
+            d for d in deps
+            if d != RESULT_VAR_NAME and not d.startswith("$")
+        )
+        parts: list[str] = []
+        if has_result_dep:
+            parts.append(f'{{"{safe_action}.result"}}')
+        for v in non_result_deps:
+            parts.append(
+                f'(if "{_sanitize_dafny_id(v)}" in gs.provenance '
+                f'then gs.provenance["{_sanitize_dafny_id(v)}"] else {{}})'
+            )
+        if parts:
+            union = " + ".join(parts)
+            updates.append(f'["{safe_var}" := {union}]')
+    return updates
+
+
 def _build_provenance_updates(
     t: Transition,
     safe_action: str,
     ctx: ExprContext,
 ) -> list[str]:
-    """Build provenance map update fragments for a transition."""
+    """Build provenance map update fragments for a transition.
+
+    Delegates to :func:`build_provenance_updates_from_dict` after
+    computing the provenance dict from the transition's structure.
+    """
     from soteria import RESULT_VAR_NAME
-    updates: list[str] = []
+    prov: dict[str, frozenset[str]] = {}
 
-    # Result variable gets fresh provenance from this action
     result_var_name = t.result_var_name()
-    safe_result = _sanitize_dafny_id(result_var_name)
-    updates.append(f'["{safe_result}" := {{"{safe_action}.result"}}]')
+    prov[result_var_name] = frozenset({RESULT_VAR_NAME})
 
-    # Updated variables
     for uname, expr in t.update.items():
-        fv = _free_vars(expr)
-        safe_uname = _sanitize_dafny_id(uname)
-        if RESULT_VAR_NAME in fv or "$__foreach_results__" in fv:
-            updates.append(f'["{safe_uname}" := {{"{safe_action}.result"}}]')
-        else:
-            sources = [v for v in sorted(fv)
-                       if v != RESULT_VAR_NAME and not v.startswith("$")]
-            if sources:
-                src_parts = " + ".join(
-                    f'(if "{_sanitize_dafny_id(v)}" in gs.provenance '
-                    f'then gs.provenance["{_sanitize_dafny_id(v)}"] else {{}})'
-                    for v in sources
-                )
-                updates.append(f'["{safe_uname}" := {src_parts}]')
+        prov[uname] = _free_vars(expr)
 
-    return updates
+    return build_provenance_updates_from_dict(prov, safe_action)
 
 
 def _build_llm_eval_provenance(t: Transition) -> list[str]:
     """Build provenance updates for a $llm_eval transition.
 
-    The llm_eval has no Dafny method call but its updated variables
-    derive from input variables.  Each updated variable inherits the
-    union of its input variables' provenance.
+    Delegates to :func:`build_provenance_updates_from_dict` after
+    computing the provenance dict from the transition's update
+    expressions and argument variables.
     """
     from soteria import RESULT_VAR_NAME
-    updates: list[str] = []
+    prov: dict[str, frozenset[str]] = {}
 
     for uname, expr in t.update.items():
         if uname.startswith("$"):
             continue
-        safe_uname = _sanitize_dafny_id(uname)
-        # Collect all non-internal free variables as provenance sources.
-        # For llm_eval, the ensures clause references input vars (e.g.,
-        # user, payment_id).  Also include the llm_eval's own input
-        # args from the spec's infer(...) call.
         fv = _free_vars(expr)
-        sources = sorted(v for v in fv
-                         if v != RESULT_VAR_NAME and not v.startswith("$"))
-
-        # Also collect free vars from the transition's arguments,
-        # which represent the data flowing into the llm_eval.
+        deps: set[str] = set(fv)
         for arg in t.args:
             if isinstance(arg, Var):
-                sources.append(arg.name)
+                deps.add(arg.name)
             elif z3.is_expr(arg):
-                arg_fv = _free_vars(arg)
-                sources.extend(v for v in arg_fv
-                               if v != RESULT_VAR_NAME
-                               and not v.startswith("$"))
-        sources = sorted(set(sources))
+                deps |= _free_vars(arg)
+        deps.discard(RESULT_VAR_NAME)
+        deps = {d for d in deps if not d.startswith("$")}
+        prov[uname] = frozenset(deps)
 
-        if sources:
-            src_parts = " + ".join(
-                f'(if "{_sanitize_dafny_id(v)}" in gs.provenance '
-                f'then gs.provenance["{_sanitize_dafny_id(v)}"] else {{}})'
-                for v in sources
-            )
-            updates.append(f'["{safe_uname}" := {src_parts}]')
-
-    return updates
+    return build_provenance_updates_from_dict(prov, _sanitize_dafny_id(t.action))
 
 
 def emit_initial_ghost_state(indent: str = "    ") -> str:

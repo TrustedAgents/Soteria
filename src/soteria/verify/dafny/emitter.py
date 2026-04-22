@@ -28,6 +28,7 @@ from soteria.verify.dafny.contracts import emit_tool_methods
 from soteria.verify.dafny.ghost_state import (
     emit_ghost_update, emit_initial_ghost_state,
     collect_spec_actions, emit_ghost_state_datatype,
+    build_provenance_updates_from_dict,
 )
 from soteria.verify.language.pgraph import _free_vars
 
@@ -440,10 +441,8 @@ def _emit_replay_updates(
 
 
 def _emit_replay_provenance_only(
-    ctx: EmitterContext,
     step: ReplayStep,
     indent: str,
-    plan_input_set: set[str],
 ) -> list[str]:
     """Seed ghost provenance from a replay step without a ghost record.
 
@@ -453,38 +452,17 @@ def _emit_replay_provenance_only(
     if not step.provenance:
         return []
 
+    safe = _sanitize_dafny_id(step.action)
+    prov_updates = build_provenance_updates_from_dict(step.provenance, safe)
+    if not prov_updates:
+        return []
+
     lines: list[str] = []
-    prov_updates: list[str] = []
-    for out_var, deps in step.provenance.items():
-        if out_var.startswith("$"):
-            continue
-        safe_var = _sanitize_dafny_id(out_var)
-        # Collect the action.result tags from the deps' provenance.
-        # LLM_EVAL provenance maps output vars → input vars.
-        # The input vars inherit provenance from preceding replay steps.
-        dep_tags: set[str] = set()
-        for dep in deps:
-            if dep.startswith("$__result__"):
-                dep_tags.add(f'"{_sanitize_dafny_id(step.action)}.result"')
-            else:
-                dep_tags.add(f'(if "{_sanitize_dafny_id(dep)}" in gs.provenance '
-                             f'then gs.provenance["{_sanitize_dafny_id(dep)}"] '
-                             f'else {{}})')
-        if dep_tags:
-            union = " + ".join(sorted(dep_tags))
-            prov_updates.append(
-                f'["{safe_var}" := (if "{safe_var}" in gs.provenance '
-                f'then gs.provenance["{safe_var}"] else {{}}) '
-                f'+ {union}]'
-            )
-
-    if prov_updates:
-        lines.append(f"{indent}gs := gs.(")
-        lines.append(f"{indent}  provenance := gs.provenance")
-        for pu in prov_updates:
-            lines.append(f"{indent}    {pu}")
-        lines.append(f"{indent});")
-
+    lines.append(f"{indent}gs := gs.(")
+    lines.append(f"{indent}  provenance := gs.provenance")
+    for pu in prov_updates:
+        lines.append(f"{indent}    {pu}")
+    lines.append(f"{indent});")
     return lines
 
 
@@ -533,7 +511,7 @@ def _emit_trajectory_replay(
                     except Exception:
                         pass
             lines.extend(
-                _emit_replay_provenance_only(ctx, step, indent, plan_input_set)
+                _emit_replay_provenance_only(step, indent)
             )
             continue
 
@@ -604,18 +582,10 @@ def _emit_trajectory_replay(
         record_type = f"CallRecord_{safe}"
         record_expr = f"{record_type}({', '.join(record_fields)})"
 
-        # Provenance seeding in ghost state.
-        prov_updates: list[str] = []
-        if step.provenance:
-            for out_var, deps in step.provenance.items():
-                if out_var.startswith("$"):
-                    continue
-                safe_var = _sanitize_dafny_id(out_var)
-                prov_updates.append(
-                    f'["{safe_var}" := (if "{safe_var}" in gs.provenance '
-                    f'then gs.provenance["{safe_var}"] else {{}}) '
-                    f'+ {{"{safe}.result"}}]'
-                )
+        # Provenance seeding in ghost state — reuses shared helper.
+        prov_updates = build_provenance_updates_from_dict(
+            step.provenance, safe,
+        ) if step.provenance else []
 
         lines.append(f"{indent}gs := gs.(")
         lines.append(f"{indent}  step := gs.step + 1,")
