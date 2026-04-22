@@ -517,17 +517,26 @@ def _emit_trajectory_replay(
 
         # --- CALL steps: method call + ghost record ---
         contract = plan.contracts.get(step.action)
-        if contract is None:
-            # No contract — only replay updates if present.
-            if step.update:
-                lines.append(f"{indent}// Replay step {i}: {step.action} (no contract, updates only)")
+        emit_method_call = (
+            contract is not None and step.action in replay_act_set
+        )
+        if not emit_method_call:
+            # Not spec-relevant or no contract — replay updates only.
+            # Declare r_replay_{i} with the concrete result value so
+            # update expressions that reference $__result__ can resolve.
+            if step.update and contract is not None:
+                result_sort = z3_sort_to_dafny(contract.result.sort(), ctx.decls)
+                result_var = f"r_replay_{i}"
+                try:
+                    lit = _val_to_dafny(step.result_concrete, contract.result.sort(), ctx.expr_ctx)
+                    lines.append(f"{indent}// Replay step {i}: {step.action} (updates only)")
+                    lines.append(f"{indent}var {result_var}: {result_sort} := {lit};")
+                except (TypeError, ValueError, z3.z3.Z3Exception):
+                    lines.append(f"{indent}// Replay step {i}: {step.action} (updates only)")
+                    lines.append(f"{indent}var {result_var}: {result_sort} := *; // WARN: could not convert result")
                 lines.extend(_emit_replay_updates(ctx, step, i, indent))
-            continue
-        if step.action not in replay_act_set:
-            # Not spec-relevant — only replay updates.
-            if step.update:
-                lines.append(f"{indent}// Replay step {i}: {step.action} (not spec-relevant, updates only)")
-                lines.extend(_emit_replay_updates(ctx, step, i, indent))
+            elif step.update:
+                lines.append(f"{indent}// Replay step {i}: {step.action} (no contract, skipping updates)")
             continue
 
         safe = _sanitize_dafny_id(step.action)
