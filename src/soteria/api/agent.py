@@ -324,7 +324,12 @@ class _ExecutorAgent:
         return [a for a in actions if a != "noop"]
 
     def _build_plan_context(self) -> str:
-        """Build a rich plan-context string for the current step."""
+        """Build a rich plan-context string for the current step.
+
+        Shows the current state, variable bindings, and available
+        transitions with resolved argument values so the executor can
+        see exactly what data will be passed.
+        """
         label = self.current_label
         enabled = set(self._enabled_actions())
         outgoing = self.plan.transitions_from(label)
@@ -335,16 +340,38 @@ class _ExecutorAgent:
             var_lines = [f"  {k} = {v!r}" for k, v in self.context.items() if not k.startswith("$__result__")]
             lines.append("Variables:\n" + "\n".join(var_lines))
 
-        # Only show enabled transitions
+        # Only show enabled transitions with resolved argument values
         lines.append("Available actions:")
         for t in outgoing:
             if t.action not in enabled:
                 continue
+            # Show raw arg names
             args_str = ", ".join(
-                f"{a.name}" if isinstance(a, Var) else a
+                f"{a.name}" if isinstance(a, Var) else repr(a)
                 for a in t.raw_args
             )
-            lines.append(f"  {t.action}({args_str}) -> {t.dst}")
+            line = f"  {t.action}({args_str}) -> {t.dst}"
+
+            # Show what the variables resolve to in this context
+            resolved_parts = []
+            for a in t.raw_args:
+                if isinstance(a, Var) and a.name in self.context:
+                    val = self.context[a.name]
+                    val_str = repr(val)
+                    if len(val_str) > 80:
+                        val_str = val_str[:77] + "..."
+                    resolved_parts.append(f"{a.name}={val_str}")
+            if resolved_parts:
+                line += f"  [{', '.join(resolved_parts)}]"
+
+            # Show guard condition if any
+            if t.guard is not None:
+                guard_str = str(t.guard)
+                if len(guard_str) > 100:
+                    guard_str = guard_str[:97] + "..."
+                line += f"\n    guard: {guard_str}"
+
+            lines.append(line)
 
         return "\n".join(lines)
 
