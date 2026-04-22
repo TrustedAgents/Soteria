@@ -496,6 +496,35 @@ class PGAS:
                         return result
                     return result
 
+            # Auto-fire noop-only states (routing transitions).
+            # When all guard-enabled transitions at the current state are
+            # noop, fire the first one without consulting the executor LLM.
+            typing_ctx = self.plan.typing_ctx.get(label, {})
+            guard_enabled = [
+                t for t in self.plan.transitions_from(label)
+                if _eval_guard(t.guard, sigma, typing_ctx)
+            ]
+            non_noop = [t for t in guard_enabled if t.action != "noop"]
+            noop_enabled = [t for t in guard_enabled if t.action == "noop"]
+            if not non_noop and noop_enabled:
+                t = noop_enabled[0]
+                new_sigma = _apply_update(
+                    sigma, t.update, None, 0,
+                    typing_ctx,
+                    self.tool_registry.nominal_pyty_ctx,
+                )
+                logger.info(
+                    f"[Rule 6] Auto-fire noop  {label} -> {t.dst}"
+                )
+                return _next(
+                    TraceEvent(
+                        rule=Rule.CALL, src_label=label, action="noop",
+                        args=(), dst_label=t.dst,
+                    ),
+                    new_label=t.dst,
+                    new_sigma=new_sigma,
+                )
+
         # ==============================================================
         # Phase 1: pending action  δ = (τ, V̄)  → Rules 3, 3a, 3b, 3c
         # ==============================================================

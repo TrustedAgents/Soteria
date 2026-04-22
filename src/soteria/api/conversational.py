@@ -263,6 +263,9 @@ class SoteriaAgentState:
 # considers the executor stuck and surfaces the text to the caller.
 _TEXT_STEP_THRESHOLD = 5
 
+# Maximum consecutive noop calls before the executor is considered stuck.
+_NOOP_STEP_THRESHOLD = 3
+
 # Maximum number of read-only tool lookups the response agent can chain
 # in a single turn before falling through to the planner.
 _MAX_READ_ONLY_LOOKUPS = 5
@@ -1054,6 +1057,7 @@ class SoteriaAgent:
         """
         max_internal_steps = 50
         consecutive_text_steps = 0
+        consecutive_noops = 0
         pgas = state.pgas
         config = state.pgas_config
 
@@ -1119,6 +1123,24 @@ class SoteriaAgent:
                         return resp, state
             else:
                 consecutive_text_steps = 0
+
+            # Track consecutive noop calls.  With noop auto-fire in Phase 0,
+            # this should rarely trigger, but acts as a safety net when noop
+            # is mixed with other actions and the executor keeps choosing it.
+            if (config.trace
+                    and config.trace[-1].rule == Rule.CALL
+                    and config.trace[-1].action == "noop"):
+                consecutive_noops += 1
+                if consecutive_noops >= _NOOP_STEP_THRESHOLD:
+                    logger.warning(
+                        f"[SoteriaAgent] {consecutive_noops} consecutive noops, "
+                        f"executor stuck"
+                    )
+                    if self._enable_replan:
+                        return self._try_replan(state, "Executor stuck in noop loop")
+                    return self._abort_execution(state, "Executor stuck in noop loop")
+            else:
+                consecutive_noops = 0
 
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
         if self._enable_replan:
@@ -1278,7 +1300,12 @@ class SoteriaAgent:
         action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config, trace)
-        self._check_terminal_actions(state, trace)
+        # Do NOT call _check_terminal_actions here.  A halted sub-goal
+        # means the plan couldn't complete — transfer_to_human_agents in
+        # a halted plan path is an escalation for *this* sub-goal, not a
+        # permanent agent termination.  The agent should remain available
+        # for remaining sub-goals.  _handle_acceptance still checks for
+        # terminal actions when a sub-goal completes successfully.
         self._clear_pgas(state)
 
         # Check for fallback sub-goal when primary halts

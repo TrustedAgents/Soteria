@@ -339,7 +339,8 @@ def main():
     )
     parser.add_argument("--planner_model", type=str, default=None)
     parser.add_argument("--executor_model", type=str, default=None)
-    parser.add_argument("--user_model", type=str, default="openai/gpt-4o-mini")
+    parser.add_argument("--user_model", type=str, default=None,
+                        help="User simulator model (default: derived from --model)")
     parser.add_argument("--temperature", type=float, default=0.2,
                         help="Sampling temperature (default: 0.2 for deterministic task execution)")
     parser.add_argument(
@@ -379,6 +380,20 @@ def main():
                         help="Resume from checkpoint if available")
 
     args = parser.parse_args()
+
+    # ------------------------------------------------------------------
+    # Derive user_model from --model if not explicitly set
+    # ------------------------------------------------------------------
+    if args.user_model is None:
+        provider = args.model.split("/")[0].lower() if "/" in args.model else ""
+        if provider == "snowflake":
+            # Snowflake Cortex is OpenAI-compatible; litellm's native
+            # snowflake/ path requires JWT sub claims that programmatic
+            # access tokens lack.  Route through openai/ prefix instead.
+            model_name = args.model.split("/", 1)[1]
+            args.user_model = f"openai/{model_name}"
+        else:
+            args.user_model = args.model
 
     # ------------------------------------------------------------------
     # Resolve API key

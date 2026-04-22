@@ -225,7 +225,15 @@ def resolve_base_url(
         return base_url
 
     settings = load_settings(provider=_provider_key_from_model(model))
-    return settings.get("base_url")
+    url = settings.get("base_url")
+    # Normalize Snowflake hostnames: underscores → dashes (SSL compat)
+    if url and _provider_key_from_model(model) == "snowflake":
+        from urllib.parse import urlparse, urlunparse
+        _parsed = urlparse(url)
+        if "_" in (_parsed.hostname or ""):
+            _fixed = _parsed._replace(netloc=_parsed.netloc.replace("_", "-"))
+            url = urlunparse(_fixed)
+    return url
 
 
 def setup_litellm_env(model: str | None = None) -> None:
@@ -274,6 +282,15 @@ def setup_litellm_env(model: str | None = None) -> None:
         if api_key:
             os.environ["SNOWFLAKE_JWT"] = api_key
         if base_url:
+            # Snowflake hostnames must not contain underscores — SSL certs
+            # are issued for dash-separated names.  Normalise automatically
+            # so users don't hit recurring certificate-mismatch errors.
+            from urllib.parse import urlparse, urlunparse
+            _parsed = urlparse(base_url)
+            if "_" in (_parsed.hostname or ""):
+                _fixed = _parsed._replace(netloc=_parsed.netloc.replace("_", "-"))
+                base_url = urlunparse(_fixed)
+                logger.debug(f"Normalized Snowflake base_url underscores to dashes: {base_url}")
             os.environ["SNOWFLAKE_API_BASE"] = base_url
             # Extract account_id from base_url for litellm
             import re
