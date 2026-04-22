@@ -29,6 +29,7 @@ from soteria.verify.dafny.ghost_state import (
     emit_ghost_update, emit_initial_ghost_state,
     collect_spec_actions, emit_ghost_state_datatype,
 )
+from soteria.verify.language.pgraph import _free_vars
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +423,7 @@ def _emit_replay_updates(
         # Replace $__result__ (and accessor-prefixed variants like
         # $__result__._f_field) with the replay result variable.
         if result_sort is not None:
-            for fv_name in _expr_free_names(subst):
+            for fv_name in _free_vars(subst):
                 if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
                     try:
                         old_c = z3.Const(fv_name, result_sort)
@@ -485,19 +486,6 @@ def _emit_replay_provenance_only(
         lines.append(f"{indent});")
 
     return lines
-
-
-def _expr_free_names(expr: z3.ExprRef) -> set[str]:
-    """Extract free variable names from a Z3 expression."""
-    names: set[str] = set()
-    if z3.is_const(expr) and expr.decl().arity() == 0:
-        name = expr.decl().name()
-        if isinstance(name, str) and "!" not in name:
-            names.add(name)
-    elif z3.is_app(expr):
-        for i in range(expr.num_args()):
-            names |= _expr_free_names(expr.arg(i))
-    return names
 
 
 def _emit_trajectory_replay(
@@ -970,7 +958,7 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
                 result_const = z3.Const(result_var, t.return_type)
                 rv_const = z3.Const(RESULT_VAR_NAME, t.return_type)
                 subst = z3.substitute(subst, (rv_const, result_const))
-                for fv_name in list(_expr_free_names(subst)):
+                for fv_name in list(_free_vars(subst)):
                     if fv_name.startswith(RESULT_VAR_NAME):
                         old_c = z3.Const(fv_name, t.return_type)
                         subst = z3.substitute(subst, (old_c, result_const))
@@ -978,7 +966,7 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
             # Map $__foreach_results__ and $__result__ to foreach_results_{tid}
             result_sort = t.foreach_spec.result_sort
             foreach_var = z3.Const(f"foreach_results_{ctx.tid(t)}", result_sort)
-            for fv_name in _expr_free_names(subst):
+            for fv_name in _free_vars(subst):
                 if fv_name == "$__foreach_results__" or fv_name.startswith(RESULT_VAR_NAME):
                     old_c = z3.Const(fv_name, result_sort)
                     subst = z3.substitute(subst, (old_c, foreach_var))
@@ -987,7 +975,7 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
             result_const = z3.Const(t.result_var_name(), t.return_type)
             clean_result = z3.Const(f"r_{action_safe}", t.return_type)
             subst = z3.substitute(subst, (result_const, clean_result))
-            for fv_name in _expr_free_names(subst):
+            for fv_name in _free_vars(subst):
                 if fv_name.startswith(RESULT_VAR_NAME):
                     old_c = z3.Const(fv_name, t.return_type)
                     subst = z3.substitute(subst, (old_c, clean_result))
@@ -1024,7 +1012,7 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
 
     # Collect free variables in ensures (excluding outputs and $__result__)
     output_names_set = set(spec.output_names)
-    ens_free = _expr_free_names(spec.ensures) if not z3.is_true(spec.ensures) else set()
+    ens_free = _free_vars(spec.ensures) if not z3.is_true(spec.ensures) else set()
     ens_free -= {RESULT_VAR_NAME}
     ens_free -= {n for n in list(ens_free) if n.startswith(RESULT_VAR_NAME)}
     ens_free -= output_names_set
@@ -1053,7 +1041,7 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
                         oname_const = z3.Const(oname, osort)
                         ens_expr = z3.substitute(ens_expr, (oname_const, accessor(result_clean)))
     # Catch remaining $__result__* references
-    for fv in list(_expr_free_names(ens_expr)):
+    for fv in list(_free_vars(ens_expr)):
         if fv.startswith(RESULT_VAR_NAME):
             old_c = z3.Const(fv, result_sort)
             ens_expr = z3.substitute(ens_expr, (old_c, result_clean))
@@ -1731,23 +1719,6 @@ def _vc_json(**kwargs) -> str:
     return f"// @vc{json.dumps(kwargs)}"
 
 
-def _expr_free_names(expr: z3.ExprRef) -> set[str]:
-    """Collect free constant names from an expression."""
-    if z3.is_var(expr):
-        return set()
-    if z3.is_const(expr) and expr.decl().arity() == 0:
-        name = expr.decl().name()
-        if isinstance(name, str) and "!" not in name:
-            return {name}
-        return set()
-    if z3.is_quantifier(expr):
-        return _expr_free_names(expr.body())
-    if z3.is_app(expr):
-        result: set[str] = set()
-        for i in range(expr.num_args()):
-            result |= _expr_free_names(expr.arg(i))
-        return result
-    return set()
 
 
 

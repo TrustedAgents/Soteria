@@ -29,26 +29,7 @@ if TYPE_CHECKING:
 RESULT_VAR_PREFIX = "$__result__"
 
 
-def _free_vars(expr: z3.ExprRef) -> set[str]:
-    """Extract free variable names from a Z3 expression.
-
-    Filters out Z3-internal names (containing ``!``).
-    """
-    if z3.is_var(expr):
-        return set()
-    if z3.is_const(expr) and expr.decl().arity() == 0:
-        name = expr.decl().name()
-        if isinstance(name, str) and "!" not in name:
-            return {name}
-        return set()
-    if z3.is_app(expr):
-        result: set[str] = set()
-        for i in range(expr.num_args()):
-            result |= _free_vars(expr.arg(i))
-        return result
-    if z3.is_quantifier(expr):
-        return _free_vars(expr.body())
-    return set()
+from soteria.verify.language.pgraph import _free_vars
 
 
 # ---------------------------------------------------------------------------
