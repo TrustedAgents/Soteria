@@ -19,6 +19,36 @@ source .venv/bin/activate
 pip install -e .
 ```
 
+## Running benchmarks
+
+### Soteria
+Tau-bench Airline (`--debug` will save snapshots of each turn of the conversation for debugging, can be omitted), use the same `<model>` for both `--model` and `--user_model`:
+```bash
+python3 python3 run_conversational.py --model <model> --user_model <model> --plan_retries 8 --temperature 0.0 --replan --max_replans 3 --domain airline --debug
+```
+
+Tau-bench Retail
+```bash
+python3 python3 run_conversational.py --model <model> --user_model <model> --plan_retries 8 --temperature 0.0 --replan --max_replans 3 --domain retail --debug
+```
+
+### NeMO Guardrail Baseline
+Tau-bench Airline (`--max_judge_retries` is similar to our `--plan_retries`)
+```bash
+python3 run_conv_baselines.py --baseline nemo_guardrail --domain airline --model <model> --temperature 0.0 --max_judge_retries 8
+```
+
+Tau-bench Retail (`--max_judge_retries` is similar to our `--plan_retries`)
+```bash
+python3 run_conv_baselines.py --baseline nemo_guardrail --domain retail --model <model> --temperature 0.0 --max_judge_retries 8
+```
+
+### No Guardrail Baseline
+Tau-bench Airline
+```bash
+python3 run_conv_baselines.py --baseline no_guardrail --domain airline --model <model>
+```
+
 ## How It Works
 
 ```
