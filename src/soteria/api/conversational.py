@@ -869,13 +869,13 @@ class SoteriaAgent:
             # tool contract.  Include them so provenance edges and
             # verified constraints are preserved in the replay.
             if event.rule == Rule.LLM_EVAL:
-                if event.provenance:
+                if event.provenance or event.update or event.ensures:
                     steps.append(ReplayStep(
                         action=event.action,
                         arg_concrete=(),
                         input_vars=(),
                         result_concrete=event.result,
-                        provenance=event.provenance,
+                        provenance=event.provenance or {},
                         update=event.update,
                         ensures=event.ensures,
                         is_llm_eval=True,
