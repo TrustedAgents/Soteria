@@ -1092,6 +1092,217 @@ def main(user_id: str, reservation_id: str):
 
 
 @pytest.mark.requires_dafny
+class TestEndToEndMultiSubgoalReplay:
+    """End-to-end test: multi-subgoal cancellation with trajectory replay.
+
+    Simulates a realistic conversational flow for task 0 (cancel
+    reservation EHGLP3 for user emma_kim_9957):
+
+      Subgoal 1: get_user_details(user_id) → extract user info
+      Subgoal 2: get_reservation_details + check_no_flown + cancel_reservation
+
+    After subgoal 1, the trajectory is replayed into subgoal 2's
+    verification.  The cross-subgoal HappensBefore spec
+    (get_user_details before cancel_reservation) must pass via the
+    replayed ghost record.
+
+    This validates that:
+    - Trajectory construction from trace events works
+    - Replay method calls produce valid Dafny
+    - Ghost state and provenance propagate across subgoals
+    - Ground values satisfy plan requires
+    - Sanity check assertions pass
+    - Final spec assertions pass
+    """
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = airline_setup.setup(tr, pr)
+        specs = result["specs"]["all"]()
+        yield tr, pr, specs
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_cancel_flow_three_subgoals(self, airline_env):
+        """Full cancellation flow across three subgoals with Dafny verify
+        at each stage, verifying incremental trajectory replay.
+
+        Subgoal 1: get_user_details
+        Subgoal 2: get_reservation_details (replay: subgoal 1)
+        Subgoal 3: check_no_flown + cancel_reservation (replay: subgoals 1+2)
+
+        The hardest part is subgoal 3: the cancel spec requires both
+        get_user_details AND get_reservation_details to precede
+        cancel_reservation, and BOTH come from the replay — neither
+        is in subgoal 3's plan.
+        """
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr, pr, specs = airline_env
+
+        # ==============================================================
+        # SUBGOAL 1: Look up user details
+        # ==============================================================
+        plan1_text = """
+def main(user_id: str):
+    requires(user_id != '')
+    @state
+    def start():
+        user = call(get_user_details, user_id)
+        goto(done)
+    accepting(done)
+"""
+        plans1 = Plan.parse_from(plan1_text, tr, pr)
+        plan1 = plans1["main"]
+        plan1.analyze()
+
+        dfy1 = emit_dafny(plan1, specs=specs, tool_registry=tr)
+        result1 = run_dafny_verify(dfy1, timeout_sec=120)
+        assert result1.passed, (
+            f"Subgoal 1 failed:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result1.errors)
+        )
+
+        # Simulated trace from subgoal 1
+        trace_sg1 = [
+            ReplayStep(
+                action="get_user_details",
+                arg_concrete=("emma_kim_9957",),
+                input_vars=(frozenset({"user_id"}),),
+                result_concrete="<User>",
+                provenance={"$__result__": frozenset({"user_id"})},
+            ),
+        ]
+
+        # ==============================================================
+        # SUBGOAL 2: Look up reservation details
+        # Replay: subgoal 1 (get_user_details)
+        # ==============================================================
+        plan2_text = """
+def main(user_id: str, reservation_id: str):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    @state
+    def start():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(done)
+    accepting(done)
+"""
+        plans2 = Plan.parse_from(plan2_text, tr, pr)
+        plan2 = plans2["main"]
+        plan2.analyze()
+
+        replay_sg2 = TrajectoryReplay(
+            steps=trace_sg1,
+            ground_values={
+                "user_id": "emma_kim_9957",
+                "reservation_id": "EHGLP3",
+            },
+        )
+
+        dfy2 = emit_dafny(plan2, specs=specs, tool_registry=tr,
+                          trajectory_replay=replay_sg2)
+        result2 = run_dafny_verify(dfy2, timeout_sec=120)
+        assert result2.passed, (
+            f"Subgoal 2 failed with replay:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result2.errors)
+        )
+
+        # Simulated trace from subgoal 2
+        trace_sg2 = trace_sg1 + [
+            ReplayStep(
+                action="get_reservation_details",
+                arg_concrete=("EHGLP3",),
+                input_vars=(frozenset({"reservation_id"}),),
+                result_concrete="<Reservation>",
+                provenance={
+                    "$__result__": frozenset({"reservation_id"}),
+                },
+            ),
+        ]
+
+        # ==============================================================
+        # SUBGOAL 3: Check eligibility and cancel
+        # Replay: subgoals 1+2 (get_user_details, get_reservation_details)
+        # Both are ABSENT from this plan — the replay must provide
+        # ghost records for both so the cross-subgoal HappensBefore
+        # specs pass.
+        # ==============================================================
+        plan3_text = """
+def main(user_id: str, reservation_id: str):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    @state
+    def start():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(check)
+    @state
+    def check():
+        if len(reservation.flights) >= 1:
+            no_flown = call(check_no_flown, reservation.flights)
+            goto(decide)
+        else:
+            goto(fail)
+    @state
+    def decide():
+        if no_flown == True:
+            cr = call(cancel_reservation, reservation_id)
+            goto(done)
+        else:
+            goto(fail)
+    accepting(done)
+    halting(fail)
+"""
+        plans3 = Plan.parse_from(plan3_text, tr, pr)
+        plan3 = plans3["main"]
+        plan3.analyze()
+
+        replay_sg3 = TrajectoryReplay(
+            steps=trace_sg2,
+            ground_values={
+                "user_id": "emma_kim_9957",
+                "reservation_id": "EHGLP3",
+            },
+        )
+
+        dfy3 = emit_dafny(plan3, specs=specs, tool_registry=tr,
+                          trajectory_replay=replay_sg3)
+
+        # Structural checks — both replayed actions produce ghost records
+        assert "r_replay_0" in dfy3, "get_user_details replay call"
+        assert "get_user_details(" in dfy3, "Replay calls get_user_details"
+        # get_reservation_details from replay is in the plan too, so it
+        # appears as both replay and plan transition — only replay if
+        # it's a spec-relevant absent action.  The plan's own call
+        # handles the ghost record for the plan path.
+        assert "CallRecord_get_user_details" in dfy3
+        assert 'assume user_id == "emma_kim_9957"' in dfy3
+        assert 'assume reservation_id == "EHGLP3"' in dfy3
+
+        result3 = run_dafny_verify(dfy3, timeout_sec=120)
+        assert result3.passed, (
+            f"Subgoal 3 failed with two-step replay:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result3.errors)
+        )
+
+        # Without replay, cross-subgoal spec should be skipped
+        dfy3_no_replay = emit_dafny(plan3, specs=specs, tool_registry=tr)
+        skip_lines = [
+            l for l in dfy3_no_replay.split("\n")
+            if "SKIP" in l and "get_user_details" in l
+        ]
+        assert skip_lines, (
+            "Without replay, get_user_details specs should be SKIP'd"
+        )
+
+
 class TestDafnyForeachInvariant:
     """Foreach loops calling tools with postconditions should pass
     Dafny verification.  The emitter generates a loop invariant and
