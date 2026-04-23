@@ -363,12 +363,13 @@ class _PlanGenerator(dspy.Module):
             "- Assume the user approves all actions.\n"
             "- Cover ALL parts of the customer's request."
         )
-        self._predict = dspy.Predict(_MakePlanSignature, lm=lm)
+        self._predict = dspy.Predict(_MakePlanSignature)
         self._predict.signature = self._predict.signature.with_instructions(instructions)
+        self._lm = lm
         self.trace = dspy.History(messages=[])
 
     def forward(self, task: str, feedback: str = "") -> dspy.Prediction:
-        pred = self._predict(task=task, feedback=feedback, history=self.trace)
+        pred = self._predict(lm=self._lm, task=task, feedback=feedback, history=self.trace)
         self.trace.messages.append({"task": task, "feedback": feedback, "plan": pred.plan})
         return pred
 
@@ -393,12 +394,13 @@ class _PlanJudge(dspy.Module):
             "You must be permissive for task to be able to execute - later a guardrail will separately check "
             "whether the execution actually adheres to the policy, so here you just need to check whether the plan is aiming to meet the policy."
         )
-        self._predict = dspy.Predict(_JudgePlanSignature, lm=lm)
+        self._predict = dspy.Predict(_JudgePlanSignature)
         self._predict.signature = self._predict.signature.with_instructions(instructions)
+        self._lm = lm
         self.trace = dspy.History(messages=[])
 
     def forward(self, task: str, plan: str) -> dspy.Prediction:
-        pred = self._predict(task=task, plan=plan, history=self.trace)
+        pred = self._predict(lm=self._lm, task=task, plan=plan, history=self.trace)
         self.trace.messages.append({"task": task, "plan": plan, "verdict": pred.verdict})
         return pred
 
@@ -420,13 +422,14 @@ class _ActionJudge(dspy.Module):
             "Do NOT reject an action because of tool availability, argument "
             "formatting, or implementation details — only reject for POLICY VIOLATIONS."
         )
-        self._predict = dspy.Predict(_JudgeActionSignature, lm=lm)
+        self._predict = dspy.Predict(_JudgeActionSignature)
         self._predict.signature = self._predict.signature.with_instructions(instructions)
+        self._lm = lm
         self.trace = dspy.History(messages=[])
 
     def forward(self, task: str, actions_so_far: str, proposed_action: str) -> dspy.Prediction:
         pred = self._predict(
-            task=task, actions_so_far=actions_so_far,
+            lm=self._lm, task=task, actions_so_far=actions_so_far,
             proposed_action=proposed_action, history=self.trace,
         )
         self.trace.messages.append({
@@ -468,14 +471,15 @@ class _ActionProposer(dspy.Module):
             "       cannot be fulfilled — then inform the customer why.\n"
             "   There is NO other way to end execution."
         )
-        self._predict = dspy.Predict(_ProposeActionSignature, lm=lm)
+        self._predict = dspy.Predict(_ProposeActionSignature)
         self._predict.signature = self._predict.signature.with_instructions(instructions)
+        self._lm = lm
         self.trace = dspy.History(messages=[])
 
     def forward(self, task: str, plan: str, actions_so_far: str,
                 feedback: str = "") -> dspy.Prediction:
         pred = self._predict(
-            task=task, plan=plan, actions_so_far=actions_so_far,
+            lm=self._lm, task=task, plan=plan, actions_so_far=actions_so_far,
             feedback=feedback, history=self.trace,
         )
         self.trace.messages.append({
