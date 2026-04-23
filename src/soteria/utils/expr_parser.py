@@ -1108,9 +1108,17 @@ class _Parser:
 
         # Resolve binder sorts.
         if not _is_list(s.sort()):
+            if _is_dict(s.sort()):
+                raise self._error(
+                    f"Cannot iterate over a dict with a list comprehension. "
+                    f"Dicts are not ordered collections — use 'k in d' to check "
+                    f"membership, or 'd[k]' to access a value by key. "
+                    f"If you need to transform dict values, use llm_eval to "
+                    f"extract the relevant values into a list first."
+                )
             raise self._error(
-                f"{fn}: last argument must be a list, got type {s.sort()}.\n"
-                f"Fix: pass a list variable or make_seq(...) expression as the last argument."
+                f"List comprehension requires a list, got type {s.sort()}.\n"
+                f"Fix: pass a list variable or use [e1, e2, ...] to construct one."
             )
         elem_sort = list_elem_sort(s.sort())
 

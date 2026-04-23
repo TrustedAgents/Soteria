@@ -1118,6 +1118,7 @@ def _parse_llm_eval(
     # --- Extract kwargs ---
     hint: str | None = None
     ensures: str | None = None
+    ensures_py: str | None = None
     retries: int = 3
     model: str | None = None
 
@@ -1132,6 +1133,7 @@ def _parse_llm_eval(
             if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
                 ensures = normalize_expr_string(kw.value.value)
             else:
+                ensures_py = ast.unparse(kw.value)
                 ensures = _ast_to_dsl(kw.value, source)
         elif kw.arg == "retries":
             if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
@@ -1161,6 +1163,7 @@ def _parse_llm_eval(
         outputs=outputs,
         args=arg_names,
         ensures=ensures,
+        ensures_py=ensures_py,
         hint=hint,
         retries=retries,
         model=model,

@@ -755,7 +755,7 @@ def compile_plan(
             if len(eval_def.outputs) == 1:
                 result_sort = out_sorts[0]
             else:
-                dt_name = f"LLMEval_{tdef.src}"
+                dt_name = f"LLMEval_{tdef.src}_{i}"
                 dt = z3.Datatype(dt_name)
                 field_list = [(f"_f_{odef.name}", out_sorts[i]) for i, odef in enumerate(eval_def.outputs)]
                 dt.declare("mk", *field_list)
@@ -974,10 +974,12 @@ def compile_plan(
 
                 # Guard
                 now_parsing = None
+                now_parsing_py = None
                 try:
                     if raw_guards[idx] is not None and raw_guards[idx] != "otherwise" and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
                             now_parsing = t.guard
+                            now_parsing_py = raw_guards_py[idx]
                             t.guard = _parse(str(raw_guards[idx]), ctx, custom_sorts)
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
@@ -994,6 +996,7 @@ def compile_plan(
                         else:
                             try:
                                 now_parsing = str(expr_str)
+                                now_parsing_py = raw_updates_py[idx].get(var_name)
                                 t.update[var_name] = _parse(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
                             except IncompleteContextError as exc:
@@ -1036,6 +1039,7 @@ def compile_plan(
                                 all_arg_sorts[aname] = var_sorts[aname]
                         if len(all_arg_sorts) == len(eval_def.args):
                             now_parsing = eval_def.ensures
+                            now_parsing_py = eval_def.ensures_py
                             # Build ensures env from full context + outputs.
                             ensures_env = dict(ctx)
                             ensures_env.update(all_arg_sorts)
@@ -1093,12 +1097,14 @@ def compile_plan(
                             changed = True
 
                 except SyntaxError as exc:
+                    display_expr = now_parsing_py or now_parsing
                     raise SyntaxError(
-                        f"Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
+                        f"Expression syntax error: Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {display_expr}: {exc}"
                     ) from exc
                 except z3.Z3Exception as exc:
+                    display_expr = now_parsing_py or now_parsing
                     raise SyntaxError(
-                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
+                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {display_expr}: {exc}"
                     ) from exc
 
                 # Deferred foreach compilation
