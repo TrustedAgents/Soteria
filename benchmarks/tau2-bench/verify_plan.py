@@ -54,7 +54,14 @@ def main() -> None:
     parser.add_argument("--no-specs", action="store_true", help="Skip spec checking")
     parser.add_argument("--unrolling-bound", type=int, default=5, help="Loop unrolling bound (default: 5)")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
+    parser.add_argument(
+        "--backend", type=str, default=None, choices=["z3", "dafny"],
+        help="Verification backend (default: from settings.json, or 'dafny')",
+    )
     args = parser.parse_args()
+
+    from soteria.settings import resolve_verifier_backend
+    args.backend = resolve_verifier_backend(args.backend)
 
     plan_path = Path(args.plan_file)
     if not plan_path.exists():
@@ -122,25 +129,22 @@ def main() -> None:
     if specs:
         print(f"  Loaded {len(specs)} specs ({args.specs})")
 
-    # --- Verify using AgentLoop._verify_plan ----------------------------------
-    from soteria.api.agent import AgentLoop
+    # --- Verify ----------------------------------------------------------------
+    from soteria.verify.verifier import verify_plan
     from soteria.utils.exceptions import VerificationError
-
-    # Construct a minimal AgentLoop (no LM needed for verification).
-    agent_loop = AgentLoop(
-        tool_registry=tool_registry,
-        plan_registry=plan_registry,
-        specs=specs,
-        verify=False,  # don't auto-verify on init
-        unrolling_bound=args.unrolling_bound,
-    )
 
     all_ok = True
     for plan_name, plan in plans.items():
         print(f"\nVerifying '{plan_name}' ...")
         t0 = time.time()
         try:
-            agent_loop._verify_plan(plan, specs)
+            verify_plan(
+                plan,
+                specs=specs,
+                backend=args.backend,
+                tool_registry=tool_registry,
+                unrolling_bound=args.unrolling_bound,
+            )
             print(f"  PASSED ({time.time() - t0:.2f}s)")
         except VerificationError as exc:
             print(f"  FAILED [{exc.spec}]: {exc.message}")

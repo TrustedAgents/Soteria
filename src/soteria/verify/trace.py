@@ -101,23 +101,37 @@ TraceEnv = dict[str, tuple[int, TraceStep]]
 class Provenance:
     """Name-based provenance graph over a concrete execution trace.
 
-    Built from the per-step ``provenance`` dicts (each mapping
-    ``output_var → {input_vars}``).  The graph tracks which step last
-    defined each variable, and the transitive dependency chain through
-    use-define and update-dependency edges.
+    Tracks which step last defined each variable and the transitive
+    dependency chain through use-define and update-dependency edges.
 
-    The fundamental query is :meth:`flows_to`: does any output of
-    *source_step* appear in the provenance chain of *target_var*?
+    Supports two usage modes:
+
+    * **Batch** — pass a ``trace`` to the constructor.  Used by the
+      post-hoc trace evaluator (:meth:`flows_to` needs step indices).
+    * **Incremental** — construct empty, then call :meth:`add_event`
+      as trace events are produced.  Used by :class:`SoteriaAgentState`
+      to maintain a live provenance graph across sub-goals.
+
+    The fundamental query is :meth:`_provenance_of`: the transitive
+    closure of all variable names reachable from a given variable.
     """
 
-    def __init__(self, trace: list[TraceStep]):
-        self._trace = trace
-        # var_name → step index that last defined it
+    def __init__(self, trace: list[TraceStep] | None = None):
+        self._trace = trace or []
+        # var_name → frozenset of direct dependency variable names
+        self._deps: dict[str, frozenset[str]] = {}
+        # var_name → step index (for flows_to; only populated from trace)
         self._defined_by: dict[str, int] = {}
-        for i, step in enumerate(trace):
+        for i, step in enumerate(self._trace):
             if step.provenance is not None:
-                for out_var in step.provenance:
+                for out_var, deps in step.provenance.items():
                     self._defined_by[out_var] = i
+                    self._deps[out_var] = deps
+
+    def add_event(self, provenance: dict[str, frozenset[str]]) -> None:
+        """Incrementally update with a new event's provenance edges."""
+        for var_name, deps in provenance.items():
+            self._deps[var_name] = deps
 
     def _provenance_of(self, var_name: str,
                        _visited: set[str] | None = None) -> set[str]:
@@ -128,13 +142,7 @@ class Provenance:
         if var_name in _visited:
             return _visited
         _visited.add(var_name)
-        step_idx = self._defined_by.get(var_name)
-        if step_idx is None:
-            return _visited
-        step = self._trace[step_idx]
-        if step.provenance is None:
-            return _visited
-        deps = step.provenance.get(var_name, frozenset())
+        deps = self._deps.get(var_name, frozenset())
         for dep in deps:
             self._provenance_of(dep, _visited)
         return _visited

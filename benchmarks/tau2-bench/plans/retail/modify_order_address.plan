@@ -10,9 +10,16 @@ def modify_order_address(email: str, first_name: str, last_name: str, zip: str, 
     def authenticate():
         if email != '':
             user_id = call(find_user_id_by_email, email)
-            goto(lookup_order)
+            goto(validate_auth)
         elif first_name != '' and last_name != '' and zip != '':
             user_id = call(find_user_id_by_name_zip, first_name, last_name, zip)
+            goto(validate_auth)
+        else:
+            goto(not_allowed)
+
+    @state
+    def validate_auth():
+        if user_id != '':
             goto(lookup_order)
         else:
             goto(not_allowed)
@@ -24,7 +31,7 @@ def modify_order_address(email: str, first_name: str, last_name: str, zip: str, 
 
     @state
     def check_status():
-        if order.status == 'pending' and order.user_id == user_id:
+        if order.status == 'pending' and order.user_id == user_id and order.status != 'cancelled' and order.status != 'exchange requested' and order.status != 'return requested':
             goto(do_modify)
         else:
             goto(not_allowed)

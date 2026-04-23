@@ -26,7 +26,7 @@ from soteria.utils.compile import PlanRegistry, ToolRegistry
 from soteria.utils.expr_parser import _tokenize
 from soteria.utils.unrolling import unroll_loops
 from soteria.verify.language.core import Spec
-from soteria.verify import Verifier
+from soteria.verify.verifier import verify_plan
 from loguru import logger
 
 
@@ -312,13 +312,24 @@ class _ExecutorAgent:
         self._pgas: PGAS | None = None
 
     def _enabled_actions(self) -> list[str]:
-        """Return only guard-enabled action names at the current state."""
+        """Return only guard-enabled action names at the current state.
+
+        Filters out ``noop`` — it is a routing transition auto-fired by
+        PGAS Phase 0, not a choice for the executor LLM.
+        """
         if self._pgas is not None:
-            return self._pgas.enabled_actions(self.current_label, self.context)
-        return sorted({t.action for t in self.plan.transitions_from(self.current_label)})
+            actions = self._pgas.enabled_actions(self.current_label, self.context)
+        else:
+            actions = sorted({t.action for t in self.plan.transitions_from(self.current_label)})
+        return [a for a in actions if a != "noop"]
 
     def _build_plan_context(self) -> str:
-        """Build a rich plan-context string for the current step."""
+        """Build a rich plan-context string for the current step.
+
+        Shows the current state, variable bindings, and available
+        transitions with resolved argument values so the executor can
+        see exactly what data will be passed.
+        """
         label = self.current_label
         enabled = set(self._enabled_actions())
         outgoing = self.plan.transitions_from(label)
@@ -329,16 +340,38 @@ class _ExecutorAgent:
             var_lines = [f"  {k} = {v!r}" for k, v in self.context.items() if not k.startswith("$__result__")]
             lines.append("Variables:\n" + "\n".join(var_lines))
 
-        # Only show enabled transitions
+        # Only show enabled transitions with resolved argument values
         lines.append("Available actions:")
         for t in outgoing:
             if t.action not in enabled:
                 continue
+            # Show raw arg names
             args_str = ", ".join(
-                f"{a.name}" if isinstance(a, Var) else a
+                f"{a.name}" if isinstance(a, Var) else repr(a)
                 for a in t.raw_args
             )
-            lines.append(f"  {t.action}({args_str}) -> {t.dst}")
+            line = f"  {t.action}({args_str}) -> {t.dst}"
+
+            # Show what the variables resolve to in this context
+            resolved_parts = []
+            for a in t.raw_args:
+                if isinstance(a, Var) and a.name in self.context:
+                    val = self.context[a.name]
+                    val_str = repr(val)
+                    if len(val_str) > 80:
+                        val_str = val_str[:77] + "..."
+                    resolved_parts.append(f"{a.name}={val_str}")
+            if resolved_parts:
+                line += f"  [{', '.join(resolved_parts)}]"
+
+            # Show guard condition if any
+            if t.guard is not None:
+                guard_str = str(t.guard)
+                if len(guard_str) > 100:
+                    guard_str = guard_str[:97] + "..."
+                line += f"\n    guard: {guard_str}"
+
+            lines.append(line)
 
         return "\n".join(lines)
 
@@ -608,8 +641,11 @@ class AgentLoop:
         enable_time_travel: bool = False,
         max_rewinds: int = 3,
         max_replans: int = 1,
+        verification_backend: str | None = None,
     ) -> None:
         self.plan = plan
+        from soteria.settings import resolve_verifier_backend
+        self.verification_backend = resolve_verifier_backend(verification_backend)
         self.executor = executor or Executor(lm=executor_lm)
         self.planner = planner or (Planner(tool_registry=tool_registry, plan_registry=plan_registry,
                                            policy_desc=policy_desc, lm=planner_lm) if planner_lm
@@ -1563,7 +1599,10 @@ class AgentLoop:
     def telemetry(self) -> Telemetry:
         return self._telemetry
 
-    def make_plan(self, task: str, num_retries: int = 5, check_main: bool = True) -> dict[str, Plan]:
+    def make_plan(
+        self, task: str, num_retries: int = 5, check_main: bool = True,
+        trajectory_replay=None,
+    ) -> dict[str, Plan]:
         """Return the plan, generating one via the Planner if needed."""
         if self.plan is not None:
             return self.plan
@@ -1717,7 +1756,7 @@ class AgentLoop:
             # Verification — feed failure back and retry.
             try:
                 for plan in result.plan.values():
-                    self._verify_plan(plan, self.specs)
+                    self._verify_plan(plan, self.specs, trajectory_replay=trajectory_replay)
                 self._save_plan_json(planning_task, result, None, attempt=attempt)
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
@@ -1753,9 +1792,8 @@ class AgentLoop:
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
-                if exc.spec == "Adversarial":
-                    # This failure mode is a strong signal that the planner is confused about the task or specs, so we stop retrying and return the error feedback for debugging.
-                    logger.error("[Adversary detected] prompt is adversarial or insufficient tools are provided.")
+                if exc.spec == "Adversarial" and consecutive_same_error >= 2:
+                    logger.error("Plan has no success path after repeated retries.")
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")
@@ -1799,7 +1837,7 @@ class AgentLoop:
         self._telemetry.planner_output_tokens = out
         self._telemetry.planner_attempts = self._planner_attempts
 
-    def _verify_plan(self, plan: Plan, specs: list[Spec]) -> None:
+    def _verify_plan(self, plan: Plan, specs: list[Spec], trajectory_replay=None) -> None:
         """Run well-formedness checks; raise on failure.
 
         Timing is accumulated into ``self._telemetry.plan_verification_time_s``.
@@ -1809,12 +1847,6 @@ class AgentLoop:
         unrolled_plan = unroll_loops(plan, self.unrolling_bound)
         try:
             logger.info(f"Unrolled Plan\n{_plan_summary(unrolled_plan)}")
-            from soteria.verify.progress import (
-                guard_feasible,
-                precondition_feasible,
-                structurally_reach,
-                ensures_hold,
-            )
 
             # TimeTravel Tier 2: if fixing a plan, verify structural
             # compatibility with the snapshot FIRST (cheapest check).
@@ -1858,125 +1890,15 @@ class AgentLoop:
                             "states.\n" + "\n".join(f"- {i}" for i in issues),
                     )
 
-            for t in unrolled_plan.transitions:
-                if t.llm_eval_spec is not None:
-                    continue  # $llm_eval is a plan-internal construct, not a registered tool
-                if t.foreach_spec is not None:
-                    continue  # $foreach is a plan-internal construct, not a registered tool
-                if t.action not in unrolled_plan.actions:
-                    raise VerificationError(
-                        f"{plan_err_prefix}: Transition action {t.action!r} not in plan actions {unrolled_plan.actions}",
-                        spec="Well-formedness",
-                        fix=f"The transition from {t.src!r} to {t.dst!r} uses action "
-                            f"{t.action!r}, which is not a known action. "
-                            f"Use only actions from the available set: "
-                            f"{', '.join(sorted(unrolled_plan.actions))}.",
-                    )
-
-            logger.info("Analyzing ...")
-            unrolled_plan.analyze()
-
-            if len(unrolled_plan.initial_states.intersection(unrolled_plan.halting)) > 0:
-                raise VerificationError(
-                    f"{plan_err_prefix}: initial state is halting. there is no feasible plan for the given task and specifications.",
-                    spec="Adversarial",
-                    fix="The initial state immediately halts, meaning the plan does nothing. "
-                        "Re-read the task and available actions, then build a plan that "
-                        "actually performs the required steps before reaching a terminal state.",
-                )
-
-            if len(unrolled_plan.accepting) == 0 and len(unrolled_plan.halting) == 0:
-                raise VerificationError(
-                    f"{plan_err_prefix}: no accepting states and halting states.",
-                    spec="NoAcceptingState",
-                    fix="The plan has no accepting (success) states. "
-                        "If the task violates the policy or there is no tool that can complete it, mark the initial state also as `halting`"
-                        "Otherwise, ensure that at least one "
-                        "execution path leads to a state marked as accepting. Check that "
-                        "the plan includes the necessary actions and guards to reach a successful outcome.",
-                )
-            
-            if len(unrolled_plan.accepting) == 0 and len(unrolled_plan.halting) > 0:
-                raise VerificationError(
-                    f"{plan_err_prefix}: only halting states - no success path exists.",
-                    spec="Adversarial",
-                    fix="The plan has no accepting (success) states, only halting states. "
-                        "This means every execution path ends in failure. "
-                        "Consider these approaches:\n"
-                        "1. **Partial completion**: If only PART of the task violates policy, "
-                        "complete the achievable parts and halt only when you encounter "
-                        "the impossible sub-task. Create separate branches: one leading to "
-                        "'accepting' for successful cases, one to 'halting' for policy violations.\n"
-                        "2. **Clarify requirements**: If the user's request is ambiguous, use "
-                        "llm_eval to extract/clarify intent before deciding to halt.\n"
-                        "3. **Use sub-plans**: Check if available sub-plans can handle parts of "
-                        "the task. Invoke them where applicable.\n"
-                        "4. **Only halt for genuine impossibility**: Halting should be reserved "
-                        "for cases where NO action can satisfy the user's core request.",
-                )
-
-            logger.info("[Verify] Checking structural reachability ...")
-            reach_ok, dead_ends = structurally_reach(unrolled_plan)
-            if not reach_ok:
-                dead_end_list = ", ".join(sorted(dead_ends))
-                raise VerificationError(
-                    f"{plan_err_prefix}: the following reachable states "
-                    f"cannot reach any accepting/halting state: {dead_end_list}",
-                    spec="StructuralReach",
-                    fix=f"The states [{dead_end_list}] are dead ends — they are reachable "
-                        f"from the initial state but have no path to an accepting or "
-                        f"halting state. Add transitions from these states so that they "
-                        f"can eventually reach an accepting or halting state.",
-                )
-            
-            logger.info("[Verify] Checking guard feasibility and preconditions ...")
-            ok, msg = guard_feasible(unrolled_plan)
-            if not ok:
-                raise VerificationError(
-                    f"{plan_err_prefix}: {msg}",
-                    spec="GuardFeasibility",
-                    fix=msg,  # progress.py now includes detailed fix guidance
-                )
-            ok, msg = precondition_feasible(unrolled_plan)
-            if not ok:
-                raise VerificationError(
-                    f"{plan_err_prefix}: {msg}",
-                    spec="PreconditionFeasibility",
-                    fix=msg,  # progress.py now includes per-transition details + counterexamples
-                )
-            
-            logger.info("[Verify] Checking postconditions ...")
-            ok, msg = ensures_hold(unrolled_plan)
-            if not ok:
-                raise VerificationError(
-                    f"{plan_err_prefix}: {msg}",
-                    spec="EnsuresPostcondition",
-                    fix=msg,  # progress.py now includes counterexample values
-                )
-
-            logger.info("[Verify] Checking specification compliance ...")
-            # Warn about tools in specs with weak contracts
-            from soteria.verify.verifier import check_contract_coverage
-            coverage_warnings = check_contract_coverage(specs, self.tool_registry)
-            for w in coverage_warnings:
-                logger.warning(f"[Contract coverage] {w}")
-
-            verifier = Verifier(unrolled_plan)
-            for s in specs:
-                ok, msg, fix_prompt = verifier.check(s)
-                if not ok:
-                    raise VerificationError(
-                        f"{plan_err_prefix} against a specification: {msg}",
-                        spec="Safety",
-                        fix=fix_prompt,
-                    )
-            verifier.finish()
-            logger.info("Plan verification succeeded.")
+            verify_plan(
+                unrolled_plan,
+                specs=specs,
+                backend=self.verification_backend,
+                tool_registry=self.tool_registry,
+                unrolling_bound=None,
+                trajectory_replay=trajectory_replay,
+            )
         finally:
             self._telemetry.plan_verification_time_s += time.time() - vt0
-            # Reclaim Z3 memory after each verification to prevent
-            # accumulation across tasks that can lead to segfaults.
-            # Preserve map registry — the plan's __map_N UFs are needed
-            # for concrete evaluation during runtime execution.
             from soteria.utils.compile import reset_solver
             reset_solver(reset_maps=False)

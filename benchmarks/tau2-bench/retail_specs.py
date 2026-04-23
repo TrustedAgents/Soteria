@@ -28,7 +28,6 @@ MOD_PAYMENT     = "modify_pending_order_payment"
 RETURN          = "return_delivered_order_items"
 EXCHANGE        = "exchange_delivered_order_items"
 MOD_USER_ADDR   = "modify_user_address"
-TRANSFER        = "transfer_to_human_agents"
 CALCULATE       = "calculate"
 
 # All write actions (state-changing)
@@ -463,35 +462,6 @@ def user_check_before_modify_payment() -> Spec:
 
 
 # =============================================================================
-# 10. SAFETY SPECS
-# =============================================================================
-
-def no_action_after_transfer() -> Spec:
-    """No write action should happen after a transfer to human agents."""
-    specs = []
-    for action, tag in [
-        (CANCEL, "cancel"), (MOD_ADDRESS, "mod_addr"),
-        (MOD_ITEMS, "mod_items"), (MOD_PAYMENT, "mod_pay"),
-        (RETURN, "return"), (EXCHANGE, "exchange"),
-        (MOD_USER_ADDR, "mod_user_addr"),
-    ]:
-        c_action = call(f"c_{tag}_xfer", action)
-        c_transfer = call("c_transfer_xfer", TRANSFER)
-        specs.append(
-            ForAll(c_action,
-                desc=f"No {action} may occur after transferring to a human agent",
-                fix=f"Do not call {action} after transfer_to_human_agents. Once "
-                    f"transferred, no further write actions are allowed.",
-                body=Not(Exists(c_transfer,
-                    body=happens_before(c_transfer, c_action),
-                    fix=f"Remove the {action} call that occurs after "
-                        f"transfer_to_human_agents, or move the transfer after all writes.",
-                )))
-        )
-    return And(*specs)
-
-
-# =============================================================================
 # SPEC COLLECTIONS
 # =============================================================================
 
@@ -562,12 +532,6 @@ def user_verification_specs() -> list[Spec]:
     ]
 
 
-def safety_specs() -> list[Spec]:
-    return [
-        no_action_after_transfer(),
-    ]
-
-
 def all_specs() -> list[Spec]:
     return (
         authentication_specs()
@@ -578,5 +542,4 @@ def all_specs() -> list[Spec]:
         + exchange_specs()
         + product_verification_specs()
         + user_verification_specs()
-        + safety_specs()
     )

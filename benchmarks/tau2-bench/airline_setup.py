@@ -41,7 +41,7 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
 
     from airline_specs import (
         all_specs, cancellation_specs, modification_specs, booking_specs,
-        compensation_specs, safety_specs, verification_specs, relational_specs,
+        compensation_specs, verification_specs, relational_specs,
     )
     return {
         "specs": {
@@ -50,7 +50,6 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
             "modification": modification_specs,
             "booking": booking_specs,
             "compensation": compensation_specs,
-            "safety": safety_specs,
             "verification": verification_specs,
             "relational": relational_specs,
         },

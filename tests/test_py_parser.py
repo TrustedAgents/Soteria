@@ -196,9 +196,9 @@ class TestAstToDsl:
 
     # ----- Explicit rejections for unsupported Python constructs -----
 
-    def test_none_literal_rejected(self):
-        with pytest.raises(ValueError, match="None is not supported"):
-            self._convert("x == None")
+    def test_none_literal_converts_to_sentinel(self):
+        result = self._convert("x == None")
+        assert "$__none__" in result
 
     def test_set_literal_rejected(self):
         with pytest.raises(ValueError, match="[Ss]et literals"):

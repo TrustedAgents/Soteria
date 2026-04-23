@@ -120,6 +120,13 @@ class TraceEvent:
     provenance: dict[str, frozenset[str]] | None = None
     input_vars: tuple[frozenset[str], ...] | None = None
     cached_from: 'TraceEvent | None' = None
+    # Transition update expressions (var_name → Z3 expr).  Recorded for
+    # CALL and LLM_EVAL so the trajectory replay can reconstruct
+    # variable assignments across subgoal boundaries.
+    update: dict | None = None
+    # Verified ensures clauses (list of Z3 BoolRef).  Recorded for
+    # LLM_EVAL so the trajectory replay can assume them.
+    ensures: list | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +252,13 @@ class PGAS:
     llm_eval_lm: Any = None
     """Optional ``dspy.LM`` instance for llm_eval transitions.
     If None, uses ``dspy.settings.lm``."""
+
+    task_context: str | None = None
+    """Optional task context injected into every llm_eval prompt.
+
+    When set (e.g. by the conversational agent), this string is prepended
+    to the context section of llm_eval prompts so the LLM can see the
+    user's task description and preferences when making decisions."""
 
     # ------------------------------------------------------------------
     # Initial configuration
@@ -496,6 +510,37 @@ class PGAS:
                         return result
                     return result
 
+            # Auto-fire noop-only states (routing transitions).
+            # When all guard-enabled transitions at the current state are
+            # noop, fire the first one without consulting the executor LLM.
+            typing_ctx = self.plan.typing_ctx.get(label, {})
+            guard_enabled = [
+                t for t in self.plan.transitions_from(label)
+                if _eval_guard(t.guard, sigma, typing_ctx)
+            ]
+            non_noop = [t for t in guard_enabled if t.action != "noop"]
+            noop_enabled = [t for t in guard_enabled if t.action == "noop"]
+            if not non_noop and noop_enabled:
+                t = noop_enabled[0]
+                new_sigma = _apply_update(
+                    sigma, t.update, None, 0,
+                    typing_ctx,
+                    self.tool_registry.nominal_pyty_ctx,
+                )
+                prov, prov_input_vars = _transition_provenance(t, set(sigma.keys()))
+                logger.info(
+                    f"[Rule 6] Auto-fire noop  {label} -> {t.dst}"
+                )
+                return _next(
+                    TraceEvent(
+                        rule=Rule.CALL, src_label=label, action="noop",
+                        args=(), result=0, dst_label=t.dst,
+                        provenance=prov, input_vars=prov_input_vars,
+                    ),
+                    new_label=t.dst,
+                    new_sigma=new_sigma,
+                )
+
         # ==============================================================
         # Phase 1: pending action  δ = (τ, V̄)  → Rules 3, 3a, 3b, 3c
         # ==============================================================
@@ -540,7 +585,7 @@ class PGAS:
                 err_msg = self.err_tool_call(f, V_bar, error)
                 if delta.correction is not None:
                     err_msg = f"{delta.correction} {err_msg}"
-                return _next(
+                result_cfg = _next(
                     TraceEvent(
                         rule=Rule.EXEC_FAIL, src_label=label,
                         action=f, args=V_bar, error=error,
@@ -549,6 +594,13 @@ class PGAS:
                     new_pending=None,
                     new_in=[err_msg] + In,
                 )
+                # Append sub-plan inner trace so the replanner can see
+                # what actually failed inside the sub-plan (e.g.
+                # "Too many reservations"), not just the wrapper message.
+                # tr is the same list referenced by result_cfg.trace.
+                if child_trace:
+                    tr.extend(child_trace)
+                return result_cfg
 
             # Check postcondition
             if contract is not None and not _check_post(contract, V_bar, result):
@@ -586,6 +638,7 @@ class PGAS:
                     rule=Rule.CALL, src_label=label, dst_label=tau.dst,
                     action=f, args=V_bar, result=result,
                     provenance=prov, input_vars=prov_input_vars,
+                    update=tau.update if tau.update else None,
                 ),
                 new_label=tau.dst,
                 new_sigma=new_sigma,
@@ -948,7 +1001,11 @@ class PGAS:
                 return result_sort.constructor(1)(), None, child_trace
             return None, f"Sub-plan '{name}' halted but has no declared halting states", child_trace
 
-        return None, f"Sub-plan '{name}' did not reach a terminal state", child_trace
+        inner_error = _last_child_error(child_trace)
+        msg = f"Sub-plan '{name}' did not reach a terminal state"
+        if inner_error:
+            msg += f" (inner error: {inner_error})"
+        return None, msg, child_trace
 
     # ------------------------------------------------------------------
     # Foreach execution
@@ -1164,7 +1221,8 @@ class PGAS:
             try:
                 if self.llm_eval_fn is not None:
                     # Custom callable path.
-                    prompt = _build_llm_eval_prompt(spec, arg_values)
+                    prompt = _build_llm_eval_prompt(spec, arg_values,
+                                                   task_context=self.task_context)
                     if last_error is not None:
                         prompt += f"\n\n[Previous attempt failed: {last_error}. Please try again.]"
                     raw_response = self.llm_eval_fn(prompt, spec)
@@ -1182,6 +1240,7 @@ class PGAS:
                         lm=self.llm_eval_lm,
                         last_error=last_error,
                         history=eval_history,
+                        task_context=self.task_context,
                     )
             except Exception as exc:
                 last_error = f"Parse error: {exc}"
@@ -1222,6 +1281,8 @@ class PGAS:
                     action=tau.action, args=tuple(arg_values.values()),
                     result=parsed_values,
                     provenance=prov, input_vars=prov_input_vars,
+                    update=tau.update if tau.update else None,
+                    ensures=[spec.ensures] if spec.ensures is not None else None,
                 ))
                 return SystemConfig(
                     agent=config.agent,
@@ -1303,6 +1364,7 @@ def _dspy_llm_eval(
     lm: Any = None,
     last_error: str | None = None,
     history: '_dspy.History | None' = None,
+    task_context: str | None = None,
 ) -> tuple[dict[str, Val], '_dspy.History']:
     """Execute an llm_eval via DSPy with a typed ``dict`` output field.
 
@@ -1349,7 +1411,10 @@ def _dspy_llm_eval(
 
     # Build context string — use JSON serialization so the LLM sees
     # full structured data (Pydantic models, nested lists) without truncation.
-    ctx_parts = [f"{a} = {_serialize_val(v)}" for a, v in arg_values.items()]
+    ctx_parts: list[str] = []
+    if task_context:
+        ctx_parts.append(f"[Task context and instruction]\n{task_context}")
+    ctx_parts.extend(f"{a} = {_serialize_val(v)}" for a, v in arg_values.items())
     context_str = "\n".join(ctx_parts) if ctx_parts else "(none)"
 
     # Build targeted error feedback based on what went wrong:
@@ -1481,6 +1546,7 @@ def _dspy_llm_eval(
 def _build_llm_eval_prompt(
     spec: 'LLMEvalSpec',
     arg_values: dict[str, Val],
+    task_context: str | None = None,
 ) -> str:
     """Build the prompt sent to the LLM for an llm_eval transition."""
     from soteria.plan.transition import LLMEvalSpec
@@ -1501,6 +1567,11 @@ def _build_llm_eval_prompt(
         lines.append("Produce values for the following variables:")
         for oname, otype in zip(spec.output_names, spec.output_type_strs):
             lines.append(f"  - {oname}: {otype}")
+
+    # Task context and instruction (user's task description / preferences)
+    if task_context:
+        lines.append("")
+        lines.append(f"[Task context and instruction]\n{task_context}")
 
     # Context — use JSON serialization for full structured data
     if arg_values:
@@ -1734,6 +1805,14 @@ def _check_pre(contract: ActionContract, V_bar: tuple[Val, ...]) -> bool:
         logger.warning(f"[_check_pre] Type mismatch: {exc}")
         return False
     return check_tauto(z3.substitute(contract.pre, *subs))
+
+
+def _last_child_error(child_trace: list[TraceEvent]) -> str | None:
+    """Extract the last error message from a sub-plan's trace."""
+    for ev in reversed(child_trace):
+        if ev.error is not None:
+            return ev.error
+    return None
 
 
 def _transition_provenance(

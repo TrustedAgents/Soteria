@@ -55,6 +55,19 @@ class _FollowUp(str):
     pass
 
 
+@dataclass
+class _ConditionalSubgoal:
+    """A sub-goal with an optional fallback action.
+
+    Represents user requests like "do X, but if not possible then do Y".
+    When the primary sub-goal halts, the fallback (if present) is attempted.
+    """
+    primary: str
+    fallback: str | None = None
+    fallback_condition: str | None = None  # e.g., "cannot remove passenger"
+    user_preferences: dict[str, Any] = field(default_factory=dict)
+
+
 # ---------------------------------------------------------------------------
 # Arg format bridging
 # ---------------------------------------------------------------------------
@@ -144,6 +157,29 @@ class AgentResponse:
 # ---------------------------------------------------------------------------
 
 @dataclass
+class ContextEntry:
+    """A variable in the cross-subgoal execution context.
+
+    Attributes
+    ----------
+    value : Any
+        The concrete Python value.
+    tag : ``"auto_lookup"`` | ``"execution"``
+        How this entry was produced — auto-lookup (read-only pre-planning
+        lookup) or execution (plan PGAS execution).
+    provenance : frozenset[str]
+        Source variable names this entry derives from (matches the
+        ``TraceEvent.provenance`` representation).
+    action : str | None
+        The tool/action name that last produced this value (if known).
+    """
+    value: Any
+    tag: Literal["auto_lookup", "execution"]
+    provenance: frozenset[str] = frozenset()
+    action: str | None = None
+
+
+@dataclass
 class SoteriaAgentState:
     """Mutable state carried across conversational turns."""
 
@@ -172,17 +208,17 @@ class SoteriaAgentState:
 
     # Trace accumulation across sub-goals
     accumulated_trace: list[TraceEvent] = field(default_factory=list)
+    # Incremental provenance graph — updated as trace events are
+    # appended.  Used to compute precise per-variable provenance
+    # at plan init time (which lookup results each variable derives from).
+    provenance_graph: Any = field(default_factory=lambda: _make_provenance())
     subgoal_count: int = 0
 
     # Execution context carried across sub-goals.  After each sub-goal
     # completes, the final PGAS variable bindings (sigma) are merged in
     # so that subsequent plans can reference previously looked-up data
     # (e.g., user details, reservation objects).
-    execution_context: dict[str, Any] = field(default_factory=dict)
-
-    # Provenance: maps variable names to how they were obtained, e.g.
-    # "user_details" → "from get_user_details(user_id)"
-    execution_provenance: dict[str, str] = field(default_factory=dict)
+    execution_context: dict[str, ContextEntry] = field(default_factory=dict)
 
     # Tracks completed read-only lookups to avoid redundant calls.
     # Each entry is "tool_name:{json args}".  Reset after plan
@@ -203,9 +239,29 @@ class SoteriaAgentState:
 
     # Replan state (per sub-goal, reset at sub-goal boundaries)
     replan_count: int = 0
+    global_replan_count: int = 0
     error_counts: dict[str, int] = field(default_factory=dict)
     current_subgoal: str | None = None
     write_cache: list[tuple] = field(default_factory=list)
+    last_trajectory_replay: Any = None
+
+    # Pending sub-goals queue for multi-step requests.
+    # When a user makes a complex request like "do X, then Y", the
+    # remaining sub-goals are queued here.
+    pending_subgoals: list[_ConditionalSubgoal] = field(default_factory=list)
+
+    # Active conditional sub-goal (has fallback if primary fails)
+    active_conditional: _ConditionalSubgoal | None = None
+
+    # User preferences extracted from conversation (e.g., preferred
+    # payment method, refund preferences, cabin preferences)
+    user_preferences: dict[str, Any] = field(default_factory=dict)
+
+    # Debug: per-subgoal snapshots of (execution_context, trajectory_replay)
+    # taken after each subgoal completes.  Deep-copied so mutations to the
+    # live state don't affect snapshots.  Only populated when
+    # ``SoteriaAgent.debug_snapshots`` is True.
+    subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
 
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
@@ -253,6 +309,15 @@ Given the conversation so far and the available tools:
 3. Set is_actionable to False if there is no clear request that needs
    tool calls (e.g., just chatting, asking a general question, or
    providing information in response to a follow-up).
+4. Look for CONDITIONAL requests like "if X fails, do Y" or "if not possible,
+   then do Z". If found, set has_fallback to True and describe the fallback
+   action in fallback_subgoal and the condition that triggers it in
+   fallback_condition.
+5. Extract any USER PREFERENCES mentioned (e.g., "use original payment method",
+   "prefer the cheaper option", "expedited shipping"). Return these as a JSON dict
+   in user_preferences_json.
+6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
+   then do Y"), list them in additional_subgoals_json as a JSON array.
 
 Include all relevant details provided so far in the sub-goal description.
 """
@@ -264,25 +329,30 @@ clarification. If there's nothing more to do, politely wrap up the
 conversation.
 """
 
-_RESPOND_OR_ROUTE_INSTRUCTIONS = """\
-You are a service agent. Given the conversation and the information
-already obtained from previous actions, decide whether you can answer the
-user's latest message using only what is already known.
+_COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS = """\
+You are a service agent. Given the conversation, the known context from
+previous actions, and the available tools, decide which of these applies:
 
-Set can_answer to True if:
-- The user is asking about the outcome of a previous action and the known
-  context contains the answer.
-- The user is asking a clarifying question that can be answered from what
-  you already know.
-- The user is making a conversational remark (greeting, thanks, etc.).
+1. **can_answer**: The user's message can be answered from known context alone
+   (asking about previous results, clarification, greeting, thanks).
+   Set can_answer=True and provide reply.  Leave all sub-goal fields empty.
 
-Set can_answer to False if:
-- The user is requesting a NEW action that requires tool calls (e.g.,
-  modify, cancel, book, update, look up new data).
-- The question cannot be answered from the known context.
-
-If can_answer is True, write a helpful reply based on the known context.
-If can_answer is False, leave reply empty.
+2. **needs_action**: The user is requesting a NEW action requiring tool calls.
+   Set can_answer=False (leave reply empty) and fill in all sub-goal fields:
+   - subgoal: specific description of what needs to be done
+   - is_actionable: True if the request requires tool calls (not just chat)
+   - is_ready: True if enough concrete info to start calling tools.
+     If the user gave approximate values resolvable via lookup tools, treat
+     as ready. Only False when fundamentally ambiguous.
+   - follow_up: if not ready, the clarifying question to ask the user
+   - has_fallback: True if the user said "if X fails, do Y"
+   - fallback_subgoal: the fallback action description (empty if no fallback)
+   - fallback_condition: when to trigger fallback (empty if no fallback)
+   - user_preferences_json: JSON dict of user preferences mentioned
+   - additional_subgoals_json: JSON array of additional INDEPENDENT requests
+     (NOT intermediate steps like "look up X" — those are part of the plan).
+     Check completed_actions before queuing — do not re-request actions
+     whose effects are already visible.
 
 <policy>
 {policy}
@@ -361,7 +431,10 @@ class SoteriaAgent:
         max_consecutive_stalls: int = 5,
         enable_replan: bool = False,
         max_replans: int = 3,
+        max_global_replans: int = 10,
         terminal_actions: set[str] | None = None,
+        verification_backend: str | None = None,
+        debug_snapshots: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -369,10 +442,18 @@ class SoteriaAgent:
         self.specs = specs or []
         self.policy_desc = policy_desc or domain_policy
         self.plan_retries = plan_retries
+
+        # Plan cache: maps normalized task-type key to compiled Plan.
+        # Reuses verified plans for repeated sub-goal types (e.g.,
+        # multiple "cancel reservation" requests in one conversation).
+        self._plan_cache: dict[str, Plan] = {}
+
         self.max_consecutive_stalls = max_consecutive_stalls
         self._enable_replan = enable_replan
         self._max_replans = max_replans
+        self._max_global_replans = max_global_replans
         self._terminal_actions: set[str] = terminal_actions or set()
+        self.debug_snapshots = debug_snapshots
 
         # Tools available in the external environment (e.g. tau2-bench).
         # Tool calls for these are yielded to the orchestrator; all other
@@ -399,6 +480,7 @@ class SoteriaAgent:
             decomposer_lm=decomposer_lm,
             use_decomposer=use_decomposer,
             unrolling_bound=unrolling_bound,
+            verification_backend=verification_backend,
         )
 
         # Executor for PGAS
@@ -445,13 +527,21 @@ class SoteriaAgent:
             state.messages.append({"role": "assistant", "content": resp.text})
             return resp, state
 
-        # Can we answer from existing execution context?
+        # Can we answer from existing execution context, or extract a
+        # sub-goal?  When we have context, do both in a single LLM call
+        # to save a round-trip.
         if state.execution_context:
-            context_reply = self._respond_or_route(state)
-            if context_reply is not None:
-                return context_reply, state
-
-        subgoal = self._extract_subgoal(state)
+            combined = self._route_and_extract(state)
+            if combined is not None:
+                # Got a direct reply — return it
+                if isinstance(combined, AgentResponse):
+                    return combined, state
+                # Got a sub-goal — skip the separate _extract_subgoal
+                subgoal = combined
+            else:
+                subgoal = self._extract_subgoal(state)
+        else:
+            subgoal = self._extract_subgoal(state)
 
         # No actionable subgoal — try read-only lookups.  They can
         # either answer a data question directly (purpose 1) or gather
@@ -493,67 +583,145 @@ class SoteriaAgent:
         # Ready to act — reset stall counter
         state.consecutive_stalls = 0
 
-        logger.info(f"[SoteriaAgent] Identified sub-goal: {subgoal}")
+        # Handle conditional sub-goals (with fallback)
+        if isinstance(subgoal, _ConditionalSubgoal):
+            logger.info(
+                f"[SoteriaAgent] Conditional sub-goal: primary='{subgoal.primary[:60]}...'"
+                + (f", fallback='{subgoal.fallback[:40]}...'" if subgoal.fallback else "")
+            )
+            state.active_conditional = subgoal
+            state.user_preferences.update(subgoal.user_preferences)
+            planning_subgoal = subgoal.primary
+        else:
+            logger.info(f"[SoteriaAgent] Identified sub-goal: {subgoal}")
+            state.active_conditional = None
+            planning_subgoal = subgoal
+
         state.subgoal_count += 1
-        state.current_subgoal = subgoal
+        state.current_subgoal = planning_subgoal
         state.replan_count = 0
         state.error_counts.clear()
         state.write_cache.clear()
 
+        # Pre-fetch: predict which read-only lookups the plan will need
+        # and execute them before planning, so the planner can reference
+        # the data directly instead of generating lookup states.
+        self._prefetch_lookups(state, planning_subgoal)
+
         # Build task description enriched with prior execution context
-        planning_task = subgoal
-        if state.execution_context:
-            ctx_lines = []
-            for k, v in state.execution_context.items():
-                prov = state.execution_provenance.get(k)
-                if prov:
-                    ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
-                else:
-                    ctx_lines.append(f"- {k}: {_summarize_val(v)}")
-            planning_task = (
-                f"{subgoal}\n\n"
-                f"Previously obtained information:\n" + "\n".join(ctx_lines)
-            )
+        planning_task = self._enrich_task(planning_subgoal, state)
 
-        # Generate and verify a plan for this sub-goal
-        try:
-            self._agent_loop.reset()
-            plans = self._agent_loop.make_plan(
-                task=planning_task, num_retries=self.plan_retries,
-            )
-            plan = plans.get("main") or next(iter(plans.values()))
-        except VerificationError as e:
-            logger.warning(f"[SoteriaAgent] Plan generation failed: {e}")
-            # "Adversarial" spec means the plan has only halting states.
-            # In a conversational setting this often means the user hasn't
-            # provided enough information rather than a truly adversarial
-            # request.  Fall back to a text reply so the agent can ask
-            # for clarification instead of rejecting outright.
-            if e.spec == "Adversarial":
-                logger.info("[SoteriaAgent] Plan all-halting — falling back to text reply")
-                state.subgoal_count -= 1  # undo premature increment
-                state.consecutive_stalls += 1
-                return self._generate_text_reply(state), state
-            resp = AgentResponse(
-                kind=AgentResponseKind.TEXT,
-                text=f"I'm sorry, but I'm unable to process that request. {e}",
-            )
-            state.messages.append({"role": "assistant", "content": resp.text})
-            return resp, state
-        except Exception as e:
-            logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
-            resp = AgentResponse(
-                kind=AgentResponseKind.TEXT,
-                text=(
-                    "I apologize, but I encountered an error processing your request. "
-                    "Let me transfer you to a human agent for assistance."
-                ),
-            )
-            state.messages.append({"role": "assistant", "content": resp.text})
-            return resp, state
+        # Build trajectory replay from accumulated trace.
+        trajectory_replay = self._build_trajectory_replay(state)
+        state.last_trajectory_replay = trajectory_replay
 
-        # Initialize PGAS
-        self._init_pgas(state, plan, subgoal)
+        # Try plan cache before invoking the planner LLM.
+        # Cached plans are parameterized templates (concrete_initial_ctx
+        # cleared). Only reuse if execution context covers all declared
+        # input variables — otherwise the plan would start with unbound
+        # variables.
+        cache_key = self._plan_cache_key(planning_subgoal)
+        cached_plan = self._plan_cache.get(cache_key) if cache_key else None
+        if cached_plan is not None:
+            ctx_keys = set(state.execution_context.keys())
+            missing = set(cached_plan.input_names) - ctx_keys
+            if missing:
+                logger.info(
+                    f"[SoteriaAgent] Plan cache miss for '{cache_key}': "
+                    f"missing inputs {missing}"
+                )
+                cached_plan = None
+        if cached_plan is not None:
+            logger.info(
+                f"[SoteriaAgent] Plan cache hit for key '{cache_key}'"
+            )
+            plan = cached_plan
+        else:
+            # Generate and verify a plan for this sub-goal
+            try:
+                self._agent_loop.reset()
+                plans = self._agent_loop.make_plan(
+                    task=planning_task, num_retries=self.plan_retries,
+                    trajectory_replay=trajectory_replay,
+                )
+                plan = plans.get("main") or next(iter(plans.values()))
+                # Cache a parameterized copy: clear concrete_initial_ctx
+                # so reuse doesn't replay stale user-specific values.
+                if cache_key:
+                    import copy
+                    template = copy.copy(plan)
+                    template.concrete_initial_ctx = {}
+                    self._plan_cache[cache_key] = template
+                    logger.info(
+                        f"[SoteriaAgent] Cached plan template under key '{cache_key}'"
+                    )
+            except VerificationError as e:
+                logger.warning(f"[SoteriaAgent] Plan generation failed: {e}")
+                # "Adversarial" spec means the plan has only halting states.
+                # In a conversational setting this often means the user hasn't
+                # provided enough information rather than a truly adversarial
+                # request.  Fall back to a text reply so the agent can ask
+                # for clarification instead of rejecting outright.
+                #
+                # BUT: If we have a fallback sub-goal, try that instead.
+                if e.spec == "Adversarial" and state.active_conditional and state.active_conditional.fallback:
+                    fallback = state.active_conditional.fallback
+                    condition = state.active_conditional.fallback_condition or "primary action cannot be completed"
+                    logger.info(
+                        f"[SoteriaAgent] Plan failed (all-halting), attempting fallback: "
+                        f"'{fallback[:60]}...' (condition: {condition})"
+                    )
+                    state.active_conditional = None  # Clear to prevent loop
+
+                    fallback_task = self._enrich_task(
+                        fallback, state,
+                        suffix=f"\n\nNote: This is a fallback action because {condition}.",
+                    )
+
+                    try:
+                        self._agent_loop.reset()
+                        plans = self._agent_loop.make_plan(
+                            task=fallback_task, num_retries=self.plan_retries,
+                            trajectory_replay=trajectory_replay,
+                            
+                        )
+                        plan = plans.get("main") or next(iter(plans.values()))
+
+                        state.current_subgoal = fallback
+                        self._init_pgas(state, plan, fallback_task)
+                        state.mode = "executing"
+                        return self._step_until_yield(state)
+
+                    except Exception as fallback_e:
+                        logger.warning(f"[SoteriaAgent] Fallback plan also failed: {fallback_e}")
+                        # Fall through to normal text reply
+
+                if e.spec == "Adversarial":
+                    logger.info("[SoteriaAgent] Plan all-halting — falling back to text reply")
+                    state.subgoal_count -= 1  # undo premature increment
+                    state.consecutive_stalls += 1
+                    return self._generate_text_reply(state), state
+                resp = AgentResponse(
+                    kind=AgentResponseKind.TEXT,
+                    text=f"I'm sorry, but I'm unable to process that request. {e}",
+                )
+                state.messages.append({"role": "assistant", "content": resp.text})
+                return resp, state
+            except Exception as e:
+                logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
+                resp = AgentResponse(
+                    kind=AgentResponseKind.TEXT,
+                    text=(
+                        "I apologize, but I encountered an error processing your request. "
+                        "Let me transfer you to a human agent for assistance."
+                    ),
+                )
+                state.messages.append({"role": "assistant", "content": resp.text})
+                return resp, state
+
+        # Initialize PGAS — pass planning_task (enriched with execution context
+        # and preferences) so llm_eval prompts see the full task description.
+        self._init_pgas(state, plan, planning_task)
         state.mode = "executing"
 
         return self._step_until_yield(state)
@@ -654,6 +822,138 @@ class SoteriaAgent:
             )
             return result
 
+    @staticmethod
+    def _enrich_task(
+        subgoal: str,
+        state: SoteriaAgentState,
+        *,
+        suffix: str = "",
+    ) -> str:
+        """Build a planning task enriched with execution context and prefs."""
+        task = subgoal
+        if state.execution_context:
+            ctx_lines = []
+            for k, entry in state.execution_context.items():
+                prov_str = _format_provenance(entry, key=k)
+                if prov_str:
+                    ctx_lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
+                else:
+                    ctx_lines.append(f"- {k}: {_summarize_val(entry.value)}")
+            task = (
+                f"{subgoal}\n\n"
+                f"Previously obtained information:\n" + "\n".join(ctx_lines)
+            )
+        if state.user_preferences:
+            pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
+            task += "\n\nUser preferences:\n" + "\n".join(pref_lines)
+        completed = SoteriaAgent._format_completed_actions(state)
+        if completed != "(none)":
+            task += (
+                "\n\nAlready-executed actions (do not re-execute "
+                "unless the data may be stale due to a subsequent write):\n"
+                + completed
+            )
+        if suffix:
+            task += suffix
+        return task
+
+    # ------------------------------------------------------------------
+    # Plan caching
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _plan_cache_key(subgoal: str) -> str | None:
+        """Compute a cache key from a sub-goal description.
+
+        Returns a normalized string identifying the task type, or None if
+        the sub-goal is too ambiguous to cache reliably.
+        """
+        subgoal_lower = subgoal.lower()
+        # Match against known task patterns
+        _PATTERNS = [
+            ("cancel", ["cancel", "cancellation"]),
+            ("modify_flight", ["modify flight", "change flight", "switch flight"]),
+            ("modify_passenger", ["modify passenger", "update passenger",
+                                  "change passenger", "remove passenger",
+                                  "add passenger"]),
+            ("book_flight", ["book flight", "book a flight", "purchase flight"]),
+            ("update_payment", ["update payment", "change payment"]),
+            ("check_status", ["check status", "flight status"]),
+        ]
+        for key, indicators in _PATTERNS:
+            if any(ind in subgoal_lower for ind in indicators):
+                return key
+        return None
+
+    # ------------------------------------------------------------------
+    # Trajectory replay for Dafny verification
+    # ------------------------------------------------------------------
+
+    def _build_trajectory_replay(
+        self, state: SoteriaAgentState,
+    ):
+        """Build a :class:`TrajectoryReplay` from the accumulated trace.
+
+        Iterates all CALL events in ``state.accumulated_trace``,
+        skipping internal actions (``$``-prefixed, ``noop``).  Only
+        includes events whose action has a known contract in the tool
+        registry.  Ground values are drawn from the execution context
+        for variables matching plan input names (resolved later by the
+        emitter).
+
+        Returns ``None`` when no replay-worthy events exist.
+        """
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
+        steps: list[ReplayStep] = []
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action:
+                continue
+            if event.action == "noop":
+                continue
+            if event.rule == Rule.LLM_EVAL:
+                if event.provenance or event.update or event.ensures:
+                    steps.append(ReplayStep(
+                        action=event.action,
+                        arg_concrete=(),
+                        input_vars=(),
+                        result_concrete=event.result,
+                        provenance=event.provenance or {},
+                        update=event.update,
+                        ensures=event.ensures,
+                        is_llm_eval=True,
+                    ))
+                continue
+            if event.action.startswith("$"):
+                continue
+            if not self.tool_registry.defs.get(event.action):
+                continue
+            concrete = tuple(event.args) if event.args else ()
+            iv = event.input_vars
+            if iv is None:
+                iv = tuple(frozenset() for _ in concrete)
+            steps.append(ReplayStep(
+                action=event.action,
+                arg_concrete=concrete,
+                input_vars=iv,
+                result_concrete=event.result,
+                provenance=event.provenance or {},
+                update=event.update,
+            ))
+
+        if not steps:
+            return None
+
+        ground_values: dict[str, Any] = {
+            k: entry.value
+            for k, entry in state.execution_context.items()
+            if not k.startswith("$")
+        }
+
+        return TrajectoryReplay(steps=steps, ground_values=ground_values)
+
     # ------------------------------------------------------------------
     # PGAS initialisation
     # ------------------------------------------------------------------
@@ -664,11 +964,30 @@ class SoteriaAgent:
         plan: Plan,
         subgoal: str,
     ) -> None:
-        """Initialise a fresh PGAS instance for a sub-goal plan."""
+        """Initialise a fresh PGAS instance for a sub-goal plan.
+
+        For cached plan templates (``concrete_initial_ctx == {}``), all
+        input variables are populated from ``state.execution_context``
+        via the ``user_ctx`` dict built below.  The cache-hit check in
+        ``handle_user_message`` already verified that execution context
+        covers all declared ``input_names``.
+        """
         state.plan = plan
+
+        # Build initial context: plan's concrete values + execution context.
+        plan_declared = (
+            set(plan.input_names)
+            if plan.input_names
+            else set(plan.concrete_initial_ctx.keys())
+        )
+        initial_ctx = dict(plan.concrete_initial_ctx)
+        for k, entry in state.execution_context.items():
+            if k in plan_declared and k not in plan.concrete_initial_ctx:
+                initial_ctx[k] = entry.value
+
         state.executor_agent = _ExecutorAgent(
             self._executor, plan, plan.initial_label,
-            dict(plan.concrete_initial_ctx),
+            initial_ctx,
         )
 
         # Build an eval_action that routes tool calls correctly:
@@ -713,6 +1032,10 @@ class SoteriaAgent:
             state.deferred_eval_action = _smart_eval
             eval_for_pgas = _smart_eval
 
+        # Build task context for llm_eval prompts so the LLM can see the
+        # plan objective, user's instruction, and preferences when making decisions.
+        task_ctx_parts = [f"Plan: {plan.name}", subgoal]
+
         state.pgas = PGAS(
             plan=plan,
             policy=lambda _l, _f, _a: Auto(),
@@ -732,12 +1055,14 @@ class SoteriaAgent:
             tool_registry=self.tool_registry,
             agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
             plan_registry=self.plan_registry,
+            task_context="\n\n".join(task_ctx_parts),
         )
         state.executor_agent._pgas = state.pgas
 
-        # Set the _in_subplan flag during sub-plan execution so
-        # _smart_eval routes external tools through _env_eval instead
-        # of raising _ToolCallYield.
+        # Set the _in_subplan flag during sub-plan and foreach execution
+        # so _smart_eval routes external tools through _env_eval instead
+        # of raising _ToolCallYield.  Both run synchronously within a
+        # single PGAS step and can't be interrupted by yield.
         original_execute_sub_plan = state.pgas._execute_sub_plan
 
         def _patched_execute_sub_plan(tau, V_bar, parent_config):
@@ -749,34 +1074,72 @@ class SoteriaAgent:
 
         state.pgas._execute_sub_plan = _patched_execute_sub_plan
 
-        # Seed PGAS with prior execution context — only inject values
-        # for declared variables that the plan does NOT already provide
-        # an explicit value for.  Variables with explicit initial values
-        # (e.g. `origin: str = 'LGA'`) must not be overwritten by stale
-        # execution context from previous sub-goals.
-        plan_declared = (
-            set(plan.input_names)
-            if plan.input_names
-            else set(plan.concrete_initial_ctx.keys())
-        )
+        original_execute_foreach = state.pgas._execute_foreach
+
+        def _patched_execute_foreach(tau, sigma, config):
+            _smart_eval._in_subplan = True
+            try:
+                return original_execute_foreach(tau, sigma, config)
+            finally:
+                _smart_eval._in_subplan = False
+
+        state.pgas._execute_foreach = _patched_execute_foreach
+
+        # Build user_ctx from the initial_ctx computed above, excluding
+        # the plan's own concrete values (which are already in initial_ctx).
         user_ctx = {
-            k: v for k, v in state.execution_context.items()
-            if k in plan_declared and k not in plan.concrete_initial_ctx
+            k: v for k, v in initial_ctx.items()
+            if k not in plan.concrete_initial_ctx
         }
 
         preamble = f"Task: {subgoal}"
         if state.execution_context:
             ctx_lines = []
-            for k, v in state.execution_context.items():
-                prov = state.execution_provenance.get(k)
-                if prov:
-                    ctx_lines.append(f"  {k} ({prov}): {_summarize_val(v)}")
+            for k, entry in state.execution_context.items():
+                prov_str = _format_provenance(entry, key=k)
+                if prov_str:
+                    ctx_lines.append(f"  {k} ({prov_str}): {_summarize_val(entry.value)}")
                 else:
-                    ctx_lines.append(f"  {k}: {_summarize_val(v)}")
+                    ctx_lines.append(f"  {k}: {_summarize_val(entry.value)}")
             preamble += "\nPreviously obtained:\n" + "\n".join(ctx_lines)
         state.pgas_config = state.pgas.initial_config(
             state.executor_agent, user_ctx, preamble,
         )
+
+        # Seed provenance for context-injected variables.  Use the
+        # incremental provenance graph to compute the precise transitive
+        # closure: each injected variable is linked only to the lookup
+        # results it actually derives from (through llm_eval chains, etc.),
+        # not to ALL lookup results.
+        # Remove any prior $context_seed events (e.g., from a previous
+        # _init_pgas call during replan) — they are always re-computed
+        # from the current provenance graph state.
+        state.accumulated_trace = [
+            e for e in state.accumulated_trace if e.action != "$context_seed"
+        ]
+        if user_ctx:
+            lookup_result_vars = frozenset(
+                k for k, entry in state.execution_context.items()
+                if entry.tag == "auto_lookup"
+            )
+            if lookup_result_vars:
+                seed_provenance: dict[str, frozenset[str]] = {}
+                for var_name in user_ctx:
+                    chain = state.provenance_graph._provenance_of(var_name)
+                    sources = frozenset((chain - {var_name}) & lookup_result_vars)
+                    if sources:
+                        seed_provenance[var_name] = sources
+                if seed_provenance:
+                    state.accumulated_trace.append(TraceEvent(
+                        rule=Rule.CALL,
+                        src_label="$context_seed",
+                        dst_label="$context_seed",
+                        action="$context_seed",
+                        args=(),
+                        result=None,
+                        provenance=seed_provenance,
+                    ))
+                    state.provenance_graph.add_event(seed_provenance)
 
     # ------------------------------------------------------------------
     # PGAS stepping
@@ -822,6 +1185,7 @@ class SoteriaAgent:
         """
         max_internal_steps = 50
         consecutive_text_steps = 0
+        noop_visited_labels: set[str] = set()
         pgas = state.pgas
         config = state.pgas_config
 
@@ -888,6 +1252,25 @@ class SoteriaAgent:
             else:
                 consecutive_text_steps = 0
 
+            # Detect noop routing cycles.  Linear chains of noop routing
+            # states are valid (Phase 0 auto-fires them), but revisiting a
+            # label means the plan is stuck in a cycle.
+            if (config.trace
+                    and config.trace[-1].rule == Rule.CALL
+                    and config.trace[-1].action == "noop"):
+                cur_label = config.plan_id.label
+                if cur_label in noop_visited_labels:
+                    logger.warning(
+                        f"[SoteriaAgent] Noop routing cycle detected at "
+                        f"state {cur_label!r}"
+                    )
+                    if self._enable_replan:
+                        return self._try_replan(state, "Noop routing cycle")
+                    return self._abort_execution(state, "Noop routing cycle")
+                noop_visited_labels.add(cur_label)
+            else:
+                noop_visited_labels.clear()
+
         logger.warning("[SoteriaAgent] Internal step limit exceeded")
         if self._enable_replan:
             return self._try_replan(state, "Step limit exceeded")
@@ -940,12 +1323,53 @@ class SoteriaAgent:
             return
         for event in trace:
             if event.rule == Rule.CALL and event.action in self._terminal_actions:
+                # Check if any spec references the terminal action.
+                # If so, continuing after it risks violating ordering
+                # constraints (e.g., "no write actions after transfer").
+                spec_references_terminal = self._specs_reference_action(
+                    event.action
+                )
+
+                # If there are queued sub-goals remaining AND no real
+                # write actions were accomplished in this sub-goal (the
+                # transfer was purely a fallback), AND no specs constrain
+                # post-terminal ordering, allow the agent to continue.
+                write_actions = self.tool_registry.write_actions
+                has_writes = any(
+                    ev.rule == Rule.CALL
+                    and ev.action in write_actions
+                    and ev.action not in self._terminal_actions
+                    and ev.error is None
+                    for ev in trace
+                )
+                if (state.pending_subgoals
+                        and not has_writes
+                        and not spec_references_terminal):
+                    logger.info(
+                        f"[SoteriaAgent] Terminal action '{event.action}' in "
+                        f"sub-goal (no writes done, no spec constraints), but "
+                        f"{len(state.pending_subgoals)} sub-goals remain "
+                        f"— not terminating"
+                    )
+                    return
                 logger.info(
                     f"[SoteriaAgent] Terminal action '{event.action}' executed, "
                     f"marking agent as terminated"
+                    + (f" (spec constraint)" if spec_references_terminal else "")
                 )
                 state.terminated = True
                 return
+
+    def _specs_reference_action(self, action: str) -> bool:
+        """Check if any spec references the given action name.
+
+        Used to determine if ordering constraints exist that would be
+        violated by continuing after a terminal action.
+        """
+        if not self.specs:
+            return False
+        from soteria.verify.dafny.ghost_state import collect_spec_actions
+        return action in collect_spec_actions(self.specs)
 
     def _handle_acceptance(
         self, state: SoteriaAgentState
@@ -966,6 +1390,54 @@ class SoteriaAgent:
         self._check_terminal_actions(state, trace)
         self._clear_pgas(state)
 
+        # Clear active conditional on successful completion
+        state.active_conditional = None
+
+        # Check for pending sub-goals to execute next
+        if state.pending_subgoals and not state.terminated:
+            next_subgoal = state.pending_subgoals.pop(0)
+            logger.info(
+                f"[SoteriaAgent] Processing next queued sub-goal: "
+                f"'{next_subgoal.primary[:60]}...'"
+            )
+
+            # Build planning task for next sub-goal
+            planning_task = self._enrich_task(next_subgoal.primary, state)
+
+            # Generate and execute next sub-goal plan
+            try:
+                trajectory_replay = self._build_trajectory_replay(state)
+                state.last_trajectory_replay = trajectory_replay
+                self._agent_loop.reset()
+                plans = self._agent_loop.make_plan(
+                    task=planning_task, num_retries=self.plan_retries,
+                    trajectory_replay=trajectory_replay,
+                )
+                plan = plans.get("main") or next(iter(plans.values()))
+
+                state.subgoal_count += 1
+                state.current_subgoal = next_subgoal.primary
+                state.active_conditional = next_subgoal if next_subgoal.fallback else None
+                state.replan_count = 0
+                state.error_counts.clear()
+                state.write_cache.clear()
+
+                self._init_pgas(state, plan, planning_task)
+                state.mode = "executing"
+
+                return self._step_until_yield(state)
+
+            except VerificationError as e:
+                logger.warning(
+                    f"[SoteriaAgent] Queued sub-goal plan generation failed: {e}"
+                )
+                # Fall through to normal response
+            except Exception as e:
+                logger.error(
+                    f"[SoteriaAgent] Unexpected queued sub-goal planning error: {e}"
+                )
+                # Fall through to normal response
+
         return self._articulate_response(state, action_summary), state
 
     def _handle_halt(
@@ -984,8 +1456,86 @@ class SoteriaAgent:
         action_summary = self._build_action_summary(trace, output_history)
         if state.pgas_config is not None:
             self._merge_execution_context(state, state.pgas_config, trace)
-        self._check_terminal_actions(state, trace)
+        # Do NOT call _check_terminal_actions here.  A halted sub-goal
+        # means the plan couldn't complete — transfer_to_human_agents in
+        # a halted plan path is an escalation for *this* sub-goal, not a
+        # permanent agent termination.  The agent should remain available
+        # for remaining sub-goals.  _handle_acceptance still checks for
+        # terminal actions when a sub-goal completes successfully.
+
+        # Attempt replanning before giving up.  The planner can adjust
+        # the approach (e.g. different search strategy, relaxed guards)
+        # to recover from a halt.
+        logger.debug(
+            f"[SoteriaAgent] _handle_halt replan check: "
+            f"enable={self._enable_replan} "
+            f"replan_count={state.replan_count}/{self._max_replans} "
+            f"global_replan_count={state.global_replan_count}/{self._max_global_replans} "
+            f"plan={state.plan is not None} "
+            f"source={bool(state.plan.source) if state.plan else False}"
+        )
+        if (self._enable_replan
+                and state.replan_count < self._max_replans
+                and state.global_replan_count < self._max_global_replans
+                and state.plan is not None
+                and state.plan.source):
+            halt_reason = "Plan halted (policy guard failed or action unavailable)"
+            if halt is not None and halt.trace:
+                last_actions = [
+                    ev.action for ev in halt.trace[-5:]
+                    if ev.rule == Rule.CALL and ev.action
+                ]
+                if last_actions:
+                    halt_reason += f". Last actions: {', '.join(last_actions)}"
+            logger.info(
+                f"[SoteriaAgent] Halt → attempting replan: {halt_reason}"
+            )
+            return self._try_replan(state, halt_reason)
+
         self._clear_pgas(state)
+
+        # Check for fallback sub-goal when primary halts
+        if (state.active_conditional is not None
+                and state.active_conditional.fallback
+                and not state.terminated):
+            fallback = state.active_conditional.fallback
+            condition = state.active_conditional.fallback_condition or "primary action failed"
+            logger.info(
+                f"[SoteriaAgent] Primary halted, attempting fallback: "
+                f"'{fallback[:60]}...' (condition: {condition})"
+            )
+
+            # Clear the conditional so we don't loop
+            state.active_conditional = None
+
+            # Build planning task for fallback
+            planning_task = self._enrich_task(
+                fallback, state,
+                suffix=f"\n\nNote: This is a fallback action because {condition}.",
+            )
+
+            # Generate and execute fallback plan
+            try:
+                trajectory_replay = self._build_trajectory_replay(state)
+                state.last_trajectory_replay = trajectory_replay
+                self._agent_loop.reset()
+                plans = self._agent_loop.make_plan(
+                    task=planning_task, num_retries=self.plan_retries,
+                    trajectory_replay=trajectory_replay,
+                )
+                state.error_counts.clear()
+
+                self._init_pgas(state, plan, planning_task)
+                state.mode = "executing"
+
+                return self._step_until_yield(state)
+
+            except VerificationError as e:
+                logger.warning(f"[SoteriaAgent] Fallback plan generation failed: {e}")
+                # Fall through to normal halt response
+            except Exception as e:
+                logger.error(f"[SoteriaAgent] Unexpected fallback planning error: {e}")
+                # Fall through to normal halt response
 
         return self._articulate_response(state, action_summary), state
 
@@ -1020,6 +1570,9 @@ class SoteriaAgent:
         if state.replan_count >= self._max_replans:
             logger.warning("[SoteriaAgent] Replan budget exhausted")
             return self._abort_execution(state, error)
+        if state.global_replan_count >= self._max_global_replans:
+            logger.warning("[SoteriaAgent] Global replan budget exhausted")
+            return self._abort_execution(state, error)
 
         plan_source = state.plan.source if state.plan else None
         if not plan_source:
@@ -1047,35 +1600,126 @@ class SoteriaAgent:
         self._clear_pgas(state)
 
         state.replan_count = replan_count
+        state.global_replan_count += 1
         state.current_subgoal = subgoal
         state.write_cache = write_cache
 
-        planning_task = subgoal or ""
+        planning_task = self._enrich_task(subgoal or "", state)
+
+        # Collect failing sub-plan sources from the trace so the
+        # replanner can see what went wrong inside invoked sub-plans.
+        failed_subplan_sources = self._collect_failed_subplan_sources(trace)
+
+        is_halt = "Plan halted" in error
+
+        # Build a summary of successful calls so the planner knows what
+        # NOT to re-execute and what variable bindings are already available.
+        successful_calls = []
+        for ev in trace:
+            if (ev.rule == Rule.CALL
+                    and ev.action
+                    and not ev.action.startswith("$")
+                    and ev.action != "noop"
+                    and ev.error is None):
+                args_str = ", ".join(
+                    _summarize_val(a) for a in (ev.args or ())
+                )
+                result_str = _summarize_val(ev.result) if ev.result is not None else "None"
+                successful_calls.append(
+                    f"  - {ev.action}({args_str}) -> {result_str}"
+                )
+
+        # Build the available-variables section from execution context
+        available_vars_section = ""
         if state.execution_context:
-            ctx_lines = []
-            for k, v in state.execution_context.items():
-                prov = state.execution_provenance.get(k)
-                if prov:
-                    ctx_lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
-                else:
-                    ctx_lines.append(f"- {k}: {_summarize_val(v)}")
-            planning_task += (
-                "\n\nPreviously obtained information:\n"
-                + "\n".join(ctx_lines)
+            var_lines = []
+            for k, entry in state.execution_context.items():
+                if not k.startswith("$__"):
+                    var_lines.append(
+                        f"  - {k} = {_summarize_val(entry.value)}"
+                    )
+            if var_lines:
+                available_vars_section = (
+                    "\n## Already-available variable bindings\n"
+                    "These values are available in the execution context. "
+                    "Your new plan can declare these as input variables "
+                    "and they will be injected automatically:\n"
+                    + "\n".join(var_lines) + "\n"
+                )
+
+        successful_calls_section = ""
+        if successful_calls:
+            successful_calls_section = (
+                "\n## Successful calls (DO NOT re-execute these)\n"
+                "These tool calls already succeeded. Their results are "
+                "available as variables. Do NOT call these tools again "
+                "with the same arguments — doing so will corrupt state "
+                "(e.g., duplicate updates, double charges).\n"
+                + "\n".join(successful_calls) + "\n"
             )
 
         fix_feedback = (
             f"\n\nThe plan failed at RUNTIME and needs to be FIXED.\n\n"
             f"## Runtime error\n{error}\n\n"
-            f"## Execution trace\n{trace_summary}\n\n"
-            f"## Current plan\n```\n{plan_source}\n```\n\n"
-            f"## Instructions\n"
-            f"Fix the plan to avoid the runtime error. "
-            f"Keep the structure the same where possible.\n"
-            f"Common fixes: stronger ensures/hint in llm_eval, "
-            f"guard conditions, intermediate validation states.\n"
-            f"Output the complete fixed plan."
+            f"## Execution trace (including sub-plan internals)\n"
+            f"{trace_summary}\n\n"
+            f"{successful_calls_section}"
+            f"{available_vars_section}"
+            f"## Failed plan\n```\n{plan_source}\n```\n"
         )
+        if failed_subplan_sources:
+            for sp_name, sp_source in failed_subplan_sources.items():
+                fix_feedback += (
+                    f"\n## Failed sub-plan '{sp_name}'\n"
+                    f"```\n{sp_source}\n```\n"
+                )
+        if is_halt:
+            # Try to identify the halting state reached and what guards
+            # on non-halting transitions were not satisfied.
+            halt_state_info = ""
+            if state.plan and trace:
+                # Find the last state before halting
+                last_call = None
+                for ev in reversed(trace):
+                    if ev.rule == Rule.CALL and ev.dst_label:
+                        last_call = ev
+                        break
+                if last_call and last_call.dst_label in (state.plan.halting or set()):
+                    halt_state_info = (
+                        f" The plan entered halting state "
+                        f"'{last_call.dst_label}' from state "
+                        f"'{last_call.src_label}' via action "
+                        f"'{last_call.action}'."
+                    )
+
+            fix_feedback += (
+                f"\n## Instructions\n"
+                f"The plan reached a HALTING state — a guard condition "
+                f"failed and the plan could not complete the user's "
+                f"request.{halt_state_info}\n\n"
+                f"Key guidance:\n"
+                f"- Do NOT re-execute successful tool calls listed above\n"
+                f"- Use the already-available variable bindings\n"
+                f"- Restructure the plan to handle this scenario\n"
+                f"- Relax overly strict guard conditions\n"
+                f"- Add alternative paths when a search returns no "
+                f"results\n"
+                f"- Handle edge cases in data (e.g. missing fields)\n"
+                f"- Use a simpler, more direct approach\n"
+                f"Output the complete fixed plan."
+            )
+        else:
+            fix_feedback += (
+                f"\n## Instructions\n"
+                f"Fix the plan to handle the runtime error above.\n"
+                f"- Do NOT re-execute successful tool calls listed above\n"
+                f"- Use the already-available variable bindings\n"
+                f"- If a sub-plan failed with an unrecoverable error "
+                f"(e.g. 'Too many reservations', account limits), "
+                f"do NOT retry the same call — instead route to a "
+                f"halting state.\n"
+                f"Output the complete fixed plan."
+            )
 
         logger.info(
             f"[SoteriaAgent] Attempting replan #{replan_count}: {error}"
@@ -1086,6 +1730,7 @@ class SoteriaAgent:
             plans = self._agent_loop.make_plan(
                 task=planning_task + fix_feedback,
                 num_retries=self.plan_retries,
+                trajectory_replay=state.last_trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except Exception as e:
@@ -1093,7 +1738,7 @@ class SoteriaAgent:
             state.write_cache.clear()
             return self._abort_execution(state, error)
 
-        self._init_pgas(state, plan, subgoal)
+        self._init_pgas(state, plan, planning_task)
         state.mode = "executing"
         state.current_subgoal = subgoal
 
@@ -1101,6 +1746,37 @@ class SoteriaAgent:
             f"[SoteriaAgent] Replan #{replan_count} succeeded, resuming"
         )
         return self._step_until_yield(state)
+
+    def _collect_failed_subplan_sources(
+        self,
+        trace: list[TraceEvent],
+    ) -> dict[str, str]:
+        """Extract DSL sources for sub-plans that failed during execution.
+
+        Invoke action names follow ``__invoke_{N}_{plan_name}`` (see
+        compile.py).  We strip the prefix and number to recover the
+        plan name, then look it up in the plan registry.
+        """
+        import re
+        failed: dict[str, str] = {}
+        for ev in trace:
+            if ev.error is None or not ev.action:
+                continue
+            # Support both invoke naming schemes:
+            #   __invoke_{N}_{plan}  (multi-outcome)
+            #   __invoke__{plan}     (single-outcome)
+            m = re.match(r"^__invoke_(?:\d+_|_)(.+)$", ev.action)
+            if not m:
+                continue
+            plan_name = m.group(1)
+            if plan_name in failed:
+                continue
+            pr = self.plan_registry
+            if pr and pr.has(plan_name):
+                source = pr.get_dsl_source(plan_name)
+                if source:
+                    failed[plan_name] = source
+        return failed
 
     @staticmethod
     def _build_trace_summary(trace: list[TraceEvent]) -> str:
@@ -1131,10 +1807,74 @@ class SoteriaAgent:
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
         # Flush any unaccumulated trace events before clearing.
         if state.pgas_config is not None and state.pgas_config.trace:
-            state.accumulated_trace.extend(state.pgas_config.trace)
+            trace = state.pgas_config.trace
+
+            for event in trace:
+                if event.provenance:
+                    state.provenance_graph.add_event(event.provenance)
+                # Mirror the auto-lookup provenance pattern for plan-executed
+                # actions: create a $<action>_result entry so the cross-subgoal
+                # provenance chain can be established via $context_seed.
+                if (event.rule == Rule.CALL
+                        and event.action
+                        and not event.action.startswith("$")
+                        and event.action != "noop"
+                        and event.provenance):
+                    result_key = f"${event.action}_result"
+                    input_deps = frozenset().union(*event.provenance.values())
+                    state.provenance_graph.add_event({result_key: input_deps})
+            state.accumulated_trace.extend(trace)
+
+            # Invalidate stale auto-lookup entries when write actions
+            # were performed.  A write (e.g., update_reservation_flights)
+            # may have changed the data that a previous read (e.g.,
+            # get_reservation_details) returned.  Mark such entries as
+            # stale so subsequent sub-goals re-fetch fresh data.
+            write_actions = self.tool_registry.write_actions
+            wrote_actions = {
+                ev.action for ev in trace
+                if ev.rule == Rule.CALL
+                and ev.action in write_actions
+                and ev.error is None
+            }
+            if wrote_actions:
+                stale_keys = []
+                for key, entry in state.execution_context.items():
+                    if entry.tag == "auto_lookup" and entry.action:
+                        # Heuristic: a lookup is stale if a write action
+                        # targets a related entity.  We use a simple name
+                        # overlap check — e.g., "get_reservation_details"
+                        # shares "reservation" with "update_reservation_*".
+                        lookup_parts = set(entry.action.lower().split("_"))
+                        for wa in wrote_actions:
+                            write_parts = set(wa.lower().split("_"))
+                            # At least one domain-meaningful word in common
+                            # (exclude generic words like "get", "update")
+                            shared = (lookup_parts & write_parts) - {
+                                "get", "update", "set", "create", "delete",
+                                "list", "search", "find", "details", "by",
+                            }
+                            if shared:
+                                stale_keys.append(key)
+                                break
+                for key in stale_keys:
+                    logger.info(
+                        f"[SoteriaAgent] Invalidating stale auto-lookup: {key}"
+                    )
+                    del state.execution_context[key]
+
             state.pgas_config.trace.clear()
         # Accumulate per-subgoal telemetry into the state-level totals.
         state.telemetry.accumulate(self._agent_loop.telemetry)
+
+        # Debug snapshot: deep-copy execution context and trajectory replay
+        # so later mutations don't corrupt the snapshot.
+        if self.debug_snapshots:
+            import copy
+            snapshot_ctx = copy.deepcopy(dict(state.execution_context))
+            snapshot_replay = copy.deepcopy(state.last_trajectory_replay)
+            state.subgoal_snapshots.append((snapshot_ctx, snapshot_replay))
+
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None
@@ -1145,13 +1885,13 @@ class SoteriaAgent:
         state.write_cache.clear()
 
     @staticmethod
-    def _extract_provenance(trace: list[TraceEvent]) -> dict[str, str]:
-        """Build provenance strings from trace events.
+    def _extract_provenance(trace: list[TraceEvent]) -> dict[str, frozenset[str]]:
+        """Build provenance map from trace events.
 
-        Returns a dict mapping variable names to descriptions of how
-        they were produced, e.g. ``"user_details" → "from get_user_details(user_id)"``.
+        Returns a dict mapping variable names to the set of source
+        variable names they depend on.
         """
-        provenance: dict[str, str] = {}
+        provenance: dict[str, frozenset[str]] = {}
         for event in trace:
             if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
                 continue
@@ -1160,8 +1900,7 @@ class SoteriaAgent:
             for var_name, input_vars in event.provenance.items():
                 if var_name.startswith("$__"):
                     continue
-                inputs = ", ".join(sorted(input_vars)) if input_vars else ""
-                provenance[var_name] = f"from {event.action}({inputs})"
+                provenance[var_name] = frozenset(input_vars) if input_vars else frozenset()
         return provenance
 
     @staticmethod
@@ -1174,12 +1913,30 @@ class SoteriaAgent:
         execution context.  Internal variables (``$__`` prefixed) are
         excluded.  If *trace* is provided, also extracts provenance."""
         sigma = config.plan_id.context
+        prov_map: dict[str, frozenset[str]] = {}
+        action_map: dict[str, str] = {}
+        if trace:
+            prov_map = SoteriaAgent._extract_provenance(trace)
+            for event in trace:
+                if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                    continue
+                if not event.provenance or not event.action:
+                    continue
+                for var_name in event.provenance:
+                    if not var_name.startswith("$__"):
+                        action_map[var_name] = event.action
         for k, v in sigma.items():
             if not k.startswith("$__"):
-                state.execution_context[k] = v
-        if trace:
-            prov = SoteriaAgent._extract_provenance(trace)
-            state.execution_provenance.update(prov)
+                prov = prov_map.get(k, frozenset())
+                existing = state.execution_context.get(k)
+                if existing is not None and existing.tag == "auto_lookup":
+                    tag = existing.tag
+                else:
+                    tag = "execution"
+                state.execution_context[k] = ContextEntry(
+                    value=v, tag=tag, provenance=prov,
+                    action=action_map.get(k),
+                )
 
     # ------------------------------------------------------------------
     # Sub-goal extraction
@@ -1213,28 +1970,33 @@ class SoteriaAgent:
                 return None, subgoal
         return None, None
 
-    def _extract_subgoal(self, state: SoteriaAgentState) -> str | None:
-        """Extract the current actionable sub-goal from conversation history."""
-        import dspy
+    def _extract_subgoal(self, state: SoteriaAgentState) -> str | _FollowUp | _ConditionalSubgoal | None:
+        """Extract the current actionable sub-goal from conversation history.
 
-        conv_parts = []
-        for msg in state.messages[-10:]:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role == "user":
-                conv_parts.append(f"User: {content}")
-            elif role == "assistant" and content:
-                conv_parts.append(f"Agent: {content}")
-        conversation = "\n".join(conv_parts)
+        Returns:
+            - str: Simple sub-goal ready for planning
+            - _ConditionalSubgoal: Sub-goal with fallback if primary fails
+            - _FollowUp: Need more info from user
+            - None: No actionable sub-goal found
+        """
+        import dspy
+        import json as json_lib
+
+        conversation = self._format_conversation(state)
 
         if not conversation.strip():
             return None
 
         tool_descriptions = self._format_tool_list()
+        completed_actions = self._format_completed_actions(state)
 
+        # Enhanced signature with conditional and preference fields
         extract = dspy.Predict(
             dspy.Signature(
-                "conversation: str, available_tools: str -> subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str",
+                "conversation: str, available_tools: str, completed_actions: str -> "
+                "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
+                "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
+                "user_preferences_json: str, additional_subgoals_json: str",
             ).with_instructions(
                 state.system_prompt + "\n\n" + _SUBGOAL_EXTRACTION_INSTRUCTIONS
             ),
@@ -1244,12 +2006,98 @@ class SoteriaAgent:
             result = extract(
                 conversation=conversation,
                 available_tools=tool_descriptions,
+                completed_actions=completed_actions,
             )
             is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
             is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
+            has_fallback = str(getattr(result, 'has_fallback', 'false')).lower() in ("true", "yes", "1")
+
+            # Extract user preferences and merge into state
+            prefs_json = getattr(result, 'user_preferences_json', '{}') or '{}'
+            try:
+                prefs = json_lib.loads(prefs_json) if prefs_json.strip() else {}
+                if isinstance(prefs, dict):
+                    state.user_preferences.update(prefs)
+                    logger.debug(f"[SoteriaAgent] Extracted user preferences: {prefs}")
+            except json_lib.JSONDecodeError:
+                pass
+
+            # Extract additional sub-goals for the queue.  Only queue
+            # truly independent requests — reject entries that look like
+            # intermediate steps of the primary sub-goal's workflow (e.g.,
+            # "look up reservation" when the primary is "modify flight").
+            additional_json = getattr(result, 'additional_subgoals_json', '[]') or '[]'
+            try:
+                additional = json_lib.loads(additional_json) if additional_json.strip() else []
+                if isinstance(additional, list) and additional:
+                    primary_lower = (result.subgoal or "").lower()
+                    # Words that indicate the entry is a step OF the
+                    # primary, not a separate request.
+                    _STEP_INDICATORS = {
+                        "look up", "lookup", "fetch", "retrieve", "get",
+                        "check", "verify", "validate", "confirm", "load",
+                        "find", "search for", "locate",
+                    }
+                    queued = 0
+                    for sg in additional:
+                        if not isinstance(sg, str) or not sg.strip():
+                            continue
+                        sg_lower = sg.strip().lower()
+                        # Skip if the additional sub-goal is just a
+                        # preparatory step (lookup/check) that the
+                        # planner will include in the primary plan.
+                        is_step = any(
+                            sg_lower.startswith(ind)
+                            for ind in _STEP_INDICATORS
+                        )
+                        if is_step:
+                            logger.debug(
+                                f"[SoteriaAgent] Skipping workflow-step "
+                                f"sub-goal: '{sg.strip()[:60]}...'"
+                            )
+                            continue
+                        # Skip if the additional sub-goal is a subset of
+                        # the primary (e.g., primary = "cancel and refund",
+                        # additional = "process refund").
+                        if primary_lower and sg_lower in primary_lower:
+                            logger.debug(
+                                f"[SoteriaAgent] Skipping duplicate "
+                                f"sub-goal: '{sg.strip()[:60]}...'"
+                            )
+                            continue
+                        state.pending_subgoals.append(
+                            _ConditionalSubgoal(primary=sg.strip())
+                        )
+                        queued += 1
+                    if queued:
+                        logger.debug(
+                            f"[SoteriaAgent] Queued {queued} additional "
+                            f"sub-goals (filtered {len(additional) - queued})"
+                        )
+            except json_lib.JSONDecodeError:
+                pass
 
             if is_actionable and is_ready and result.subgoal.strip():
-                return result.subgoal.strip()
+                subgoal_text = result.subgoal.strip()
+
+                # If there's a fallback, wrap in _ConditionalSubgoal
+                if has_fallback:
+                    fallback = getattr(result, 'fallback_subgoal', '') or ''
+                    condition = getattr(result, 'fallback_condition', '') or ''
+                    if fallback.strip():
+                        logger.info(
+                            f"[SoteriaAgent] Conditional sub-goal detected: "
+                            f"primary='{subgoal_text[:50]}...', "
+                            f"fallback='{fallback[:50]}...'"
+                        )
+                        return _ConditionalSubgoal(
+                            primary=subgoal_text,
+                            fallback=fallback.strip(),
+                            fallback_condition=condition.strip() if condition else None,
+                            user_preferences=dict(state.user_preferences),
+                        )
+
+                return subgoal_text
 
             if is_actionable and not is_ready:
                 # Sub-goal identified but missing information — ask the
@@ -1273,15 +2121,7 @@ class SoteriaAgent:
         """Generate a text reply when no actionable sub-goal is found."""
         import dspy
 
-        conv_parts = []
-        for msg in state.messages[-10:]:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role == "user":
-                conv_parts.append(f"User: {content}")
-            elif role == "assistant" and content:
-                conv_parts.append(f"Agent: {content}")
-        conversation = "\n".join(conv_parts)
+        conversation = self._format_conversation(state)
 
         reply_gen = dspy.Predict(
             dspy.Signature(
@@ -1306,63 +2146,169 @@ class SoteriaAgent:
     # Response agent: context-aware routing & articulation
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _format_context_with_provenance(state: SoteriaAgentState) -> str:
-        """Format execution context with provenance annotations."""
-        if not state.execution_context:
-            return ""
-        lines = ["Known information:"]
-        for k, v in state.execution_context.items():
-            prov = state.execution_provenance.get(k)
-            if prov:
-                lines.append(f"- {k} ({prov}): {_summarize_val(v)}")
-            else:
-                lines.append(f"- {k}: {_summarize_val(v)}")
-        return "\n".join(lines)
-
-    def _respond_or_route(
+    def _route_and_extract(
         self, state: SoteriaAgentState,
-    ) -> AgentResponse | None:
-        """Try to answer the user's message from existing execution context.
+    ) -> AgentResponse | str | _FollowUp | _ConditionalSubgoal | None:
+        """Combined respond-or-route + sub-goal extraction in one LLM call.
 
-        Returns an :class:`AgentResponse` if the question is answerable
-        from context alone, or ``None`` if new actions are needed.
+        Returns:
+            - AgentResponse: answerable from context, reply provided
+            - str / _ConditionalSubgoal / _FollowUp: extracted sub-goal
+            - None: LLM call failed, caller should fall back
         """
         import dspy
+        import json as json_lib
 
-        conv_parts = []
-        for msg in state.messages[-10:]:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role == "user":
-                conv_parts.append(f"User: {content}")
-            elif role == "assistant" and content:
-                conv_parts.append(f"Agent: {content}")
-        conversation = "\n".join(conv_parts)
+        conversation = self._format_conversation(state)
 
         known_context = self._format_context_with_provenance(state)
+        tool_descriptions = self._format_tool_list()
 
         predict = dspy.Predict(
             dspy.Signature(
-                "conversation: str, known_context: str -> can_answer: bool, reply: str",
+                "conversation: str, known_context: str, available_tools: str -> "
+                "can_answer: bool, reply: str, "
+                "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
+                "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
+                "user_preferences_json: str, additional_subgoals_json: str",
             ).with_instructions(
-                _RESPOND_OR_ROUTE_INSTRUCTIONS.format(policy=self.policy_desc)
+                state.system_prompt + "\n\n"
+                + _COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS.format(
+                    policy=self.policy_desc
+                )
             ),
             lm=self._executor_lm,
         )
 
         try:
-            result = predict(conversation=conversation, known_context=known_context)
+            result = predict(
+                conversation=conversation,
+                known_context=known_context,
+                available_tools=tool_descriptions,
+            )
+
             can_answer = str(result.can_answer).lower() in ("true", "yes", "1")
             if can_answer and result.reply.strip():
                 reply = result.reply.strip()
                 resp = AgentResponse(kind=AgentResponseKind.TEXT, text=reply)
                 state.messages.append({"role": "assistant", "content": reply})
                 return resp
-        except Exception as e:
-            logger.warning(f"[SoteriaAgent] _respond_or_route failed: {e}")
 
-        return None
+            # Not answerable from context — extract sub-goal from same call
+            is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
+            is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
+            has_fallback = str(getattr(result, 'has_fallback', 'false')).lower() in ("true", "yes", "1")
+
+            # Extract user preferences
+            prefs_json = getattr(result, 'user_preferences_json', '{}') or '{}'
+            try:
+                prefs = json_lib.loads(prefs_json) if prefs_json.strip() else {}
+                if isinstance(prefs, dict):
+                    state.user_preferences.update(prefs)
+            except json_lib.JSONDecodeError:
+                pass
+
+            # Extract additional sub-goals (with same filtering as _extract_subgoal)
+            additional_json = getattr(result, 'additional_subgoals_json', '[]') or '[]'
+            try:
+                additional = json_lib.loads(additional_json) if additional_json.strip() else []
+                if isinstance(additional, list) and additional:
+                    primary_lower = (result.subgoal or "").lower()
+                    _STEP_INDICATORS = {
+                        "look up", "lookup", "fetch", "retrieve", "get",
+                        "check", "verify", "validate", "confirm", "load",
+                        "find", "search for", "locate",
+                    }
+                    for sg in additional:
+                        if not isinstance(sg, str) or not sg.strip():
+                            continue
+                        sg_lower = sg.strip().lower()
+                        is_step = any(sg_lower.startswith(ind) for ind in _STEP_INDICATORS)
+                        if is_step or (primary_lower and sg_lower in primary_lower):
+                            continue
+                        state.pending_subgoals.append(
+                            _ConditionalSubgoal(primary=sg.strip())
+                        )
+            except json_lib.JSONDecodeError:
+                pass
+
+            if is_actionable and is_ready and result.subgoal.strip():
+                subgoal_text = result.subgoal.strip()
+                if has_fallback:
+                    fallback = getattr(result, 'fallback_subgoal', '') or ''
+                    condition = getattr(result, 'fallback_condition', '') or ''
+                    if fallback.strip():
+                        return _ConditionalSubgoal(
+                            primary=subgoal_text,
+                            fallback=fallback.strip(),
+                            fallback_condition=condition.strip() if condition else None,
+                            user_preferences=dict(state.user_preferences),
+                        )
+                return subgoal_text
+
+            if is_actionable and not is_ready:
+                follow_up = result.follow_up.strip() if result.follow_up else None
+                if follow_up:
+                    state.messages.append({"role": "assistant", "content": follow_up})
+                    return _FollowUp(follow_up)
+
+            # Not actionable — return None so caller falls through
+            return None
+
+        except Exception as e:
+            logger.warning(f"[SoteriaAgent] _route_and_extract failed: {e}")
+            return None
+
+    @staticmethod
+    def _format_conversation(state: SoteriaAgentState) -> str:
+        """Format recent conversation history as a string."""
+        parts = []
+        for msg in state.messages[-10:]:
+            role = msg.get("role", "")
+            content = msg.get("content", "")
+            if role == "user":
+                parts.append(f"User: {content}")
+            elif role == "assistant" and content:
+                parts.append(f"Agent: {content}")
+        return "\n".join(parts)
+
+    @staticmethod
+    def _format_context_with_provenance(state: SoteriaAgentState) -> str:
+        """Format execution context with provenance annotations."""
+        if not state.execution_context:
+            return ""
+        lines = ["Known information:"]
+        for k, entry in state.execution_context.items():
+            prov_str = _format_provenance(entry, key=k)
+            if prov_str:
+                lines.append(f"- {k} ({prov_str}): {_summarize_val(entry.value)}")
+            else:
+                lines.append(f"- {k}: {_summarize_val(entry.value)}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_completed_actions(state: SoteriaAgentState) -> str:
+        """Summarize tool calls already executed across all sub-goals.
+
+        Used in sub-goal extraction and planning prompts so the LLM avoids
+        re-executing actions whose effects are already visible.
+        """
+        if not state.accumulated_trace:
+            return "(none)"
+        lines = []
+        idx = 0
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action or event.action == "noop" or event.action.startswith("$"):
+                continue
+            idx += 1
+            args_str = ", ".join(
+                _summarize_val(a, _max_len=80) for a in (event.args or ())
+            )
+            result_str = _summarize_val(event.result, _max_len=120) if event.result is not None else "None"
+            lines.append(f"{idx}. {event.action}({args_str}) -> {result_str}")
+        return "\n".join(lines) if lines else "(none)"
 
     @staticmethod
     def _build_action_summary(
@@ -1413,15 +2359,7 @@ class SoteriaAgent:
         """Synthesize a user-facing response from execution results."""
         import dspy
 
-        conv_parts = []
-        for msg in state.messages[-10:]:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role == "user":
-                conv_parts.append(f"User: {content}")
-            elif role == "assistant" and content:
-                conv_parts.append(f"Agent: {content}")
-        conversation = "\n".join(conv_parts)
+        conversation = self._format_conversation(state)
 
         known_context = self._format_context_with_provenance(state)
 
@@ -1490,6 +2428,115 @@ class SoteriaAgent:
             return ""
         return "\n".join(lines)
 
+    def _prefetch_lookups(
+        self,
+        state: SoteriaAgentState,
+        subgoal: str,
+    ) -> None:
+        """Pre-fetch read-only lookups predicted from the sub-goal description.
+
+        Analyzes the sub-goal text and existing context to determine which
+        lookups the plan will likely need, executes them synchronously, and
+        stores the results in execution context.  This saves the planner
+        from generating lookup states for data we can obtain in advance.
+        """
+        import json
+
+        subgoal_lower = subgoal.lower()
+        write_actions = self.tool_registry.write_actions
+
+        # Dynamically build prefetch rules based on available tools
+        for name, td in self.tool_registry.defs.items():
+            if name in write_actions or name == "noop":
+                continue
+            # Check if the result is already in context
+            result_key = f"${name}_result"
+            if result_key in state.execution_context:
+                continue
+
+            # Determine if this tool's parameters can be resolved
+            # from existing context
+            resolvable_args = {}
+            all_resolved = True
+            for param in td.parameters:
+                # Look for a matching context value
+                found = False
+                for ctx_key, ctx_entry in state.execution_context.items():
+                    if ctx_key == param.name:
+                        resolvable_args[param.name] = ctx_entry.value
+                        found = True
+                        break
+                if not found:
+                    all_resolved = False
+                    break
+
+            if not all_resolved:
+                continue
+
+            # Check if the sub-goal mentions something this tool provides
+            # (simple keyword heuristic based on tool name parts)
+            tool_parts = set(name.lower().split("_")) - {
+                "get", "list", "search", "find", "check", "by",
+            }
+            subgoal_words = set(subgoal_lower.split())
+            if not tool_parts & subgoal_words:
+                continue
+
+            # Skip duplicate lookups
+            lookup_key = name + ":" + json.dumps(
+                resolvable_args, sort_keys=True, default=str
+            )
+            if lookup_key in state.completed_lookups:
+                continue
+
+            # Execute the lookup
+            try:
+                args = named_to_positional(
+                    name, resolvable_args, self.tool_registry
+                )
+                if name in self._external_tool_names and self._env_eval is not None:
+                    tool_result, tool_error = self._env_eval(name, args)
+                else:
+                    tool_result, tool_error = self.tool_registry.eval_action(
+                        name, args
+                    )
+            except Exception as e:
+                logger.debug(
+                    f"[SoteriaAgent] Prefetch failed for {name}: {e}"
+                )
+                continue
+
+            if tool_error is not None:
+                continue
+
+            state.completed_lookups.add(lookup_key)
+
+            # Record in trace and context
+            provenance = {
+                result_key: frozenset(resolvable_args.keys())
+            }
+            state.accumulated_trace.append(TraceEvent(
+                rule=Rule.CALL,
+                src_label="$lookup",
+                dst_label="$lookup",
+                action=name,
+                args=args,
+                result=tool_result,
+                provenance=provenance,
+            ))
+            state.provenance_graph.add_event(provenance)
+            state.execution_context[result_key] = ContextEntry(
+                value=tool_result,
+                tag="auto_lookup",
+                provenance=frozenset(resolvable_args.keys()),
+                action=name,
+            )
+            logger.info(
+                f"[SoteriaAgent] Pre-fetched: {name}"
+                f"({', '.join(resolvable_args.keys())}) "
+                f"-> {_summarize_val(tool_result)}"
+            )
+
     def _try_read_only_lookup(
         self, state: SoteriaAgentState,
     ) -> AgentResponse | None:
@@ -1509,15 +2556,7 @@ class SoteriaAgent:
 
         write_actions = self.tool_registry.write_actions
 
-        conv_parts = []
-        for msg in state.messages[-10:]:
-            role = msg.get("role", "")
-            content = msg.get("content", "")
-            if role == "user":
-                conv_parts.append(f"User: {content}")
-            elif role == "assistant" and content:
-                conv_parts.append(f"Agent: {content}")
-        conversation = "\n".join(conv_parts)
+        conversation = self._format_conversation(state)
 
         for iteration in range(_MAX_READ_ONLY_LOOKUPS):
             known_context = self._format_context_with_provenance(state)
@@ -1617,12 +2656,15 @@ class SoteriaAgent:
                 result=tool_result,
                 provenance=provenance,
             ))
+            state.provenance_graph.add_event(provenance)
 
             # Store result in execution context with provenance
             result_key = f"${tool_name}_result"
-            state.execution_context[result_key] = tool_result
-            state.execution_provenance[result_key] = (
-                f"from {tool_name}({input_vars})"
+            state.execution_context[result_key] = ContextEntry(
+                value=tool_result,
+                tag="auto_lookup",
+                provenance=frozenset(args_dict.keys()),
+                action=tool_name,
             )
             logger.info(
                 f"[SoteriaAgent] Read-only lookup: {tool_name}({input_vars}) "
@@ -1636,6 +2678,37 @@ class SoteriaAgent:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _make_provenance():
+    from soteria.verify.trace import Provenance
+    return Provenance()
+
+
+def _format_provenance(entry: ContextEntry, key: str = "") -> str:
+    """Format a ContextEntry's provenance as a human-readable string.
+
+    Parameters
+    ----------
+    entry : ContextEntry
+        The context entry to format.
+    key : str
+        The execution-context key (e.g. ``$get_user_details_result``).
+        For auto-lookup entries whose key matches ``$<action>_result``,
+        the action name is included in the output.
+    """
+    if not entry.provenance:
+        return ""
+    sources = ", ".join(sorted(entry.provenance))
+    # Use the action field if available for a consistent "from tool(args)" format
+    if entry.action and entry.provenance:
+        return f"from {entry.action}({sources})"
+    # Fallback: for auto-lookup entries, derive the tool name from the key
+    if entry.tag == "auto_lookup" and key.startswith("$") and key.endswith("_result"):
+        action = key[1:-7]
+        return f"from {action}({sources})"
+    tag = entry.tag.replace("_", " ")
+    return f"{tag}: {sources}"
+
 
 def _make_deferred_eval_action():
     """Create an ``eval_action`` that raises :class:`_ToolCallYield`.

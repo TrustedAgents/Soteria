@@ -1,0 +1,83 @@
+"""Dafny verification backend for Soteria.
+
+Public API
+----------
+``emit_dafny(plan, specs)`` — generate a .dfy file encoding the plan.
+``verify_plan_dafny(plan, specs)`` — generate + run ``dafny verify``.
+``VerificationBackend`` — enum for selecting Z3 vs Dafny backend.
+"""
+from __future__ import annotations
+
+from enum import Enum
+from typing import Optional
+
+from loguru import logger
+
+from soteria.plan import Plan
+from soteria.verify.dafny.emitter import emit_dafny
+from soteria.verify.dafny.driver import run_dafny_verify, DafnyResult, VerificationError
+
+
+class VerificationBackend(Enum):
+    Z3 = "z3"
+    DAFNY = "dafny"
+
+
+def verify_plan_dafny(
+    plan: Plan,
+    specs: Optional[list] = None,
+    timeout_sec: int = 120,
+    dafny_path: str | None = None,
+    extra_args: list[str] | None = None,
+    *,
+    tool_registry=None,
+    trajectory_replay=None,
+) -> DafnyResult:
+    """Generate Dafny code from *plan* and run ``dafny verify``.
+
+    This is the main entry point for the Dafny backend.  It combines
+    emission (:func:`emit_dafny`) and verification (:func:`run_dafny_verify`)
+    in a single call.
+
+    Parameters
+    ----------
+    plan : Plan
+        A compiled, analyzed plan.
+    specs : list[Spec] | None
+        Safety specifications to assert at accepting states.
+    timeout_sec : int
+        Subprocess timeout for the Dafny invocation.
+    tool_registry : ToolRegistry | None
+        Used to derive contracts for spec-referenced actions absent
+        from the plan.
+    trajectory_replay : TrajectoryReplay | None
+        Replay-ready representation of the prior trajectory.
+
+    Returns
+    -------
+    DafnyResult
+        Structured result with pass/fail, errors, and raw output.
+    """
+    logger.info("[Dafny] Emitting Dafny code...")
+    dfy_source = emit_dafny(
+        plan, specs,
+        tool_registry=tool_registry,
+        trajectory_replay=trajectory_replay,
+    )
+    logger.info(f"[Dafny] Generated {len(dfy_source)} chars of Dafny code.")
+
+    logger.info("[Dafny] Running dafny verify...")
+    result = run_dafny_verify(
+        dfy_source,
+        timeout_sec=timeout_sec,
+        dafny_path=dafny_path,
+        extra_args=extra_args,
+    )
+
+    if result.passed:
+        logger.success("[Dafny] Verification passed.")
+    else:
+        for err in result.errors:
+            logger.error(f"[Dafny] {err.spec}: {err.msg}")
+
+    return result

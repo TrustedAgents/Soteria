@@ -29,6 +29,7 @@ _GUARD_KEYWORDS: frozenset[str] = frozenset({
     "has_key", "dict_get", "dict_get_or", "dict_keys",
     "ite", "make_seq", "count_at_least", "count_at_most", "count_equals",
     "otherwise", "int", "str", "bool", "float",
+    "__none__", "None",
 })
 
 # --- Re-exports from z3_types ------------------------------------------------
@@ -250,10 +251,32 @@ def validate_plan_expressions(
             name = getattr(k, "__name__", None)
             if name:
                 known_type_names.add(name)
+    # Also collect type names reachable from custom sorts (e.g.
+    # Optional_Literal, Union3_* created by the data model transformer
+    # as field types of registered domain types).
+    for sort in custom_sorts.values():
+        _collect_z3_type_names(sort, known_type_names)
     path_errors = _check_path_variable_definitions(plan_def, known_type_names)
     errors.extend(path_errors)
 
     return errors
+
+
+def _collect_z3_type_names(sort: z3.SortRef, names: set[str], visited: set[str] | None = None) -> None:
+    """Recursively collect Z3 datatype sort names reachable from *sort*."""
+    if not isinstance(sort, z3.DatatypeSortRef):
+        return
+    sn = sort.name()
+    if visited is None:
+        visited = set()
+    if sn in visited:
+        return
+    visited.add(sn)
+    names.add(sn)
+    for ci in range(sort.num_constructors()):
+        ctor = sort.constructor(ci)
+        for ai in range(ctor.arity()):
+            _collect_z3_type_names(sort.accessor(ci, ai).range(), names, visited)
 
 
 def _extract_guard_variables(
@@ -407,8 +430,9 @@ def _check_path_variable_definitions(
         undefined = guard_vars - defined - input_vars - initial_vars
 
         if undefined:
+            guard_display = tdef.guard_py or tdef.guard
             diagnostics.append(
-                f"In plan '{plan_def.name}', state '{state}': guard '{tdef.guard}' "
+                f"In plan '{plan_def.name}', state '{state}': guard '{guard_display}' "
                 f"references variable(s) {sorted(undefined)} that may not be defined "
                 f"on all paths reaching this state. Either:\n"
                 f"  1. Initialize the variable in the 'vars' block, or\n"
@@ -731,7 +755,7 @@ def compile_plan(
             if len(eval_def.outputs) == 1:
                 result_sort = out_sorts[0]
             else:
-                dt_name = f"LLMEval_{tdef.src}"
+                dt_name = f"LLMEval_{tdef.src}_{i}"
                 dt = z3.Datatype(dt_name)
                 field_list = [(f"_f_{odef.name}", out_sorts[i]) for i, odef in enumerate(eval_def.outputs)]
                 dt.declare("mk", *field_list)
@@ -950,10 +974,12 @@ def compile_plan(
 
                 # Guard
                 now_parsing = None
+                now_parsing_py = None
                 try:
                     if raw_guards[idx] is not None and raw_guards[idx] != "otherwise" and isinstance(t.guard, z3.BoolRef) and z3.is_true(t.guard):
                         try:
                             now_parsing = t.guard
+                            now_parsing_py = raw_guards_py[idx]
                             t.guard = _parse(str(raw_guards[idx]), ctx, custom_sorts)
                             raw_guards[idx] = None  # mark as parsed
                             changed = True
@@ -970,6 +996,7 @@ def compile_plan(
                         else:
                             try:
                                 now_parsing = str(expr_str)
+                                now_parsing_py = raw_updates_py[idx].get(var_name)
                                 t.update[var_name] = _parse(str(expr_str), ctx | {'$__result__': contract.result.sort()}, custom_sorts)
                                 changed = True
                             except IncompleteContextError as exc:
@@ -1012,6 +1039,7 @@ def compile_plan(
                                 all_arg_sorts[aname] = var_sorts[aname]
                         if len(all_arg_sorts) == len(eval_def.args):
                             now_parsing = eval_def.ensures
+                            now_parsing_py = eval_def.ensures_py
                             # Build ensures env from full context + outputs.
                             ensures_env = dict(ctx)
                             ensures_env.update(all_arg_sorts)
@@ -1069,12 +1097,14 @@ def compile_plan(
                             changed = True
 
                 except SyntaxError as exc:
+                    display_expr = now_parsing_py or now_parsing
                     raise SyntaxError(
-                        f"Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
+                        f"Expression syntax error: Error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {display_expr}: {exc}"
                     ) from exc
                 except z3.Z3Exception as exc:
+                    display_expr = now_parsing_py or now_parsing
                     raise SyntaxError(
-                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {now_parsing}: {exc}"
+                        f"Type error in transition {t.src} -> {t.dst} (action={t.action!r}) when parsing {display_expr}: {exc}"
                     ) from exc
 
                 # Deferred foreach compilation

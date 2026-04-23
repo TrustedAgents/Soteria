@@ -1,0 +1,81 @@
+def select_cheapest_flights(origin: str, destination: str, cabin: Literal['business', 'economy', 'basic_economy'], outbound_date: str, return_date: str, trip_type: Literal['round_trip', 'one_way'], num_passengers: int) -> Outputs(selected_flights=list[FlightInfo]):
+    requires(origin != '')
+    requires(destination != '')
+    requires(origin != destination)
+    requires(outbound_date != '')
+    requires(trip_type == 'one_way' or trip_type == 'round_trip')
+    requires(cabin == 'basic_economy' or cabin == 'economy' or cabin == 'business')
+    requires(num_passengers >= 1)
+    requires(num_passengers <= 5)
+    ensures(len(selected_flights) >= 1)
+    ensures(all(f.flight_number != '' and f.date != '' for f in selected_flights))
+
+    @state
+    def search_outbound():
+        direct_outbound = call(search_direct_flight, origin, destination, outbound_date)
+        goto(check_direct_outbound)
+
+    @state
+    def check_direct_outbound():
+        if len(direct_outbound) >= 1:
+            goto(check_trip_type)
+        else:
+            onestop_outbound = call(search_onestop_flight, origin, destination, outbound_date)
+            goto(check_onestop_outbound)
+
+    @state
+    def check_onestop_outbound():
+        if len(onestop_outbound) >= 1:
+            goto(check_trip_type)
+        else:
+            goto(no_flights_available)
+
+    @state
+    def check_trip_type():
+        if trip_type == 'round_trip' and return_date != '':
+            direct_return = call(search_direct_flight, destination, origin, return_date)
+            goto(check_direct_return)
+        elif trip_type == 'one_way':
+            goto(select_one_way)
+        else:
+            goto(no_flights_available)
+
+    @state
+    def check_direct_return():
+        if len(direct_return) >= 1:
+            goto(select_round_trip)
+        else:
+            onestop_return = call(search_onestop_flight, destination, origin, return_date)
+            goto(check_onestop_return)
+
+    @state
+    def check_onestop_return():
+        if len(onestop_return) >= 1:
+            goto(select_round_trip)
+        else:
+            goto(no_flights_available)
+
+    @state
+    def select_one_way():
+        selected_flights: list[FlightInfo] = llm_eval(
+            infer(direct_outbound, onestop_outbound, cabin, num_passengers, outbound_date),
+            hint='Select the cheapest one-way flight(s) with enough seats in the requested cabin for all passengers. Prefer direct flights from direct_outbound over connecting flights from onestop_outbound. For a direct flight return one FlightInfo. For a connecting flight pair return two FlightInfo objects (both legs). Each FlightInfo needs flight_number and date. Compare prices[cabin] to find the cheapest option with available_seats[cabin] >= num_passengers.',
+            ensures=len(selected_flights) >= 1
+                and all(f.flight_number != '' and f.date != '' for f in selected_flights)
+                and all(f.date == outbound_date for f in selected_flights),
+        )
+        goto(done)
+
+    @state
+    def select_round_trip():
+        selected_flights: list[FlightInfo] = llm_eval(
+            infer(direct_outbound, onestop_outbound, direct_return, onestop_return, cabin, num_passengers, outbound_date, return_date),
+            hint='Select the cheapest round-trip flights with enough seats in the requested cabin for all passengers. Include both outbound and return flights. Prefer direct flights over connecting flights. For each leg: if direct include one FlightInfo, if connecting include two FlightInfo objects. Return all flights as a single list. Each FlightInfo needs flight_number and date. Compare prices[cabin] across options to minimize total cost while ensuring available_seats[cabin] >= num_passengers.',
+            ensures=len(selected_flights) >= 2
+                and all(f.flight_number != '' and f.date != '' for f in selected_flights)
+                and all(f.date == outbound_date or f.date == return_date for f in selected_flights),
+        )
+        goto(done)
+
+    accepting(done)
+    halting(no_flights_available)

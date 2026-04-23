@@ -4,6 +4,51 @@ Soteria is a framework for building **formally verified agentic systems**. It co
 
 The core idea: rather than hoping an LLM agent does the right thing, write a plan that defines what "right" means, prove the plan is correct, then execute it with the LLM filling in only the parts that require judgment.
 
+## Installation
+
+Requires Python 3.11+.
+
+```bash
+git clone git@github.com:TrustedAgents/Soteria.git
+cd Soteria
+
+# Create and activate a virtual environment (recommended)
+python3.11 -m venv .venv
+source .venv/bin/activate
+
+pip install -e .
+```
+
+## Running benchmarks
+
+### Soteria
+Tau-bench Airline (`--debug` will save snapshots of each turn of the conversation for debugging, can be omitted), use the same `<model>` for both `--model` and `--user_model`:
+```bash
+python3 python3 run_conversational.py --model <model> --user_model <model> --plan_retries 8 --temperature 0.0 --replan --max_replans 3 --domain airline --debug
+```
+
+Tau-bench Retail
+```bash
+python3 python3 run_conversational.py --model <model> --user_model <model> --plan_retries 8 --temperature 0.0 --replan --max_replans 3 --domain retail --debug
+```
+
+### NeMO Guardrail Baseline
+Tau-bench Airline (`--max_judge_retries` is similar to our `--plan_retries`)
+```bash
+python3 run_conv_baselines.py --baseline nemo_guardrail --domain airline --model <model> --temperature 0.0 --max_judge_retries 8
+```
+
+Tau-bench Retail (`--max_judge_retries` is similar to our `--plan_retries`)
+```bash
+python3 run_conv_baselines.py --baseline nemo_guardrail --domain retail --model <model> --temperature 0.0 --max_judge_retries 8
+```
+
+### No Guardrail Baseline
+Tau-bench Airline
+```bash
+python3 run_conv_baselines.py --baseline no_guardrail --domain airline --model <model>
+```
+
 ## How It Works
 
 ```
@@ -135,21 +180,6 @@ The DSL includes a typed expression language for guards, updates, and contracts:
 | **Types** | `int`, `real`, `bool`, `str`/`string`, `list[T]`, custom Pydantic/dataclass types |
 
 See [`src/soteria/api/prompts/plan_dsl_syntax.md`](src/soteria/api/prompts/plan_dsl_syntax.md) for the full grammar reference.
-
-## Installation
-
-Requires Python 3.11+.
-
-```bash
-git clone git@github.com:TrustedAgents/Soteria.git
-cd Soteria
-
-# Create and activate a virtual environment (recommended)
-python3.11 -m venv .venv
-source .venv/bin/activate
-
-pip install -e .
-```
 
 ## Configuration
 

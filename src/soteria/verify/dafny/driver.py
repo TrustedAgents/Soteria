@@ -1,0 +1,320 @@
+"""Dafny verification driver.
+
+Invokes ``dafny verify`` on generated ``.dfy`` files and parses the
+output to produce structured verification results.  Error messages are
+extracted from inline ``// @vc{...}`` JSON comments placed by the emitter.
+
+The Dafny executable path and extra CLI arguments are read from
+``.soteria/settings.json`` via :func:`soteria.settings.load_dafny_config`.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from loguru import logger
+
+
+@dataclass
+class VerificationError:
+    """A single verification error from the Dafny backend."""
+    msg: str
+    spec: str = "Unknown"
+    fix: str = ""
+    line: int = 0
+    state: str = ""
+    action: str = ""
+
+
+@dataclass
+class DafnyResult:
+    """Result of running ``dafny verify``."""
+    passed: bool
+    errors: list[VerificationError] = field(default_factory=list)
+    raw_output: str = ""
+    dfy_source: str = ""
+
+
+def run_dafny_verify(
+    dfy_content: str,
+    timeout_sec: int = 60,
+    dafny_path: str | None = None,
+    extra_args: list[str] | None = None,
+) -> DafnyResult:
+    """Write .dfy to temp file, invoke ``dafny verify``, parse output.
+
+    Parameters
+    ----------
+    dfy_content : str
+        Complete Dafny source code.
+    timeout_sec : int
+        Subprocess timeout in seconds.
+    dafny_path : str | None
+        Path to the Dafny executable.  When ``None``, loaded from
+        ``.soteria/settings.json`` (falls back to ``"dafny"`` on PATH).
+    extra_args : list[str] | None
+        Additional CLI arguments for Dafny.  When ``None``, loaded from
+        ``.soteria/settings.json``.
+
+    Returns
+    -------
+    DafnyResult
+        Structured verification result.
+    """
+    from soteria.settings import load_dafny_config
+
+    cfg = load_dafny_config()
+    dafny_bin = dafny_path or cfg.dafny_path
+    cli_args = extra_args if extra_args is not None else cfg.arguments
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".dfy", delete=False, prefix="soteria_vc_"
+    ) as f:
+        f.write(dfy_content)
+        dfy_file = Path(f.name)
+
+    cmd = [dafny_bin, "verify", "--allow-warnings", *cli_args, str(dfy_file)]
+    logger.debug(f"[Dafny] Running: {' '.join(cmd)}")
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        raw_output = proc.stdout + proc.stderr
+        errors = _parse_dafny_errors(dfy_content, raw_output)
+        passed = proc.returncode == 0 and len(errors) == 0
+
+        return DafnyResult(
+            passed=passed,
+            errors=errors,
+            raw_output=raw_output,
+            dfy_source=dfy_content,
+        )
+
+    except FileNotFoundError:
+        return DafnyResult(
+            passed=False,
+            errors=[VerificationError(
+                msg=(
+                    f"Dafny executable not found at '{dafny_bin}'. "
+                    "Install Dafny 4+ and set 'dafny_config.dafny_path' "
+                    "in .soteria/settings.json."
+                ),
+                spec="DafnyNotFound",
+                fix=(
+                    "Install Dafny (https://github.com/dafny-lang/dafny/releases) "
+                    "and configure its path in .soteria/settings.json:\n"
+                    '  "dafny_config": { "dafny_path": "/path/to/dafny" }'
+                ),
+            )],
+            raw_output="",
+            dfy_source=dfy_content,
+        )
+
+    except subprocess.TimeoutExpired:
+        return DafnyResult(
+            passed=False,
+            errors=[VerificationError(
+                msg=f"Dafny verification timed out after {timeout_sec}s.",
+                spec="Timeout",
+                fix=(
+                    "The plan may be too complex for verification. Try:\n"
+                    "1. Wrap groups of related operations in sub-plans.\n"
+                    "2. Reduce the number of variables carried between states.\n"
+                    "3. Ensure values passed to tool calls are directly derived "
+                    "from prior tool outputs."
+                ),
+            )],
+            raw_output="",
+            dfy_source=dfy_content,
+        )
+
+    finally:
+        dfy_file.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Output parsing
+# ---------------------------------------------------------------------------
+
+_ERROR_PATTERN = re.compile(
+    r"(?P<prefix>.*?)[\(:](?P<line>\d+)[,:](?P<col>\d+)\)?[:\s]+[Ee]rror(?::?\s*(?P<detail>.*))?",
+)
+
+_TRANSLATION_ERROR_PATTERNS = (
+    "unresolved identifier",
+    "does not exist in datatype",
+    "member .* does not exist",
+    "type mismatch",
+    "undeclared",
+    "cannot declare identifier",
+    "not a type",
+    "resolution/type error",
+    "invalid UnaryExpression",
+    "wrong number of",
+    "not a function",
+)
+
+_TRANSLATION_ERROR_RE = re.compile(
+    "|".join(_TRANSLATION_ERROR_PATTERNS), re.IGNORECASE
+)
+
+
+def _is_translation_error(dafny_detail: str) -> bool:
+    """Check if a Dafny error message indicates a translation bug."""
+    return bool(dafny_detail and _TRANSLATION_ERROR_RE.search(dafny_detail))
+
+
+def _parse_dafny_errors(dfy_source: str, dafny_output: str) -> list[VerificationError]:
+    """Parse Dafny output and extract errors with @vc metadata.
+
+    Errors whose source line carries an ``@vc{...}`` annotation are mapped
+    to structured :class:`VerificationError` instances.  Errors *without*
+    an annotation are collected as ``DafnyTranslationError`` — these
+    indicate a bug in the emitter and should be surfaced loudly.
+    """
+    lines = dfy_source.splitlines()
+    errors: list[VerificationError] = []
+    seen_lines: set[int] = set()
+
+    for match in _ERROR_PATTERN.finditer(dafny_output):
+        lineno = int(match.group("line")) - 1  # 0-indexed
+        if lineno in seen_lines:
+            continue
+        seen_lines.add(lineno)
+
+        dafny_detail = (match.group("detail") or "").strip()
+
+        if 0 <= lineno < len(lines):
+            line = lines[lineno]
+
+            # Detect resolution/type errors that indicate emitter bugs,
+            # regardless of whether the line has a @vc annotation.
+            if _is_translation_error(dafny_detail):
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Dafny translation error at line {lineno + 1}: "
+                        f"{dafny_detail}  |  src: {src_snippet}"
+                    ),
+                    spec="DafnyTranslationError",
+                    fix=(
+                        "This error indicates the Dafny emitter produced "
+                        "code that Dafny cannot resolve or type-check. "
+                        "This is a bug in the Dafny backend."
+                    ),
+                    line=lineno + 1,
+                ))
+                continue
+
+            # Index-out-of-range errors are legitimate verification
+            # failures (plan indexes a list without proving bounds),
+            # not emitter bugs.  Classify with an actionable fix.
+            if dafny_detail and "index out of range" in dafny_detail.lower():
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Index may be out of range at line {lineno + 1}: "
+                        f"{src_snippet}"
+                    ),
+                    spec="IndexOutOfRange",
+                    fix=(
+                        f"A list/sequence index in the plan may be out of "
+                        f"bounds. The expression '{src_snippet}' accesses "
+                        f"an element without a guard ensuring the list is "
+                        f"long enough. Fix: add a guard checking "
+                        f"len(list) >= N before accessing list[N-1]."
+                    ),
+                    line=lineno + 1,
+                ))
+                continue
+
+            if dafny_detail and "element might not be in domain" in dafny_detail.lower():
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Map key may not exist at line {lineno + 1}: "
+                        f"{src_snippet}"
+                    ),
+                    spec="MapKeyNotInDomain",
+                    fix=(
+                        f"A dictionary/map access in the plan may use a key "
+                        f"that doesn't exist. The expression '{src_snippet}' "
+                        f"accesses a map without proving the key is present. "
+                        f"Fix: add a 'key in dict' guard INSIDE the lambda "
+                        f"or expression that accesses the map. For example, "
+                        f"in at_most/at_least lambdas, use:\n"
+                        f"  at_most(lambda pm: pm.payment_id in <user>.payment_methods "
+                        f"and <predicate>(<user>.payment_methods[pm.payment_id]), "
+                        f"<payment_methods>, N)\n"
+                        f"The 'in' guard must be inside the lambda — Dafny "
+                        f"checks each ensures clause independently."
+                    ),
+                    line=lineno + 1,
+                ))
+                continue
+
+            vc_match = re.search(r'// @vc(\{.*\})', line)
+            if vc_match:
+                try:
+                    info = json.loads(vc_match.group(1))
+                    errors.append(VerificationError(
+                        msg=info.get("msg", f"Dafny error at line {lineno + 1}"),
+                        spec=info.get("spec", "Unknown"),
+                        fix=info.get("fix", ""),
+                        line=lineno + 1,
+                        state=info.get("state", ""),
+                        action=info.get("action", ""),
+                    ))
+                except json.JSONDecodeError:
+                    errors.append(VerificationError(
+                        msg=f"Dafny error at line {lineno + 1} (malformed @vc annotation)",
+                        spec="Unknown",
+                        line=lineno + 1,
+                    ))
+            else:
+                # No @vc annotation → likely a translation bug in the emitter.
+                src_snippet = line.strip()[:120]
+                errors.append(VerificationError(
+                    msg=(
+                        f"Dafny translation error at line {lineno + 1}: "
+                        f"{dafny_detail or '(no detail)'}  |  src: {src_snippet}"
+                    ),
+                    spec="DafnyTranslationError",
+                    fix=(
+                        "This error has no @vc annotation, which means the "
+                        "Dafny emitter produced code that Dafny cannot verify "
+                        "or resolve. This is a bug in the Dafny backend."
+                    ),
+                    line=lineno + 1,
+                ))
+        else:
+            errors.append(VerificationError(
+                msg=(
+                    f"Dafny error at line {lineno + 1} (out of source range): "
+                    f"{dafny_detail or '(no detail)'}"
+                ),
+                spec="DafnyTranslationError",
+                line=lineno + 1,
+            ))
+
+    # Check for timeout in output even without explicit error lines
+    if not errors and ("timed out" in dafny_output.lower() or "timeout" in dafny_output.lower()):
+        errors.append(VerificationError(
+            msg="Dafny solver timed out during verification.",
+            spec="Timeout",
+            fix=(
+                "The plan may be too complex. Try wrapping operations in "
+                "sub-plans or reducing variables between states."
+            ),
+        ))
+
+    return errors

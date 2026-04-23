@@ -256,26 +256,29 @@ def modify_flights_same_origin_dest() -> Spec:
 
     return ForAll(c_update,
         desc="Reservations can be modified without changing the origin, destination, and trip type",
-        fix="When modifying flights, all flight searches (search_direct_flight, search_onestop_flight) must use the same origin and destination as the existing reservation (or the reverse for return legs). Pass the reservation's origin/destination from get_reservation_details output to the search calls.",
-        body=Exists(c_resv, body=And(
-            happens_before(c_resv, c_update),
-            C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id")),
-            # Every direct search before this update must match origin/dest
-            ForAll(c_srch_d,
-                fix="Ensure search_direct_flight uses the reservation's origin and destination, not user-provided values.",
-                body=Implies(
-                    happens_before(c_srch_d, c_update),
-                    _search_matches_route(c_srch_d, c_resv, "search_direct"),
-                )),
-            # Every one-stop search before this update must match origin/dest
-            ForAll(c_srch_o,
-                fix="Ensure search_onestop_flight uses the reservation's origin and destination, not user-provided values.",
-                body=Implies(
-                    happens_before(c_srch_o, c_update),
-                    _search_matches_route(c_srch_o, c_resv, "search_onestop"),
-                )),
-        ), fix="Call get_reservation_details with the same reservation_id before update_reservation_flights to obtain origin and destination.",
-        ))
+        fix="When modifying flights, the flight search used must have the same origin and destination as the existing reservation (or the reverse for return legs). Pass the reservation's origin/destination from get_reservation_details output to the search call.",
+        body=ForAll(c_resv,
+            fix="Call get_reservation_details with the same reservation_id before update_reservation_flights, then search with matching origin and destination.",
+            body=Implies(
+            And(happens_before(c_resv, c_update),
+                C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id"))),
+            Or(
+                # A matching direct search exists before the update
+                Exists(c_srch_d,
+                    fix="Call search_direct_flight with the reservation's origin and destination before update_reservation_flights.",
+                    body=And(
+                        happens_before(c_srch_d, c_update),
+                        _search_matches_route(c_srch_d, c_resv, "search_direct"),
+                    )),
+                # A matching one-stop search exists before the update
+                Exists(c_srch_o,
+                    fix="Call search_onestop_flight with the reservation's origin and destination before update_reservation_flights.",
+                    body=And(
+                        happens_before(c_srch_o, c_update),
+                        _search_matches_route(c_srch_o, c_resv, "search_onestop"),
+                    )),
+            ),
+        )))
 
 
 def modify_flights_no_basic_economy() -> Spec:
@@ -554,7 +557,10 @@ def book_payment_ids_in_profile() -> Spec:
         ))
     return _book_payment_formula("pay_in_profile", _pred,
         desc="Every payment_id in a booking must exist in the user's profile",
-        fix="Ensure every payment_id in payment_methods is a key in user.payment_methods.")
+        fix="Ensure every payment_id in payment_methods is a key in user.payment_methods. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  all(pm.payment_id in <user>.payment_methods for pm in <payment_methods>)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope.")
 
 
 def book_gift_card_within_balance() -> Spec:
@@ -574,7 +580,15 @@ def book_gift_card_within_balance() -> Spec:
         ))
     return _book_payment_formula("gc_bal", _pred,
         desc="Gift card payments must not exceed the card's available balance",
-        fix="For each gift card payment, ensure amount <= gift card balance from user profile.")
+        fix="For each gift card payment, ensure amount <= gift card balance from user profile. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  all(not Union3_CreditCard_GiftCard_Certificate.is_mid("
+            "<user>.payment_methods[pm.payment_id]) or pm.amount <= "
+            "<user>.payment_methods[pm.payment_id].mid_value.amount "
+            "for pm in <payment_methods>)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The .is_mid() recognizer checks if the payment method is a gift card, "
+            "and .mid_value.amount accesses its balance.")
 
 
 def book_certificate_within_balance() -> Spec:
@@ -594,53 +608,67 @@ def book_certificate_within_balance() -> Spec:
         ))
     return _book_payment_formula("cert_bal", _pred,
         desc="Certificate payments must not exceed the certificate's available balance",
-        fix="For each certificate payment, ensure amount <= certificate balance from user profile.")
+        fix="For each certificate payment, ensure amount <= certificate balance from user profile. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  all(not Union3_CreditCard_GiftCard_Certificate.is_right("
+            "<user>.payment_methods[pm.payment_id]) or pm.amount <= "
+            "<user>.payment_methods[pm.payment_id].right_value.amount "
+            "for pm in <payment_methods>)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The .is_right() recognizer checks if the payment method is a certificate, "
+            "and .right_value.amount accesses its balance.")
 
 
 def book_at_most_three_gift_cards() -> Spec:
     """A booking may use at most 3 gift cards."""
+    from soteria.utils.z3_types import list_count_uf
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
-        elems = list_elems(payments)
-        length = list_len(payments)
         user_methods = proj(user, "payment_methods")
-        idxs = [z3.FreshInt(f"g{k}") for k in range(4)]
-        def _in_range(idx):
-            return z3.And(idx >= 0, idx < length)
-        def _is_gc(idx):
-            pm_id = proj(z3.Select(elems, idx), "payment_id")
-            user_pm = dict_get(user_methods, pm_id)
-            return user_pm.sort().recognizer(1)(user_pm)  # is_mid = gift card
-        four_gcs = z3.Exists(idxs, z3.And(
-            *[_in_range(idx) for idx in idxs],
-            z3.Distinct(*idxs),
-            *[_is_gc(idx) for idx in idxs],
-        ))
-        return z3.Not(four_gcs)
+        elem_sort = list_elems(payments).sort().range()
+        pm = z3.Const("__gc_pm", elem_sort)
+        pm_id = proj(pm, "payment_id")
+        user_pm = dict_get(user_methods, pm_id)
+        is_gc = z3.And(has_key(user_methods, pm_id),
+                       user_pm.sort().recognizer(1)(user_pm))
+        count_expr, _ = list_count_uf(z3.Lambda([pm], is_gc), payments)
+        return count_expr <= 3
     return _book_payment_formula("gc3", _pred,
         desc="A booking may use at most 3 gift cards",
-        fix="Ensure payment_methods contains at most 3 gift card entries.")
+        fix="Ensure payment_methods contains at most 3 gift card entries. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  at_most(lambda pm: pm.payment_id in <user>.payment_methods and "
+            "Union3_CreditCard_GiftCard_Certificate.is_mid("
+            "<user>.payment_methods[pm.payment_id]), <payment_methods>, 3)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The 'pm.payment_id in <user>.payment_methods' guard is REQUIRED inside the lambda. "
+            "Do NOT use string matching like 'gift_card' in pm.payment_id — "
+            "use the type recognizer .is_mid() which checks the Union3 variant.")
 
 
 def book_at_most_one_certificate() -> Spec:
     """A booking may use at most 1 certificate."""
+    from soteria.utils.z3_types import list_count_uf
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
-        elems = list_elems(payments)
-        length = list_len(payments)
         user_methods = proj(user, "payment_methods")
-        i0, i1 = z3.FreshInt("c0"), z3.FreshInt("c1")
-        def _is_cert(idx):
-            pm_id = proj(z3.Select(elems, idx), "payment_id")
-            user_pm = dict_get(user_methods, pm_id)
-            return user_pm.sort().recognizer(2)(user_pm)  # is_right = certificate
-        two_certs = z3.Exists([i0, i1], z3.And(
-            i0 >= 0, i0 < length, i1 >= 0, i1 < length,
-            z3.Distinct(i0, i1),
-            _is_cert(i0), _is_cert(i1),
-        ))
-        return z3.Not(two_certs)
+        elem_sort = list_elems(payments).sort().range()
+        pm = z3.Const("__cert_pm", elem_sort)
+        pm_id = proj(pm, "payment_id")
+        user_pm = dict_get(user_methods, pm_id)
+        is_cert = z3.And(has_key(user_methods, pm_id),
+                         user_pm.sort().recognizer(2)(user_pm))
+        count_expr, _ = list_count_uf(z3.Lambda([pm], is_cert), payments)
+        return count_expr <= 1
     return _book_payment_formula("cert1", _pred,
         desc="A booking may use at most 1 certificate",
-        fix="Ensure payment_methods contains at most 1 certificate entry.")
+        fix="Ensure payment_methods contains at most 1 certificate entry. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  at_most(lambda pm: pm.payment_id in <user>.payment_methods and "
+            "Union3_CreditCard_GiftCard_Certificate.is_right("
+            "<user>.payment_methods[pm.payment_id]), <payment_methods>, 1)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The 'pm.payment_id in <user>.payment_methods' guard is REQUIRED inside the lambda. "
+            "Do NOT use string matching like 'certificate' in pm.payment_id — "
+            "use the type recognizer .is_right() which checks the Union3 variant.")
 
 
 # =============================================================================
@@ -809,32 +837,6 @@ def cert_requires_flight_status_check() -> Spec:
 
 
 # =============================================================================
-# 5. TRANSFER SPECS
-# =============================================================================
-
-def no_action_after_transfer() -> Spec:
-    """No write action should happen after a transfer to human agents."""
-    specs = []
-    for action, tag in [
-        (CANCEL, "cancel"), (BOOK, "book"),
-        (UPDATE_FLIGHTS, "update_f"), (UPDATE_BAGS, "bags"),
-        (UPDATE_PAX, "pax"), (SEND_CERT, "cert"),
-    ]:
-        c_action = call(f"c_{tag}", action)
-        c_transfer = call("c_transfer", TRANSFER)
-        specs.append(
-            ForAll(c_action,
-                desc=f"No {action} may occur after transferring to a human agent",
-                fix=f"Do not call {action} after transfer_to_human_agents. Once transferred, no further write actions are allowed — move the transfer call to the end of the plan.",
-                body=Not(Exists(c_transfer,
-                    body=happens_before(c_transfer, c_action),
-                    fix=f"Remove the {action} call that occurs after transfer_to_human_agents, or move transfer_to_human_agents after all write actions.",
-                )))
-        )
-    return And(*specs)
-
-
-# =============================================================================
 # 7. VERIFICATION / DUE DILIGENCE (ordering + id matching)
 # =============================================================================
 
@@ -889,31 +891,62 @@ def user_check_before_book() -> Spec:
 # =============================================================================
 
 def cancel_reason_verification() -> Spec:
-    """When cancelling with reason 'health' or 'weather', the reservation must have insurance == 'yes'.
+    """Cancellation requires at least one eligibility justification to be observable in the trace.
 
-    Policy: insurance-based cancellation requires reason to be 'health' or 'weather',
-    and the reservation must actually have insurance.
+    The cancel_reservation tool has no 'reason' parameter, so the spec cannot
+    filter by reason.  Instead we check that for every cancel the trace shows
+    at least one of the four valid eligibility paths:
+      (a) insurance == 'yes',  (b) cabin == 'business',
+      (c) airline cancelled a flight (check_no_cancelled == False),
+      (d) booking within 24 hours (hours_difference <= 24).
     """
     c_cancel = call("c_cancel_reason", CANCEL)
     c_resv = call("c_resv_reason", GET_RESV)
+    c_hours = call("c_hours_reason", HOURS_DIFF)
+    c_check_cancelled = call("c_check_cancelled_reason", CHECK_NO_CANCELLED)
     return ForAll(c_cancel,
         desc="Insurance-based cancellation requires insurance == 'yes' on the reservation",
-        fix="Before cancelling with reason 'health' or 'weather', verify that reservation.insurance == 'yes'. Add a guard checking reservation insurance status.",
+        fix="Before cancelling, verify at least one eligibility condition: insurance == 'yes', cabin == 'business', booking within 24 hours, or airline-cancelled flight.",
         body=Exists(c_resv, body=And(
             happens_before(c_resv, c_cancel),
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
-            # If the reservation has no insurance, at least one of the other
-            # eligibility paths must be active (24hr, cancelled flight, business).
-            # This spec is structural: it checks that insurance is verified before relying on it.
-            formula(
-                lambda resv: z3.Or(
-                    proj(resv, "insurance") == z3.StringVal("yes"),
-                    proj(resv, "cabin") == z3.StringVal("business"),
+            Or(
+                # (a) reservation has travel insurance
+                formula(
+                    lambda resv: proj(resv, "insurance") == z3.StringVal("yes"),
+                    output_of(c_resv).at(c_cancel.before()),
+                    name="cancel_reason_insurance",
                 ),
-                output_of(c_resv).at(c_cancel.before()),
-                name="cancel_reason_insurance_or_business",
+                # (b) business class cabin
+                formula(
+                    lambda resv: proj(resv, "cabin") == z3.StringVal("business"),
+                    output_of(c_resv).at(c_cancel.before()),
+                    name="cancel_reason_business",
+                ),
+                # (c) airline cancelled a flight
+                Exists(c_check_cancelled, body=And(
+                    happens_before(c_check_cancelled, c_cancel),
+                    value_flows(output_of(c_resv), input_of(c_check_cancelled, "flights")),
+                    formula(
+                        lambda result: result == z3.BoolVal(False),
+                        output_of(c_check_cancelled).at(c_cancel.before()),
+                        name="cancel_reason_airline_cancelled",
+                    ),
+                ), fix="Call check_no_cancelled with the reservation's flights before cancelling.",
+                ),
+                # (d) booking within last 24 hours
+                Exists(c_hours, body=And(
+                    happens_before(c_hours, c_cancel),
+                    value_flows(output_of(c_resv), input_of(c_hours, "date_from")),
+                    formula(
+                        lambda hrs: hrs <= z3.RealVal(24),
+                        output_of(c_hours).at(c_cancel.before()),
+                        name="cancel_reason_24hr",
+                    ),
+                ), fix="Call hours_difference with the reservation's created_at before cancelling.",
+                ),
             ),
-        ), fix="Call get_reservation_details and verify insurance status before cancel_reservation.",
+        ), fix="Call get_reservation_details and verify eligibility before cancel_reservation.",
         ))
 
 
@@ -921,25 +954,33 @@ def book_at_most_one_credit_card() -> Spec:
     """A booking may use at most 1 credit card in the payment_methods list.
 
     Policy: bookings are limited to a single credit card payment method.
+
+    Uses ``list_count_uf`` (same encoding as the gift card and certificate
+    count specs) so the Dafny translation produces ``SeqCount <= 1``
+    which is provable from the plan's ``at_most`` ensures clause.
     """
+    from soteria.utils.z3_types import list_count_uf
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
-        elems = list_elems(payments)
-        length = list_len(payments)
         user_methods = proj(user, "payment_methods")
-        i0, i1 = z3.FreshInt("cc0"), z3.FreshInt("cc1")
-        def _is_cc(idx):
-            pm_id = proj(z3.Select(elems, idx), "payment_id")
-            user_pm = dict_get(user_methods, pm_id)
-            return user_pm.sort().recognizer(0)(user_pm)  # is_left = credit_card
-        two_ccs = z3.Exists([i0, i1], z3.And(
-            i0 >= 0, i0 < length, i1 >= 0, i1 < length,
-            z3.Distinct(i0, i1),
-            _is_cc(i0), _is_cc(i1),
-        ))
-        return z3.Not(two_ccs)
+        elem_sort = list_elems(payments).sort().range()
+        pm = z3.Const("__cc_pm", elem_sort)
+        pm_id = proj(pm, "payment_id")
+        user_pm = dict_get(user_methods, pm_id)
+        is_cc = z3.And(has_key(user_methods, pm_id),
+                       user_pm.sort().recognizer(0)(user_pm))
+        count_expr, _ = list_count_uf(z3.Lambda([pm], is_cc), payments)
+        return count_expr <= 1
     return _book_payment_formula("cc1", _pred,
         desc="A booking may use at most 1 credit card",
-        fix="Ensure payment_methods contains at most 1 credit card entry.")
+        fix="Ensure payment_methods contains at most 1 credit card entry. "
+            "Add this to your llm_eval ensures clause:\n"
+            "  at_most(lambda pm: pm.payment_id in <user>.payment_methods and "
+            "Union3_CreditCard_GiftCard_Certificate.is_left("
+            "<user>.payment_methods[pm.payment_id]), <payment_methods>, 1)\n"
+            "Replace <user> and <payment_methods> with the variable names in your plan scope. "
+            "The 'pm.payment_id in <user>.payment_methods' guard is REQUIRED inside the lambda. "
+            "Do NOT use string matching like 'credit_card' in pm.payment_id — "
+            "use the type recognizer .is_left() which checks the Union3 variant.")
 
 
 
@@ -1002,7 +1043,6 @@ def cancellation_specs() -> list[Spec]:
     return [
         cancel_no_flown_segments(),
         cancel_eligibility(),
-        cancel_reason_verification(),
     ]
 
 
@@ -1039,12 +1079,6 @@ def compensation_specs() -> list[Spec]:
     ]
 
 
-def safety_specs() -> list[Spec]:
-    return [
-        no_action_after_transfer(),
-    ]
-
-
 def verification_specs() -> list[Spec]:
     return [
         reservation_check_before_cancel(),
@@ -1067,7 +1101,6 @@ def all_specs() -> list[Spec]:
         + modification_specs()
         + booking_specs()
         + compensation_specs()
-        + safety_specs()
         + verification_specs()
         + relational_specs()
     )

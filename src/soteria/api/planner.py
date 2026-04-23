@@ -43,6 +43,84 @@ _MAX_HISTORY_ENTRIES = 1
 
 
 # ---------------------------------------------------------------------------
+# Task-type detection for context-aware planning
+# ---------------------------------------------------------------------------
+
+_TASK_PATTERNS: dict[str, dict[str, Any]] = {
+    "modification": {
+        "indicators": ["change", "modify", "update", "switch", "upgrade", "downgrade"],
+        "guidance": """\
+**Modification Task Pattern:**
+- First load the current state of the entity being modified
+- Check if the requested modification is allowed by policy
+- Load user details BEFORE any write operation to establish provenance
+- Apply the modification using the appropriate update tool""",
+    },
+    "cancellation": {
+        "indicators": ["cancel", "cancellation", "refund"],
+        "guidance": """\
+**Cancellation Task Pattern:**
+- Load the entity to be cancelled and verify ownership
+- Load user details for eligibility and payment info
+- Check cancellation eligibility based on policy
+- Process refund to original payment method unless user specifies otherwise""",
+    },
+    "creation": {
+        "indicators": ["book", "create", "new", "purchase", "buy", "order", "add"],
+        "guidance": """\
+**Creation Task Pattern:**
+- Search for available options first
+- Load user details to get payment methods
+- Use llm_eval to select from options and allocate payments
+- Ensure payment amounts don't exceed available balances""",
+    },
+    "inquiry": {
+        "indicators": ["status", "check", "what is", "show me", "list", "find", "get", "lookup"],
+        "guidance": """\
+**Inquiry Task Pattern:**
+- Use read-only lookup tools to gather information
+- These tasks should reach accepting states (not halting)
+- No write operations needed""",
+    },
+}
+
+
+def _detect_task_type(task: str) -> list[str]:
+    """Detect task types from task description using keyword matching.
+
+    Returns a list of detected task types (may be empty or have multiple matches).
+    """
+    task_lower = task.lower()
+    detected = []
+    for task_type, config in _TASK_PATTERNS.items():
+        indicators = config["indicators"]
+        if any(ind in task_lower for ind in indicators):
+            detected.append(task_type)
+    return detected
+
+
+def _get_task_guidance(task_types: list[str]) -> str:
+    """Build task-specific guidance string from detected types."""
+    if not task_types:
+        return ""
+
+    guidance_parts = []
+    for tt in task_types[:2]:  # Limit to 2 types to avoid prompt bloat
+        guidance = _TASK_PATTERNS.get(tt, {}).get("guidance", "")
+        if guidance:
+            guidance_parts.append(guidance)
+
+    if not guidance_parts:
+        return ""
+
+    return (
+        "\n\n# Task-Specific Guidance\n\n"
+        "Based on the task description, here are relevant patterns:\n\n"
+        + "\n\n".join(guidance_parts)
+    )
+
+
+# ---------------------------------------------------------------------------
 # Planner result
 # ---------------------------------------------------------------------------
 
@@ -747,7 +825,17 @@ When fixing a verifier error:
         Call this once before the retry loop so the task is part of the
         system instructions rather than repeated in every user message.
         """
-        self._task_instructions = self._base_instructions + f"\n\n## Task\n{task}"
+        # Detect task type and inject relevant guidance
+        task_types = _detect_task_type(task)
+        task_guidance = _get_task_guidance(task_types)
+        if task_types:
+            logger.debug(f"[Planner] Detected task types: {task_types}")
+
+        self._task_instructions = (
+            self._base_instructions
+            + task_guidance
+            + f"\n\n## Task\n{task}"
+        )
         self._predict.signature = self._predict.signature.with_instructions(
             self._task_instructions
         )
