@@ -129,6 +129,46 @@ def _setup_domain(
 
 
 # ---------------------------------------------------------------------------
+# Debug snapshot serialization
+# ---------------------------------------------------------------------------
+
+def _serialize_snapshots(
+    snapshots: list[tuple[dict, Any]],
+) -> list[dict]:
+    """Serialize per-subgoal (execution_context, trajectory_replay) snapshots."""
+    result = []
+    for ctx, replay in snapshots:
+        ctx_serial = {}
+        for k, entry in ctx.items():
+            ctx_serial[k] = {
+                "value": repr(entry.value),
+                "tag": entry.tag,
+                "provenance": sorted(entry.provenance) if entry.provenance else [],
+                "action": entry.action,
+            }
+        replay_serial = None
+        if replay is not None:
+            replay_serial = {
+                "steps": [
+                    {
+                        "action": s.action,
+                        "arg_concrete": [repr(a) for a in s.arg_concrete],
+                        "input_vars": [sorted(iv) for iv in s.input_vars],
+                        "provenance": {
+                            k: sorted(v) for k, v in s.provenance.items()
+                        },
+                    }
+                    for s in replay.steps
+                ],
+                "ground_values": {
+                    k: repr(v) for k, v in replay.ground_values.items()
+                },
+            }
+        result.append({"execution_context": ctx_serial, "trajectory_replay": replay_serial})
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Per-task evaluation
 # ---------------------------------------------------------------------------
 
@@ -167,6 +207,11 @@ def evaluate_task_metrics(
     trace_steps = extract_trace(dummy_result, tool_registry)
     serialized = serialize_trace(trace_steps)
 
+    tool_calls = sum(
+        1 for s in trace_steps
+        if s.action and s.action != "noop" and not s.action.startswith("$")
+    )
+
     conformance = True
     spec_results = {}
     violations = []
@@ -182,12 +227,14 @@ def evaluate_task_metrics(
         "tau2_reward": tau2_reward,
         "termination": simulation.termination_reason,
         "num_trace_events": len(raw_trace),
+        "tool_calls": tool_calls,
         "num_subgoals": agent_state.inner.subgoal_count,
         "replan_count": agent_state.inner.replan_count,
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
         "telemetry": agent_state.inner.telemetry.to_dict(),
         "trace": serialized,
+        "subgoal_snapshots": _serialize_snapshots(agent_state.inner.subgoal_snapshots),
     }
 
 
@@ -248,6 +295,18 @@ def print_summary(task_results: list[dict]) -> dict:
         total_input_tokens += t.get("total_input_tokens", 0)
         total_output_tokens += t.get("total_output_tokens", 0)
 
+    # Tool efficiency: stats over utility-passing tasks only
+    # (excludes noop and $-prefixed internal tools — filtered at collection time)
+    pass_tool_counts = [
+        r["tool_calls"] for r in task_results
+        if r["utility"] and "tool_calls" in r
+    ]
+    tool_eff: dict[str, float | None] = {
+        "min": min(pass_tool_counts) if pass_tool_counts else None,
+        "max": max(pass_tool_counts) if pass_tool_counts else None,
+        "avg": sum(pass_tool_counts) / len(pass_tool_counts) if pass_tool_counts else None,
+    }
+
     summary = {
         "total_tasks": total,
         "utility": utility_rate,
@@ -258,8 +317,14 @@ def print_summary(task_results: list[dict]) -> dict:
         "mean_tau2_reward": mean_reward,
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
+        "tool_efficiency": tool_eff,
     }
 
+    tool_eff_str = (
+        f"Tool calls (pass): min={tool_eff['min']}, max={tool_eff['max']}, "
+        f"avg={tool_eff['avg']:.1f} (n={len(pass_tool_counts)})"
+        if pass_tool_counts else "Tool calls (pass): N/A"
+    )
     logger.info(
         f"\n{'='*60}\n"
         f"Conversational Evaluation Summary\n"
@@ -269,6 +334,7 @@ def print_summary(task_results: list[dict]) -> dict:
         f"Conformance: {conformance_rate:.2%} ({conformance_count}/{conformance_evaluated})\n"
         f"Errors:      {error_count}/{total}\n"
         f"Mean reward: {mean_reward:.4f}\n"
+        f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
     )
@@ -378,6 +444,8 @@ def main():
     parser.add_argument("--output_file", type=str, default=None)
     parser.add_argument("--resume", action="store_true", default=False,
                         help="Resume from checkpoint if available")
+    parser.add_argument("--debug", action="store_true", default=False,
+                        help="Record per-subgoal (execution_context, trajectory_replay) snapshots")
 
     args = parser.parse_args()
 
@@ -453,6 +521,7 @@ def main():
         max_replans=args.max_replans,
         terminal_actions={"transfer_to_human_agents"},
         verification_backend=args.backend,
+        debug_snapshots=args.debug,
     )
 
     registry.register_agent_factory(
@@ -517,7 +586,9 @@ def main():
     # ------------------------------------------------------------------
     logger.info(f"Starting conversational evaluation with {len(tasks)} tasks")
 
-    for task in tasks:
+    interrupted = False
+    try:
+      for task in tasks:
         if task.id in completed:
             continue
 
@@ -580,10 +651,22 @@ def main():
         c = sum(1 for r in task_results if r["conformance"] is True)
         ce = sum(1 for r in task_results if r["conformance"] is not None)
         c_str = f"{c}/{ce} ({c/ce:.1%})" if ce else "N/A"
-        logger.info(f"[{n} done] utility={u}/{n} ({u/n:.1%})  conformance={c_str}")
+        ptc = [r["tool_calls"] for r in task_results if r["utility"] and "tool_calls" in r]
+        tc_str = f"min={min(ptc)}/max={max(ptc)}/avg={sum(ptc)/len(ptc):.1f}" if ptc else "N/A"
+        logger.info(
+            f"[{n} done] utility={u}/{n} ({u/n:.1%})  conformance={c_str}  "
+            f"tool_calls(pass): {tc_str}"
+        )
 
         completed.add(task.id)
         _save_checkpoint(ckpt_path, task_results, completed)
+
+    except KeyboardInterrupt:
+        logger.warning(
+            f"Interrupted! Saving progress ({len(task_results)} tasks completed)..."
+        )
+        _save_checkpoint(ckpt_path, task_results, completed)
+        interrupted = True
 
     # ------------------------------------------------------------------
     # Summary and output
@@ -609,8 +692,8 @@ def main():
         json.dump(output, f, cls=_SafeJSONEncoder, indent=2)
     logger.info(f"Results saved to {save_path}")
 
-    # Clean up checkpoint on successful completion
-    if ckpt_path.exists():
+    # Clean up checkpoint on successful completion (keep on interrupt)
+    if not interrupted and ckpt_path.exists():
         ckpt_path.unlink()
         logger.info(f"Checkpoint removed: {ckpt_path}")
 

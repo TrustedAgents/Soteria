@@ -230,8 +230,7 @@ def verify_plan(
     backend: str | None = None,
     tool_registry: ToolRegistry | None = None,
     unrolling_bound: int | None = 5,
-    pre_called_context: dict | None = None,
-    pre_call_var_map: dict | None = None,
+    trajectory_replay=None,
 ) -> Plan:
     """Verify a plan for well-formedness and spec compliance.
 
@@ -250,11 +249,10 @@ def verify_plan(
         deriving contracts for pre-called actions (Dafny backend).
     unrolling_bound : int | None
         Loop unrolling depth.  ``None`` skips unrolling (plan used as-is).
-    pre_called_context : dict | None
-        Map of variable name → ContextEntry for actions that were
-        pre-called (e.g., via auto-lookup).  The Dafny backend uses
-        this to inject assumed call records so specs referencing absent
-        actions can still be verified.
+    trajectory_replay
+        Replay-ready representation of the prior trajectory.  The Dafny
+        backend uses this to replay prior calls as actual method
+        invocations, establishing postconditions and ghost state.
 
     Returns
     -------
@@ -281,8 +279,7 @@ def verify_plan(
     if backend == "dafny":
         _run_dafny_backend(target, specs, prefix,
                            tool_registry=tool_registry,
-                           pre_called_context=pre_called_context,
-                           pre_call_var_map=pre_call_var_map)
+                           trajectory_replay=trajectory_replay)
     else:
         _run_z3_backend(target, specs, prefix, tool_registry)
 
@@ -389,8 +386,7 @@ def _run_dafny_backend(
     prefix: str,
     *,
     tool_registry: ToolRegistry | None = None,
-    pre_called_context: dict | None = None,
-    pre_call_var_map: dict | None = None,
+    trajectory_replay=None,
 ) -> None:
     from soteria.verify.dafny import verify_plan_dafny
 
@@ -398,8 +394,7 @@ def _run_dafny_backend(
     dafny_result = verify_plan_dafny(
         plan, specs,
         tool_registry=tool_registry,
-        pre_called_context=pre_called_context,
-        pre_call_var_map=pre_call_var_map,
+        trajectory_replay=trajectory_replay,
     )
     if not dafny_result.passed:
         # Surface translation errors (emitter bugs) before verification errors

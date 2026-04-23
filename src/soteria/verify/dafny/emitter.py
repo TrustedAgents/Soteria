@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 import z3
 
@@ -28,7 +28,80 @@ from soteria.verify.dafny.contracts import emit_tool_methods
 from soteria.verify.dafny.ghost_state import (
     emit_ghost_update, emit_initial_ghost_state,
     collect_spec_actions, emit_ghost_state_datatype,
+    build_provenance_updates_from_dict,
 )
+from soteria.verify.language.pgraph import _free_vars
+
+
+# ---------------------------------------------------------------------------
+# Trajectory replay data structures
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ReplayStep:
+    """One replayed action from the prior trajectory.
+
+    Built from a :class:`TraceEvent` with ``rule == Rule.CALL`` or
+    ``Rule.LLM_EVAL``.
+
+    Attributes
+    ----------
+    action : str
+        Tool name (or ``$llm_eval_*`` for LLM eval steps).
+    arg_concrete : tuple[Any, ...]
+        Concrete Python values for each argument.  Parallel with
+        *input_vars*: ``arg_concrete[j]`` is the value of the variables
+        in ``input_vars[j]``.  Length equals the tool's parameter count.
+        Empty for LLM_EVAL steps.
+    input_vars : tuple[frozenset[str], ...]
+        Per-parameter plan variable names from the trace event.  Parallel
+        with *arg_concrete*.  The emitter uses these to resolve argument
+        bindings against ``plan.input_names`` at emission time.
+    result_concrete : Any
+        Concrete return value from the execution.
+    provenance : dict[str, frozenset[str]]
+        Output-var → input-vars dependency map from the trace event.
+    update : dict | None
+        Transition update expressions (var_name → Z3 expr).  Replayed
+        as variable assignments so intermediate variables are available
+        to subsequent replay steps.
+    ensures : list | None
+        Verified ensures clauses (list of Z3 BoolRef).  For LLM_EVAL
+        steps, these are emitted as ``assume`` statements since the
+        runtime already checked them.
+    is_llm_eval : bool
+        True for LLM_EVAL steps (no tool contract / method call).
+    """
+    action: str
+    arg_concrete: tuple[Any, ...]
+    input_vars: tuple[frozenset[str], ...]
+    result_concrete: Any
+    provenance: dict[str, frozenset[str]]
+    update: dict | None = None
+    ensures: list | None = None
+    is_llm_eval: bool = False
+
+
+@dataclass
+class TrajectoryReplay:
+    """Replay-ready representation of the prior trajectory.
+
+    Built by :meth:`SoteriaAgent._build_trajectory_replay` from the
+    accumulated trace.  The emitter resolves argument bindings against
+    the plan's ``input_names`` at emission time — callers don't need
+    access to the plan.
+    """
+    steps: list[ReplayStep]
+    ground_values: dict[str, Any]
+
+
+def _val_to_dafny(value: Any, sort: z3.SortRef, ctx: ExprContext) -> str:
+    """Convert a concrete Python value to a Dafny literal string.
+
+    Pipeline: Python value → ``to_z3(value, sort)`` → ``z3_expr_to_dafny``.
+    """
+    from soteria.utils.z3_eval import to_z3
+    return z3_expr_to_dafny(to_z3(value, sort), ctx)
 
 
 @dataclass
@@ -53,8 +126,7 @@ def emit_dafny(
     specs: Optional[list] = None,
     *,
     tool_registry=None,
-    pre_called_context: dict | None = None,
-    pre_call_var_map: dict | None = None,
+    trajectory_replay: TrajectoryReplay | None = None,
 ) -> str:
     """Generate a complete .dfy file for the given plan.
 
@@ -67,10 +139,12 @@ def emit_dafny(
     tool_registry : ToolRegistry | None
         Used to derive contracts for spec-referenced actions absent
         from the plan.
-    pre_called_context : dict | None
-        Map of variable name → ContextEntry for pre-called actions.
-        The emitter injects assumed call records into the ghost state
-        so specs referencing these actions can still be verified.
+    trajectory_replay : TrajectoryReplay | None
+        Replay-ready representation of the prior trajectory.  When
+        provided, the emitter replays prior calls as actual Dafny method
+        invocations (giving postconditions and ghost state), grounds
+        seeded plan inputs to concrete values, and asserts specs as a
+        sanity check.
 
     Returns
     -------
@@ -92,8 +166,7 @@ def emit_dafny(
     ctx = EmitterContext(plan=plan)
     spec_actions = collect_spec_actions(specs)
     ctx.spec_actions = spec_actions  # type: ignore[attr-defined]
-    ctx.pre_called_context = pre_called_context  # type: ignore[attr-defined]
-    ctx.pre_call_var_map = pre_call_var_map  # type: ignore[attr-defined]
+    ctx.trajectory_replay = trajectory_replay  # type: ignore[attr-defined]
 
     # For spec actions absent from the plan, derive contracts from the
     # tool registry so ghost state can be generated for them.  Merge into
@@ -218,6 +291,19 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     plan = ctx.plan
     lines: list[str] = []
 
+    # Determine which plan inputs are assigned by replay updates —
+    # these become local variables instead of method parameters.
+    replay_obj: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
+    replay_assigned: set[str] = set()
+    if replay_obj:
+        plan_input_set_ra = set(plan.input_names or [])
+        for step in replay_obj.steps:
+            if step.update:
+                for uname in step.update:
+                    if uname in plan_input_set_ra:
+                        replay_assigned.add(uname)
+    ctx._replay_assigned_inputs = replay_assigned  # type: ignore[attr-defined]
+
     # Method signature
     input_params = _build_input_params(plan, ctx)
     output_params = _build_output_params(plan, ctx)
@@ -249,6 +335,36 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     hoisted = _emit_hoisted_vars(plan, ctx)
     lines.extend(hoisted)
 
+    # Hoist variables introduced by replay updates that aren't in the
+    # new plan's declarations (intermediate variables from the old plan),
+    # plus replay-assigned inputs (removed from method parameters).
+    replay_for_hoist: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
+    if replay_for_hoist:
+        declared = set(plan.input_names or []) - replay_assigned
+        for sl in plan.states:
+            declared |= set(plan.typing_ctx.get(sl, {}).keys())
+        for step in replay_for_hoist.steps:
+            if step.update:
+                for uname, expr in step.update.items():
+                    safe = _sanitize_dafny_id(uname)
+                    if uname not in declared and not uname.startswith("$"):
+                        dfy_type = z3_sort_to_dafny(expr.sort(), ctx.decls)
+                        lines.append(f"  var {safe}: {dfy_type};")
+                        declared.add(uname)
+            # Hoist variables referenced in ensures that aren't yet
+            # declared — these were constants or inputs in the old plan.
+            if step.ensures:
+                for ens in step.ensures:
+                    for fv_name in _free_vars(ens):
+                        if fv_name in declared or fv_name.startswith("$"):
+                            continue
+                        fv_sort = _find_const_sort(ens, fv_name)
+                        if fv_sort is not None:
+                            safe = _sanitize_dafny_id(fv_name)
+                            dfy_type = z3_sort_to_dafny(fv_sort, ctx.decls)
+                            lines.append(f"  var {safe}: {dfy_type};")
+                            declared.add(fv_name)
+
     ctx._specs_for_hints = specs or []  # type: ignore[attr-defined]
 
     # Hoist ghost index variables for spec-action call record lemmas
@@ -259,34 +375,34 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
                 safe = _sanitize_dafny_id(t.action)
                 lines.append(f"  ghost var gi_{safe}_{ctx.tid(t)}: int := -1;")
 
-    # Pre-call blocks for absent spec actions that were auto-looked-up.
-    # Injects nondeterministic call records so specs can be satisfied
-    # even though the action is not in the plan's transitions.
-    # Only inject for absent actions that co-occur in specs with at
+    # Trajectory replay: emit method calls for prior subgoal actions
+    # so {:axiom} postconditions, ghost state, and provenance are
+    # established.  Only replay actions that co-occur in specs with at
     # least one plan action — otherwise trivial plans inherit phantom
     # ghost records from prior subgoals.
-    absent = getattr(ctx, 'absent_spec_actions', set())
-    pre_called = getattr(ctx, 'pre_called_context', None)
-    pre_called_action_set: set[str] = set()
+    replay: TrajectoryReplay | None = getattr(ctx, 'trajectory_replay', None)
+    replay_action_set: set[str] = set()
     plan_action_set = {t.action for t in plan.transitions
                        if not t.action.startswith("$")}
-    if absent and pre_called and specs:
-        relevant_absent: set[str] = set()
+    if replay and replay.steps and specs:
+        relevant_replay: set[str] = set()
+        absent = getattr(ctx, 'absent_spec_actions', set())
         for spec in specs:
             sa = collect_spec_actions([spec])
             if sa & plan_action_set:
-                relevant_absent |= (sa & absent)
-        pre_called_action_set = _derive_pre_called_actions(
-            pre_called, relevant_absent,
-        )
-        for action in sorted(pre_called_action_set):
-            if plan.contracts.get(action):
-                safe = _sanitize_dafny_id(action)
-                lines.append(f"  ghost var gi_{safe}_pre: int := -1;")
+                relevant_replay |= (sa & absent)
+        for step in replay.steps:
+            if step.action in relevant_replay and plan.contracts.get(step.action):
+                replay_action_set.add(step.action)
+        for i, step in enumerate(replay.steps):
+            if step.action in replay_action_set:
+                safe = _sanitize_dafny_id(step.action)
+                lines.append(f"  ghost var gi_{safe}_replay_{i}: int := -1;")
+    ctx._replay_action_set = replay_action_set  # type: ignore[attr-defined]
     lines.append("")
 
-    if pre_called_action_set:
-        lines.extend(_emit_pre_call_blocks(ctx, relevant_absent, pre_called))
+    if replay and (replay_action_set or replay.ground_values):
+        lines.extend(_emit_trajectory_replay(ctx, replay, specs))
         lines.append("")
 
     # Build state numbering in topological order
@@ -306,101 +422,254 @@ def _emit_plan_method(ctx: EmitterContext, specs: Optional[list] = None) -> str:
     return "\n".join(lines)
 
 
-def _emit_pre_call_blocks(
+def _emit_replay_updates(
     ctx: EmitterContext,
-    absent_actions: set[str],
-    pre_called_context: dict,
+    step: ReplayStep,
+    step_idx: int,
+    indent: str,
 ) -> list[str]:
-    """Emit Dafny blocks that assume pre-existing call records for
-    absent spec actions that were auto-looked-up.
+    """Emit variable assignments from a replay step's ``update`` dict.
 
-    For each absent action with a contract, declares a nondeterministic
-    result variable, appends a call record to the ghost log, and seeds
-    provenance for plan input variables.
+    Translates each Z3 update expression to Dafny and substitutes
+    ``$__result__`` references with the replay result variable.
     """
-    from soteria.verify.dafny.types import z3_sort_to_dafny
+    if not step.update:
+        return []
+
+    from soteria import RESULT_VAR_NAME
+
+    lines: list[str] = []
+    result_var = f"r_replay_{step_idx}"
+
+    # Determine the return-type sort for $__result__ substitution.
+    contract = ctx.plan.contracts.get(step.action)
+    result_sort = contract.result.sort() if contract else None
+
+    for uname, expr in step.update.items():
+        safe = _sanitize_dafny_id(uname)
+        subst = expr
+        # Replace $__result__ (and accessor-prefixed variants like
+        # $__result__._f_field) with the replay result variable.
+        # The sort may come from the contract, or be inferred from
+        # the Z3 constant itself (needed for llm_eval steps that
+        # have no tool contract).
+        for fv_name in _free_vars(subst):
+            if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
+                fv_sort = result_sort
+                if fv_sort is None:
+                    fv_sort = _find_const_sort(subst, fv_name)
+                if fv_sort is None:
+                    continue
+                try:
+                    old_c = z3.Const(fv_name, fv_sort)
+                    new_c = z3.Const(result_var, fv_sort)
+                    subst = z3.substitute(subst, (old_c, new_c))
+                except Exception:
+                    pass
+        try:
+            dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
+            lines.append(f"{indent}{safe} := {dfy};")
+        except Exception:
+            lines.append(f"{indent}// WARN: could not translate update for {uname}")
+    return lines
+
+
+def _emit_replay_provenance_only(
+    step: ReplayStep,
+    indent: str,
+) -> list[str]:
+    """Seed ghost provenance from a replay step without a ghost record.
+
+    Used for LLM_EVAL steps that don't produce call records but carry
+    provenance edges linking variables across calls.
+    """
+    if not step.provenance:
+        return []
+
+    safe = _sanitize_dafny_id(step.action)
+    prov_updates = build_provenance_updates_from_dict(step.provenance, safe)
+    if not prov_updates:
+        return []
+
+    lines: list[str] = []
+    lines.append(f"{indent}gs := gs.(")
+    lines.append(f"{indent}  provenance := gs.provenance")
+    for pu in prov_updates:
+        lines.append(f"{indent}    {pu}")
+    lines.append(f"{indent});")
+    return lines
+
+
+def _find_const_sort(expr: z3.ExprRef, name: str) -> z3.SortRef | None:
+    """Find the sort of a named constant in a Z3 expression tree."""
+    if z3.is_const(expr) and expr.decl().arity() == 0:
+        if expr.decl().name() == name:
+            return expr.sort()
+        return None
+    if z3.is_app(expr):
+        # Check if any child is an application of the named constant
+        # (e.g., accessor applied to it).
+        for i in range(expr.num_args()):
+            child = expr.arg(i)
+            if z3.is_const(child) and child.decl().name() == name:
+                return child.sort()
+            found = _find_const_sort(child, name)
+            if found is not None:
+                return found
+    return None
+
+
+def _emit_trajectory_replay(
+    ctx: EmitterContext,
+    replay: TrajectoryReplay,
+    specs: Optional[list],
+) -> list[str]:
+    """Emit Dafny code that replays the prior trajectory.
+
+    For each :class:`ReplayStep`:
+    1. Call the tool's {:axiom} method (gives postconditions).
+    2. Update ghost state (call record, step counter, provenance).
+    3. Emit ghost index hints.
+
+    After all steps: emit ground value ``assume`` statements and
+    sanity-check spec assertions.
+    """
     plan = ctx.plan
     indent = "  "
+    spec_actions = getattr(ctx, 'spec_actions', set())
+    plan_input_set = set(plan.input_names or [])
     lines: list[str] = []
 
-    # Determine which absent actions were actually pre-called.
-    # Preserve insertion order from pre_called_context (which follows
-    # the chronological trace order) so ghost record step values
-    # match actual execution ordering for HappensBefore specs.
-    pre_called_actions = _derive_pre_called_actions(
-        pre_called_context, absent_actions=absent_actions,
+    replay_act_set = getattr(ctx, '_replay_action_set', set())
+    has_content = any(
+        (s.action in replay_act_set and plan.contracts.get(s.action))
+        or s.is_llm_eval or s.update
+        for s in replay.steps
     )
-    ordered_actions = [
-        key[1:-7] for key in pre_called_context
-        if key.startswith("$") and key.endswith("_result")
-        and key[1:-7] in pre_called_actions
-    ]
 
-    if ordered_actions:
-        lines.append(f"{indent}// --- Pre-call assumptions (auto-lookup actions) ---")
+    if has_content:
+        lines.append(f"{indent}// === TRAJECTORY REPLAY (prior subgoal calls) ===")
 
-    for action in ordered_actions:
-        contract = plan.contracts.get(action)
-        if contract is None:
+    for i, step in enumerate(replay.steps):
+        # --- LLM_EVAL steps: provenance + updates + assume ensures ---
+        if step.is_llm_eval:
+            from soteria import RESULT_VAR_NAME
+            lines.append(f"{indent}// Replay step {i}: llm_eval ({step.action})")
+            # Declare r_replay_{i} if updates or ensures reference $__result__.
+            result_var = f"r_replay_{i}"
+            result_sort_llm: z3.SortRef | None = None
+            all_exprs = list((step.update or {}).values()) + (step.ensures or [])
+            for _expr in all_exprs:
+                result_sort_llm = _find_const_sort(_expr, RESULT_VAR_NAME)
+                if result_sort_llm is not None:
+                    break
+            if result_sort_llm is not None:
+                dfy_sort = z3_sort_to_dafny(result_sort_llm, ctx.decls)
+                lines.append(f"{indent}var {result_var}: {dfy_sort} := *;")
+            lines.extend(_emit_replay_updates(ctx, step, i, indent))
+            if step.ensures:
+                for ens_expr in step.ensures:
+                    subst_ens = ens_expr
+                    if result_sort_llm is not None:
+                        for fv_name in _free_vars(subst_ens):
+                            if fv_name == RESULT_VAR_NAME or fv_name.startswith(RESULT_VAR_NAME):
+                                try:
+                                    old_c = z3.Const(fv_name, result_sort_llm)
+                                    new_c = z3.Const(result_var, result_sort_llm)
+                                    subst_ens = z3.substitute(subst_ens, (old_c, new_c))
+                                except Exception:
+                                    pass
+                    try:
+                        dfy = z3_expr_to_dafny(subst_ens, ctx.expr_ctx)
+                        if dfy != "true":
+                            lines.append(f"{indent}assume {dfy};")
+                    except Exception:
+                        pass
+            lines.extend(
+                _emit_replay_provenance_only(step, indent)
+            )
             continue
-        safe = _sanitize_dafny_id(action)
+
+        # --- CALL steps: method call + ghost record ---
+        contract = plan.contracts.get(step.action)
+        emit_method_call = (
+            contract is not None and step.action in replay_act_set
+        )
+        if not emit_method_call:
+            # Not spec-relevant or no contract — replay updates only.
+            # Declare r_replay_{i} with the concrete result value so
+            # update expressions that reference $__result__ can resolve.
+            if step.update and contract is not None:
+                result_sort = z3_sort_to_dafny(contract.result.sort(), ctx.decls)
+                result_var = f"r_replay_{i}"
+                try:
+                    lit = _val_to_dafny(step.result_concrete, contract.result.sort(), ctx.expr_ctx)
+                    lines.append(f"{indent}// Replay step {i}: {step.action} (updates only)")
+                    lines.append(f"{indent}var {result_var}: {result_sort} := {lit};")
+                except (TypeError, ValueError, z3.z3.Z3Exception):
+                    lines.append(f"{indent}// Replay step {i}: {step.action} (updates only)")
+                    lines.append(f"{indent}var {result_var}: {result_sort} := *; // WARN: could not convert result")
+                lines.extend(_emit_replay_updates(ctx, step, i, indent))
+            elif step.update:
+                lines.append(f"{indent}// Replay step {i}: {step.action} (no contract, skipping updates)")
+            continue
+
+        safe = _sanitize_dafny_id(step.action)
         result_sort = z3_sort_to_dafny(contract.result.sort(), ctx.decls)
 
-        # Declare nondeterministic result.
-        # NOTE: nondeterministic results are sound for temporal specs
-        # (HappensBefore) but overapproximate for value-dependent specs
-        # (Constraint).  This matches the existing "opaque return fields"
-        # limitation for {:axiom} methods.
-        lines.append(f"{indent}var pre_r_{safe}: {result_sort} := *;")
-
-        # Build call record fields: step, params, result
-        record_fields = ["gs.step"]
-        for p in contract.params:
-            raw_pname = p.decl().name()
-            safe_pname = _sanitize_dafny_id(raw_pname)
-            psort = z3_sort_to_dafny(p.sort(), ctx.decls)
-            # Compare raw name against plan.input_names (unsanitized),
-            # but emit the sanitized identifier in Dafny code.
-            if raw_pname in (plan.input_names or []):
-                record_fields.append(safe_pname)
+        # Resolve argument bindings.
+        arg_exprs: list[str] = []
+        record_fields: list[str] = ["gs.step"]
+        n_params = len(contract.params)
+        if len(step.arg_concrete) != n_params:
+            raise ValueError(
+                f"Replay step {i} ({step.action}): trace has "
+                f"{len(step.arg_concrete)} args but contract expects "
+                f"{n_params}. This indicates a trace recording bug."
+            )
+        for j in range(n_params):
+            param_sort = contract.params[j].sort()
+            iv = step.input_vars[j]
+            plan_var: str | None = None
+            if len(iv) == 1:
+                (vname,) = iv
+                if vname in plan_input_set:
+                    plan_var = vname
+            if plan_var is not None:
+                arg_exprs.append(_sanitize_dafny_id(plan_var))
+                record_fields.append(_sanitize_dafny_id(plan_var))
             else:
-                lines.append(f"{indent}var pre_in_{safe_pname}_{safe}: {psort} := *;")
-                record_fields.append(f"pre_in_{safe_pname}_{safe}")
-        record_fields.append(f"pre_r_{safe}")
+                try:
+                    literal = _val_to_dafny(
+                        step.arg_concrete[j], param_sort, ctx.expr_ctx,
+                    )
+                except (TypeError, ValueError, z3.z3.Z3Exception):
+                    psort = z3_sort_to_dafny(param_sort, ctx.decls)
+                    lines.append(
+                        f"{indent}var replay_arg_{j}_{safe}: {psort} := *; "
+                        f"// WARN: could not convert concrete arg"
+                    )
+                    arg_exprs.append(f"replay_arg_{j}_{safe}")
+                    record_fields.append(f"replay_arg_{j}_{safe}")
+                    continue
+                arg_exprs.append(literal)
+                record_fields.append(literal)
+
+        result_var = f"r_replay_{i}"
+        record_fields.append(result_var)
+
+        # Method call — postconditions from {:axiom} contract.
+        args_str = ", ".join(arg_exprs)
+        lines.append(f"{indent}// Replay step {i}: {step.action}")
+        lines.append(f"{indent}var {result_var}: {result_sort} := {safe}({args_str});")
 
         record_type = f"CallRecord_{safe}"
         record_expr = f"{record_type}({', '.join(record_fields)})"
 
-        # Update ghost state: increment step, append record, seed provenance.
-        # Use pre_call_var_map (if available) to seed provenance only for
-        # plan input variables that actually derive from this pre-call,
-        # rather than blanket-seeding all inputs.  When no plan input has
-        # transitive provenance from this lookup, target_vars is empty and
-        # no provenance is seeded — this is intentional: ValueFlows specs
-        # will only pass when the execution context genuinely contains
-        # plan-named variables with provenance chains reaching the lookup.
-        # For HappensBefore specs (the primary use case), provenance is
-        # irrelevant and this doesn't matter.
-        prov_updates: list[str] = []
-        var_map = getattr(ctx, 'pre_call_var_map', None)
-        lookup_key = f"${action}_result"
-        if var_map and lookup_key in var_map:
-            derived_vars = var_map[lookup_key]
-            target_vars = sorted(
-                v for v in (plan.input_names or [])
-                if v in derived_vars
-            )
-        else:
-            target_vars = sorted(plan.input_names or [])
-        for iname in target_vars:
-            safe_iname = _sanitize_dafny_id(iname)
-            # Union with existing provenance so multiple pre-calls
-            # accumulate rather than overwrite.
-            prov_updates.append(
-                f'["{safe_iname}" := (if "{safe_iname}" in gs.provenance '
-                f'then gs.provenance["{safe_iname}"] else {{}}) '
-                f'+ {{"{safe}.result"}}]'
-            )
+        # Provenance seeding in ghost state — reuses shared helper.
+        prov_updates = build_provenance_updates_from_dict(
+            step.provenance, safe,
+        ) if step.provenance else []
 
         lines.append(f"{indent}gs := gs.(")
         lines.append(f"{indent}  step := gs.step + 1,")
@@ -412,22 +681,102 @@ def _emit_pre_call_blocks(
                 lines.append(f"{indent}    {pu}")
         lines.append(f"{indent});")
 
-        # Ghost lemma assertions: tie the pre-call record to known values
-        # so Dafny can find witnesses for existential quantifiers at
-        # accepting states.  Uses a saved index that survives subsequent
-        # ghost state mutations (append-only log: index stays valid).
+        # Ghost index hints.
         log = f"gs.log_{safe}"
-        idx_var = f"gi_{safe}_pre"
+        idx_var = f"gi_{safe}_replay_{i}"
         lines.append(f"{indent}{idx_var} := |{log}| - 1;")
         lines.append(f"{indent}assert 0 <= {idx_var} < |{log}|;")
         lines.append(f"{indent}assert {log}[{idx_var}].step == gs.step - 1;")
+
+        # Variable updates from the transition.
+        lines.extend(_emit_replay_updates(ctx, step, i, indent))
+
+    # Ground values: pin seeded plan inputs and replay-referenced
+    # variables to concrete execution values.
+    # Collect all variable names that were hoisted from the replay
+    # (updates + ensures refs) — these also need grounding.
+    replay_hoisted = getattr(ctx, '_replay_assigned_inputs', set()).copy()
+    if replay:
+        for step in replay.steps:
+            if step.update:
+                for uname in step.update:
+                    replay_hoisted.add(uname)
+            if step.ensures:
+                for ens in step.ensures:
+                    replay_hoisted |= _free_vars(ens)
+    groundable = plan_input_set | replay_hoisted
+    if replay.ground_values:
+        lines.append(f"{indent}// === GROUND VALUES (concrete execution context) ===")
+        typing = plan.typing_ctx.get(plan.initial_label, {})
+        for var_name, value in sorted(replay.ground_values.items()):
+            if var_name not in groundable:
+                continue
+            sort = typing.get(var_name)
+            # For variables hoisted from replay ensures/updates,
+            # the sort may not be in the plan's typing context.
+            # Search the replay expressions for it.
+            if sort is None and replay:
+                for rs in replay.steps:
+                    if rs.update and var_name in rs.update:
+                        sort = rs.update[var_name].sort()
+                        break
+                    if rs.ensures:
+                        for ens in rs.ensures:
+                            sort = _find_const_sort(ens, var_name)
+                            if sort is not None:
+                                break
+                    if sort is not None:
+                        break
+            if sort is None:
+                lines.append(f"{indent}// WARN: no sort for {var_name}, skipping ground value")
+                continue
+            if value is None:
+                lines.append(f"{indent}// WARN: None value for {var_name}, skipping ground value")
+                continue
+            try:
+                literal = _val_to_dafny(value, sort, ctx.expr_ctx)
+            except (TypeError, ValueError, z3.Z3Exception):
+                lines.append(f"{indent}// WARN: could not convert {var_name} to Dafny literal")
+                continue
+            safe_var = _sanitize_dafny_id(var_name)
+            lines.append(f"{indent}assume {safe_var} == {literal};")
+
+    # Re-assert plan requires clauses after ground values to catch
+    # inconsistencies (prevents vacuously true verification).
+    if replay.ground_values and plan.input_constraints:
+        lines.append(f"{indent}// === GROUND VALUE CONSISTENCY (re-check requires) ===")
+        for var, constraint in plan.input_constraints.items():
+            dfy = z3_expr_to_dafny(constraint, ctx.expr_ctx)
+            if dfy != "true":
+                vc = _vc_json(
+                    spec="GroundValueConsistency",
+                    msg=f"Ground value for '{var}' is inconsistent with requires clause.",
+                    fix=f"The execution context value for '{var}' does not satisfy "
+                        f"the plan's requires(). This indicates a bug in the "
+                        f"trajectory or plan mismatch.",
+                )
+                lines.append(f"{indent}assert {dfy}; {vc}")
+
+    # Sanity check: assert specs whose actions are all within the replay.
+    replay_actions = {s.action for s in replay.steps if plan.contracts.get(s.action) and s.action in replay_act_set}
+    if specs and replay_actions:
+        from soteria.verify.dafny.spec_emitter import emit_replay_sanity_assertions
+        sanity = emit_replay_sanity_assertions(specs, plan, ctx.expr_ctx, indent, replay_actions)
+        if sanity:
+            lines.append(f"{indent}// === SANITY CHECK (specs on replay) ===")
+            lines.extend(sanity)
 
     return lines
 
 
 def _build_input_params(plan: Plan, ctx: EmitterContext) -> list[str]:
+    # Plan inputs that are assigned by replay updates become local
+    # variables, not method parameters.
+    replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
     params = []
     for name in plan.input_names:
+        if name in replay_assigned:
+            continue
         if name in plan.typing_ctx.get(plan.initial_label, {}):
             sort = plan.typing_ctx[plan.initial_label][name]
             dfy_type = z3_sort_to_dafny(sort, ctx.decls)
@@ -444,9 +793,27 @@ def _build_output_params(plan: Plan, ctx: EmitterContext) -> list[str]:
 
 
 def _build_requires(plan: Plan, ctx: EmitterContext) -> list[str]:
+    replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
+    replay = getattr(ctx, 'trajectory_replay', None)
+    typing = plan.typing_ctx.get(plan.initial_label, {})
     clauses = []
     for var, constraint in plan.input_constraints.items():
-        dfy = z3_expr_to_dafny(constraint, ctx.expr_ctx)
+        subst = constraint
+        # For replay-assigned inputs, substitute the variable with its
+        # concrete ground value so the requires becomes a tautology
+        # (the variable is no longer a method parameter).
+        if var in replay_assigned and replay and var in replay.ground_values:
+            sort = typing.get(var)
+            if sort is not None:
+                try:
+                    from soteria.utils.z3_eval import to_z3
+                    concrete = to_z3(replay.ground_values[var], sort)
+                    var_const = z3.Const(var, sort)
+                    subst = z3.substitute(subst, (var_const, concrete))
+                    subst = z3.simplify(subst)
+                except Exception:
+                    pass
+        dfy = z3_expr_to_dafny(subst, ctx.expr_ctx)
         if dfy != "true":
             clauses.append(dfy)
     return clauses
@@ -469,7 +836,8 @@ def _build_ensures(plan: Plan, ctx: EmitterContext) -> list[str]:
 def _emit_hoisted_vars(plan: Plan, ctx: EmitterContext) -> list[str]:
     """Declare all non-input plan variables at method top level."""
     lines = []
-    declared: set[str] = set(plan.input_names)
+    replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
+    declared: set[str] = set(plan.input_names) - replay_assigned
 
     for state_label in plan.states:
         type_ctx = plan.typing_ctx.get(state_label, {})
@@ -695,7 +1063,7 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
                 result_const = z3.Const(result_var, t.return_type)
                 rv_const = z3.Const(RESULT_VAR_NAME, t.return_type)
                 subst = z3.substitute(subst, (rv_const, result_const))
-                for fv_name in list(_expr_free_names(subst)):
+                for fv_name in list(_free_vars(subst)):
                     if fv_name.startswith(RESULT_VAR_NAME):
                         old_c = z3.Const(fv_name, t.return_type)
                         subst = z3.substitute(subst, (old_c, result_const))
@@ -703,7 +1071,7 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
             # Map $__foreach_results__ and $__result__ to foreach_results_{tid}
             result_sort = t.foreach_spec.result_sort
             foreach_var = z3.Const(f"foreach_results_{ctx.tid(t)}", result_sort)
-            for fv_name in _expr_free_names(subst):
+            for fv_name in _free_vars(subst):
                 if fv_name == "$__foreach_results__" or fv_name.startswith(RESULT_VAR_NAME):
                     old_c = z3.Const(fv_name, result_sort)
                     subst = z3.substitute(subst, (old_c, foreach_var))
@@ -712,7 +1080,7 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
             result_const = z3.Const(t.result_var_name(), t.return_type)
             clean_result = z3.Const(f"r_{action_safe}", t.return_type)
             subst = z3.substitute(subst, (result_const, clean_result))
-            for fv_name in _expr_free_names(subst):
+            for fv_name in _free_vars(subst):
                 if fv_name.startswith(RESULT_VAR_NAME):
                     old_c = z3.Const(fv_name, t.return_type)
                     subst = z3.substitute(subst, (old_c, clean_result))
@@ -749,7 +1117,7 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
 
     # Collect free variables in ensures (excluding outputs and $__result__)
     output_names_set = set(spec.output_names)
-    ens_free = _expr_free_names(spec.ensures) if not z3.is_true(spec.ensures) else set()
+    ens_free = _free_vars(spec.ensures) if not z3.is_true(spec.ensures) else set()
     ens_free -= {RESULT_VAR_NAME}
     ens_free -= {n for n in list(ens_free) if n.startswith(RESULT_VAR_NAME)}
     ens_free -= output_names_set
@@ -778,7 +1146,7 @@ def _emit_llm_eval(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
                         oname_const = z3.Const(oname, osort)
                         ens_expr = z3.substitute(ens_expr, (oname_const, accessor(result_clean)))
     # Catch remaining $__result__* references
-    for fv in list(_expr_free_names(ens_expr)):
+    for fv in list(_free_vars(ens_expr)):
         if fv.startswith(RESULT_VAR_NAME):
             old_c = z3.Const(fv, result_sort)
             ens_expr = z3.substitute(ens_expr, (old_c, result_clean))
@@ -1109,15 +1477,16 @@ def _emit_accepting_state(
         # Re-assert ghost index facts so triggers fire at this point
         lines.extend(_emit_ghost_index_hints(ctx, indent))
         from soteria.verify.dafny.spec_emitter import emit_spec_assertions
-        # Derive the set of actions actually pre-called from the context
-        # keys (pattern: $<action>_result → action name).
-        pre_called_set: set[str] | None = None
-        pcc = getattr(ctx, 'pre_called_context', None)
-        if pcc:
-            pre_called_set = _derive_pre_called_actions(pcc)
+        # Derive the set of actions from the trajectory replay.
+        replay_set: set[str] | None = None
+        replay = getattr(ctx, 'trajectory_replay', None)
+        if replay and replay.steps:
+            spec_act = getattr(ctx, 'spec_actions', set())
+            replay_set = {s.action for s in replay.steps
+                          if s.action in spec_act}
         spec_lines = emit_spec_assertions(
             specs, ctx.plan, ctx.expr_ctx, indent,
-            pre_called_actions=pre_called_set,
+            pre_called_actions=replay_set,
         )
         lines.extend(spec_lines)
 
@@ -1190,29 +1559,17 @@ def _emit_ghost_index_hints(ctx: EmitterContext, indent: str) -> list[str]:
             lines.append(pa)
         lines.append(f"{indent}}}")
 
-    # Re-assert pre-call ghost index facts for actions that were called
-    # before this plan (e.g. auto-lookups from prior subgoals).
-    # Only for actions whose ghost index variables were actually declared
-    # (i.e., absent actions that co-occur in specs with plan actions).
-    pcc = getattr(ctx, 'pre_called_context', None)
-    if pcc:
-        plan_action_set = {t.action for t in plan.transitions
-                           if not t.action.startswith("$")}
-        absent = getattr(ctx, 'absent_spec_actions', set())
-        relevant_absent: set[str] = set()
-        specs_list = getattr(ctx, '_specs_for_hints', None)
-        if specs_list is None:
-            relevant_absent = absent
-        else:
-            for spec in specs_list:
-                sa = collect_spec_actions([spec])
-                if sa & plan_action_set:
-                    relevant_absent |= (sa & absent)
-        pre_called_set = _derive_pre_called_actions(pcc, relevant_absent)
-        for action in sorted(pre_called_set):
-            if plan.contracts.get(action):
-                safe = _sanitize_dafny_id(action)
-                idx_var = f"gi_{safe}_pre"
+    # Re-assert replay ghost index facts for actions that were called
+    # before this plan (trajectory replay from prior subgoals).
+    # Only for actions in _replay_action_set (co-occur in specs with
+    # plan actions) — otherwise we'd reference undeclared variables.
+    replay = getattr(ctx, 'trajectory_replay', None)
+    replay_act_set = getattr(ctx, '_replay_action_set', set())
+    if replay and replay.steps and replay_act_set:
+        for i, step in enumerate(replay.steps):
+            if step.action in replay_act_set and plan.contracts.get(step.action):
+                safe = _sanitize_dafny_id(step.action)
+                idx_var = f"gi_{safe}_replay_{i}"
                 log = f"gs.log_{safe}"
                 lines.append(f"{indent}if 0 <= {idx_var} < |{log}| {{")
                 lines.append(f"{indent}  assert {log}[{idx_var}].step < gs.step;")
@@ -1299,17 +1656,35 @@ def _split_top_and(expr: z3.ExprRef) -> list[z3.ExprRef]:
 def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
     """Find sequence index accesses and return bounds guards.
 
-    Walks the Z3 AST looking for Select(list_elems(s), i) where i is a
-    concrete integer.  Returns a list of ``list_len(s) > i`` guards that
-    Dafny needs to prove the access is well-formed.
+    Walks the Z3 AST looking for every ``Select(list_elems(s), i)`` and
+    emits the tightest guard it can derive:
 
-    Only emits guards for accesses that aren't already covered by a
-    top-level size equality on the same sequence (e.g. ``list_len(s) == 2``
-    already implies ``list_len(s) > 0`` and ``list_len(s) > 1``).
+    * **Concrete index** ``i = IntVal(n)`` → ``list_len(s) > n``
+    * **From-end index** ``i = list_len(s) - k`` → ``list_len(s) >= k``
+    * **General index** (variable or complex expr) →
+      ``0 <= i && i < list_len(s)``
+
+    Guards already covered by a top-level size equality on the same
+    sequence (e.g. ``list_len(s) == 2``) are elided.
     """
     from soteria.utils.z3_types import is_list_sort as _is_list_sort
 
-    needed: dict[str, int] = {}  # seq_key -> max index needed
+    needed: dict[str, int] = {}  # seq_key -> max concrete index
+    needed_from_end: dict[str, int] = {}  # seq_key -> max k for s[-k]
+    need_idx_guard: list[tuple[z3.ExprRef, z3.ExprRef]] = []  # (seq, idx)
+
+    def _is_from_end_index(idx: z3.ExprRef, seq: z3.ExprRef) -> int | None:
+        """If *idx* is ``list_len(seq) - k`` for concrete k > 0, return k."""
+        if not (z3.is_app(idx) and idx.decl().kind() == z3.Z3_OP_SUB
+                and idx.num_args() == 2):
+            return None
+        lhs, rhs = idx.arg(0), idx.arg(1)
+        if not (z3.is_app(lhs) and lhs.decl().name() == "list_len"
+                and lhs.arg(0).sexpr() == seq.sexpr()
+                and z3.is_int_value(rhs)):
+            return None
+        k = rhs.as_long()
+        return k if k > 0 else None
 
     def _walk(e: z3.ExprRef) -> None:
         if not z3.is_app(e):
@@ -1318,20 +1693,27 @@ def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
             arr = e.arg(0)
             idx = e.arg(1)
             if (z3.is_app(arr) and arr.decl().name() == "list_elems"
-                    and _is_list_sort(arr.arg(0).sort())
-                    and z3.is_int_value(idx)):
-                seq_key = arr.arg(0).sexpr()
-                iv = idx.as_long()
-                needed[seq_key] = max(needed.get(seq_key, -1), iv)
+                    and _is_list_sort(arr.arg(0).sort())):
+                seq = arr.arg(0)
+                seq_key = seq.sexpr()
+                if z3.is_int_value(idx):
+                    iv = idx.as_long()
+                    needed[seq_key] = max(needed.get(seq_key, -1), iv)
+                else:
+                    k = _is_from_end_index(idx, seq)
+                    if k is not None:
+                        needed_from_end[seq_key] = max(
+                            needed_from_end.get(seq_key, 0), k)
+                    else:
+                        need_idx_guard.append((seq, idx))
         for i in range(e.num_args()):
             _walk(e.arg(i))
 
     _walk(expr)
-    if not needed:
+    if not needed and not needed_from_end and not need_idx_guard:
         return []
 
     # Check if expr itself is a size equality that covers the access
-    # (e.g. list_len(s) == 2 covers index 0 and 1)
     covered: dict[str, int] = {}
     if z3.is_eq(expr) and expr.num_args() == 2:
         for side, other in [(expr.arg(0), expr.arg(1)), (expr.arg(1), expr.arg(0))]:
@@ -1341,15 +1723,29 @@ def _collect_seq_index_guards(expr: z3.ExprRef) -> list[z3.BoolRef]:
                 sk = side.arg(0).sexpr()
                 covered[sk] = other.as_long()
 
-    guards = []
+    guards: list[z3.BoolRef] = []
+    from soteria.utils.z3_types import list_len as _list_len
+
     for seq_key, max_idx in needed.items():
         if seq_key in covered and covered[seq_key] > max_idx:
             continue
-        # Reconstruct guard: find the original list_elems arg
         seq_expr = _find_seq_expr(expr, seq_key)
         if seq_expr is not None:
-            from soteria.utils.z3_types import list_len as _list_len
             guards.append(_list_len(seq_expr) > z3.IntVal(max_idx))
+
+    for seq_key, k in needed_from_end.items():
+        if seq_key in covered and covered[seq_key] >= k:
+            continue
+        seq_expr = _find_seq_expr(expr, seq_key)
+        if seq_expr is not None:
+            guards.append(_list_len(seq_expr) >= z3.IntVal(k))
+
+    for seq, idx in need_idx_guard:
+        if seq.sexpr() in covered:
+            continue
+        guards.append(z3.And(idx >= z3.IntVal(0),
+                             idx < _list_len(seq)))
+
     return guards
 
 
@@ -1428,41 +1824,7 @@ def _vc_json(**kwargs) -> str:
     return f"// @vc{json.dumps(kwargs)}"
 
 
-def _expr_free_names(expr: z3.ExprRef) -> set[str]:
-    """Collect free constant names from an expression."""
-    if z3.is_var(expr):
-        return set()
-    if z3.is_const(expr) and expr.decl().arity() == 0:
-        name = expr.decl().name()
-        if isinstance(name, str) and "!" not in name:
-            return {name}
-        return set()
-    if z3.is_quantifier(expr):
-        return _expr_free_names(expr.body())
-    if z3.is_app(expr):
-        result: set[str] = set()
-        for i in range(expr.num_args()):
-            result |= _expr_free_names(expr.arg(i))
-        return result
-    return set()
 
-
-def _derive_pre_called_actions(
-    pre_called_context: dict,
-    absent_actions: set[str] | None = None,
-) -> set[str]:
-    """Derive action names from pre_called_context keys.
-
-    Keys follow the ``$<action>_result`` pattern.  If *absent_actions*
-    is provided, only actions in that set are returned.
-    """
-    actions: set[str] = set()
-    for key in pre_called_context:
-        if key.startswith("$") and key.endswith("_result"):
-            action = key[1:-7]  # strip $ and _result
-            if absent_actions is None or action in absent_actions:
-                actions.add(action)
-    return actions
 
 
 def _collect_string_comparisons(

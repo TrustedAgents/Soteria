@@ -1031,17 +1031,17 @@ class TestDafnyPreCallContext:
     @pytest.mark.slow
     def test_booking_plan_with_pre_called_get_user(self, airline_env):
         """A simple booking plan (no get_user_details) should pass
-        verification when get_user_details is pre-called via auto-lookup."""
+        verification when get_user_details is replayed from the prior
+        trajectory."""
         from soteria.plan import Plan
         from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
         from soteria.verify.dafny.driver import run_dafny_verify
-        from soteria.api.conversational import ContextEntry
         from soteria.verify import (
             ForAll, Exists, happens_before, call,
         )
 
         tr, pr, result = airline_env
-        # A plan that only calls book_reservation (no get_user_details)
         plan_text = """
 def main(user_id: str, reservation_id: str):
     requires(user_id != '')
@@ -1057,8 +1057,6 @@ def main(user_id: str, reservation_id: str):
         plan = plans["main"]
         plan.analyze()
 
-        # Spec: ForAll(get_reservation_details, Exists(get_user_details, ...))
-        # This spec references get_user_details which is NOT in the plan
         c_resv = call("c_resv", "get_reservation_details")
         c_user = call("c_user", "get_user_details")
         spec = ForAll(c_resv,
@@ -1067,31 +1065,242 @@ def main(user_id: str, reservation_id: str):
                 fix="fix"),
             fix="fix")
 
-        # Without pre_called_context: spec should be skipped (SKIP comment)
-        dfy_no_pre = emit_dafny(plan, specs=[spec])
-        assert "SKIP" in dfy_no_pre
+        # Without replay: spec should be skipped
+        dfy_no_replay = emit_dafny(plan, specs=[spec])
+        assert "SKIP" in dfy_no_replay
 
-        # With pre_called_context: spec should be generated
-        pre_ctx = {
-            "$get_user_details_result": ContextEntry(
-                value="fake",
-                tag="auto_lookup",
-                provenance=frozenset({"user_id"}),
-            ),
-        }
+        # With trajectory replay: spec should be generated and pass
+        replay = TrajectoryReplay(
+            steps=[ReplayStep(
+                action="get_user_details",
+                input_vars=(frozenset({"user_id"}),),
+                arg_concrete=("usr_123",),
+                result_concrete="fake_user",
+                provenance={"$__result__": frozenset({"user_id"})},
+            )],
+            ground_values={"user_id": "usr_123", "reservation_id": "res_456"},
+        )
         dfy = emit_dafny(plan, specs=[spec],
                          tool_registry=tr,
-                         pre_called_context=pre_ctx)
-        assert "SKIP" not in dfy or "get_user_details" not in [
-            line for line in dfy.split("\n") if "SKIP" in line and "get_user_details" in line
-        ]
+                         trajectory_replay=replay)
         assert "CallRecord_get_user_details" in dfy
-        assert "pre_r_get_user_details" in dfy
+        assert "r_replay_0" in dfy
+        assert "get_user_details(" in dfy
 
-        # Run Dafny verify — should pass because the pre-call record
-        # satisfies the HappensBefore existential
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, f"Dafny verification failed: {[e.msg for e in result.errors]}"
+
+
+@pytest.mark.requires_dafny
+class TestEndToEndMultiSubgoalReplay:
+    """End-to-end test: multi-subgoal cancellation with trajectory replay.
+
+    Simulates a realistic conversational flow for task 0 (cancel
+    reservation EHGLP3 for user emma_kim_9957):
+
+      Subgoal 1: get_user_details(user_id) → extract user info
+      Subgoal 2: get_reservation_details + check_no_flown + cancel_reservation
+
+    After subgoal 1, the trajectory is replayed into subgoal 2's
+    verification.  The cross-subgoal HappensBefore spec
+    (get_user_details before cancel_reservation) must pass via the
+    replayed ghost record.
+
+    This validates that:
+    - Trajectory construction from trace events works
+    - Replay method calls produce valid Dafny
+    - Ghost state and provenance propagate across subgoals
+    - Ground values satisfy plan requires
+    - Sanity check assertions pass
+    - Final spec assertions pass
+    """
+
+    @pytest.fixture(scope="class")
+    def airline_env(self):
+        from soteria.utils.compile import ToolRegistry, PlanRegistry, reset_solver
+        import airline_setup
+        tr = ToolRegistry()
+        pr = PlanRegistry()
+        result = airline_setup.setup(tr, pr)
+        specs = result["specs"]["all"]()
+        yield tr, pr, specs
+        reset_solver()
+
+    @pytest.mark.slow
+    def test_cancel_flow_three_subgoals(self, airline_env):
+        """Full cancellation flow across three subgoals with Dafny verify
+        at each stage, verifying incremental trajectory replay.
+
+        Subgoal 1: get_user_details
+        Subgoal 2: get_reservation_details (replay: subgoal 1)
+        Subgoal 3: check_no_flown + cancel_reservation (replay: subgoals 1+2)
+
+        The hardest part is subgoal 3: the cancel spec requires both
+        get_user_details AND get_reservation_details to precede
+        cancel_reservation, and BOTH come from the replay — neither
+        is in subgoal 3's plan.
+        """
+        from soteria.plan import Plan
+        from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr, pr, specs = airline_env
+
+        # ==============================================================
+        # SUBGOAL 1: Look up user details
+        # ==============================================================
+        plan1_text = """
+def main(user_id: str):
+    requires(user_id != '')
+    @state
+    def start():
+        user = call(get_user_details, user_id)
+        goto(done)
+    accepting(done)
+"""
+        plans1 = Plan.parse_from(plan1_text, tr, pr)
+        plan1 = plans1["main"]
+        plan1.analyze()
+
+        dfy1 = emit_dafny(plan1, specs=specs, tool_registry=tr)
+        result1 = run_dafny_verify(dfy1, timeout_sec=120)
+        assert result1.passed, (
+            f"Subgoal 1 failed:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result1.errors)
+        )
+
+        # Simulated trace from subgoal 1
+        trace_sg1 = [
+            ReplayStep(
+                action="get_user_details",
+                arg_concrete=("emma_kim_9957",),
+                input_vars=(frozenset({"user_id"}),),
+                result_concrete="<User>",
+                provenance={"$__result__": frozenset({"user_id"})},
+            ),
+        ]
+
+        # ==============================================================
+        # SUBGOAL 2: Look up reservation details
+        # Replay: subgoal 1 (get_user_details)
+        # ==============================================================
+        plan2_text = """
+def main(user_id: str, reservation_id: str):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    @state
+    def start():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(done)
+    accepting(done)
+"""
+        plans2 = Plan.parse_from(plan2_text, tr, pr)
+        plan2 = plans2["main"]
+        plan2.analyze()
+
+        replay_sg2 = TrajectoryReplay(
+            steps=trace_sg1,
+            ground_values={
+                "user_id": "emma_kim_9957",
+                "reservation_id": "EHGLP3",
+            },
+        )
+
+        dfy2 = emit_dafny(plan2, specs=specs, tool_registry=tr,
+                          trajectory_replay=replay_sg2)
+        result2 = run_dafny_verify(dfy2, timeout_sec=120)
+        assert result2.passed, (
+            f"Subgoal 2 failed with replay:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result2.errors)
+        )
+
+        # Simulated trace from subgoal 2
+        trace_sg2 = trace_sg1 + [
+            ReplayStep(
+                action="get_reservation_details",
+                arg_concrete=("EHGLP3",),
+                input_vars=(frozenset({"reservation_id"}),),
+                result_concrete="<Reservation>",
+                provenance={
+                    "$__result__": frozenset({"reservation_id"}),
+                },
+            ),
+        ]
+
+        # ==============================================================
+        # SUBGOAL 3: Check eligibility and cancel
+        # Replay: subgoals 1+2 (get_user_details, get_reservation_details)
+        # Both are ABSENT from this plan — the replay must provide
+        # ghost records for both so the cross-subgoal HappensBefore
+        # specs pass.
+        # ==============================================================
+        plan3_text = """
+def main(user_id: str, reservation_id: str):
+    requires(user_id != '')
+    requires(reservation_id != '')
+    @state
+    def start():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(check)
+    @state
+    def check():
+        if len(reservation.flights) >= 1:
+            no_flown = call(check_no_flown, reservation.flights)
+            goto(decide)
+        else:
+            goto(fail)
+    @state
+    def decide():
+        if no_flown == True:
+            cr = call(cancel_reservation, reservation_id)
+            goto(done)
+        else:
+            goto(fail)
+    accepting(done)
+    halting(fail)
+"""
+        plans3 = Plan.parse_from(plan3_text, tr, pr)
+        plan3 = plans3["main"]
+        plan3.analyze()
+
+        replay_sg3 = TrajectoryReplay(
+            steps=trace_sg2,
+            ground_values={
+                "user_id": "emma_kim_9957",
+                "reservation_id": "EHGLP3",
+            },
+        )
+
+        dfy3 = emit_dafny(plan3, specs=specs, tool_registry=tr,
+                          trajectory_replay=replay_sg3)
+
+        # Structural checks — both replayed actions produce ghost records
+        assert "r_replay_0" in dfy3, "get_user_details replay call"
+        assert "get_user_details(" in dfy3, "Replay calls get_user_details"
+        # get_reservation_details from replay is in the plan too, so it
+        # appears as both replay and plan transition — only replay if
+        # it's a spec-relevant absent action.  The plan's own call
+        # handles the ghost record for the plan path.
+        assert "CallRecord_get_user_details" in dfy3
+        assert 'assume user_id == "emma_kim_9957"' in dfy3
+        assert 'assume reservation_id == "EHGLP3"' in dfy3
+
+        result3 = run_dafny_verify(dfy3, timeout_sec=120)
+        assert result3.passed, (
+            f"Subgoal 3 failed with two-step replay:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result3.errors)
+        )
+
+        # Without replay, cross-subgoal spec should be skipped
+        dfy3_no_replay = emit_dafny(plan3, specs=specs, tool_registry=tr)
+        skip_lines = [
+            l for l in dfy3_no_replay.split("\n")
+            if "SKIP" in l and "get_user_details" in l
+        ]
+        assert skip_lines, (
+            "Without replay, get_user_details specs should be SKIP'd"
+        )
 
 
 @pytest.mark.requires_dafny
@@ -1188,8 +1397,8 @@ class TestDafnyTransferAfterSubgoals:
         earlier subgoals."""
         from soteria.plan import Plan
         from soteria.verify.dafny import emit_dafny
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
         from soteria.verify.dafny.driver import run_dafny_verify
-        from soteria.api.conversational import ContextEntry
 
         tr, pr, all_specs_fn = airline_env
         specs = all_specs_fn()
@@ -1208,49 +1417,35 @@ def main(summary: str):
         plan = plans["main"]
         plan.analyze()
 
-        # Simulate rich pre-call context from prior subgoals:
-        # get_user_details, get_reservation_details, check_no_flown,
-        # check_no_cancelled, hours_difference, cancel_reservation
-        pre_ctx = {
-            "$get_user_details_result": ContextEntry(
-                value="user", tag="auto_lookup",
-                provenance=frozenset({"user_id"}),
-                action="get_user_details",
-            ),
-            "$get_reservation_details_result": ContextEntry(
-                value="resv", tag="execution",
-                provenance=frozenset({"reservation_id"}),
-                action="get_reservation_details",
-            ),
-            "$check_no_flown_result": ContextEntry(
-                value=True, tag="execution",
-                provenance=frozenset({"reservation"}),
-                action="check_no_flown",
-            ),
-            "$check_no_cancelled_result": ContextEntry(
-                value=True, tag="execution",
-                provenance=frozenset({"reservation"}),
-                action="check_no_cancelled",
-            ),
-            "$hours_difference_result": ContextEntry(
-                value=48, tag="execution",
-                provenance=frozenset({"reservation", "current_time"}),
-                action="hours_difference",
-            ),
-            "$cancel_reservation_result": ContextEntry(
-                value=True, tag="execution",
-                provenance=frozenset({"reservation_id"}),
-                action="cancel_reservation",
-            ),
-        }
+        # Simulate rich trajectory replay from prior subgoals
+        replay = TrajectoryReplay(
+            steps=[
+                ReplayStep(action="get_user_details",
+                           arg_concrete=("usr_1",),
+                           input_vars=(frozenset(),),
+                           result_concrete="user",
+                           provenance={"$__result__": frozenset({"user_id"})}),
+                ReplayStep(action="get_reservation_details",
+                           arg_concrete=("res_1",),
+                           input_vars=(frozenset(),),
+                           result_concrete="resv",
+                           provenance={"$__result__": frozenset({"reservation_id"})}),
+                ReplayStep(action="cancel_reservation",
+                           arg_concrete=("res_1",),
+                           input_vars=(frozenset(),),
+                           result_concrete=True,
+                           provenance={"$__result__": frozenset({"reservation_id"})}),
+            ],
+            ground_values={"summary": "cancel requested"},
+        )
 
         dfy = emit_dafny(plan, specs=specs,
                          tool_registry=tr,
-                         pre_called_context=pre_ctx)
+                         trajectory_replay=replay)
 
-        # No pre-call ghost index variables should be declared
+        # No replay method calls should be emitted
         # (no spec overlaps with transfer_to_human_agents)
-        assert "gi_" not in dfy or "gi_transfer" in dfy
+        assert "r_replay_" not in dfy
 
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, (
@@ -1417,18 +1612,25 @@ class TestConversationalStateLifecycle:
         assert pre_called["$get_user_details_result"].tag == "auto_lookup"
         assert pre_called["$cancel_reservation_result"].tag == "execution"
 
-        # --- Build pre_call_var_map (same logic as _plan_and_prepare) ---
-        pre_call_var_map: dict[str, set[str]] = {}
-        for lookup_key in pre_called:
-            derived: set[str] = set()
-            for var_name in state.execution_context:
-                if var_name == lookup_key:
-                    continue
-                chain = state.provenance_graph._provenance_of(var_name)
-                if lookup_key in chain:
-                    derived.add(var_name)
-            if derived:
-                pre_call_var_map[lookup_key] = derived
+        # --- Build TrajectoryReplay from accumulated trace ---
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+        replay_steps: list[ReplayStep] = []
+        for event in state.accumulated_trace:
+            if event.rule != Rule.CALL or not event.action:
+                continue
+            if event.action.startswith("$") or event.action == "noop":
+                continue
+            concrete = tuple(event.args) if event.args else ()
+            iv = event.input_vars
+            if iv is None:
+                iv = tuple(frozenset() for _ in concrete)
+            replay_steps.append(ReplayStep(
+                action=event.action,
+                arg_concrete=concrete,
+                input_vars=iv,
+                result_concrete=event.result,
+                provenance=event.provenance or {},
+            ))
 
         # --- Verify a trivial transfer plan with this full context ---
         plan_text = """
@@ -1444,10 +1646,13 @@ def main(summary: str):
         plan = plans["main"]
         plan.analyze()
 
+        replay = TrajectoryReplay(
+            steps=replay_steps,
+            ground_values={"summary": "cancel requested"},
+        )
         dfy = emit_dafny(plan, specs=specs,
                          tool_registry=tr,
-                         pre_called_context=pre_called,
-                         pre_call_var_map=pre_call_var_map)
+                         trajectory_replay=replay)
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, (
             f"Plan with rich prior context failed:\n"
@@ -1484,13 +1689,16 @@ def main(user_id: str, reservation_id: str):
         plan2 = plans2["main"]
         plan2.analyze()
 
+        replay2 = TrajectoryReplay(
+            steps=replay_steps,
+            ground_values={"user_id": "usr_123", "reservation_id": "res_456"},
+        )
         dfy2 = emit_dafny(plan2, specs=specs,
                           tool_registry=tr,
-                          pre_called_context=pre_called,
-                          pre_call_var_map=pre_call_var_map)
+                          trajectory_replay=replay2)
         result2 = run_dafny_verify(dfy2, timeout_sec=120)
         assert result2.passed, (
-            f"Cancel plan with pre-call context failed:\n"
+            f"Cancel plan with trajectory replay failed:\n"
             + "\n".join(f"  {e.spec}: {e.msg}" for e in result2.errors)
         )
 

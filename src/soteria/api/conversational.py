@@ -243,8 +243,7 @@ class SoteriaAgentState:
     error_counts: dict[str, int] = field(default_factory=dict)
     current_subgoal: str | None = None
     write_cache: list[tuple] = field(default_factory=list)
-    last_pre_called_context: dict | None = None
-    last_pre_call_var_map: dict | None = None
+    last_trajectory_replay: Any = None
 
     # Pending sub-goals queue for multi-step requests.
     # When a user makes a complex request like "do X, then Y", the
@@ -257,6 +256,12 @@ class SoteriaAgentState:
     # User preferences extracted from conversation (e.g., preferred
     # payment method, refund preferences, cabin preferences)
     user_preferences: dict[str, Any] = field(default_factory=dict)
+
+    # Debug: per-subgoal snapshots of (execution_context, trajectory_replay)
+    # taken after each subgoal completes.  Deep-copied so mutations to the
+    # live state don't affect snapshots.  Only populated when
+    # ``SoteriaAgent.debug_snapshots`` is True.
+    subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
 
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
@@ -293,14 +298,19 @@ Given the conversation so far and the available tools:
 1. Identify the user's current sub-goal — a specific request that requires
    tool calls to fulfill.
 2. Decide whether there is enough information to BEGIN working on it.
-   Check the available tools and their required parameters. A sub-goal is
-   "ready" when the user has provided enough concrete values to call at
-   least the first tool in the chain — values that can be directly passed
-   as tool arguments without guessing. If the user's request contains
-   vague or ambiguous terms that don't map to any specific tool parameter
-   value, the sub-goal is NOT ready — ask the user to clarify.
-   Only set is_ready to True when the request maps clearly to tool
-   parameters without unresolvable ambiguity.
+   A sub-goal is "ready" when the user has provided enough concrete
+   values to call at least the first tool in the chain.
+   - If the user gives approximate or human-readable values that the
+     agent can resolve using available tools (e.g., a name that can be
+     looked up, an identifier that can retrieve details), treat the
+     sub-goal as ready — include what the user provided and note what
+     needs resolution.
+   - Only set is_ready to False when the user's request is
+     fundamentally ambiguous and no available tool can help resolve it.
+   - IMPORTANT: if the user has already indicated they cannot provide
+     a specific piece of information, do NOT ask again. Instead, mark
+     the sub-goal as ready and include a note that the missing detail
+     should be resolved via available tools during planning.
 3. Set is_actionable to False if there is no clear request that needs
    tool calls (e.g., just chatting, asking a general question, or
    providing information in response to a follow-up).
@@ -313,6 +323,13 @@ Given the conversation so far and the available tools:
    in user_preferences_json.
 6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
    then do Y"), list them in additional_subgoals_json as a JSON array.
+   IMPORTANT: review the completed actions list below before proposing
+   additional sub-goals. If an action has already achieved the intended
+   effect (e.g., a resource was already cancelled, a record was already
+   created), do NOT queue a sub-goal that would re-execute it. Re-reading
+   data is acceptable when a prior write may have changed it, but
+   re-performing an operation whose effect is already visible in the
+   results is wasteful and may cause errors.
 
 Include all relevant details provided so far in the sub-goal description.
 """
@@ -371,19 +388,25 @@ results, generate a concise response to the user.
 
 _READ_ONLY_LOOKUP_INSTRUCTIONS = """\
 You are a service agent. Given the conversation and what you already know,
-determine if you can answer the user's latest message.
+determine whether a read-only lookup would help gather information needed
+to proceed with the user's request.
 
-If you CAN answer from the known context, set needs_lookup to False and
-write your reply.
+If you CAN answer the user's question from the known context, set
+needs_lookup to False and write your reply.
 
-If you NEED additional data to answer, set needs_lookup to True and specify
-which read-only tool to call with what arguments.  You may ONLY call tools
-from the available_tools list — these are read-only lookup tools that do not
-modify any data.
+If any information is missing that a read-only tool could provide, set
+needs_lookup to True and specify the tool and arguments.  You may ONLY
+call tools from the available_tools list.
 
-If the user is requesting an ACTION that modifies data (modify, cancel,
-book, update, send), set needs_lookup to False and leave reply empty —
-actions that change state require planning and cannot be done here.
+Think about what data is needed to fulfill the user's request:
+- If the user provided an account or profile identifier, look up their
+  profile to retrieve associated records, saved details, and preferences
+  BEFORE asking the user for this information.
+- If a value needs to be translated or resolved (e.g., a general name
+  to a specific code), use a lookup tool to resolve it.
+- Only set needs_lookup to False with an empty reply when there is
+  truly nothing useful to look up — all needed information is either
+  already known or can only come from the user directly.
 
 <policy>
 {policy}
@@ -424,6 +447,7 @@ class SoteriaAgent:
         max_global_replans: int = 10,
         terminal_actions: set[str] | None = None,
         verification_backend: str | None = None,
+        debug_snapshots: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -440,6 +464,7 @@ class SoteriaAgent:
         self._max_replans = max_replans
         self._max_global_replans = max_global_replans
         self._terminal_actions: set[str] = terminal_actions or set()
+        self.debug_snapshots = debug_snapshots
 
         # Tools available in the external environment (e.g. tau2-bench).
         # Tool calls for these are yielded to the orchestrator; all other
@@ -603,62 +628,27 @@ class SoteriaAgent:
                 "\n\nUser preferences:\n" + "\n".join(pref_lines)
             )
 
-        # Collect ALL actions called in prior subgoals (auto-lookup OR
-        # plan execution) from the accumulated trace, preserving
-        # chronological order.  The Dafny backend injects pre-call
-        # records whose step ordering must match actual execution order
-        # for HappensBefore specs.
-        pre_called: dict[str, ContextEntry] = {}
-        for event in state.accumulated_trace:
-            if event.rule != Rule.CALL or not event.action:
-                continue
-            if event.action.startswith("$") or event.action == "noop":
-                continue
-            result_key = f"${event.action}_result"
-            tag = "auto_lookup" if event.src_label == "$lookup" else "execution"
-            # Provenance: union of all input variable dependencies
-            # (event.provenance maps output_var → {input_vars})
-            input_deps: frozenset[str] = frozenset()
-            if event.provenance:
-                input_deps = frozenset().union(*event.provenance.values())
-            pre_called[result_key] = ContextEntry(
-                value=event.result,
-                tag=tag,
-                provenance=input_deps,
-                action=event.action,
+        # Add completed actions so the planner avoids redundant work
+        completed = self._format_completed_actions(state)
+        if completed != "(none)":
+            planning_task += (
+                "\n\nAlready-executed actions (do not re-execute "
+                "unless the data may be stale due to a subsequent write):\n"
+                + completed
             )
-        pre_called = pre_called if pre_called else None
 
-        # Compute which execution-context variables derive from each
-        # pre-call result (using the incremental provenance graph).  The
-        # Dafny emitter uses this to seed provenance only for the plan
-        # input variables that actually trace back to each pre-call,
-        # rather than blanket-seeding all inputs.
-        pre_call_var_map: dict[str, set[str]] | None = None
-        if pre_called:
-            pre_call_var_map = {}
-            for lookup_key in pre_called:
-                derived: set[str] = set()
-                for var_name in state.execution_context:
-                    if var_name == lookup_key:
-                        continue
-                    chain = state.provenance_graph._provenance_of(var_name)
-                    if lookup_key in chain:
-                        derived.add(var_name)
-                if derived:
-                    pre_call_var_map[lookup_key] = derived
-            pre_call_var_map = pre_call_var_map if pre_call_var_map else None
-
-        state.last_pre_called_context = pre_called
-        state.last_pre_call_var_map = pre_call_var_map
+        # Build trajectory replay from accumulated trace.  The Dafny
+        # backend replays prior calls as actual method invocations,
+        # establishing postconditions, ghost state, and provenance.
+        trajectory_replay = self._build_trajectory_replay(state)
+        state.last_trajectory_replay = trajectory_replay
 
         # Generate and verify a plan for this sub-goal
         try:
             self._agent_loop.reset()
             plans = self._agent_loop.make_plan(
                 task=planning_task, num_retries=self.plan_retries,
-                pre_called_context=pre_called,
-                pre_call_var_map=pre_call_var_map,
+                trajectory_replay=trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except VerificationError as e:
@@ -696,6 +686,13 @@ class SoteriaAgent:
                 if state.user_preferences:
                     pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
                     fallback_task += "\n\nUser preferences:\n" + "\n".join(pref_lines)
+                completed = self._format_completed_actions(state)
+                if completed != "(none)":
+                    fallback_task += (
+                        "\n\nAlready-executed actions (do not re-execute "
+                        "unless the data may be stale due to a subsequent write):\n"
+                        + completed
+                    )
                 fallback_task += f"\n\nNote: This is a fallback action because {condition}."
 
                 try:
@@ -706,7 +703,7 @@ class SoteriaAgent:
                     plan = plans.get("main") or next(iter(plans.values()))
 
                     state.current_subgoal = fallback
-                    self._init_pgas(state, plan, fallback)
+                    self._init_pgas(state, plan, fallback_task)
                     state.mode = "executing"
                     return self._step_until_yield(state)
 
@@ -737,8 +734,9 @@ class SoteriaAgent:
             state.messages.append({"role": "assistant", "content": resp.text})
             return resp, state
 
-        # Initialize PGAS
-        self._init_pgas(state, plan, planning_subgoal)
+        # Initialize PGAS — pass planning_task (enriched with execution context
+        # and preferences) so llm_eval prompts see the full task description.
+        self._init_pgas(state, plan, planning_task)
         state.mode = "executing"
 
         return self._step_until_yield(state)
@@ -840,6 +838,78 @@ class SoteriaAgent:
             return result
 
     # ------------------------------------------------------------------
+    # Trajectory replay construction
+    # ------------------------------------------------------------------
+
+    def _build_trajectory_replay(
+        self, state: SoteriaAgentState,
+    ):
+        """Build a :class:`TrajectoryReplay` from the accumulated trace.
+
+        Iterates all CALL events in ``state.accumulated_trace``,
+        skipping internal actions (``$``-prefixed, ``noop``).  Only
+        includes events whose action has a known contract in the tool
+        registry.  Ground values are drawn from the execution context
+        for variables matching plan input names (resolved later by the
+        emitter).
+
+        Returns ``None`` when no replay-worthy events exist.
+        """
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
+        steps: list[ReplayStep] = []
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action:
+                continue
+            if event.action == "noop":
+                continue
+            # LLM_EVAL events carry provenance and ensures but have no
+            # tool contract.  Include them so provenance edges and
+            # verified constraints are preserved in the replay.
+            if event.rule == Rule.LLM_EVAL:
+                if event.provenance or event.update or event.ensures:
+                    steps.append(ReplayStep(
+                        action=event.action,
+                        arg_concrete=(),
+                        input_vars=(),
+                        result_concrete=event.result,
+                        provenance=event.provenance or {},
+                        update=event.update,
+                        ensures=event.ensures,
+                        is_llm_eval=True,
+                    ))
+                continue
+            if event.action.startswith("$"):
+                continue
+            if not self.tool_registry.defs.get(event.action):
+                continue
+            concrete = tuple(event.args) if event.args else ()
+            iv = event.input_vars
+            if iv is None:
+                iv = tuple(frozenset() for _ in concrete)
+            steps.append(ReplayStep(
+                action=event.action,
+                arg_concrete=concrete,
+                input_vars=iv,
+                result_concrete=event.result,
+                provenance=event.provenance or {},
+                update=event.update,
+            ))
+
+        if not steps:
+            return None
+
+        ground_values: dict[str, Any] = {
+            k: entry.value
+            for k, entry in state.execution_context.items()
+            if not k.startswith("$")
+        }
+
+        return TrajectoryReplay(steps=steps, ground_values=ground_values)
+
+    # ------------------------------------------------------------------
     # PGAS initialisation
     # ------------------------------------------------------------------
 
@@ -898,6 +968,10 @@ class SoteriaAgent:
             state.deferred_eval_action = _smart_eval
             eval_for_pgas = _smart_eval
 
+        # Build task context for llm_eval prompts so the LLM can see the
+        # plan objective, user's instruction, and preferences when making decisions.
+        task_ctx_parts = [f"Plan: {plan.name}", subgoal]
+
         state.pgas = PGAS(
             plan=plan,
             policy=lambda _l, _f, _a: Auto(),
@@ -917,6 +991,7 @@ class SoteriaAgent:
             tool_registry=self.tool_registry,
             agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
             plan_registry=self.plan_registry,
+            task_context="\n\n".join(task_ctx_parts),
         )
         state.executor_agent._pgas = state.pgas
 
@@ -988,8 +1063,8 @@ class SoteriaAgent:
         ]
         if user_ctx:
             lookup_result_vars = frozenset(
-                k for k, entry in state.execution_context.items()
-                if entry.tag == "auto_lookup"
+                k for k in state.execution_context
+                if k.startswith("$") and k.endswith("_result")
             )
             if lookup_result_vars:
                 seed_provenance: dict[str, frozenset[str]] = {}
@@ -1269,6 +1344,13 @@ class SoteriaAgent:
                 planning_task += (
                     "\n\nUser preferences:\n" + "\n".join(pref_lines)
                 )
+            completed = self._format_completed_actions(state)
+            if completed != "(none)":
+                planning_task += (
+                    "\n\nAlready-executed actions (do not re-execute "
+                    "unless the data may be stale due to a subsequent write):\n"
+                    + completed
+                )
 
             # Generate and execute next sub-goal plan
             try:
@@ -1285,7 +1367,7 @@ class SoteriaAgent:
                 state.error_counts.clear()
                 state.write_cache.clear()
 
-                self._init_pgas(state, plan, next_subgoal.primary)
+                self._init_pgas(state, plan, planning_task)
                 state.mode = "executing"
 
                 return self._step_until_yield(state)
@@ -1407,7 +1489,7 @@ class SoteriaAgent:
                 state.replan_count = 0
                 state.error_counts.clear()
 
-                self._init_pgas(state, plan, fallback)
+                self._init_pgas(state, plan, planning_task)
                 state.mode = "executing"
 
                 return self._step_until_yield(state)
@@ -1553,8 +1635,7 @@ class SoteriaAgent:
             plans = self._agent_loop.make_plan(
                 task=planning_task + fix_feedback,
                 num_retries=self.plan_retries,
-                pre_called_context=state.last_pre_called_context,
-                pre_call_var_map=state.last_pre_call_var_map,
+                trajectory_replay=state.last_trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except Exception as e:
@@ -1562,7 +1643,7 @@ class SoteriaAgent:
             state.write_cache.clear()
             return self._abort_execution(state, error)
 
-        self._init_pgas(state, plan, subgoal)
+        self._init_pgas(state, plan, planning_task)
         state.mode = "executing"
         state.current_subgoal = subgoal
 
@@ -1634,10 +1715,30 @@ class SoteriaAgent:
             for event in state.pgas_config.trace:
                 if event.provenance:
                     state.provenance_graph.add_event(event.provenance)
+                # Mirror the auto-lookup provenance pattern for plan-executed
+                # actions: create a $<action>_result entry so the cross-subgoal
+                # provenance chain can be established via $context_seed.
+                if (event.rule == Rule.CALL
+                        and event.action
+                        and not event.action.startswith("$")
+                        and event.action != "noop"
+                        and event.provenance):
+                    result_key = f"${event.action}_result"
+                    input_deps = frozenset().union(*event.provenance.values())
+                    state.provenance_graph.add_event({result_key: input_deps})
             state.accumulated_trace.extend(state.pgas_config.trace)
             state.pgas_config.trace.clear()
         # Accumulate per-subgoal telemetry into the state-level totals.
         state.telemetry.accumulate(self._agent_loop.telemetry)
+
+        # Debug snapshot: deep-copy execution context and trajectory replay
+        # so later mutations don't corrupt the snapshot.
+        if self.debug_snapshots:
+            import copy
+            snapshot_ctx = copy.deepcopy(dict(state.execution_context))
+            snapshot_replay = copy.deepcopy(state.last_trajectory_replay)
+            state.subgoal_snapshots.append((snapshot_ctx, snapshot_replay))
+
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None
@@ -1759,11 +1860,12 @@ class SoteriaAgent:
             return None
 
         tool_descriptions = self._format_tool_list()
+        completed_actions = self._format_completed_actions(state)
 
         # Enhanced signature with conditional and preference fields
         extract = dspy.Predict(
             dspy.Signature(
-                "conversation: str, available_tools: str -> "
+                "conversation: str, available_tools: str, completed_actions: str -> "
                 "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
                 "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
                 "user_preferences_json: str, additional_subgoals_json: str",
@@ -1776,6 +1878,7 @@ class SoteriaAgent:
             result = extract(
                 conversation=conversation,
                 available_tools=tool_descriptions,
+                completed_actions=completed_actions,
             )
             is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
             is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
@@ -1939,6 +2042,30 @@ class SoteriaAgent:
             logger.warning(f"[SoteriaAgent] _respond_or_route failed: {e}")
 
         return None
+
+    @staticmethod
+    def _format_completed_actions(state: SoteriaAgentState) -> str:
+        """Summarize tool calls already executed across all sub-goals.
+
+        Used in sub-goal extraction and planning prompts so the LLM avoids
+        re-executing actions whose effects are already visible.
+        """
+        if not state.accumulated_trace:
+            return "(none)"
+        lines = []
+        idx = 0
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action or event.action == "noop" or event.action.startswith("$"):
+                continue
+            idx += 1
+            args_str = ", ".join(
+                _summarize_val(a, _max_len=80) for a in (event.args or ())
+            )
+            result_str = _summarize_val(event.result, _max_len=120) if event.result is not None else "None"
+            lines.append(f"{idx}. {event.action}({args_str}) -> {result_str}")
+        return "\n".join(lines) if lines else "(none)"
 
     @staticmethod
     def _build_action_summary(
@@ -2179,10 +2306,24 @@ class SoteriaAgent:
 
             state.completed_lookups.add(lookup_key)
 
-            # Record in trajectory
-            input_vars = ", ".join(sorted(args_dict.keys()))
+            # Record in trajectory.  Build input_vars by matching each
+            # concrete arg value against execution context entries
+            # (overapproximate: all context vars with matching value).
+            lookup_input_vars: list[frozenset[str]] = []
+            for a in args:
+                matches: set[str] = set()
+                for cname, centry in state.execution_context.items():
+                    if cname.startswith("$"):
+                        continue
+                    try:
+                        if centry.value == a:
+                            matches.add(cname)
+                    except Exception:
+                        pass
+                lookup_input_vars.append(frozenset(matches))
+            dep_vars = frozenset().union(*lookup_input_vars) if lookup_input_vars else frozenset()
             provenance = {
-                f"${tool_name}_result": frozenset(args_dict.keys())
+                f"${tool_name}_result": dep_vars if dep_vars else frozenset(args_dict.keys())
             }
             state.accumulated_trace.append(TraceEvent(
                 rule=Rule.CALL,
@@ -2192,6 +2333,7 @@ class SoteriaAgent:
                 args=args,
                 result=tool_result,
                 provenance=provenance,
+                input_vars=tuple(lookup_input_vars),
             ))
             state.provenance_graph.add_event(provenance)
 
@@ -2200,11 +2342,11 @@ class SoteriaAgent:
             state.execution_context[result_key] = ContextEntry(
                 value=tool_result,
                 tag="auto_lookup",
-                provenance=frozenset(args_dict.keys()),
+                provenance=dep_vars if dep_vars else frozenset(args_dict.keys()),
                 action=tool_name,
             )
             logger.info(
-                f"[SoteriaAgent] Read-only lookup: {tool_name}({input_vars}) "
+                f"[SoteriaAgent] Read-only lookup: {tool_name}({', '.join(sorted(args_dict.keys()))}) "
                 f"-> {_summarize_val(tool_result)}"
             )
 

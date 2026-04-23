@@ -1,0 +1,110 @@
+def book_roundtrip(user_id: str, origin: str, destination: str, cabin: Literal['business', 'economy', 'basic_economy'], passengers: list[Passenger], outbound_date: str, return_date: str, payment_id: str, total_baggages: int, nonfree_baggages: int, insurance: Literal['yes', 'no']) -> Outputs(booked_reservation=Reservation):
+    requires(user_id != '')
+    requires(origin != '')
+    requires(destination != '')
+    requires(origin != destination)
+    requires(outbound_date != '')
+    requires(return_date != '')
+    requires(payment_id != '')
+    requires(cabin == 'basic_economy' or cabin == 'economy' or cabin == 'business')
+    requires(len(passengers) >= 1)
+    requires(len(passengers) <= 5)
+    requires(total_baggages >= 0)
+    requires(nonfree_baggages >= 0)
+    requires(nonfree_baggages <= total_baggages)
+    requires(insurance == 'yes' or insurance == 'no')
+    ensures(booked_reservation.user_id == user_id)
+    ensures(booked_reservation.origin == origin)
+    ensures(booked_reservation.destination == destination)
+    ensures(booked_reservation.flight_type == 'round_trip')
+    ensures(booked_reservation.cabin == cabin)
+    ensures(booked_reservation.total_baggages == total_baggages)
+    ensures(booked_reservation.nonfree_baggages == nonfree_baggages)
+    ensures(booked_reservation.insurance == insurance)
+
+    @state
+    def search_outbound_direct():
+        direct_outbound = call(search_direct_flight, origin, destination, outbound_date)
+        goto(check_outbound_direct)
+
+    @state
+    def check_outbound_direct():
+        if len(direct_outbound) >= 1:
+            goto(search_return_direct)
+        else:
+            onestop_outbound = call(search_onestop_flight, origin, destination, outbound_date)
+            goto(check_outbound_onestop)
+
+    @state
+    def check_outbound_onestop():
+        if len(onestop_outbound) >= 1:
+            goto(search_return_direct)
+        else:
+            goto(no_flights)
+
+    @state
+    def search_return_direct():
+        direct_return = call(search_direct_flight, destination, origin, return_date)
+        goto(check_return_direct)
+
+    @state
+    def check_return_direct():
+        if len(direct_return) >= 1:
+            goto(fetch_user)
+        else:
+            onestop_return = call(search_onestop_flight, destination, origin, return_date)
+            goto(check_return_onestop)
+
+    @state
+    def check_return_onestop():
+        if len(onestop_return) >= 1:
+            goto(fetch_user)
+        else:
+            goto(no_flights)
+
+    @state
+    def fetch_user():
+        user = call(get_user_details, user_id)
+        goto(select_flights)
+
+    @state
+    def select_flights():
+        selected_flights: list[FlightInfo] = llm_eval(
+            infer(direct_outbound, onestop_outbound, direct_return, onestop_return, cabin, passengers, outbound_date, return_date),
+            hint='Select outbound and return flight(s) following user instruction with enough seats in the requested cabin for all passengers. Prefer direct flights over connecting flights. For each leg: if direct return one FlightInfo, if connecting return two FlightInfo objects (both legs). Combine all into a single list. Each FlightInfo needs flight_number and date. Ensure available_seats[cabin] >= number of passengers.',
+            ensures=len(selected_flights) >= 2
+                and all(f.flight_number != '' and f.date != '' for f in selected_flights)
+                and all(f.date == outbound_date or f.date == return_date for f in selected_flights),
+        )
+        goto(build_payment)
+
+    @state
+    def build_payment():
+        payment_methods: list[Payment] = llm_eval(
+            infer(user, selected_flights, cabin, passengers, total_baggages, nonfree_baggages),
+            hint='Choose the payment methods following user instruction. Look up the flight prices from selected_flights to compute the total cost. Allocate the total across payment methods. Each Payment needs payment_id and amount (amount > 0). Respect balance limits for gift cards and certificates. If the user instruction is impossible to fulfill, output an empty list.',
+            ensures=all(pm.payment_id in user.payment_methods for pm in payment_methods)
+                and all(pm.amount > 0 for pm in payment_methods)
+                and all(not Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]) or pm.amount <= user.payment_methods[pm.payment_id].mid_value.amount for pm in payment_methods)
+                and all(not Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]) or pm.amount <= user.payment_methods[pm.payment_id].right_value.amount for pm in payment_methods)
+                and at_most(lambda pm: pm.payment_id in user.payment_methods and Union3_CreditCard_GiftCard_Certificate.is_left(user.payment_methods[pm.payment_id]), payment_methods, 1)
+                and at_most(lambda pm: pm.payment_id in user.payment_methods and Union3_CreditCard_GiftCard_Certificate.is_mid(user.payment_methods[pm.payment_id]), payment_methods, 3)
+                and at_most(lambda pm: pm.payment_id in user.payment_methods and Union3_CreditCard_GiftCard_Certificate.is_right(user.payment_methods[pm.payment_id]), payment_methods, 1),
+        )
+        goto(check_payment)
+
+    @state
+    def check_payment():
+        if len(payment_methods) >= 1:
+            goto(do_book)
+        else:
+            goto(invalid_payment)
+
+    @state
+    def do_book():
+        booked_reservation = call(book_reservation, user_id, origin, destination, 'round_trip', cabin, selected_flights, passengers, payment_methods, total_baggages, nonfree_baggages, insurance)
+        goto(done)
+
+    accepting(done)
+    halting(no_flights)
+    halting(invalid_payment)
