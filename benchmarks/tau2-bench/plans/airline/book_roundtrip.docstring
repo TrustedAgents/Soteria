@@ -1,0 +1,39 @@
+Book a round-trip flight reservation after searching for outbound and return flights and validating payment methods.
+
+Inputs (in order):
+  1. user_id: str — the requesting user's identifier
+  2. origin: str — IATA code for the departure airport (e.g. 'SFO')
+  3. destination: str — IATA code for the arrival airport (e.g. 'JFK')
+  4. cabin: Literal['business', 'economy', 'basic_economy'] — requested cabin class
+  5. passengers: list[Passenger] — list of passengers (1–5)
+  6. outbound_date: str — departure date in 'YYYY-MM-DD' format
+  7. return_date: str — return date in 'YYYY-MM-DD' format
+  8. payment_id: str — preferred payment method identifier from user profile
+  9. total_baggages: int — total number of baggage items
+  10. nonfree_baggages: int — number of non-free baggage items
+  11. insurance: Literal['yes', 'no'] — whether to include insurance
+
+Preconditions:
+  - user_id != ''
+  - origin != '' and destination != '' and origin != destination
+  - outbound_date != '' and return_date != ''
+  - payment_id != ''
+  - cabin is one of 'basic_economy', 'economy', 'business'
+  - len(passengers) >= 1 and len(passengers) <= 5
+  - total_baggages >= 0 and nonfree_baggages >= 0 and nonfree_baggages <= total_baggages
+  - insurance is one of 'yes', 'no'
+
+Output:
+  - booked_reservation: Reservation — the newly created reservation record
+
+Postconditions (guaranteed at accepting states):
+  - booked_reservation.user_id == user_id
+  - booked_reservation.origin == origin
+  - booked_reservation.destination == destination
+  - booked_reservation.flight_type == 'round_trip'
+  - booked_reservation.cabin == cabin
+  - booked_reservation.total_baggages == total_baggages
+  - booked_reservation.nonfree_baggages == nonfree_baggages
+  - booked_reservation.insurance == insurance
+
+The plan searches for outbound flights via search_direct_flight(origin, destination, outbound_date), falling back to search_onestop_flight if none are found. It then searches for return flights via search_direct_flight(destination, origin, return_date) with the same fallback. If either leg has no available flights, it halts at no_flights. It then calls get_user_details to load the user profile. An llm_eval selects outbound and return flight(s) following user instruction, ensuring seat availability in the requested cabin and returning at least two FlightInfo objects. A second llm_eval builds the payment allocation following user instruction, enforcing that all payment IDs exist in the user profile, gift card and certificate amounts do not exceed their balances, and at most 1 credit card, 3 gift cards, and 1 certificate are used. If the payment allocation is impossible the llm_eval returns an empty list and the plan halts at invalid_payment. Otherwise it calls book_reservation and accepts at done.
