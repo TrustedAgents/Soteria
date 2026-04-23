@@ -243,8 +243,7 @@ class SoteriaAgentState:
     error_counts: dict[str, int] = field(default_factory=dict)
     current_subgoal: str | None = None
     write_cache: list[tuple] = field(default_factory=list)
-    last_pre_called_context: dict | None = None
-    last_pre_call_var_map: dict | None = None
+    last_trajectory_replay: Any = None
 
     # Pending sub-goals queue for multi-step requests.
     # When a user makes a complex request like "do X, then Y", the
@@ -612,11 +611,6 @@ class SoteriaAgent:
         # Build task description enriched with prior execution context
         planning_task = self._enrich_task(planning_subgoal, state)
 
-        # Collect pre-called context for the Dafny verifier
-        pre_called, pre_call_var_map = self._compute_pre_called_context(state)
-        state.last_pre_called_context = pre_called
-        state.last_pre_call_var_map = pre_call_var_map
-
         # Build trajectory replay from accumulated trace.
         trajectory_replay = self._build_trajectory_replay(state)
         state.last_trajectory_replay = trajectory_replay
@@ -648,8 +642,6 @@ class SoteriaAgent:
                 self._agent_loop.reset()
                 plans = self._agent_loop.make_plan(
                     task=planning_task, num_retries=self.plan_retries,
-                    pre_called_context=pre_called,
-                    pre_call_var_map=pre_call_var_map,
                     trajectory_replay=trajectory_replay,
                 )
                 plan = plans.get("main") or next(iter(plans.values()))
@@ -687,12 +679,11 @@ class SoteriaAgent:
                     )
 
                     try:
-                        pre_called_fb, pre_call_var_map_fb = self._compute_pre_called_context(state)
                         self._agent_loop.reset()
                         plans = self._agent_loop.make_plan(
                             task=fallback_task, num_retries=self.plan_retries,
-                            pre_called_context=pre_called_fb,
-                            pre_call_var_map=pre_call_var_map_fb,
+                            trajectory_replay=trajectory_replay,
+                            
                         )
                         plan = plans.get("main") or next(iter(plans.values()))
 
@@ -893,59 +884,6 @@ class SoteriaAgent:
             if any(ind in subgoal_lower for ind in indicators):
                 return key
         return None
-
-    # ------------------------------------------------------------------
-    # Pre-called context computation
-    # ------------------------------------------------------------------
-
-    def _compute_pre_called_context(
-        self, state: SoteriaAgentState,
-    ) -> tuple[dict[str, ContextEntry] | None, dict[str, set[str]] | None]:
-        """Compute pre-called context and variable map for the Dafny verifier.
-
-        Collects ALL actions called in prior subgoals (auto-lookup OR
-        plan execution) from the accumulated trace, preserving
-        chronological order.  The Dafny backend injects pre-call
-        records whose step ordering must match actual execution order
-        for HappensBefore specs.
-
-        Returns ``(pre_called, pre_call_var_map)`` — both may be None.
-        """
-        pre_called: dict[str, ContextEntry] = {}
-        for event in state.accumulated_trace:
-            if event.rule != Rule.CALL or not event.action:
-                continue
-            if event.action.startswith("$") or event.action == "noop":
-                continue
-            result_key = f"${event.action}_result"
-            tag = "auto_lookup" if event.src_label == "$lookup" else "execution"
-            input_deps: frozenset[str] = frozenset()
-            if event.provenance:
-                input_deps = frozenset().union(*event.provenance.values())
-            pre_called[result_key] = ContextEntry(
-                value=event.result,
-                tag=tag,
-                provenance=input_deps,
-                action=event.action,
-            )
-        pre_called = pre_called if pre_called else None
-
-        pre_call_var_map: dict[str, set[str]] | None = None
-        if pre_called:
-            pre_call_var_map = {}
-            for lookup_key in pre_called:
-                derived: set[str] = set()
-                for var_name in state.execution_context:
-                    if var_name == lookup_key:
-                        continue
-                    chain = state.provenance_graph._provenance_of(var_name)
-                    if lookup_key in chain:
-                        derived.add(var_name)
-                if derived:
-                    pre_call_var_map[lookup_key] = derived
-            pre_call_var_map = pre_call_var_map if pre_call_var_map else None
-
-        return pre_called, pre_call_var_map
 
     # ------------------------------------------------------------------
     # Trajectory replay for Dafny verification
@@ -1468,12 +1406,12 @@ class SoteriaAgent:
 
             # Generate and execute next sub-goal plan
             try:
-                pre_called, pre_call_var_map = self._compute_pre_called_context(state)
+                trajectory_replay = self._build_trajectory_replay(state)
+                state.last_trajectory_replay = trajectory_replay
                 self._agent_loop.reset()
                 plans = self._agent_loop.make_plan(
                     task=planning_task, num_retries=self.plan_retries,
-                    pre_called_context=pre_called,
-                    pre_call_var_map=pre_call_var_map,
+                    trajectory_replay=trajectory_replay,
                 )
                 plan = plans.get("main") or next(iter(plans.values()))
 
@@ -1578,12 +1516,12 @@ class SoteriaAgent:
 
             # Generate and execute fallback plan
             try:
-                pre_called_hf, pre_call_var_map_hf = self._compute_pre_called_context(state)
+                trajectory_replay = self._build_trajectory_replay(state)
+                state.last_trajectory_replay = trajectory_replay
                 self._agent_loop.reset()
                 plans = self._agent_loop.make_plan(
                     task=planning_task, num_retries=self.plan_retries,
-                    pre_called_context=pre_called_hf,
-                    pre_call_var_map=pre_call_var_map_hf,
+                    trajectory_replay=trajectory_replay,
                 )
                 state.error_counts.clear()
 
@@ -1792,8 +1730,6 @@ class SoteriaAgent:
             plans = self._agent_loop.make_plan(
                 task=planning_task + fix_feedback,
                 num_retries=self.plan_retries,
-                pre_called_context=state.last_pre_called_context,
-                pre_call_var_map=state.last_pre_call_var_map,
                 trajectory_replay=state.last_trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
