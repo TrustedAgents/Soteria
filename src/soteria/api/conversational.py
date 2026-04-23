@@ -258,6 +258,12 @@ class SoteriaAgentState:
     # payment method, refund preferences, cabin preferences)
     user_preferences: dict[str, Any] = field(default_factory=dict)
 
+    # Debug: per-subgoal snapshots of (execution_context, trajectory_replay)
+    # taken after each subgoal completes.  Deep-copied so mutations to the
+    # live state don't affect snapshots.  Only populated when
+    # ``SoteriaAgent.debug_snapshots`` is True.
+    subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
+
 
 # Number of consecutive text-only (Rule.STEP) outputs before the agent
 # considers the executor stuck and surfaces the text to the caller.
@@ -429,6 +435,7 @@ class SoteriaAgent:
         max_global_replans: int = 10,
         terminal_actions: set[str] | None = None,
         verification_backend: str | None = None,
+        debug_snapshots: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -447,6 +454,7 @@ class SoteriaAgent:
         self._max_replans = max_replans
         self._max_global_replans = max_global_replans
         self._terminal_actions: set[str] = terminal_actions or set()
+        self.debug_snapshots = debug_snapshots
 
         # Tools available in the external environment (e.g. tau2-bench).
         # Tool calls for these are yielded to the orchestrator; all other
@@ -1922,6 +1930,15 @@ class SoteriaAgent:
             state.pgas_config.trace.clear()
         # Accumulate per-subgoal telemetry into the state-level totals.
         state.telemetry.accumulate(self._agent_loop.telemetry)
+
+        # Debug snapshot: deep-copy execution context and trajectory replay
+        # so later mutations don't corrupt the snapshot.
+        if self.debug_snapshots:
+            import copy
+            snapshot_ctx = copy.deepcopy(dict(state.execution_context))
+            snapshot_replay = copy.deepcopy(state.last_trajectory_replay)
+            state.subgoal_snapshots.append((snapshot_ctx, snapshot_replay))
+
         state.mode = "conversation"
         state.pgas = None
         state.pgas_config = None
