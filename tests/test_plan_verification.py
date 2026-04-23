@@ -1303,6 +1303,7 @@ def main(user_id: str, reservation_id: str):
         )
 
 
+@pytest.mark.requires_dafny
 class TestDafnyForeachInvariant:
     """Foreach loops calling tools with postconditions should pass
     Dafny verification.  The emitter generates a loop invariant and
