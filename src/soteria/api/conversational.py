@@ -604,6 +604,10 @@ class SoteriaAgent:
         state.last_pre_called_context = pre_called
         state.last_pre_call_var_map = pre_call_var_map
 
+        # Build trajectory replay from accumulated trace.
+        trajectory_replay = self._build_trajectory_replay(state)
+        state.last_trajectory_replay = trajectory_replay
+
         # Try plan cache before invoking the planner LLM
         cache_key = self._plan_cache_key(planning_subgoal)
         cached_plan = self._plan_cache.get(cache_key) if cache_key else None
@@ -620,6 +624,7 @@ class SoteriaAgent:
                     task=planning_task, num_retries=self.plan_retries,
                     pre_called_context=pre_called,
                     pre_call_var_map=pre_call_var_map,
+                    trajectory_replay=trajectory_replay,
                 )
                 plan = plans.get("main") or next(iter(plans.values()))
                 # Cache the verified plan for reuse
@@ -662,7 +667,7 @@ class SoteriaAgent:
                         plan = plans.get("main") or next(iter(plans.values()))
 
                         state.current_subgoal = fallback
-                        self._init_pgas(state, plan, fallback)
+                        self._init_pgas(state, plan, fallback_task)
                         state.mode = "executing"
                         return self._step_until_yield(state)
 
@@ -693,8 +698,9 @@ class SoteriaAgent:
                 state.messages.append({"role": "assistant", "content": resp.text})
                 return resp, state
 
-        # Initialize PGAS
-        self._init_pgas(state, plan, planning_subgoal)
+        # Initialize PGAS — pass planning_task (enriched with execution context
+        # and preferences) so llm_eval prompts see the full task description.
+        self._init_pgas(state, plan, planning_task)
         state.mode = "executing"
 
         return self._step_until_yield(state)
@@ -819,6 +825,13 @@ class SoteriaAgent:
         if state.user_preferences:
             pref_lines = [f"- {k}: {v}" for k, v in state.user_preferences.items()]
             task += "\n\nUser preferences:\n" + "\n".join(pref_lines)
+        completed = SoteriaAgent._format_completed_actions(state)
+        if completed != "(none)":
+            task += (
+                "\n\nAlready-executed actions (do not re-execute "
+                "unless the data may be stale due to a subsequent write):\n"
+                + completed
+            )
         if suffix:
             task += suffix
         return task
@@ -905,6 +918,75 @@ class SoteriaAgent:
         return pre_called, pre_call_var_map
 
     # ------------------------------------------------------------------
+    # Trajectory replay for Dafny verification
+    # ------------------------------------------------------------------
+
+    def _build_trajectory_replay(
+        self, state: SoteriaAgentState,
+    ):
+        """Build a :class:`TrajectoryReplay` from the accumulated trace.
+
+        Iterates all CALL events in ``state.accumulated_trace``,
+        skipping internal actions (``$``-prefixed, ``noop``).  Only
+        includes events whose action has a known contract in the tool
+        registry.  Ground values are drawn from the execution context
+        for variables matching plan input names (resolved later by the
+        emitter).
+
+        Returns ``None`` when no replay-worthy events exist.
+        """
+        from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
+
+        steps: list[ReplayStep] = []
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action:
+                continue
+            if event.action == "noop":
+                continue
+            if event.rule == Rule.LLM_EVAL:
+                if event.provenance or event.update or event.ensures:
+                    steps.append(ReplayStep(
+                        action=event.action,
+                        arg_concrete=(),
+                        input_vars=(),
+                        result_concrete=event.result,
+                        provenance=event.provenance or {},
+                        update=event.update,
+                        ensures=event.ensures,
+                        is_llm_eval=True,
+                    ))
+                continue
+            if event.action.startswith("$"):
+                continue
+            if not self.tool_registry.defs.get(event.action):
+                continue
+            concrete = tuple(event.args) if event.args else ()
+            iv = event.input_vars
+            if iv is None:
+                iv = tuple(frozenset() for _ in concrete)
+            steps.append(ReplayStep(
+                action=event.action,
+                arg_concrete=concrete,
+                input_vars=iv,
+                result_concrete=event.result,
+                provenance=event.provenance or {},
+                update=event.update,
+            ))
+
+        if not steps:
+            return None
+
+        ground_values: dict[str, Any] = {
+            k: entry.value
+            for k, entry in state.execution_context.items()
+            if not k.startswith("$")
+        }
+
+        return TrajectoryReplay(steps=steps, ground_values=ground_values)
+
+    # ------------------------------------------------------------------
     # PGAS initialisation
     # ------------------------------------------------------------------
 
@@ -963,6 +1045,10 @@ class SoteriaAgent:
             state.deferred_eval_action = _smart_eval
             eval_for_pgas = _smart_eval
 
+        # Build task context for llm_eval prompts so the LLM can see the
+        # plan objective, user's instruction, and preferences when making decisions.
+        task_ctx_parts = [f"Plan: {plan.name}", subgoal]
+
         state.pgas = PGAS(
             plan=plan,
             policy=lambda _l, _f, _a: Auto(),
@@ -982,6 +1068,7 @@ class SoteriaAgent:
             tool_registry=self.tool_registry,
             agent_output_hook=lambda output: logger.info(f"[Executor] {output.text}"),
             plan_registry=self.plan_registry,
+            task_context="\n\n".join(task_ctx_parts),
         )
         state.executor_agent._pgas = state.pgas
 
@@ -1359,7 +1446,7 @@ class SoteriaAgent:
                 state.error_counts.clear()
                 state.write_cache.clear()
 
-                self._init_pgas(state, plan, next_subgoal.primary)
+                self._init_pgas(state, plan, planning_task)
                 state.mode = "executing"
 
                 return self._step_until_yield(state)
@@ -1462,7 +1549,7 @@ class SoteriaAgent:
                 )
                 state.error_counts.clear()
 
-                self._init_pgas(state, plan, fallback)
+                self._init_pgas(state, plan, planning_task)
                 state.mode = "executing"
 
                 return self._step_until_yield(state)
@@ -1675,6 +1762,7 @@ class SoteriaAgent:
                 num_retries=self.plan_retries,
                 pre_called_context=state.last_pre_called_context,
                 pre_call_var_map=state.last_pre_call_var_map,
+                trajectory_replay=state.last_trajectory_replay,
             )
             plan = plans.get("main") or next(iter(plans.values()))
         except Exception as e:
@@ -1682,7 +1770,7 @@ class SoteriaAgent:
             state.write_cache.clear()
             return self._abort_execution(state, error)
 
-        self._init_pgas(state, plan, subgoal)
+        self._init_pgas(state, plan, planning_task)
         state.mode = "executing"
         state.current_subgoal = subgoal
 
@@ -1756,6 +1844,17 @@ class SoteriaAgent:
             for event in trace:
                 if event.provenance:
                     state.provenance_graph.add_event(event.provenance)
+                # Mirror the auto-lookup provenance pattern for plan-executed
+                # actions: create a $<action>_result entry so the cross-subgoal
+                # provenance chain can be established via $context_seed.
+                if (event.rule == Rule.CALL
+                        and event.action
+                        and not event.action.startswith("$")
+                        and event.action != "noop"
+                        and event.provenance):
+                    result_key = f"${event.action}_result"
+                    input_deps = frozenset().union(*event.provenance.values())
+                    state.provenance_graph.add_event({result_key: input_deps})
             state.accumulated_trace.extend(trace)
 
             # Invalidate stale auto-lookup entries when write actions
@@ -1912,11 +2011,12 @@ class SoteriaAgent:
             return None
 
         tool_descriptions = self._format_tool_list()
+        completed_actions = self._format_completed_actions(state)
 
         # Enhanced signature with conditional and preference fields
         extract = dspy.Predict(
             dspy.Signature(
-                "conversation: str, available_tools: str -> "
+                "conversation: str, available_tools: str, completed_actions: str -> "
                 "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
                 "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
                 "user_preferences_json: str, additional_subgoals_json: str",
@@ -1929,6 +2029,7 @@ class SoteriaAgent:
             result = extract(
                 conversation=conversation,
                 available_tools=tool_descriptions,
+                completed_actions=completed_actions,
             )
             is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
             is_ready = str(result.is_ready).lower() in ("true", "yes", "1")
@@ -2207,6 +2308,30 @@ class SoteriaAgent:
             else:
                 lines.append(f"- {k}: {_summarize_val(entry.value)}")
         return "\n".join(lines)
+
+    @staticmethod
+    def _format_completed_actions(state: SoteriaAgentState) -> str:
+        """Summarize tool calls already executed across all sub-goals.
+
+        Used in sub-goal extraction and planning prompts so the LLM avoids
+        re-executing actions whose effects are already visible.
+        """
+        if not state.accumulated_trace:
+            return "(none)"
+        lines = []
+        idx = 0
+        for event in state.accumulated_trace:
+            if event.rule not in (Rule.CALL, Rule.LLM_EVAL):
+                continue
+            if not event.action or event.action == "noop" or event.action.startswith("$"):
+                continue
+            idx += 1
+            args_str = ", ".join(
+                _summarize_val(a, _max_len=80) for a in (event.args or ())
+            )
+            result_str = _summarize_val(event.result, _max_len=120) if event.result is not None else "None"
+            lines.append(f"{idx}. {event.action}({args_str}) -> {result_str}")
+        return "\n".join(lines) if lines else "(none)"
 
     @staticmethod
     def _build_action_summary(

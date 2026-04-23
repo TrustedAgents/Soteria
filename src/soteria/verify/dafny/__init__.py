@@ -31,19 +31,13 @@ def verify_plan_dafny(
     extra_args: list[str] | None = None,
     *,
     tool_registry=None,
-    pre_called_context: dict | None = None,
-    pre_call_var_map: dict | None = None,
+    trajectory_replay=None,
 ) -> DafnyResult:
     """Generate Dafny code from *plan* and run ``dafny verify``.
 
     This is the main entry point for the Dafny backend.  It combines
     emission (:func:`emit_dafny`) and verification (:func:`run_dafny_verify`)
     in a single call.
-
-    Dafny executable path and extra arguments are resolved in order:
-    1. Explicit ``dafny_path`` / ``extra_args`` parameters.
-    2. ``dafny_config`` section in ``.soteria/settings.json``.
-    3. Defaults (``"dafny"`` on PATH, no extra args).
 
     Parameters
     ----------
@@ -53,16 +47,11 @@ def verify_plan_dafny(
         Safety specifications to assert at accepting states.
     timeout_sec : int
         Subprocess timeout for the Dafny invocation.
-    dafny_path : str | None
-        Override for the Dafny executable path.
-    extra_args : list[str] | None
-        Override for extra Dafny CLI arguments.
     tool_registry : ToolRegistry | None
         Used to derive contracts for spec-referenced actions absent
         from the plan.
-    pre_called_context : dict | None
-        Map of variable name → ContextEntry for pre-called actions.
-        These are injected as assumed call records in the ghost state.
+    trajectory_replay : TrajectoryReplay | None
+        Replay-ready representation of the prior trajectory.
 
     Returns
     -------
@@ -73,8 +62,7 @@ def verify_plan_dafny(
     dfy_source = emit_dafny(
         plan, specs,
         tool_registry=tool_registry,
-        pre_called_context=pre_called_context,
-        pre_call_var_map=pre_call_var_map,
+        trajectory_replay=trajectory_replay,
     )
     logger.info(f"[Dafny] Generated {len(dfy_source)} chars of Dafny code.")
 

@@ -120,6 +120,13 @@ class TraceEvent:
     provenance: dict[str, frozenset[str]] | None = None
     input_vars: tuple[frozenset[str], ...] | None = None
     cached_from: 'TraceEvent | None' = None
+    # Transition update expressions (var_name → Z3 expr).  Recorded for
+    # CALL and LLM_EVAL so the trajectory replay can reconstruct
+    # variable assignments across subgoal boundaries.
+    update: dict | None = None
+    # Verified ensures clauses (list of Z3 BoolRef).  Recorded for
+    # LLM_EVAL so the trajectory replay can assume them.
+    ensures: list | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +252,13 @@ class PGAS:
     llm_eval_lm: Any = None
     """Optional ``dspy.LM`` instance for llm_eval transitions.
     If None, uses ``dspy.settings.lm``."""
+
+    task_context: str | None = None
+    """Optional task context injected into every llm_eval prompt.
+
+    When set (e.g. by the conversational agent), this string is prepended
+    to the context section of llm_eval prompts so the LLM can see the
+    user's task description and preferences when making decisions."""
 
     # ------------------------------------------------------------------
     # Initial configuration
@@ -624,6 +638,7 @@ class PGAS:
                     rule=Rule.CALL, src_label=label, dst_label=tau.dst,
                     action=f, args=V_bar, result=result,
                     provenance=prov, input_vars=prov_input_vars,
+                    update=tau.update if tau.update else None,
                 ),
                 new_label=tau.dst,
                 new_sigma=new_sigma,
@@ -1206,7 +1221,8 @@ class PGAS:
             try:
                 if self.llm_eval_fn is not None:
                     # Custom callable path.
-                    prompt = _build_llm_eval_prompt(spec, arg_values)
+                    prompt = _build_llm_eval_prompt(spec, arg_values,
+                                                   task_context=self.task_context)
                     if last_error is not None:
                         prompt += f"\n\n[Previous attempt failed: {last_error}. Please try again.]"
                     raw_response = self.llm_eval_fn(prompt, spec)
@@ -1224,6 +1240,7 @@ class PGAS:
                         lm=self.llm_eval_lm,
                         last_error=last_error,
                         history=eval_history,
+                        task_context=self.task_context,
                     )
             except Exception as exc:
                 last_error = f"Parse error: {exc}"
@@ -1264,6 +1281,8 @@ class PGAS:
                     action=tau.action, args=tuple(arg_values.values()),
                     result=parsed_values,
                     provenance=prov, input_vars=prov_input_vars,
+                    update=tau.update if tau.update else None,
+                    ensures=[spec.ensures] if spec.ensures is not None else None,
                 ))
                 return SystemConfig(
                     agent=config.agent,
@@ -1345,6 +1364,7 @@ def _dspy_llm_eval(
     lm: Any = None,
     last_error: str | None = None,
     history: '_dspy.History | None' = None,
+    task_context: str | None = None,
 ) -> tuple[dict[str, Val], '_dspy.History']:
     """Execute an llm_eval via DSPy with a typed ``dict`` output field.
 
@@ -1391,7 +1411,10 @@ def _dspy_llm_eval(
 
     # Build context string — use JSON serialization so the LLM sees
     # full structured data (Pydantic models, nested lists) without truncation.
-    ctx_parts = [f"{a} = {_serialize_val(v)}" for a, v in arg_values.items()]
+    ctx_parts: list[str] = []
+    if task_context:
+        ctx_parts.append(f"[Task context and instruction]\n{task_context}")
+    ctx_parts.extend(f"{a} = {_serialize_val(v)}" for a, v in arg_values.items())
     context_str = "\n".join(ctx_parts) if ctx_parts else "(none)"
 
     # Build targeted error feedback based on what went wrong:
@@ -1523,6 +1546,7 @@ def _dspy_llm_eval(
 def _build_llm_eval_prompt(
     spec: 'LLMEvalSpec',
     arg_values: dict[str, Val],
+    task_context: str | None = None,
 ) -> str:
     """Build the prompt sent to the LLM for an llm_eval transition."""
     from soteria.plan.transition import LLMEvalSpec
@@ -1543,6 +1567,11 @@ def _build_llm_eval_prompt(
         lines.append("Produce values for the following variables:")
         for oname, otype in zip(spec.output_names, spec.output_type_strs):
             lines.append(f"  - {oname}: {otype}")
+
+    # Task context and instruction (user's task description / preferences)
+    if task_context:
+        lines.append("")
+        lines.append(f"[Task context and instruction]\n{task_context}")
 
     # Context — use JSON serialization for full structured data
     if arg_values:

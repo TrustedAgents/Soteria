@@ -156,6 +156,7 @@ class LLMEvalDef:
     outputs: list[LLMEvalOutputDef]  # output variable names and types
     args: list[str]                   # context argument variable names
     ensures: str                      # DSL boolean expression (postcondition)
+    ensures_py: str | None = None     # original Python source (for error messages)
     hint: str | None = None           # optional natural-language instruction for the LLM
     retries: int = 3                  # max retries on ensures failure
     model: str | None = None          # optional model identifier (None = use system agent)
