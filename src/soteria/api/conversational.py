@@ -330,19 +330,24 @@ previous actions, and the available tools, decide which of these applies:
 
 1. **can_answer**: The user's message can be answered from known context alone
    (asking about previous results, clarification, greeting, thanks).
-   Set can_answer=True and provide reply.
+   Set can_answer=True and provide reply.  Leave all sub-goal fields empty.
 
 2. **needs_action**: The user is requesting a NEW action requiring tool calls.
-   Set can_answer=False and extract the sub-goal:
+   Set can_answer=False (leave reply empty) and fill in all sub-goal fields:
    - subgoal: specific description of what needs to be done
-   - is_ready: True if enough info to start (concrete values for tool params)
-   - follow_up: if not ready, what to ask the user
-   - has_fallback: True if "if X fails, do Y" pattern
-   - fallback_subgoal / fallback_condition: the fallback details
-   - user_preferences_json: JSON dict of preferences mentioned
+   - is_actionable: True if the request requires tool calls (not just chat)
+   - is_ready: True if enough concrete info to start calling tools.
+     If the user gave approximate values resolvable via lookup tools, treat
+     as ready. Only False when fundamentally ambiguous.
+   - follow_up: if not ready, the clarifying question to ask the user
+   - has_fallback: True if the user said "if X fails, do Y"
+   - fallback_subgoal: the fallback action description (empty if no fallback)
+   - fallback_condition: when to trigger fallback (empty if no fallback)
+   - user_preferences_json: JSON dict of user preferences mentioned
    - additional_subgoals_json: JSON array of additional INDEPENDENT requests
-     (NOT intermediate steps like "look up X" or "check Y" — those are part
-     of the primary sub-goal's plan)
+     (NOT intermediate steps like "look up X" — those are part of the plan).
+     Check completed_actions before queuing — do not re-request actions
+     whose effects are already visible.
 
 <policy>
 {policy}
@@ -608,9 +613,22 @@ class SoteriaAgent:
         trajectory_replay = self._build_trajectory_replay(state)
         state.last_trajectory_replay = trajectory_replay
 
-        # Try plan cache before invoking the planner LLM
+        # Try plan cache before invoking the planner LLM.
+        # Cached plans are parameterized templates (concrete_initial_ctx
+        # cleared). Only reuse if execution context covers all declared
+        # input variables — otherwise the plan would start with unbound
+        # variables.
         cache_key = self._plan_cache_key(planning_subgoal)
         cached_plan = self._plan_cache.get(cache_key) if cache_key else None
+        if cached_plan is not None:
+            ctx_keys = set(state.execution_context.keys())
+            missing = set(cached_plan.input_names) - ctx_keys
+            if missing:
+                logger.info(
+                    f"[SoteriaAgent] Plan cache miss for '{cache_key}': "
+                    f"missing inputs {missing}"
+                )
+                cached_plan = None
         if cached_plan is not None:
             logger.info(
                 f"[SoteriaAgent] Plan cache hit for key '{cache_key}'"
@@ -627,11 +645,15 @@ class SoteriaAgent:
                     trajectory_replay=trajectory_replay,
                 )
                 plan = plans.get("main") or next(iter(plans.values()))
-                # Cache the verified plan for reuse
+                # Cache a parameterized copy: clear concrete_initial_ctx
+                # so reuse doesn't replay stale user-specific values.
                 if cache_key:
-                    self._plan_cache[cache_key] = plan
+                    import copy
+                    template = copy.copy(plan)
+                    template.concrete_initial_ctx = {}
+                    self._plan_cache[cache_key] = template
                     logger.info(
-                        f"[SoteriaAgent] Cached plan under key '{cache_key}'"
+                        f"[SoteriaAgent] Cached plan template under key '{cache_key}'"
                     )
             except VerificationError as e:
                 logger.warning(f"[SoteriaAgent] Plan generation failed: {e}")
@@ -996,11 +1018,30 @@ class SoteriaAgent:
         plan: Plan,
         subgoal: str,
     ) -> None:
-        """Initialise a fresh PGAS instance for a sub-goal plan."""
+        """Initialise a fresh PGAS instance for a sub-goal plan.
+
+        For cached plan templates (``concrete_initial_ctx == {}``), all
+        input variables are populated from ``state.execution_context``
+        via the ``user_ctx`` dict built below.  The cache-hit check in
+        ``handle_user_message`` already verified that execution context
+        covers all declared ``input_names``.
+        """
         state.plan = plan
+
+        # Build initial context: plan's concrete values + execution context.
+        plan_declared = (
+            set(plan.input_names)
+            if plan.input_names
+            else set(plan.concrete_initial_ctx.keys())
+        )
+        initial_ctx = dict(plan.concrete_initial_ctx)
+        for k, entry in state.execution_context.items():
+            if k in plan_declared and k not in plan.concrete_initial_ctx:
+                initial_ctx[k] = entry.value
+
         state.executor_agent = _ExecutorAgent(
             self._executor, plan, plan.initial_label,
-            dict(plan.concrete_initial_ctx),
+            initial_ctx,
         )
 
         # Build an eval_action that routes tool calls correctly:
@@ -1098,19 +1139,11 @@ class SoteriaAgent:
 
         state.pgas._execute_foreach = _patched_execute_foreach
 
-        # Seed PGAS with prior execution context — only inject values
-        # for declared variables that the plan does NOT already provide
-        # an explicit value for.  Variables with explicit initial values
-        # (e.g. `origin: str = 'LGA'`) must not be overwritten by stale
-        # execution context from previous sub-goals.
-        plan_declared = (
-            set(plan.input_names)
-            if plan.input_names
-            else set(plan.concrete_initial_ctx.keys())
-        )
+        # Build user_ctx from the initial_ctx computed above, excluding
+        # the plan's own concrete values (which are already in initial_ctx).
         user_ctx = {
-            k: entry.value for k, entry in state.execution_context.items()
-            if k in plan_declared and k not in plan.concrete_initial_ctx
+            k: v for k, v in initial_ctx.items()
+            if k not in plan.concrete_initial_ctx
         }
 
         preamble = f"Task: {subgoal}"
@@ -1389,11 +1422,8 @@ class SoteriaAgent:
         """
         if not self.specs:
             return False
-        for spec in self.specs:
-            spec_str = str(spec)
-            if action in spec_str:
-                return True
-        return False
+        from soteria.verify.dafny.ghost_state import collect_spec_actions
+        return action in collect_spec_actions(self.specs)
 
     def _handle_acceptance(
         self, state: SoteriaAgentState
@@ -1639,7 +1669,6 @@ class SoteriaAgent:
         # Build a summary of successful calls so the planner knows what
         # NOT to re-execute and what variable bindings are already available.
         successful_calls = []
-        available_vars = {}
         for ev in trace:
             if (ev.rule == Rule.CALL
                     and ev.action
@@ -1653,11 +1682,6 @@ class SoteriaAgent:
                 successful_calls.append(
                     f"  - {ev.action}({args_str}) -> {result_str}"
                 )
-            # Collect variable bindings from trace
-            if ev.provenance:
-                for var_name in ev.provenance:
-                    if not var_name.startswith("$__"):
-                        available_vars[var_name] = True
 
         # Build the available-variables section from execution context
         available_vars_section = ""
@@ -2467,12 +2491,6 @@ class SoteriaAgent:
 
         subgoal_lower = subgoal.lower()
         write_actions = self.tool_registry.write_actions
-
-        # Build a map of read-only tools and what keywords trigger them
-        _PREFETCH_RULES: list[tuple[str, list[str], dict[str, str]]] = [
-            # (tool_name, trigger_keywords, arg_extraction_context_keys)
-            # arg_extraction_context_keys maps tool param -> context key
-        ]
 
         # Dynamically build prefetch rules based on available tools
         for name, td in self.tool_registry.defs.items():
