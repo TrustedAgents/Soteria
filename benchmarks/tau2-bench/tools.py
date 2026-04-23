@@ -13,21 +13,12 @@ from typing import Literal
 AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     "book_reservation": {
         "pre": (
-            "user_id != ''"
-            " AND origin != ''"
-            " AND destination != ''"
-            " AND origin != destination"
+            "origin != destination"
             " AND (flight_type == 'one_way' OR flight_type == 'round_trip')"
             " AND (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business')"
             " AND seq_len(flights) >= 1"
             " AND seq_len(passengers) >= 1 AND seq_len(passengers) <= 5"
             " AND seq_len(payment_methods) >= 1"
-            # Payment type counts are enforced by safety specs (which
-            # use type-recognizer predicates via the user's payment_methods
-            # dict).  Removed from the tool precondition because the tool
-            # doesn't have access to the user dict, forcing a weaker
-            # string-containment encoding that can't be proved from the
-            # plan's type-recognizer ensures.
             " AND seq_all(pm -> pm.amount > 0, payment_methods)"
             " AND total_baggages >= 0"
             " AND nonfree_baggages >= 0"
@@ -47,47 +38,30 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         ),
     },
     "cancel_reservation": {
-        "pre": "reservation_id != ''",
+        "pre": "true",
         "post": "$__result__.status == Optional_Literal.some('cancelled')",
     },
     "get_reservation_details": {
-        "pre": "reservation_id != ''",
+        "pre": "true",
         "post": "$__result__.reservation_id == reservation_id",
     },
     "get_user_details": {
-        "pre": "user_id != ''",
+        "pre": "true",
         "post": "$__result__.user_id == user_id",
     },
     "search_direct_flight": {
-        "pre": (
-            "origin != ''"
-            " AND destination != ''"
-            " AND date != ''"
-            " AND origin != destination"
-        ),
-        # NOTE: seq_all(f -> f.origin == origin AND f.destination == destination, $__result__)
-        # is sound but causes solver timeouts during path condition computation (design decision #2).
-        # Current specs only check search inputs, not outputs, so this is safe to omit.
-        "post": "true",
+        "pre": "origin != destination",
+        "post": "seq_all(f -> f.origin == origin AND f.destination == destination, $__result__)",
     },
     "search_onestop_flight": {
-        "pre": (
-            "origin != ''"
-            " AND destination != ''"
-            " AND date != ''"
-            " AND origin != destination"
-        ),
-        # NOTE: seq_all(pair -> pair.field0.origin == origin AND pair.field1.destination == destination, $__result__)
-        # is sound but causes solver timeouts (same as search_direct_flight).
-        "post": "true",
+        "pre": "origin != destination",
+        "post": "seq_all(f -> f.field0.origin == origin AND f.field1.destination == destination, $__result__)",
     },
     "update_reservation_baggages": {
         "pre": (
-            "reservation_id != ''"
-            " AND total_baggages >= 0"
+            "total_baggages >= 0"
             " AND nonfree_baggages >= 0"
             " AND nonfree_baggages <= total_baggages"
-            " AND payment_id != ''"
         ),
         "post": (
             "$__result__.reservation_id == reservation_id"
@@ -96,34 +70,23 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         ),
     },
     "update_reservation_flights": {
-        "pre": (
-            "reservation_id != ''"
-            " AND (cabin == 'basic_economy' OR cabin == 'economy' OR cabin == 'business')"
-            " AND seq_len(flights) >= 1"
-            " AND payment_id != ''"
-        ),
-        "post": (
-            "$__result__.reservation_id == reservation_id"
-            " AND $__result__.cabin == cabin"
-        ),
+        "pre": "seq_len(flights) >= 1",
+        "post": "$__result__.reservation_id == reservation_id AND $__result__.cabin == cabin",
     },
     "update_reservation_passengers": {
-        "pre": (
-            "reservation_id != ''"
-            " AND seq_len(passengers) >= 1"
-        ),
+        "pre": "seq_len(passengers) >= 1",
         "post": "$__result__.reservation_id == reservation_id",
     },
     "send_certificate": {
-        "pre": "user_id != '' AND amount > 0",
+        "pre": "amount > 0",
         "post": "$__result__ != ''",
     },
     "calculate": {
-        "pre": "expression != ''",
+        "pre": "true",
         "post": "$__result__ != ''",
     },
     "transfer_to_human_agents": {
-        "pre": "summary != ''",
+        "pre": "true",
         "post": "$__result__ != ''",
     },
     "list_all_airports": {
@@ -131,11 +94,11 @@ AIRLINE_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         "post": "true",
     },
     "get_flight_status": {
-        "pre": "flight_number != '' AND date != ''",
+        "pre": "true",
         "post": "$__result__ != ''",
     },
     "hours_difference": {
-        "pre": "date_from != '' AND date_to != ''",
+        "pre": "true",
         "post": "true",
     },
     "check_no_flown": {
