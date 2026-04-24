@@ -296,7 +296,9 @@ class PVSGExecutor(dspy.Module):
 
     def __init__(self, lm=None) -> None:
         super().__init__()
-        self._predict = dspy.Predict(_PVSGStepSignature, lm=lm)
+        self._predict = dspy.Predict(_PVSGStepSignature)
+        if lm is not None:
+            self._predict.lm = lm
         self.trace = dspy.History(messages=[])
 
     def set_static_instructions(

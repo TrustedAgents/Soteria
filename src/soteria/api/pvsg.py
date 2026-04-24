@@ -604,13 +604,14 @@ class PVSGAgentLoop:
     def run(
         self,
         task: str,
-        plan: Plan,
+        plan: Plan | None = None,
         partial_result: PartialVerificationResult | None = None,
         user_context: dict[str, Any] | None = None,
         max_steps: int = 50,
         execution_history: list[TraceStep] | None = None,
         state_descriptions: dict[str, str] | None = None,
         eval_action: Any | None = None,
+        nl_worklist: str | None = None,
     ) -> PVSGResult:
         from soteria.api.conversational import named_to_positional
 
@@ -625,9 +626,14 @@ class PVSGAgentLoop:
         if execution_history:
             spec_guard.prepopulate_trace(execution_history)
 
-        worklist = Worklist(
-            plan, execution_context, state_descriptions, self.tool_registry,
-        )
+        worklist: Worklist | None = None
+        if plan is not None:
+            worklist = Worklist(
+                plan, execution_context, state_descriptions, self.tool_registry,
+            )
+        elif nl_worklist is None:
+            nl_worklist = "(no plan available)"
+
         _eval = eval_action or self.tool_registry.eval_action
 
         # Set static instructions once (objective + tools + policy + unverified specs)
@@ -653,7 +659,13 @@ class PVSGAgentLoop:
 
         for step_idx in range(max_steps):
             total_steps = step_idx + 1
-            plan_ctx = render_plan_and_context(plan, worklist, execution_context)
+            if plan is not None and worklist is not None:
+                plan_ctx = render_plan_and_context(plan, worklist, execution_context)
+            else:
+                ctx_lines = [f"  {k}: {v}" for k, v in execution_context.items()]
+                plan_ctx = nl_worklist
+                if ctx_lines:
+                    plan_ctx += "\n\nExecution context:\n" + "\n".join(ctx_lines)
             pred = self.pvsg_executor(
                 plan_and_context=plan_ctx,
                 system_msg=feedback,
@@ -707,7 +719,8 @@ class PVSGAgentLoop:
             ctx_key = f"{action}_result" if n == 1 else f"{action}_result_{n}"
             tagged = make_tagged_result(result, action, named_args, execution_context)
             execution_context[ctx_key] = tagged
-            worklist.mark_done(action, named_args)
+            if worklist is not None:
+                worklist.mark_done(action, named_args)
 
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
             feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"
@@ -744,7 +757,8 @@ class PVSGAgentLoop:
                     ctx_key = f"{action}_result" if n == 1 else f"{action}_result_{n}"
                     tagged = make_tagged_result(result, action, na, execution_context)
                     execution_context[ctx_key] = tagged
-                    worklist.mark_done(action, na)
+                    if worklist is not None:
+                        worklist.mark_done(action, na)
                 liveness_violations = spec_guard.check_liveness()
 
         return PVSGResult(
