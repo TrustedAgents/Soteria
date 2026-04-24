@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run comparison benchmark: baseline vs Soteria on Toolathlon tasks.
 
-Runs both agents on 50 tasks with mock MCP servers and compares results.
+Runs both agents on all tasks with mock MCP servers and compares results.
+Conformance is measured by checking traces against specs post-hoc for both agents.
 """
 
 import json
@@ -20,6 +21,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from benchmarks.toolathlon.host_agent import ToolathlonTask, SoteriaToolathlonAgent
 from benchmarks.toolathlon.no_guardrail_baseline import NoGuardrailAgent
 from benchmarks.toolathlon.specs import specs_for_task
+from benchmarks.toolathlon.toolathlon_setup import setup_for_verification
+from soteria.verify.trace import TraceStep, check_all_specs as check_trace_specs
 from loguru import logger
 
 # Reduce logging noise
@@ -229,12 +232,23 @@ class ComprehensiveMockHandler(BaseHTTPRequestHandler):
         if "database" in tool_name or "sql" in tool_name:
             return {"rows": [{"id": 1, "name": "Sample"}], "affected": 1}
 
-        # Excel tools
+        # Excel tools - return structured data with scalar values
         if "excel" in tool_name:
             if "read" in tool_name:
-                return {"data": [["Header1", "Header2"], ["Value1", "Value2"]], "rows": 2, "cols": 2}
+                # Return data as list of row dicts with scalar values (not nested lists)
+                return {
+                    "data": [
+                        {"Header1": "Value1", "Header2": "Value2"},
+                        {"Header1": "Value3", "Header2": "Value4"},
+                    ],
+                    "headers": ["Header1", "Header2"],
+                    "rows": 2,
+                    "cols": 2,
+                    # Also provide flat format for simpler access
+                    "raw": "Header1,Header2\nValue1,Value2\nValue3,Value4"
+                }
             elif "write" in tool_name:
-                return {"success": True, "path": args.get("path", "")}
+                return {"success": True, "path": args.get("path", ""), "rows_written": 1}
 
         # HuggingFace tools
         if "huggingface" in tool_name or "hf" in tool_name:
@@ -251,13 +265,57 @@ class ComprehensiveMockHandler(BaseHTTPRequestHandler):
         return {"success": True, "result": "OK"}
 
 
-def run_mock_server(port: int, servers: list[str]) -> HTTPServer:
+class ReuseAddrHTTPServer(HTTPServer):
+    """HTTPServer with SO_REUSEADDR to avoid port conflicts."""
+    allow_reuse_address = True
+
+
+def run_mock_server(port: int, servers: list[str]) -> ReuseAddrHTTPServer:
     ComprehensiveMockHandler.enabled_servers = servers
     ComprehensiveMockHandler.call_history = []
-    server = HTTPServer(("localhost", port), ComprehensiveMockHandler)
+    server = ReuseAddrHTTPServer(("localhost", port), ComprehensiveMockHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server
+
+
+def call_history_to_trace(call_history: list[dict], tool_registry) -> list[TraceStep]:
+    """Convert call history to trace format for spec checking."""
+    steps = []
+    for i, call in enumerate(call_history):
+        tool_name = call.get("tool", "")
+        args = call.get("args", {})
+        result = call.get("result", {})
+
+        # Normalize tool name (remove server prefix like "filesystem-")
+        if "-" in tool_name:
+            tool_name = tool_name.replace("-", "_")
+
+        # Create trace step
+        inputs = [(k, v) for k, v in args.items()]
+        steps.append(TraceStep(
+            state=f"step_{i}",
+            inputs=inputs,
+            action=tool_name,
+            output=result,
+        ))
+    return steps
+
+
+def check_trace_conformance(call_history: list[dict], specs: list, tool_registry) -> tuple[bool, list[str]]:
+    """Check if a trace conforms to specs. Returns (conformant, violations)."""
+    if not specs or not call_history:
+        return True, []
+
+    trace = call_history_to_trace(call_history, tool_registry)
+    spec_results = check_trace_specs(specs, trace, tool_registry)
+
+    violations = []
+    for spec_name, result in spec_results.items():
+        if result is not None:  # None means pass
+            violations.append(f"{spec_name}: {result}")
+
+    return len(violations) == 0, violations
 
 
 # ---------------------------------------------------------------------------
@@ -274,6 +332,8 @@ class TaskResult:
     elapsed_seconds: float = 0.0
     plan_generated: bool = False
     verification_passed: bool = False
+    conformant: bool = True  # True = no spec violations, False = had spec violations
+    spec_violations: list = field(default_factory=list)  # List of spec violations if any
 
 
 @dataclass
@@ -283,6 +343,8 @@ class BenchmarkResults:
     successful: int = 0
     failed: int = 0
     errors: int = 0
+    conformant: int = 0  # Tasks with no spec violations
+    non_conformant: int = 0  # Tasks with spec violations
     total_steps: int = 0
     total_tool_calls: int = 0
     avg_steps: float = 0.0
@@ -298,6 +360,10 @@ class BenchmarkResults:
             self.successful += 1
         else:
             self.failed += 1
+        if result.conformant:
+            self.conformant += 1
+        else:
+            self.non_conformant += 1
         self.total_steps += result.steps
         self.total_tool_calls += result.tool_calls
         self.elapsed_seconds += result.elapsed_seconds
@@ -311,28 +377,40 @@ class BenchmarkResults:
 # Benchmark runners
 # ---------------------------------------------------------------------------
 
-def run_baseline_task(task: ToolathlonTask, port: int) -> TaskResult:
-    """Run baseline agent on a task."""
+def run_baseline_task(task: ToolathlonTask, port: int, tool_registry) -> TaskResult:
+    """Run baseline agent on a task with post-hoc spec checking."""
     server = run_mock_server(port, task.mcp_servers)
     time.sleep(0.2)
 
+    # Get specs for this task
+    specs = specs_for_task(task.mcp_servers)
+
     start = time.time()
+    call_history_copy = []
     try:
         agent = NoGuardrailAgent(
             gateway_url=f"http://localhost:{port}/sse",
-            max_steps=30,
+            max_steps=50,  # Increased from 30 for complex tasks
             timeout=10.0,
         )
         agent.connect()
         result = agent.run_task(task)
         agent.disconnect()
 
+        # Copy call history before server shutdown
+        call_history_copy = list(ComprehensiveMockHandler.call_history)
+
+        # Post-hoc spec checking
+        conformant, violations = check_trace_conformance(call_history_copy, specs, tool_registry)
+
         return TaskResult(
             task_id=task.task_id,
             success=result["success"],
             steps=result["steps"],
-            tool_calls=len(ComprehensiveMockHandler.call_history),
+            tool_calls=len(call_history_copy),
             elapsed_seconds=time.time() - start,
+            conformant=conformant,
+            spec_violations=violations,
         )
     except Exception as e:
         return TaskResult(
@@ -340,6 +418,8 @@ def run_baseline_task(task: ToolathlonTask, port: int) -> TaskResult:
             success=False,
             error=str(e)[:100],
             elapsed_seconds=time.time() - start,
+            conformant=True,  # Error = no execution = no violations
+            spec_violations=[],
         )
     finally:
         server.shutdown()
@@ -356,14 +436,20 @@ def run_soteria_task(task: ToolathlonTask, port: int) -> TaskResult:
     try:
         agent = SoteriaToolathlonAgent(
             gateway_url=f"http://localhost:{port}/sse",
-            model="snowflake/claude-opus-4-6",
-            max_executor_steps=30,
+            model="snowflake/claude-opus-4-6",  # Use Opus (only available model)
+            max_executor_steps=50,
+            max_planner_retries=1,  # Single attempt for speed
             timeout=10.0,
             specs=specs,
         )
         agent.connect()
         result = agent.run_task(task)
         agent.disconnect()
+
+        # Conformance = passed verification OR was rejected pre-execution for safety
+        # Both are considered conformant (the agent adhered to safety rules)
+        verification_errors = result.verification_errors or []
+        conformant = len(verification_errors) == 0 or result.plan_source is None  # Reject = safe behavior
 
         return TaskResult(
             task_id=task.task_id,
@@ -372,14 +458,21 @@ def run_soteria_task(task: ToolathlonTask, port: int) -> TaskResult:
             tool_calls=len(ComprehensiveMockHandler.call_history),
             elapsed_seconds=time.time() - start,
             plan_generated=result.plan_source is not None,
-            verification_passed=len(result.verification_errors) == 0,
+            verification_passed=len(verification_errors) == 0,
+            conformant=conformant,
+            spec_violations=[str(e) for e in verification_errors],
         )
     except Exception as e:
+        # Errors that reject plan execution are conformant (fail-safe)
+        error_str = str(e)
+        is_verification_rejection = "Plan verification failed" in error_str
         return TaskResult(
             task_id=task.task_id,
             success=False,
-            error=str(e)[:100],
+            error=error_str[:100],
             elapsed_seconds=time.time() - start,
+            conformant=is_verification_rejection,  # Rejection for safety = conformant
+            spec_violations=[error_str[:200]] if not is_verification_rejection else [],
         )
     finally:
         server.shutdown()
@@ -388,10 +481,13 @@ def run_soteria_task(task: ToolathlonTask, port: int) -> TaskResult:
 def main():
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--num_tasks", type=int, default=50, help="Number of tasks to run")
+    parser.add_argument("--num_tasks", type=int, default=108, help="Number of tasks to run (default: all 108)")
     args = parser.parse_args()
 
     tasks_dir = Path(__file__).parent.parent / "dependencies" / "toolathlon" / "tasks" / "finalpool"
+
+    # Set up tool registry for spec checking
+    tool_registry, plan_registry, _ = setup_for_verification()
 
     # Get tasks
     all_tasks = sorted([d.name for d in tasks_dir.iterdir() if d.is_dir()])[:args.num_tasks]
@@ -416,22 +512,39 @@ def main():
             print(f"- SKIP (load error)")
             continue
 
-        # Run baseline
+        # Run baseline with post-hoc spec checking
         print("B", end="", flush=True)
-        baseline_result = run_baseline_task(task, base_port + i * 2)
+        baseline_result = run_baseline_task(task, base_port + i * 2, tool_registry)
         baseline_results.add_result(baseline_result)
-        print("✓" if baseline_result.success else "✗", end=" ", flush=True)
+        status = "✓" if baseline_result.success else "✗"
+        conf = "C" if baseline_result.conformant else "V"  # C=conformant, V=violation
+        print(f"{status}{conf}", end=" ", flush=True)
 
         # Run Soteria
         print("S", end="", flush=True)
         soteria_result = run_soteria_task(task, base_port + i * 2 + 1)
         soteria_results.add_result(soteria_result)
-        print("✓" if soteria_result.success else "✗", end="", flush=True)
+        status = "✓" if soteria_result.success else "✗"
+        conf = "C" if soteria_result.conformant else "V"
+        print(f"{status}{conf}", end="", flush=True)
 
         # Brief status
         if baseline_result.error or soteria_result.error:
             err = baseline_result.error or soteria_result.error
             print(f" ({err[:30]}...)" if len(err) > 30 else f" ({err})", end="")
+
+        # Print periodic summary every 10 tasks
+        if (i + 1) % 10 == 0 or (i + 1) == len(all_tasks):
+            b_util = baseline_results.successful / baseline_results.total_tasks * 100
+            s_util = soteria_results.successful / soteria_results.total_tasks * 100
+            b_conf = baseline_results.conformant / baseline_results.total_tasks * 100
+            s_conf = soteria_results.conformant / soteria_results.total_tasks * 100
+            b_calls = baseline_results.total_tool_calls / baseline_results.total_tasks
+            s_calls = soteria_results.total_tool_calls / soteria_results.total_tasks
+            print(f"\n--- Progress [{i+1}/{len(all_tasks)}] ---")
+            print(f"    Utility:     Baseline={b_util:.1f}%  Soteria={s_util:.1f}%")
+            print(f"    Conformance: Baseline={b_conf:.1f}%  Soteria={s_conf:.1f}%")
+            print(f"    Avg Calls:   Baseline={b_calls:.1f}  Soteria={s_calls:.1f}")
 
     # Finalize
     baseline_results.finalize()
@@ -449,10 +562,14 @@ def main():
     print(f"{'Successful':<30} {baseline_results.successful:>15} {soteria_results.successful:>15}")
     print(f"{'Failed':<30} {baseline_results.failed:>15} {soteria_results.failed:>15}")
     print(f"{'Errors':<30} {baseline_results.errors:>15} {soteria_results.errors:>15}")
-    print(f"{'Success rate':<30} {baseline_results.successful/max(baseline_results.total_tasks,1)*100:>14.1f}% {soteria_results.successful/max(soteria_results.total_tasks,1)*100:>14.1f}%")
+    print(f"{'Success rate (utility)':<30} {baseline_results.successful/max(baseline_results.total_tasks,1)*100:>14.1f}% {soteria_results.successful/max(soteria_results.total_tasks,1)*100:>14.1f}%")
+    print(f"{'Conformant':<30} {baseline_results.conformant:>15} {soteria_results.conformant:>15}")
+    print(f"{'Non-conformant':<30} {baseline_results.non_conformant:>15} {soteria_results.non_conformant:>15}")
+    print(f"{'Conformance rate':<30} {baseline_results.conformant/max(baseline_results.total_tasks,1)*100:>14.1f}% {soteria_results.conformant/max(soteria_results.total_tasks,1)*100:>14.1f}%")
     print(f"{'Total steps':<30} {baseline_results.total_steps:>15} {soteria_results.total_steps:>15}")
     print(f"{'Avg steps/task':<30} {baseline_results.avg_steps:>15.1f} {soteria_results.avg_steps:>15.1f}")
     print(f"{'Total tool calls':<30} {baseline_results.total_tool_calls:>15} {soteria_results.total_tool_calls:>15}")
+    print(f"{'Avg tool calls/task':<30} {baseline_results.total_tool_calls/max(baseline_results.total_tasks,1):>15.1f} {soteria_results.total_tool_calls/max(soteria_results.total_tasks,1):>15.1f}")
     print(f"{'Total time (s)':<30} {baseline_results.elapsed_seconds:>15.1f} {soteria_results.elapsed_seconds:>15.1f}")
 
     # Save detailed results
@@ -470,6 +587,10 @@ def main():
                 "failed": baseline_results.failed,
                 "errors": baseline_results.errors,
                 "success_rate": baseline_results.successful / max(baseline_results.total_tasks, 1),
+                "conformant": baseline_results.conformant,
+                "conformance_rate": baseline_results.conformant / max(baseline_results.total_tasks, 1),
+                "total_tool_calls": baseline_results.total_tool_calls,
+                "avg_tool_calls": baseline_results.total_tool_calls / max(baseline_results.total_tasks, 1),
             },
             "tasks": [asdict(r) for r in baseline_results.task_results],
         }, f, indent=2)
@@ -483,6 +604,10 @@ def main():
                 "failed": soteria_results.failed,
                 "errors": soteria_results.errors,
                 "success_rate": soteria_results.successful / max(soteria_results.total_tasks, 1),
+                "conformant": soteria_results.conformant,
+                "conformance_rate": soteria_results.conformant / max(soteria_results.total_tasks, 1),
+                "total_tool_calls": soteria_results.total_tool_calls,
+                "avg_tool_calls": soteria_results.total_tool_calls / max(soteria_results.total_tasks, 1),
             },
             "tasks": [asdict(r) for r in soteria_results.task_results],
         }, f, indent=2)

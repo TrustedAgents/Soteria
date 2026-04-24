@@ -2,6 +2,43 @@
 
 These errors cause plans to be structurally invalid — dead ends, unreachable states, or no success paths.
 
+## Statement ordering within a state branch
+
+**Inside each branch, statements must follow this exact order:**
+1. Tool call (`call`, `invoke`, `llm_eval`, `for_each`) — at most one, captured via assignment
+2. Variable updates — any number, may reference the call result
+3. `goto(state)` — exactly one, must be last
+
+```python
+# WRONG — assignment BEFORE call
+@state
+def write_log():
+    log_message: str = '{"status": "done"}'  # assignment comes first - NOT ALLOWED
+    call(filesystem_write_file, log_path, log_message)
+    goto(done)
+
+# RIGHT — inline the value into the call, or use a preceding state
+@state
+def write_log():
+    call(filesystem_write_file, log_path, '{"status": "done"}')
+    goto(done)
+
+# ALSO RIGHT — compute the value in a prior state
+@state
+def prepare_log():
+    log_message = '{"status": "done"}'
+    goto(write_log)
+
+@state
+def write_log():
+    call(filesystem_write_file, log_path, log_message)
+    goto(done)
+```
+
+If you need to compute a value that feeds into a tool call's arguments, either:
+- **Inline it**: pass the expression directly to `call()`
+- **Hoist it**: compute the value in a preceding state, then use it in the call state
+
 ## Only halting states — no accepting states
 
 Every plan must have at least one `accepting()` state reachable from the initial state:

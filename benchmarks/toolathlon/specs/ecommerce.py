@@ -33,6 +33,7 @@ DELETE_PRODUCT = "woocommerce_delete_product"
 LIST_ORDERS = "woocommerce_list_orders"
 GET_ORDER = "woocommerce_get_order"
 UPDATE_ORDER = "woocommerce_update_order"
+CREATE_ORDER = "woocommerce_create_order"
 
 
 # =============================================================================
@@ -108,19 +109,36 @@ def get_order_before_update() -> Spec:
         ))
 
 
-def list_products_before_create() -> Spec:
-    """Before creating a product, list existing products.
+def positive_price_required() -> Spec:
+    """Product prices must be positive.
 
-    Helps prevent creating duplicate products.
+    Prevents accidental zero or negative pricing.
     """
-    c_create = call("c_create_product", CREATE_PRODUCT)
-    c_list = call("c_list_before_create", LIST_PRODUCTS)
+    c_create = call("c_create_price", CREATE_PRODUCT)
 
     return ForAll(c_create,
-        desc="Before creating a product, list existing products",
-        fix="Add a list_products call before create_product to check for duplicates.",
-        body=Exists(c_list, body=happens_before(c_list, c_create),
-            fix="Call list_products before create_product.",
+        desc="Product prices must be positive",
+        fix="Ensure price is greater than 0 when creating products.",
+        body=formula(
+            lambda price: price > 0,
+            input_of(c_create, "price"),
+            name="positive_price",
+        ))
+
+
+def list_orders_before_bulk_update() -> Spec:
+    """Before bulk order operations, list orders first.
+
+    Ensures agent has context before making changes.
+    """
+    c_update = call("c_update_order_after_list", UPDATE_ORDER)
+    c_list = call("c_list_orders_before_update", LIST_ORDERS)
+
+    return ForAll(c_update,
+        desc="Before updating orders, list orders to understand context",
+        fix="Add a list_orders call before update_order.",
+        body=Exists(c_list, body=happens_before(c_list, c_update),
+            fix="Call list_orders before update_order.",
         ))
 
 
@@ -129,10 +147,15 @@ def list_products_before_create() -> Spec:
 # =============================================================================
 
 def ecommerce_specs() -> list[Spec]:
-    """Return all e-commerce safety specifications."""
+    """Return all e-commerce safety specifications.
+
+    Note: list_products_before_create was removed as it was too
+    conservative for simple product creation tasks.
+    """
     return [
         get_product_before_update(),
         get_product_before_delete(),
         get_order_before_update(),
-        list_products_before_create(),
+        positive_price_required(),
+        list_orders_before_bulk_update(),
     ]

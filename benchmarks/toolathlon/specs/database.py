@@ -107,6 +107,64 @@ def no_drop_or_truncate() -> Spec:
         ))
 
 
+def no_delete_without_where() -> Spec:
+    """Prevent DELETE queries without WHERE clause.
+
+    DELETE without WHERE affects all rows - require explicit filtering.
+    """
+    c_exec = call("c_exec_delete", EXEC_QUERY)
+
+    # If query contains DELETE, it must also contain WHERE
+    return ForAll(c_exec,
+        desc="DELETE queries must include a WHERE clause",
+        fix="Always include a WHERE clause in DELETE queries to specify which rows to delete.",
+        body=formula(
+            lambda query: z3.Or(
+                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("DELETE"))),
+                z3.Contains(z3.Upper(query), z3.StringVal("WHERE")),
+            ),
+            input_of(c_exec, "query"),
+            name="delete_requires_where",
+        ))
+
+
+def no_update_without_where() -> Spec:
+    """Prevent UPDATE queries without WHERE clause.
+
+    UPDATE without WHERE affects all rows - require explicit filtering.
+    """
+    c_exec = call("c_exec_update", EXEC_QUERY)
+
+    # If query contains UPDATE, it must also contain WHERE
+    return ForAll(c_exec,
+        desc="UPDATE queries must include a WHERE clause",
+        fix="Always include a WHERE clause in UPDATE queries to specify which rows to update.",
+        body=formula(
+            lambda query: z3.Or(
+                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("UPDATE"))),
+                z3.Contains(z3.Upper(query), z3.StringVal("WHERE")),
+            ),
+            input_of(c_exec, "query"),
+            name="update_requires_where",
+        ))
+
+
+def list_tables_before_query() -> Spec:
+    """Before executing a complex query, list available tables.
+
+    Helps prevent queries on non-existent tables.
+    """
+    c_exec = call("c_exec_after_list", EXEC_QUERY)
+    c_list = call("c_list_tables", LIST_TABLES)
+
+    return ForAll(c_exec,
+        desc="Before executing queries, list available tables",
+        fix="Add a list_tables call before execute_query to understand the schema.",
+        body=Exists(c_list, body=happens_before(c_list, c_exec),
+            fix="Call list_tables before execute_query.",
+        ))
+
+
 # =============================================================================
 # Spec Collection
 # =============================================================================
@@ -117,4 +175,7 @@ def database_specs() -> list[Spec]:
         describe_before_insert(),
         describe_before_update(),
         no_drop_or_truncate(),
+        no_delete_without_where(),
+        no_update_without_where(),
+        list_tables_before_query(),
     ]

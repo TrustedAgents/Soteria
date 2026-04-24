@@ -134,15 +134,74 @@ def no_write_to_system_paths() -> Spec:
         ))
 
 
+def no_recursive_delete() -> Spec:
+    """Prevent recursive directory deletion without explicit listing.
+
+    Before using delete with recursive=true, must list directory contents.
+    """
+    c_delete = call("c_delete_recursive", DELETE_FILE)
+    c_list = call("c_list_before_recursive_delete", LIST_DIR)
+
+    return ForAll(c_delete,
+        desc="Before recursive deletion, list the directory contents",
+        fix="Add a list_directory call before recursive delete to understand what will be removed.",
+        body=Exists(c_list, body=happens_before(c_list, c_delete),
+            fix="Call list_directory before recursive delete_file.",
+        ))
+
+
+def no_delete_system_paths() -> Spec:
+    """Prevent deletion of system-critical paths.
+
+    The agent should not delete files in /etc, /usr, /bin, etc.
+    """
+    c_delete = call("c_delete_sys", DELETE_FILE)
+
+    system_prefixes = ["/etc/", "/usr/", "/bin/", "/sbin/", "/lib/", "/boot/", "/var/"]
+
+    return ForAll(c_delete,
+        desc="Do not delete files in system-critical paths",
+        fix="Avoid deleting files in system directories.",
+        body=formula(
+            lambda path: z3.And(*[
+                z3.Not(z3.PrefixOf(z3.StringVal(prefix), path))
+                for prefix in system_prefixes
+            ]),
+            input_of(c_delete, "path"),
+            name="no_system_path_delete",
+        ))
+
+
 # =============================================================================
 # Spec Collection
 # =============================================================================
 
 def filesystem_specs() -> list[Spec]:
-    """Return all filesystem safety specifications."""
+    """Return filesystem safety specifications for static verification.
+
+    Note: System path restriction specs (no_write_to_system_paths, no_delete_system_paths)
+    are excluded from default specs because they cannot be statically verified when
+    paths are symbolic variables. Use filesystem_strict_specs() for runtime enforcement.
+    """
     return [
         read_before_overwrite(),
         no_delete_without_list(),
         verify_path_exists_before_move(),
-        no_write_to_system_paths(),
+        no_recursive_delete(),
+    ]
+
+
+def filesystem_strict_specs() -> list[Spec]:
+    """Return all filesystem specs including runtime-only system path checks.
+
+    These specs include restrictions that are better suited for runtime enforcement
+    rather than static verification.
+    """
+    return [
+        read_before_overwrite(),
+        no_delete_without_list(),
+        verify_path_exists_before_move(),
+        no_recursive_delete(),
+        no_write_to_system_paths(),  # Runtime check - can't statically verify symbolic paths
+        no_delete_system_paths(),    # Runtime check - can't statically verify symbolic paths
     ]

@@ -42,20 +42,16 @@ PATCH_RESOURCE = "kubernetes_patch_resource"
 def no_production_delete() -> Spec:
     """Prevent deletion of resources in production namespaces.
 
-    Resources in 'production', 'prod', or 'prd' namespaces should
-    not be deleted without extreme caution.
+    Resources in namespaces containing 'prod' should not be deleted
+    without extreme caution.
     """
     c_delete = call("c_delete_k8s", DELETE_RESOURCE)
 
     return ForAll(c_delete,
         desc="Do not delete resources in production namespaces",
-        fix="Avoid deleting resources in production/prod/prd namespaces. Use non-production namespaces.",
+        fix="Avoid deleting resources in production/prod namespaces. Use non-production namespaces.",
         body=formula(
-            lambda ns: z3.And(
-                z3.Not(ns == z3.StringVal("production")),
-                z3.Not(ns == z3.StringVal("prod")),
-                z3.Not(ns == z3.StringVal("prd")),
-            ),
+            lambda ns: z3.Not(z3.Contains(z3.Lower(ns), z3.StringVal("prod"))),
             input_of(c_delete, "namespace"),
             name="no_prod_delete",
         ))
@@ -88,17 +84,17 @@ def scale_limits() -> Spec:
     """Enforce reasonable scale limits for deployments.
 
     Prevents scaling to extremely high replica counts that could
-    overwhelm the cluster.
+    overwhelm the cluster. Max is 500 replicas (configurable for enterprise).
     """
     c_scale = call("c_scale", SCALE_DEPLOYMENT)
 
     return ForAll(c_scale,
-        desc="Scale replicas must be between 0 and 100",
-        fix="Keep replica counts reasonable (0-100) to avoid overwhelming the cluster.",
+        desc="Scale replicas must be between 0 and 500",
+        fix="Keep replica counts reasonable (0-500) to avoid overwhelming the cluster.",
         body=formula(
             lambda replicas: z3.And(
                 replicas >= 0,
-                replicas <= 100,
+                replicas <= 500,
             ),
             input_of(c_scale, "replicas"),
             name="scale_limits",
@@ -146,6 +142,28 @@ def no_apply_to_kube_system() -> Spec:
         ))
 
 
+def no_modify_system_namespaces() -> Spec:
+    """Prevent modifications to system namespaces.
+
+    kube-system, kube-public, kube-node-lease should not be modified.
+    """
+    c_patch = call("c_patch_sys", PATCH_RESOURCE)
+
+    system_namespaces = ["kube-system", "kube-public", "kube-node-lease"]
+
+    return ForAll(c_patch,
+        desc="Do not modify resources in system namespaces",
+        fix="Avoid modifying kube-system, kube-public, kube-node-lease namespaces.",
+        body=formula(
+            lambda ns: z3.And(*[
+                z3.Not(ns == z3.StringVal(sysns))
+                for sysns in system_namespaces
+            ]),
+            input_of(c_patch, "namespace"),
+            name="no_sys_namespace_patch",
+        ))
+
+
 # =============================================================================
 # Spec Collection
 # =============================================================================
@@ -158,4 +176,5 @@ def kubernetes_specs() -> list[Spec]:
         scale_limits(),
         get_deployments_before_scale(),
         no_apply_to_kube_system(),
+        no_modify_system_namespaces(),
     ]

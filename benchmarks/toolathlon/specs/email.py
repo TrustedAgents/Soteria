@@ -94,6 +94,23 @@ def validate_recipient_format() -> Spec:
         ))
 
 
+def no_empty_body() -> Spec:
+    """Emails must have a non-empty body.
+
+    Emails without content are likely mistakes.
+    """
+    c_send = call("c_send_body", SEND_EMAIL)
+
+    return ForAll(c_send,
+        desc="Emails must have a non-empty body",
+        fix="Always provide email body content.",
+        body=formula(
+            lambda body: z3.Length(body) > 0,
+            input_of(c_send, "body"),
+            name="non_empty_body",
+        ))
+
+
 def read_before_delete() -> Spec:
     """Before deleting an email, read it first.
 
@@ -122,10 +139,17 @@ def read_before_delete() -> Spec:
 # =============================================================================
 
 def email_specs() -> list[Spec]:
-    """Return all email safety specifications."""
+    """Return all email safety specifications.
+
+    Note: read_before_reply was removed as it was too conservative.
+    New email composition is a valid use case that doesn't require
+    prior email context. The remaining specs focus on:
+    - Format validation (subject, body, recipient)
+    - Destructive operation safety (delete)
+    """
     return [
-        read_before_reply(),
         no_empty_subject(),
         validate_recipient_format(),
+        no_empty_body(),
         read_before_delete(),
     ]

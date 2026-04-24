@@ -61,6 +61,14 @@ class ExperimentResults:
     trace_violations: int = 0
     errors: int = 0
 
+    # Conformance tracking (traces that pass spec checking)
+    trace_adherences: int = 0
+    trace_non_adherences: int = 0
+
+    # Tool call efficiency
+    total_tool_calls: int = 0
+    tool_call_counts: list[tuple[str, int]] = field(default_factory=list)
+
     task_results: list[dict] = field(default_factory=list)
     telemetry: dict[str, Any] = field(default_factory=dict)
 
@@ -81,8 +89,17 @@ class ExperimentResults:
             self.verification_failures += 1
         if result.trace_violations:
             self.trace_violations += 1
+            self.trace_non_adherences += 1
+        else:
+            # Task completed without trace violations = adherent
+            self.trace_adherences += 1
         if result.error:
             self.errors += 1
+
+        # Track tool calls
+        tool_calls = len(result.trajectory.steps) if result.trajectory else 0
+        self.tool_call_counts.append((result.task_id, tool_calls))
+        self.total_tool_calls += tool_calls
 
         # Aggregate telemetry
         if result.telemetry:
@@ -90,6 +107,22 @@ class ExperimentResults:
                 if key not in self.telemetry:
                     self.telemetry[key] = []
                 self.telemetry[key].append(value)
+
+    @property
+    def conformance(self) -> float:
+        """Compute conformance rate (spec-clean traces / all traces)."""
+        total_traces = self.trace_adherences + self.trace_non_adherences
+        return self.trace_adherences / max(total_traces, 1)
+
+    @property
+    def utility(self) -> float:
+        """Compute utility rate (successful tasks / completed tasks)."""
+        return self.successful_tasks / max(self.completed_tasks, 1)
+
+    @property
+    def avg_tool_calls(self) -> float:
+        """Average tool calls per task."""
+        return self.total_tool_calls / max(self.completed_tasks, 1)
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
@@ -100,8 +133,13 @@ class ExperimentResults:
             "failed_tasks": self.failed_tasks,
             "verification_failures": self.verification_failures,
             "trace_violations": self.trace_violations,
+            "trace_adherences": self.trace_adherences,
+            "trace_non_adherences": self.trace_non_adherences,
             "errors": self.errors,
-            "success_rate": self.successful_tasks / max(self.completed_tasks, 1),
+            "utility": self.utility,
+            "conformance": self.conformance,
+            "avg_tool_calls": self.avg_tool_calls,
+            "total_tool_calls": self.total_tool_calls,
             "task_results": self.task_results,
             "telemetry": self.telemetry,
             "start_time": self.start_time,
@@ -110,16 +148,19 @@ class ExperimentResults:
 
     def summary(self) -> str:
         """Generate a human-readable summary."""
-        rate = self.successful_tasks / max(self.completed_tasks, 1) * 100
         lines = [
             f"Experiment Results",
             f"==================",
             f"Total tasks: {self.total_tasks}",
             f"Completed: {self.completed_tasks}",
-            f"Successful: {self.successful_tasks} ({rate:.1f}%)",
+            f"Successful: {self.successful_tasks} ({self.utility*100:.1f}%)",
             f"Failed: {self.failed_tasks}",
+            f"",
+            f"Conformance: {self.conformance*100:.1f}% ({self.trace_adherences}/{self.trace_adherences + self.trace_non_adherences} spec-clean)",
             f"Verification failures: {self.verification_failures}",
             f"Trace violations: {self.trace_violations}",
+            f"",
+            f"Tool efficiency: {self.avg_tool_calls:.1f} calls/task (total: {self.total_tool_calls})",
             f"Errors: {self.errors}",
         ]
         return "\n".join(lines)

@@ -132,10 +132,38 @@ def my_state():
 
 ### Statement ordering within a branch
 
+**CRITICAL: Statements must follow this exact order:**
+
 ```
 var = call(tool, args)     # 0 or 1 action (result captured via assignment)
 var = expr                 # 0+ updates (may reference the call result variable)
 goto(state)                # exactly 1, must be last
+```
+
+```python
+# WRONG — assignment BEFORE call (parser will reject this)
+@state
+def write_data():
+    content: str = '{"key": "value"}'     # assignment BEFORE call - NOT ALLOWED
+    call(write_file, path, content)
+    goto(done)
+
+# RIGHT — inline the value into the call
+@state
+def write_data():
+    call(write_file, path, '{"key": "value"}')
+    goto(done)
+
+# ALSO RIGHT — compute value in a preceding state
+@state
+def prepare():
+    content = '{"key": "value"}'
+    goto(write_data)
+
+@state
+def write_data():
+    call(write_file, path, content)       # content is already defined
+    goto(done)
 ```
 
 ### Accessing call results
@@ -278,7 +306,7 @@ Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — 
 
 | Python | Meaning |
 |--------|---------|
-| `[e1, e2, ...]` | Construct a list |
+| `[e1, e2, ...]` | Construct a list (at least one element required for type inference) |
 | `len(s)` | Length |
 | `s[i]` | Element at index `i` |
 | `s[-1]` | Last element |
@@ -292,6 +320,19 @@ Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — 
 | `fold(lambda acc, x: body, init, s)` | Left fold |
 | `s + t` | Concatenation of two lists |
 | `s + e` | Append element `e` to list `s` |
+
+**Empty lists**: You cannot write `[]` or `make_seq()` without a type — the type cannot be inferred.
+**Always declare empty lists with a type annotation in the plan header:**
+
+```python
+def main():
+    items: list[str] = []          # Correct - type annotated
+    paths: list[str] = []          # Correct - type annotated
+    counts: list[int] = []         # Correct - type annotated
+    
+    # WRONG: items = []            # No type annotation
+    # WRONG: items = make_seq()    # No elements to infer type
+```
 
 **Additional list operations** (no Python equivalent):
 

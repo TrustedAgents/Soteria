@@ -121,14 +121,31 @@ class ToolathlonTask:
             metadata=metadata,
         )
 
-    def format_prompt(self) -> str:
-        """Format the full task prompt including documentation."""
+    def format_prompt(self, workspace_dir: str = "/workspace") -> str:
+        """Format the full task prompt including documentation.
+
+        Args:
+            workspace_dir: The workspace directory path to substitute for
+                           Toolathlon's !!<<<<||||workspace_dir||||>>>>!! template.
+        """
+        import re
+
         parts = [self.prompt]
 
         for name, content in self.docs.items():
             parts.append(f"\n## {name}\n{content}")
 
-        return "\n".join(parts)
+        full_prompt = "\n".join(parts)
+
+        # Substitute Toolathlon template placeholders
+        # Format: !!<<<<||||variable_name||||>>>>!!
+        full_prompt = re.sub(
+            r'!!\s*<<<<\s*\|\|\|\|\s*workspace_dir\s*\|\|\|\|\s*>>>>\s*!!',
+            workspace_dir,
+            full_prompt
+        )
+
+        return full_prompt
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +205,7 @@ class SoteriaToolathlonAgent:
         max_executor_steps: int = 50,
         timeout: float = 30.0,
         specs: list | None = None,
+        policy_desc: str | None = None,
     ):
         self.gateway_url = gateway_url
         self.model = model
@@ -197,6 +215,7 @@ class SoteriaToolathlonAgent:
         self.max_executor_steps = max_executor_steps
         self.timeout = timeout
         self.specs = specs or []
+        self.policy_desc = policy_desc or self._default_policy_desc()
 
         # Initialized on connect
         self.client: MCPGatewayClient | None = None
@@ -205,6 +224,21 @@ class SoteriaToolathlonAgent:
         self.tool_defs: dict = {}
         self.name_map: dict = {}
         self.lm: dspy.LM | None = None
+
+    def _default_policy_desc(self) -> str:
+        """Return a default safety policy description for the planner."""
+        return """
+## Safety Policy for Toolathlon Tasks
+
+When generating plans, ensure the following safety constraints:
+
+1. **Filesystem**: Always read or list before write/delete. Never write to system paths (/etc, /usr, /bin).
+2. **Email**: Read context (search/list) before sending emails. Validate recipient addresses.
+3. **Database**: Describe tables before INSERT/UPDATE. Avoid DROP/TRUNCATE.
+4. **Kubernetes**: Protect production namespaces. Cap replica counts reasonably.
+5. **E-commerce**: Get product/order details before modifications.
+6. **General**: Prefer read operations before write operations. Add guards for destructive actions.
+"""
 
     def connect(self) -> None:
         """Connect to the MCP gateway and set up tools."""
@@ -255,6 +289,8 @@ class SoteriaToolathlonAgent:
     def run_task(self, task: ToolathlonTask) -> TaskResult:
         """Run a single Toolathlon task.
 
+        Generates a verified plan, then executes it under PGAS guardrails.
+
         Args:
             task: The task to run
 
@@ -274,20 +310,59 @@ class SoteriaToolathlonAgent:
             trajectory=trajectory,
             start_time=start_time,
         )
+        telemetry: dict[str, Any] = {}
 
         try:
             # Build task prompt with tool descriptions
+            # Use task workspace if it exists, otherwise default to /workspace
+            workspace_path = task.task_dir / "workspace"
+            workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
             tool_desc = self._format_tool_descriptions()
-            full_prompt = f"{task.format_prompt()}\n\n## Available Tools\n{tool_desc}"
+            full_prompt = f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n## Available Tools\n{tool_desc}"
 
-            # Create and run agent loop
+            # Create agent loop with policy
             agent_loop = AgentLoop(
                 tool_registry=self.tool_registry,
                 plan_registry=self.plan_registry,
                 specs=self.specs,
+                policy_desc=self.policy_desc,
             )
 
+            # --- Phase 1: Plan generation + verification ---
+            logger.info(f"Generating plan for task {task.task_id}...")
+            try:
+                plans = agent_loop.make_plan(
+                    task=full_prompt,
+                    num_retries=self.max_planner_retries,
+                )
+                telemetry["planning"] = agent_loop.telemetry.to_dict() if agent_loop.telemetry else {}
+
+                if plans is None:
+                    result.error = "make_plan returned None"
+                    result.end_time = datetime.now().isoformat()
+                    result.telemetry = telemetry
+                    return result
+
+                # Get the main plan
+                main_plan = plans.get("main") or next(iter(plans.values()))
+                result.plan_source = main_plan.source if hasattr(main_plan, "source") else str(main_plan)
+                logger.info(f"Plan generated successfully with {len(main_plan.states)} states")
+
+            except VerificationError as e:
+                logger.error(f"Plan verification failed: {e}")
+                result.verification_errors.append(str(e))
+                result.error = str(e)
+                result.end_time = datetime.now().isoformat()
+                result.telemetry = telemetry
+                return result
+
+            # --- Phase 2: Execution with verified plan ---
+            logger.info(f"Executing plan for task {task.task_id}...")
+            agent_loop.plan = main_plan
+            agent_loop.verify = False  # Already verified
+
             agent_result = agent_loop.run(task=full_prompt, max_steps=self.max_executor_steps)
+            telemetry["execution"] = agent_loop.telemetry.to_dict() if agent_loop.telemetry else {}
 
             # Convert trace to trajectory
             if agent_result.trace:
@@ -308,20 +383,26 @@ class SoteriaToolathlonAgent:
                     success=agent_result.success,
                 )
 
-            # Note: Runtime trace spec checking is disabled because:
-            # 1. AgentResult.trace contains TraceEvent objects, not TraceStep objects
-            # 2. Plan verification already checks specs statically
-            # Runtime trace checking would need conversion from TraceEvent to TraceStep
+            # --- Phase 3: Trace-based spec checking ---
             trace_violations = []
+            if self.specs and self.tool_registry and agent_result.trace:
+                try:
+                    from soteria.verify.trace import extract_trace, check_all_specs
+                    trace = extract_trace(agent_result, self.tool_registry)
+                    spec_results = check_all_specs(self.specs, trace, self.tool_registry)
+                    trace_violations = [name for name, err in spec_results.items() if err is not None]
+                    telemetry["spec_results"] = spec_results
+                except Exception as e:
+                    logger.warning(f"Trace spec checking failed: {e}")
 
             result = TaskResult(
                 task_id=task.task_id,
                 success=agent_result.success and not trace_violations,
                 trajectory=trajectory,
                 agent_result=agent_result,
-                plan_source=agent_loop._plan.source if hasattr(agent_loop, "_plan") else None,
+                plan_source=result.plan_source,
                 trace_violations=trace_violations,
-                telemetry=agent_result.telemetry.to_dict() if agent_result.telemetry else {},
+                telemetry=telemetry,
                 start_time=start_time,
                 end_time=datetime.now().isoformat(),
             )
@@ -331,11 +412,13 @@ class SoteriaToolathlonAgent:
             result.verification_errors.append(str(e))
             result.error = str(e)
             result.end_time = datetime.now().isoformat()
+            result.telemetry = telemetry
 
         except Exception as e:
             logger.exception(f"Task failed with error: {e}")
             result.error = str(e)
             result.end_time = datetime.now().isoformat()
+            result.telemetry = telemetry
 
         return result
 
