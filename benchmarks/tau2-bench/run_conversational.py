@@ -178,6 +178,7 @@ def evaluate_task_metrics(
     simulation,
     specs: list,
     tool_registry: ToolRegistry,
+    execution_mode: str = "pgas",
 ) -> dict:
     """Compute utility and conformance for a single task.
 
@@ -217,7 +218,15 @@ def evaluate_task_metrics(
     violations = []
 
     if specs and trace_steps:
-        spec_results = check_all_trace_specs(specs, trace_steps, tool_registry)
+        if execution_mode == "pvsg":
+            from soteria.verify.spec_guard import _PVSGTraceEvaluator
+            evaluator = _PVSGTraceEvaluator(trace_steps, tool_registry)
+            spec_results = {}
+            for spec in specs:
+                key = spec.describe()
+                spec_results[key] = evaluator.check(spec)
+        else:
+            spec_results = check_all_trace_specs(specs, trace_steps, tool_registry)
         violations = [name for name, v in spec_results.items() if v is not None]
         conformance = len(violations) == 0
 
@@ -428,6 +437,11 @@ def main():
                         help="Max replan attempts per sub-goal (requires --replan)")
     parser.add_argument("--backend", type=str, default=None, choices=["z3", "dafny"],
                         help="Verification backend (default: from settings.json)")
+    parser.add_argument("--execution_mode", type=str, default="pgas",
+                        choices=["pgas", "pvsg"],
+                        help="Execution mode: pgas (strict plan-guarded) or pvsg (spec-guarded, relaxed)")
+    parser.add_argument("--pvsg_spec_retries", type=int, default=3,
+                        help="Max retries per spec violation in PVSG mode")
 
     # Task selection
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
@@ -522,6 +536,8 @@ def main():
         terminal_actions={"transfer_to_human_agents"},
         verification_backend=args.backend,
         debug_snapshots=args.debug,
+        execution_mode=args.execution_mode,
+        pvsg_spec_retries=args.pvsg_spec_retries,
     )
 
     registry.register_agent_factory(
@@ -617,6 +633,7 @@ def main():
                 simulation=simulation,
                 specs=specs,
                 tool_registry=tool_registry,
+                execution_mode=args.execution_mode,
             )
             metrics["task_id"] = task.id
 

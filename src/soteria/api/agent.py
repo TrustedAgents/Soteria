@@ -653,6 +653,10 @@ class AgentLoop:
         self._plan_cache: dict[str, list[dict[str, str]]] = None
         self._telemetry: Telemetry = Telemetry()
         self._planner_attempts = 0
+        self._last_compiled_plan: dict | None = None
+        self._last_plan_result: Any = None
+        self._best_compiled_plan: dict | None = None
+        self._best_plan_score: int = -1  # number of verified specs
         # TimeTravel state
         self.enable_time_travel = enable_time_travel
         self.max_rewinds = max_rewinds
@@ -672,6 +676,10 @@ class AgentLoop:
         """
         self.plan = None
         self._telemetry = Telemetry()
+        self._best_compiled_plan = None
+        self._best_plan_score = -1
+        self._last_compiled_plan = None
+        self._last_plan_result = None
         # Clear executor conversation history
         self.executor.trace = dspy.History(messages=[])
         # Clear planner turn history
@@ -1707,10 +1715,33 @@ class AgentLoop:
                 )
                 continue
 
+            self._last_compiled_plan = result.plan
+            self._last_plan_result = result
+
+            # Score this plan for PVSG fallback: count how many specs
+            # it can verify.  Keep the best across all retry attempts.
+            if self.specs and result.plan:
+                try:
+                    from soteria.verify.verifier import verify_plan_partial
+                    main_plan = result.plan.get("main") or next(iter(result.plan.values()))
+                    partial = verify_plan_partial(
+                        main_plan, self.specs,
+                        backend=self.verification_backend,
+                    )
+                    score = len(partial.verified_specs)
+                    if score > self._best_plan_score:
+                        self._best_plan_score = score
+                        self._best_compiled_plan = result.plan
+                        logger.debug(
+                            f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
+                        )
+                except Exception:
+                    pass
+
             if not self.verify:
                 self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
                 return result.plan
-            
+
             if check_main and not "main" in result.plan:
                 found_plans = list(result.plan.keys())
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): 'main' label not found in plan.")
