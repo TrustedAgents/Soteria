@@ -313,14 +313,12 @@ Given the conversation so far and the available tools:
 1. Identify the user's current sub-goal — a specific request that requires
    tool calls to fulfill.
 2. Decide whether there is enough information to BEGIN working on it.
-   Check the available tools and their required parameters. A sub-goal is
-   "ready" when the user has provided enough concrete values to call at
-   least the first tool in the chain — values that can be directly passed
-   as tool arguments without guessing. If the user's request contains
-   vague or ambiguous terms that don't map to any specific tool parameter
-   value, the sub-goal is NOT ready — ask the user to clarify.
-   Only set is_ready to True when the request maps clearly to tool
-   parameters without unresolvable ambiguity.
+   A sub-goal is "ready" when the user has provided enough concrete values
+   (user ID, reservation ID, dates, etc.) to start working. If a value
+   can be looked up via a tool (e.g., user details, reservation details,
+   payment methods), the sub-goal IS ready — the agent will look it up.
+   Only set is_ready to False when the user's request is fundamentally
+   ambiguous and no tool can resolve the ambiguity.
 3. Set is_actionable to False if there is no clear request that needs
    tool calls (e.g., just chatting, asking a general question, or
    providing information in response to a follow-up).
@@ -333,6 +331,12 @@ Given the conversation so far and the available tools:
    in user_preferences_json.
 6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
    then do Y"), list them in additional_subgoals_json as a JSON array.
+
+IMPORTANT for follow_up: If is_ready is False, provide a natural, user-friendly
+clarifying question. NEVER mention internal tools, system capabilities, or
+technical details. Ask only for the specific information you need from the user.
+Bad: "The available tools do not include a balance lookup."
+Good: "Could you provide your reservation ID so I can look into that?"
 
 Include all relevant details provided so far in the sub-goal description.
 """
@@ -357,9 +361,11 @@ previous actions, and the available tools, decide which of these applies:
    - subgoal: specific description of what needs to be done
    - is_actionable: True if the request requires tool calls (not just chat)
    - is_ready: True if enough concrete info to start calling tools.
-     If the user gave approximate values resolvable via lookup tools, treat
-     as ready. Only False when fundamentally ambiguous.
-   - follow_up: if not ready, the clarifying question to ask the user
+     If a value can be looked up via a tool (user details, reservation
+     details, payment methods), treat as ready — the agent will look it up.
+     Only False when fundamentally ambiguous and no tool can resolve it.
+   - follow_up: if not ready, a natural user-friendly clarifying question.
+     NEVER mention tools, system capabilities, or technical details.
    - has_fallback: True if the user said "if X fails, do Y"
    - fallback_subgoal: the fallback action description (empty if no fallback)
    - fallback_condition: when to trigger fallback (empty if no fallback)
@@ -704,16 +710,32 @@ class SoteriaAgent:
                             f"using best plan ({score}/{len(self.specs)} specs verified)"
                         )
                         _pvsg_recovered = True
+                    else:
+                        # No compiled plan — try natural language worklist
+                        # from the last raw plan string
+                        last_result = self._agent_loop._last_plan_result
+                        raw_str = last_result.plan_str if last_result and hasattr(last_result, 'plan_str') else None
+                        if raw_str:
+                            from soteria.api.pvsg import build_natural_language_worklist
+                            state._pvsg_nl_worklist = build_natural_language_worklist(raw_str)
+                            logger.info(
+                                "[SoteriaAgent/PVSG] No compiled plan, "
+                                "using natural language worklist from raw plan"
+                            )
+                            _pvsg_recovered = True
+                            plan = None  # signals NL-only mode
 
-                if _pvsg_recovered:
+                if _pvsg_recovered and plan is not None:
                     from soteria.verify.verifier import verify_plan_partial
                     try:
                         state.pvsg_partial_result = verify_plan_partial(
                             plan, self.specs,
                             backend=self._agent_loop.verification_backend,
                         )
-                    except VerificationError:
+                    except (VerificationError, RuntimeError):
                         state.pvsg_partial_result = None
+                elif _pvsg_recovered:
+                    state.pvsg_partial_result = None
                 else:
                     logger.warning(f"[SoteriaAgent] Plan generation failed: {e}")
                     # "Adversarial" spec means the plan has only halting states.
@@ -752,9 +774,12 @@ class SoteriaAgent:
                         state.subgoal_count -= 1  # undo premature increment
                         state.consecutive_stalls += 1
                         return self._generate_text_reply(state), state
+                    logger.warning(f"[SoteriaAgent] Plan generation failed (non-recoverable): {e}")
                     resp = AgentResponse(
                         kind=AgentResponseKind.TEXT,
-                        text=f"I'm sorry, but I'm unable to process that request. {e}",
+                        text=(
+                            "I'm sorry, but I'm unable to complete that request right now due to technical reasons. Please try again later."
+                        ),
                     )
                     state.messages.append({"role": "assistant", "content": resp.text})
                     return resp, state
@@ -1356,7 +1381,7 @@ class SoteriaAgent:
     def _init_pvsg(
         self,
         state: SoteriaAgentState,
-        plan: Plan,
+        plan: Plan | None,
         subgoal: str,
     ) -> None:
         """Initialize PVSG execution for a sub-goal plan."""
@@ -1367,9 +1392,6 @@ class SoteriaAgent:
         state.pvsg_task_objective = subgoal
 
         # Tag specs with static verification status.
-        # pvsg_partial_result is set by the PVSG recovery path when
-        # make_plan exhausted retries.  If make_plan succeeded normally,
-        # all specs are considered verified (no partial result needed).
         verified_set: set[int] = set()
         if state.pvsg_partial_result is not None:
             verified_set = {id(s) for s in state.pvsg_partial_result.verified_specs}
@@ -1399,21 +1421,23 @@ class SoteriaAgent:
         for k, entry in state.execution_context.items():
             initial_ctx[k] = entry.value
 
-        # Build worklist with state descriptions from plan_def if available
-        state_descs = {}
-        if hasattr(plan, 'source') and plan.source:
-            try:
-                from soteria.utils.py_parser import parse_plans_py
-                pdefs = parse_plans_py(plan.source)
-                pdef = pdefs.get(plan.name) or next(iter(pdefs.values()))
-                state_descs = pdef.state_descriptions
-            except Exception:
-                pass
-
-        state.pvsg_worklist = Worklist(
-            plan, initial_ctx, state_descs, self.tool_registry,
-            plan_registry=self.plan_registry,
-        )
+        # Build worklist — from compiled plan or NL fallback
+        if plan is None:
+            state.pvsg_worklist = None
+        else:
+            state_descs = {}
+            if hasattr(plan, 'source') and plan.source:
+                try:
+                    from soteria.utils.py_parser import parse_plans_py
+                    pdefs = parse_plans_py(plan.source)
+                    pdef = pdefs.get(plan.name) or next(iter(pdefs.values()))
+                    state_descs = pdef.state_descriptions
+                except Exception:
+                    pass
+            state.pvsg_worklist = Worklist(
+                plan, initial_ctx, state_descs, self.tool_registry,
+                plan_registry=self.plan_registry,
+            )
 
         state.pvsg_rejection_count = 0
 
@@ -1455,8 +1479,19 @@ class SoteriaAgent:
             k: entry.value for k, entry in state.execution_context.items()
         }
 
+        nl_worklist = getattr(state, '_pvsg_nl_worklist', None)
+
         for step_num in range(max_steps):
-            plan_ctx = render_plan_and_context(plan, worklist, ctx_values)
+            if plan is not None and worklist is not None:
+                plan_ctx = render_plan_and_context(plan, worklist, ctx_values)
+            else:
+                # NL-only mode: no compiled plan
+                ctx_lines = [f"  {k}: {v}" for k, v in ctx_values.items()]
+                plan_ctx = (
+                    (nl_worklist or "(no plan available)")
+                    + "\n\nExecution context:\n" + "\n".join(ctx_lines)
+                    if ctx_lines else (nl_worklist or "(no plan available)")
+                )
             pred = executor(
                 plan_and_context=plan_ctx,
                 system_msg=feedback,
@@ -1574,7 +1609,8 @@ class SoteriaAgent:
             executor.trace.messages.append({
                 "tool_result": f"[RESULT] {action} → {result}",
             })
-            worklist.mark_done(action, named_args)
+            if worklist is not None:
+                worklist.mark_done(action, named_args)
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
             feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"
 
@@ -1620,7 +1656,8 @@ class SoteriaAgent:
             state.execution_context[ctx_key] = ContextEntry(
                 value=tagged, tag="pvsg_result",
             )
-            state.pvsg_worklist.mark_done(action, named_args)
+            if state.pvsg_worklist is not None:
+                state.pvsg_worklist.mark_done(action, named_args)
             state.pvsg_executor.trace.messages.append({
                 "tool_result": f"[RESULT] {action} → {result}",
             })

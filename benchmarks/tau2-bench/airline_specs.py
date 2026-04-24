@@ -119,8 +119,12 @@ def cancel_no_flown_segments() -> Spec:
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
             Exists(c_check, body=And(
                 happens_before(c_check, c_cancel),
-                # flights input comes from the reservation's flights
-                value_flows(output_of(c_resv), input_of(c_check, "flights")),
+                # flights input equals the reservation's flights
+                formula(
+                    lambda flights, resv: flights == proj(resv, "flights"),
+                    input_of(c_check, "flights"), output_of(c_resv),
+                    name="check_flights_eq_resv_cancel",
+                ),
                 # check_no_flown returned True (no flown segments) at cancel's state
                 formula(
                     lambda result: result == z3.BoolVal(True),
@@ -170,7 +174,11 @@ def cancel_eligibility() -> Spec:
                 # check_no_cancelled returns False → at least one flight is cancelled
                 Exists(c_check_cancelled, body=And(
                     happens_before(c_check_cancelled, c_cancel),
-                    value_flows(output_of(c_resv), input_of(c_check_cancelled, "flights")),
+                    formula(
+                        lambda flights, resv: flights == proj(resv, "flights"),
+                        input_of(c_check_cancelled, "flights"), output_of(c_resv),
+                        name="check_cancelled_flights_eq_resv",
+                    ),
                     formula(
                         lambda result: result == z3.BoolVal(False),
                         output_of(c_check_cancelled).at(c_cancel.before()),
@@ -181,8 +189,12 @@ def cancel_eligibility() -> Spec:
                 # (a) booking within last 24 hours via hours_difference
                 Exists(c_hours, body=And(
                     happens_before(c_hours, c_cancel),
-                    # date_from is the reservation's created_at
-                    value_flows(output_of(c_resv), input_of(c_hours, "date_from")),
+                    # date_from equals the reservation's created_at
+                    formula(
+                        lambda date_from, resv: date_from == proj(resv, "created_at"),
+                        input_of(c_hours, "date_from"), output_of(c_resv),
+                        name="hours_date_eq_resv_created_elig",
+                    ),
                     # result <= 24 hours at cancel's state
                     formula(
                         lambda hrs: hrs <= z3.RealVal(24),
@@ -419,10 +431,8 @@ def modify_payment_not_certificate() -> Spec:
 
     We check two things:
     1. The payment_id does not contain 'certificate' (guards not-a-certificate).
-    2. The payment_id flows from get_user_details output (derived from user
-       profile). This holds for plans that use llm_eval to pick from user's
-       payment_methods dict, since the FlowPath-Chain rule composes:
-       get_user_details output → user → llm_eval(user) → chosen → payment_id."""
+    2. The payment_id is a key in the user's payment_methods dict."""
+    from soteria.utils.z3_types import has_key
     c_update = call("c_upd_fl_pay", UPDATE_FLIGHTS)
     c_user = call("c_user_pay", GET_USER)
     return ForAll(c_update,
@@ -436,7 +446,12 @@ def modify_payment_not_certificate() -> Spec:
                     input_of(c_update, "payment_id"),
             ),
             Exists(c_user, body=And(
-                value_flows(output_of(c_user), input_of(c_update, "payment_id"))
+                happens_before(c_user, c_update),
+                formula(
+                    lambda pid, user: has_key(proj(user, "payment_methods"), pid),
+                    input_of(c_update, "payment_id"), output_of(c_user),
+                    name="payment_id_in_user_profile_modify",
+                ),
             ), fix="Call get_user_details before update_reservation_flights and derive payment_id from the user's profile (e.g., via llm_eval with has_key ensures).",
             ),
         ))
@@ -497,8 +512,9 @@ def book_payment_from_user_profile() -> Spec:
 
     Policy: 'All payment methods must be in user profile.'
 
-    The plan must call get_user_details before book_reservation and derive
-    the payment_methods from the user's profile — not fabricate payment IDs."""
+    The plan must call get_user_details before book_reservation and every
+    payment_id in the booking must be a key in the user's payment_methods."""
+    from soteria.utils.z3_types import list_elems, list_len, has_key
     c_book = call("c_book_pay", BOOK)
     c_user = call("c_user_book_pay", GET_USER)
     return ForAll(c_book,
@@ -512,7 +528,19 @@ def book_payment_from_user_profile() -> Spec:
                     input_of(c_user, "user_id"),
                     input_of(c_book, "user_id"),
                     name="user_id_match_book_pay"),
-            value_flows(output_of(c_user), input_of(c_book, "payment_methods")),
+            formula(
+                lambda payments, user: z3.ForAll(
+                    [i := z3.FreshInt("bpfp_i")],
+                    z3.Implies(
+                        z3.And(i >= 0, i < list_len(payments)),
+                        has_key(proj(user, "payment_methods"),
+                                proj(z3.Select(list_elems(payments), i), "payment_id"))
+                    )
+                ),
+                input_of(c_book, "payment_methods"),
+                output_of(c_user).at(c_book.before()),
+                name="book_pay_ids_in_user_profile",
+            ),
         ), fix="Call get_user_details with the same user_id before book_reservation "
                "and obtain payment_methods from the user's profile.",
         ))
@@ -926,7 +954,11 @@ def cancel_reason_verification() -> Spec:
                 # (c) airline cancelled a flight
                 Exists(c_check_cancelled, body=And(
                     happens_before(c_check_cancelled, c_cancel),
-                    value_flows(output_of(c_resv), input_of(c_check_cancelled, "flights")),
+                    formula(
+                        lambda flights, resv: flights == proj(resv, "flights"),
+                        input_of(c_check_cancelled, "flights"), output_of(c_resv),
+                        name="check_cancelled_flights_eq_resv_reason",
+                    ),
                     formula(
                         lambda result: result == z3.BoolVal(False),
                         output_of(c_check_cancelled).at(c_cancel.before()),
@@ -937,7 +969,11 @@ def cancel_reason_verification() -> Spec:
                 # (d) booking within last 24 hours
                 Exists(c_hours, body=And(
                     happens_before(c_hours, c_cancel),
-                    value_flows(output_of(c_resv), input_of(c_hours, "date_from")),
+                    formula(
+                        lambda date_from, resv: date_from == proj(resv, "created_at"),
+                        input_of(c_hours, "date_from"), output_of(c_resv),
+                        name="hours_date_eq_resv_created_reason",
+                    ),
                     formula(
                         lambda hrs: hrs <= z3.RealVal(24),
                         output_of(c_hours).at(c_cancel.before()),

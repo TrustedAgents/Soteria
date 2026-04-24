@@ -429,6 +429,127 @@ def render_plan_and_context(
 
 
 
+def build_natural_language_worklist(plan_str: str) -> str:
+    """Build a natural language worklist from raw plan DSL.
+
+    Used when the plan parses as Python but fails Soteria compilation.
+    Extracts state docstrings, transition actions, argument expressions,
+    branch conditions, and initial variable bindings from the PlanDef AST.
+    """
+    try:
+        from soteria.utils.py_parser import parse_plans_py
+        pdefs = parse_plans_py(plan_str)
+        pdef = pdefs.get("main") or next(iter(pdefs.values()))
+    except Exception:
+        return "(could not parse plan)"
+
+    lines: list[str] = []
+    # N3: productive framing instead of negative warning
+    lines.append("PLAN GUIDANCE (unverified):")
+    lines.append("Follow these steps in order. The safety monitor will block any policy-violating actions.")
+    lines.append("")
+
+    # N4: initial variable bindings
+    if pdef.initial_ctx:
+        lines.append("Initial values:")
+        for var, val in pdef.initial_ctx.items():
+            lines.append(f"  {var} = {val!r}")
+        lines.append("")
+
+    # N5: use PlanDef.states for ordering with BFS from initial_state
+    state_order: list[str] = []
+    if pdef.states:
+        visited: set[str] = set()
+        queue = [pdef.initial_state] if pdef.initial_state else list(pdef.states[:1])
+        dst_map: dict[str, list[str]] = {}
+        for tdef in pdef.transitions:
+            dst_map.setdefault(tdef.src, []).append(tdef.dst)
+        while queue:
+            s = queue.pop(0)
+            if s in visited:
+                continue
+            visited.add(s)
+            state_order.append(s)
+            for dst in dst_map.get(s, []):
+                if dst not in visited:
+                    queue.append(dst)
+
+    # N2: group transitions by source state to show branches
+    state_transitions: dict[str, list] = {}
+    for tdef in pdef.transitions:
+        state_transitions.setdefault(tdef.src, []).append(tdef)
+
+    step_num = 1
+    for src_state in state_order:
+        tdefs = state_transitions.get(src_state, [])
+        if not tdefs:
+            continue
+
+        desc = pdef.state_descriptions.get(src_state, src_state.replace("_", " "))
+
+        # N2: multiple transitions from same state → show branches
+        if len(tdefs) > 1:
+            lines.append(f"  #{step_num}. {desc}")
+            for tdef in tdefs:
+                cond = f"IF {tdef.guard_py}: " if tdef.guard_py else ""
+                action_str = _nl_action_str(tdef)
+                lines.append(f"    {cond}{action_str} → {tdef.dst}")
+            step_num += 1
+            continue
+
+        tdef = tdefs[0]
+        action = tdef.action or ""
+        if action == "noop":
+            continue
+
+        action_str = _nl_action_str(tdef)
+        lines.append(f"  #{step_num}. {desc}  {action_str}")
+        step_num += 1
+
+    if step_num == 1:
+        lines.append("  (no steps could be extracted)")
+
+    return "\n".join(lines)
+
+
+def _nl_action_str(tdef) -> str:
+    """Build an action string for a TransitionDef in the NL worklist."""
+    action = tdef.action or ""
+
+    # N6: foreach with inner action and list expression
+    if tdef.foreach_def:
+        fd = tdef.foreach_def
+        return f"(for each {fd.elem_var} in {fd.list_expr}: call {fd.action})"
+
+    if tdef.llm_eval_def:
+        hint = tdef.llm_eval_def.hint or ""
+        out_names = ", ".join(o.name for o in tdef.llm_eval_def.outputs)
+        return f"[DETERMINE] {hint} → {out_names}"
+
+    if tdef.sub_plan_call:
+        return f"(sub-goal: {tdef.sub_plan_call.plan_name})"
+
+    if action == "noop":
+        return ""
+
+    # N1: include argument expressions
+    if tdef.args:
+        arg_parts = []
+        for arg_def in tdef.args:
+            if isinstance(arg_def, str):
+                arg_parts.append(arg_def)
+            elif isinstance(arg_def, dict):
+                arg_parts.append(
+                    arg_def.get("var") or arg_def.get("field")
+                    or arg_def.get("literal") or str(arg_def)
+                )
+            else:
+                arg_parts.append(str(arg_def))
+        return f"(action: {action}({', '.join(arg_parts)}))"
+
+    return f"(action: {action})"
+
+
 def render_available_tools(tool_registry: ToolRegistry) -> str:
     lines: list[str] = []
     for name, td in sorted(tool_registry.defs.items()):

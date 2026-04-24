@@ -654,6 +654,7 @@ class AgentLoop:
         self._telemetry: Telemetry = Telemetry()
         self._planner_attempts = 0
         self._last_compiled_plan: dict | None = None
+        self._last_plan_result: Any = None
         self._best_compiled_plan: dict | None = None
         self._best_plan_score: int = -1  # number of verified specs
         # TimeTravel state
@@ -678,6 +679,7 @@ class AgentLoop:
         self._best_compiled_plan = None
         self._best_plan_score = -1
         self._last_compiled_plan = None
+        self._last_plan_result = None
         # Clear executor conversation history
         self.executor.trace = dspy.History(messages=[])
         # Clear planner turn history
@@ -1714,6 +1716,7 @@ class AgentLoop:
                 continue
 
             self._last_compiled_plan = result.plan
+            self._last_plan_result = result
 
             # Score this plan for PVSG fallback: count how many specs
             # it can verify.  Keep the best across all retry attempts.
