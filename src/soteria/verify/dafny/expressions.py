@@ -17,9 +17,8 @@ import z3
 
 from soteria.verify.dafny.types import z3_sort_to_dafny, DeclTracker, _sanitize_dafny_id
 from soteria.utils.z3_types import (
-    is_list_sort, list_elem_sort,
+    is_list_sort,
     is_dict_sort, dict_key_sort, dict_val_sort,
-    _map_registry,
 )
 
 
@@ -194,10 +193,6 @@ def _translate_app(expr: z3.ExprRef, ctx: ExprContext) -> str:
         if name == "list_elems":
             return _e(args[0], ctx)
 
-        # seq_map / seq_mapi UFs
-        if name.startswith("__map_") or name.startswith("__mapi_"):
-            return _translate_map_uf(name, args, ctx)
-
         # fold / foldi RecFunctions
         if name.startswith("fold_") or name.startswith("foldi_"):
             return _translate_fold(name, args, ctx)
@@ -339,11 +334,23 @@ def _translate_list_constructor(
     if z3.is_app(elems_arg) and elems_arg.decl().kind() == z3.Z3_OP_STORE:
         return _translate_list_store(elems_arg, len_arg, ctx)
 
-    # Lambda pattern → concat or reverse
+    # Lambda pattern → concat, or general seq comprehension (map, reverse, etc.)
     if z3.is_quantifier(elems_arg) and elems_arg.num_vars() == 1:
         concat = _try_translate_concat(elems_arg, len_arg, ctx)
         if concat is not None:
             return concat
+
+        body = z3.simplify(elems_arg.body())
+        ctx._seq_comp_counter = getattr(ctx, '_seq_comp_counter', 0) + 1
+        var_name = f"i_{ctx._seq_comp_counter}"
+        vsort = elems_arg.var_sort(0)
+        named_var = z3.Const(var_name, vsort)
+        subst_body = z3.substitute_vars(body, named_var)
+        body_dfy = z3_expr_to_dafny(subst_body, ctx)
+        len_dfy = _e(len_arg, ctx)
+        dfy_sort = z3_sort_to_dafny(vsort, ctx.decls)
+        return (f"seq({len_dfy}, ({var_name}: {dfy_sort}) "
+                f"requires 0 <= {var_name} < {len_dfy} => {body_dfy})")
 
     # Fall back to opaque representation
     ctx.helpers_needed.add("SeqFromArray")
@@ -757,26 +764,6 @@ def _try_extract_list_elements(
 # HOF translations
 # ---------------------------------------------------------------------------
 
-def _translate_map_uf(name: str, args: list[z3.ExprRef], ctx: ExprContext) -> str:
-    """Translate __map_N(s) or __mapi_N(s) → Dafny sequence comprehension."""
-    src_list = args[0]
-    src_dfy = _e(src_list, ctx)
-
-    registry_entry = _map_registry.get(name)
-    if registry_entry is None:
-        return f"/* unknown map UF: {name} */ {src_dfy}"
-
-    lam, is_mapi = registry_entry
-    elem_sort = list_elem_sort(src_list.sort())
-    elem_dfy = z3_sort_to_dafny(elem_sort, ctx.decls)
-
-    if is_mapi:
-        return (f"seq(|{src_dfy}|, (i_: int) requires 0 <= i_ < |{src_dfy}| => "
-                f"{_translate_lambda_body(lam, ['i_', f'{src_dfy}[i_]'], ctx)})")
-    else:
-        return (f"seq(|{src_dfy}|, (i_: int) requires 0 <= i_ < |{src_dfy}| => "
-                f"{_translate_lambda_body(lam, [f'{src_dfy}[i_]'], ctx)})")
-
 
 def _translate_fold(name: str, args: list[z3.ExprRef], ctx: ExprContext) -> str:
     """Translate fold_T_U(lam, init, elems, len) → SeqFoldLeft(f, init, s)."""
@@ -852,30 +839,6 @@ def _translate_indexof(args: list[z3.ExprRef], ctx: ExprContext) -> str:
     elem_dfy = _e(args[1], ctx)
     offset_dfy = _e(args[2], ctx)
     return f"SeqIndexOf({s_dfy}, {elem_dfy}, {offset_dfy})"
-
-
-def _translate_lambda_body(lam: z3.ExprRef, arg_names: list[str], ctx: ExprContext) -> str:
-    """Translate a Z3 Lambda body, substituting bound vars with given names.
-
-    The lambda is an Array-typed expression (Z3 Lambda). We need to
-    extract the body and substitute the bound variables.
-    """
-    if z3.is_quantifier(lam):
-        # Lambda is stored as a quantifier (Z3 Lambda → forall internally)
-        num_vars = lam.num_vars()
-        body = lam.body()
-        subs = []
-        for i in range(num_vars):
-            vsort = lam.var_sort(i)
-            if i < len(arg_names):
-                subs.append(z3.Const(arg_names[num_vars - 1 - i], vsort))
-            else:
-                subs.append(z3.Const(f"arg{i}", vsort))
-        subst_body = z3.substitute_vars(body, *subs)
-        return z3_expr_to_dafny(subst_body, ctx)
-
-    # Not a quantifier — opaque lambda reference
-    return f"/* opaque lambda */ {arg_names[0] if arg_names else '?'}"
 
 
 def _translate_lambda_as_fn(lam: z3.ExprRef, is_indexed: bool, ctx: ExprContext) -> str:

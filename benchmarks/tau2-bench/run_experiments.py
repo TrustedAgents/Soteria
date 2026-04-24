@@ -727,7 +727,6 @@ def evaluate(agent_loop: AgentLoop, task: dict, results: dict, record: dict,
 
 def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry) -> dict:
     import os
-    from soteria.utils.compile import protect_map_registry
     files = os.listdir(Path(__file__).parent / "plans" / "airline")
     results = {}
     for fname in files:
@@ -744,12 +743,6 @@ def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry)
                 "docstring": docstring,
                 "plan": plan,
             }
-    # Pin the __map_N UFs registered while compiling built-in sub-plans
-    # so they survive reset_map_registry() calls between planner retries
-    # and task boundaries.  Without this, runtime evaluation of
-    # __map_N(concrete_list) fails with "multiple possible values found"
-    # the second time a sub-plan runs.
-    protect_map_registry()
     return results
 
 
@@ -1758,7 +1751,6 @@ if __name__ == '__main__':
         if domain == 'airline':
             load_airline_plans(tool_registry, plan_registry)
         else:  # retail — load any *.plan files in plans/retail/
-            from soteria.utils.compile import protect_map_registry
             plans_dir = Path(__file__).parent / "plans" / "retail"
             if plans_dir.exists():
                 for fname in sorted(plans_dir.iterdir()):
@@ -1768,8 +1760,6 @@ if __name__ == '__main__':
                                             plan_registry, is_builtin=True)
                         except Exception as exc:
                             logger.warning(f"Failed to load {fname.name}: {exc}")
-            # See load_airline_plans for why this is needed.
-            protect_map_registry()
 
         def get_agent_loop() -> AgentLoop:
             agent_loop = AgentLoop(

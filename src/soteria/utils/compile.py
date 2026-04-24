@@ -42,7 +42,7 @@ from soteria.utils.z3_types import (  # noqa: F401
     _dict_map_sort, dict_sort, is_dict_sort, dict_key_sort, dict_val_sort,
     _dict_vals, _dict_keys, dict_get, dict_put, has_key,
     dict_remove, dict_get_or, dict_keys_subset,
-    _get_list_uf, list_map_expr, list_mapi_expr,
+    _get_list_uf, list_map, list_mapi,
     list_fold_uf, list_foldi_uf, list_count_uf, list_indexof_uf,
     _apply_z3_lambda,
 )

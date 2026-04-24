@@ -1665,11 +1665,6 @@ class AgentLoop:
                 backoff_s = min(2 ** (attempt - 1), 8)  # 1s, 2s, 4s, 8s cap
                 _time.sleep(backoff_s)
 
-            # Clear seq_map registry between attempts to prevent unbounded
-            # memory growth from accumulated map UF entries.
-            from soteria.utils.z3_types import reset_map_registry
-            reset_map_registry()
-
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
 
@@ -1914,4 +1909,4 @@ class AgentLoop:
         finally:
             self._telemetry.plan_verification_time_s += time.time() - vt0
             from soteria.utils.compile import reset_solver
-            reset_solver(reset_maps=False)
+            reset_solver()

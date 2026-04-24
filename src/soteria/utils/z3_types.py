@@ -33,25 +33,11 @@ def get_solver():
     return SolverWrapper()
 
 
-def reset_solver(*, reset_maps: bool = True) -> None:
-    """Reset the global Z3 solver to reclaim memory between tasks.
-
-    Call this between independent verification runs to prevent Z3
-    internal state from accumulating and eventually causing a crash.
-
-    Parameters
-    ----------
-    reset_maps : bool
-        If True (default), also clear the seq_map / seq_mapi UF
-        registry.  Pass False when the solver is reset after
-        verification but the plan will be executed next — the
-        runtime needs the ``__map_N`` lambdas for concrete evaluation.
-    """
+def reset_solver(**_kw) -> None:
+    """Reset the global Z3 solver to reclaim memory between tasks."""
     global _solver
     _solver.reset()
     _solver.set("timeout", 5000)
-    if reset_maps:
-        reset_map_registry()
 
 
 # ---------------------------------------------------------------------------
@@ -348,151 +334,47 @@ def _get_list_uf(
     return _list_uf_cache[key]
 
 
-# ---- Axiomatized: seq_map / seq_mapi --------------------------------------
-#
-# Each seq_map/seq_mapi call produces a unique uninterpreted function
-# application ``__map_N(s)`` where ``s`` is the source list.  The function
-# is uninterpreted — the solver sees it as opaque, constrained only by
-# axioms (length preservation + element-wise correspondence).
-#
-# Wrapping the source list as an argument (rather than using a bare Const)
-# ensures that ``z3.substitute`` propagates concrete values into the map
-# expression, which is critical for runtime evaluation via ``eval_z3``.
-#
-# A side-table (_map_registry) maps the function name to the lambda so
-# that ``eval_z3`` can compute the map concretely at runtime.
-
-_map_counter = 0
-"""Module-level counter for generating unique seq_map UF names.
-
-**Thread safety**: Not thread-safe. Do not use from concurrent threads
-without external synchronization.  Single-threaded planning is assumed.
-"""
-
-# Maps function name → (lam, is_mapi)
-_map_registry: dict[str, tuple[z3.ExprRef, bool]] = {}
-
-# Names of protected entries — preserved across reset_map_registry() calls.
-# Populated by protect_map_registry() after pre-defined (built-in) sub-plans
-# have been compiled; prevents reset from wiping UFs that sub-plans still
-# reference at runtime.
-_map_protected: set[str] = set()
-
-
-def _map_registry_lookup(name: str):
-    """Look up a map function for runtime evaluation. Returns None if not found."""
-    return _map_registry.get(name)
+# ---- seq_map / seq_mapi (direct Lambda construction) ----------------------
 
 
 def protect_map_registry() -> None:
-    """Mark every currently-registered map UF as protected from reset.
-
-    Call once after compiling pre-defined / built-in sub-plans so their
-    ``__map_N`` / ``__mapi_N`` entries survive subsequent
-    :func:`reset_map_registry` calls.  Without this, resets between planner
-    retries (or at task boundaries via :func:`reset_solver`) erase entries
-    that sub-plan transitions still reference, causing runtime evaluation
-    failures when an update contains ``__map_N(concrete_list)``.
-    """
-    _map_protected.update(_map_registry.keys())
-
-
-def _map_index(name: str) -> int:
-    """Return the integer suffix of a ``__map_N`` / ``__mapi_N`` name, or 0."""
-    try:
-        return int(name.rsplit("_", 1)[-1])
-    except ValueError:
-        return 0
+    """No-op, kept for backward compatibility."""
 
 
 def reset_map_registry() -> None:
-    """Clear transient (non-protected) map UFs.
-
-    Entries marked via :func:`protect_map_registry` are preserved; the
-    counter is reset to the highest protected index so that newly
-    generated names remain unique.  Call between planning trials to
-    prevent unbounded memory growth without invalidating built-in
-    sub-plans.
-    """
-    global _map_counter
-    for k in [k for k in _map_registry if k not in _map_protected]:
-        del _map_registry[k]
-    _map_counter = max((_map_index(k) for k in _map_protected), default=0)
+    """No-op, kept for backward compatibility."""
 
 
-def list_map_expr(
+def list_map(
     lam: z3.ExprRef, s: z3.ExprRef, result_elem_sort: z3.SortRef,
-) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
-    """Build ``seq_map(lam, s)`` as an axiomatized UF application.
+) -> z3.ExprRef:
+    """Build ``seq_map(lam, s)`` as a direct Lambda-backed ListArr.
 
-    Returns ``(result, axioms)`` where *result* is ``__map_N(s)`` — a
-    unique uninterpreted function applied to the source list — and
-    *axioms* encode:
-
-    1. ``list_len(result) == list_len(s)``
-    2. ``ForAll i, 0 <= i < list_len(s) => result[i] == lam(s[i])``
-
-    The solver sees ``__map_N`` as uninterpreted and reasons only via
-    the axioms.  Concrete evaluation at runtime is handled by
-    ``eval_z3`` which recognizes the ``__map_`` prefix.
+    Returns a ListArr whose backing array is a Lambda that applies *lam*
+    to each element of *s*.  The solver reasons about the result natively
+    via ``Select(Lambda(...), j)`` simplification — no axioms needed.
     """
-    global _map_counter
-    _map_counter += 1
-    result_ls = list_sort(result_elem_sort)
-    fn_name = f"__map_{_map_counter}"
-    fn = z3.Function(fn_name, s.sort(), result_ls)
-    result = fn(s)
-
-    _map_registry[fn_name] = (lam, False)
-
-    src_elems = list_elems(s)
-    src_len = list_len(s)
-
-    len_ax = list_len(result) == src_len
-
+    mk = list_sort(result_elem_sort).constructor(0)
     i = z3.FreshInt("mi")
-    elem_ax = z3.ForAll(
-        [i],
-        z3.Implies(
-            z3.And(i >= 0, i < src_len),
-            list_get(result, i) == _apply_z3_lambda(lam, z3.Select(src_elems, i)),
-        ),
+    return mk(
+        z3.Lambda([i], _apply_z3_lambda(lam, z3.Select(list_elems(s), i))),
+        list_len(s),
     )
 
-    return result, [len_ax, elem_ax]
 
-
-def list_mapi_expr(
+def list_mapi(
     lam: z3.ExprRef, s: z3.ExprRef, result_elem_sort: z3.SortRef,
-) -> tuple[z3.ExprRef, list[z3.BoolRef]]:
-    """Build ``seq_mapi(lam, s)`` as an axiomatized UF application.
+) -> z3.ExprRef:
+    """Build ``seq_mapi(lam, s)`` as a direct Lambda-backed ListArr.
 
-    Like :func:`list_map_expr` but the lambda receives ``(index, element)``.
+    Like :func:`list_map` but the lambda receives ``(index, element)``.
     """
-    global _map_counter
-    _map_counter += 1
-    result_ls = list_sort(result_elem_sort)
-    fn_name = f"__mapi_{_map_counter}"
-    fn = z3.Function(fn_name, s.sort(), result_ls)
-    result = fn(s)
-
-    _map_registry[fn_name] = (lam, True)
-
-    src_elems = list_elems(s)
-    src_len = list_len(s)
-
-    len_ax = list_len(result) == src_len
-
+    mk = list_sort(result_elem_sort).constructor(0)
     i = z3.FreshInt("mi")
-    elem_ax = z3.ForAll(
-        [i],
-        z3.Implies(
-            z3.And(i >= 0, i < src_len),
-            list_get(result, i) == _apply_z3_lambda(lam, i, z3.Select(src_elems, i)),
-        ),
+    return mk(
+        z3.Lambda([i], _apply_z3_lambda(lam, i, z3.Select(list_elems(s), i))),
+        list_len(s),
     )
-
-    return result, [len_ax, elem_ax]
 
 
 # ---- Axiomatized UF: seq_fold_left / seq_fold_lefti -----------------------

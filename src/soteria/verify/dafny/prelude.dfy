@@ -83,7 +83,7 @@ lemma StringOrder_Total(a: string, b: string)
 
 predicate SeqContains<T(==)>(s: seq<T>, sub: seq<T>)
 {
-  exists i :: 0 <= i <= |s| - |sub| && s[i..i + |sub|] == sub
+  exists i {:trigger s[i..i + |sub|]} :: 0 <= i <= |s| - |sub| && s[i..i + |sub|] == sub
 }
 
 predicate SeqIsPrefix<T(==)>(pre: seq<T>, s: seq<T>)
