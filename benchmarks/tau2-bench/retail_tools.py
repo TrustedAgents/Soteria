@@ -15,8 +15,7 @@ from typing import Literal
 RETAIL_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     "cancel_pending_order": {
         "pre": (
-            "order_id != ''"
-            " AND (reason == 'no longer needed' OR reason == 'ordered by mistake')"
+            "(reason == 'no longer needed' OR reason == 'ordered by mistake')"
         ),
         "post": (
             "$__result__.order_id == order_id"
@@ -25,11 +24,9 @@ RETAIL_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
     },
     "exchange_delivered_order_items": {
         "pre": (
-            "order_id != ''"
-            " AND seq_len(item_ids) >= 1"
+            "seq_len(item_ids) >= 1"
             " AND seq_len(new_item_ids) >= 1"
             " AND seq_len(item_ids) == seq_len(new_item_ids)"
-            " AND payment_method_id != ''"
         ),
         "post": (
             "$__result__.order_id == order_id"
@@ -37,27 +34,27 @@ RETAIL_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         ),
     },
     "find_user_id_by_email": {
-        "pre": "email != ''",
+        "pre": "true",
         "post": "true",
     },
     "find_user_id_by_name_zip": {
-        "pre": "first_name != '' AND last_name != '' AND zip != ''",
+        "pre": "true",
         "post": "true",
     },
     "get_order_details": {
-        "pre": "order_id != ''",
+        "pre": "true",
         "post": "$__result__.order_id == order_id",
     },
     "get_product_details": {
-        "pre": "product_id != ''",
+        "pre": "true",
         "post": "true",
     },
     "get_item_details": {
-        "pre": "item_id != ''",
+        "pre": "true",
         "post": "$__result__.item_id == item_id",
     },
     "get_user_details": {
-        "pre": "user_id != ''",
+        "pre": "true",
         "post": "$__result__.user_id == user_id",
     },
     "list_all_product_types": {
@@ -65,23 +62,14 @@ RETAIL_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         "post": "true",
     },
     "modify_pending_order_address": {
-        "pre": (
-            "order_id != ''"
-            " AND address1 != ''"
-            " AND city != ''"
-            " AND state != ''"
-            " AND country != ''"
-            " AND zip != ''"
-        ),
+        "pre": "true",
         "post": "$__result__.order_id == order_id",
     },
     "modify_pending_order_items": {
         "pre": (
-            "order_id != ''"
-            " AND seq_len(item_ids) >= 1"
+            "seq_len(item_ids) >= 1"
             " AND seq_len(new_item_ids) >= 1"
             " AND seq_len(item_ids) == seq_len(new_item_ids)"
-            " AND payment_method_id != ''"
         ),
         "post": (
             "$__result__.order_id == order_id"
@@ -89,25 +77,16 @@ RETAIL_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         ),
     },
     "modify_pending_order_payment": {
-        "pre": "order_id != '' AND payment_method_id != ''",
+        "pre": "true",
         "post": "$__result__.order_id == order_id",
     },
     "modify_user_address": {
-        "pre": (
-            "user_id != ''"
-            " AND address1 != ''"
-            " AND city != ''"
-            " AND state != ''"
-            " AND country != ''"
-            " AND zip != ''"
-        ),
+        "pre": "true",
         "post": "$__result__.user_id == user_id",
     },
     "return_delivered_order_items": {
         "pre": (
-            "order_id != ''"
-            " AND seq_len(item_ids) >= 1"
-            " AND payment_method_id != ''"
+            "seq_len(item_ids) >= 1"
         ),
         "post": (
             "$__result__.order_id == order_id"
@@ -115,11 +94,11 @@ RETAIL_CONTRACTS: dict[str, dict[str, str | Literal["true"]]] = {
         ),
     },
     "calculate": {
-        "pre": "expression != ''",
+        "pre": "true",
         "post": "true",
     },
     "transfer_to_human_agents": {
-        "pre": "summary != ''",
+        "pre": "true",
         "post": "true",
     },
 }

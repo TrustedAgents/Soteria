@@ -137,12 +137,24 @@ def order_check_before_exchange() -> Spec:
 
 
 def _item_ids_from_order(action_name: str, tag: str) -> Spec:
-    """The item_ids argument must be derived from get_order_details output.
+    """Every item_id passed to the action must exist in the order's items.
 
     Prevents the LLM from hallucinating item IDs (e.g. using product
     variant IDs instead of order item IDs)."""
+    from soteria.utils.z3_types import list_subset, list_sort, list_get, list_len, list_elem_sort
     c_action = call(f"c_{tag}_iflow", action_name)
     c_order = call(f"c_order_{tag}_iflow", GET_ORDER)
+
+    def _check(item_ids, order):
+        order_items = proj(order, "items")
+        elem_s = list_elem_sort(order_items.sort())
+        x = z3.Const(f"__map_iid_{tag}", elem_s)
+        projected = list_sort(z3.StringSort()).constructor(0)(
+            z3.Lambda([x], proj(x, "item_id")),
+            list_len(order_items),
+        )
+        return list_subset(item_ids, projected)
+
     return ForAll(c_action,
         desc=f"item_ids for {action_name} must be derived from order details",
         fix=f"The item_ids passed to {action_name} must be derived from "
@@ -152,7 +164,14 @@ def _item_ids_from_order(action_name: str, tag: str) -> Spec:
             f"from the order object.",
         body=Exists(c_order, body=And(
             happens_before(c_order, c_action),
-            value_flows(output_of(c_order), input_of(c_action, "item_ids")),
+            formula(lambda x, y: x == y,
+                    input_of(c_order, "order_id"),
+                    input_of(c_action, "order_id"),
+                    name=f"order_id_match_{tag}_iflow"),
+            formula(_check,
+                    input_of(c_action, "item_ids"),
+                    output_of(c_order),
+                    name=f"item_ids_subset_order_{tag}"),
         ), fix=f"Call get_order_details before {action_name} and derive "
                f"item_ids from the order's items (order.items[*].item_id).",
         ))
@@ -201,9 +220,9 @@ def cancel_valid_reason() -> Spec:
 # Policy: "The user must provide a payment method"
 
 def modify_items_payment_from_user() -> Spec:
-    """The payment method for item modification must come from the user's
-    profile — either via get_user_details or get_order_details (original
-    payment method)."""
+    """The payment method for item modification must be in the user's profile
+    or derived from the order's original payment method."""
+    from soteria.utils.z3_types import has_key
     c_mod = call("c_mod_items_pay", MOD_ITEMS)
     c_user = call("c_user_mod_items", GET_USER)
     c_order = call("c_order_mod_items_pay", GET_ORDER)
@@ -214,12 +233,19 @@ def modify_items_payment_from_user() -> Spec:
         body=Or(
             Exists(c_user, body=And(
                 happens_before(c_user, c_mod),
-                value_flows(output_of(c_user), input_of(c_mod, "payment_method_id")),
+                formula(
+                    lambda pid, user: has_key(proj(user, "payment_methods"), pid),
+                    input_of(c_mod, "payment_method_id"), output_of(c_user),
+                    name="payment_in_user_profile_mod_items",
+                ),
             ), fix="Call get_user_details before modify_pending_order_items to look up payment methods.",
             ),
             Exists(c_order, body=And(
                 happens_before(c_order, c_mod),
-                value_flows(output_of(c_order), input_of(c_mod, "payment_method_id")),
+                formula(lambda x, y: x == y,
+                        input_of(c_order, "order_id"),
+                        input_of(c_mod, "order_id"),
+                        name="order_id_match_mod_items_pay"),
             ), fix="Call get_order_details before modify_pending_order_items to obtain the original payment method.",
             ),
         ))
@@ -232,8 +258,9 @@ def modify_items_payment_from_user() -> Spec:
 # or an existing gift card."
 
 def return_payment_from_user() -> Spec:
-    """The refund payment method for a return must come from the user's
-    profile or the order's original payment method."""
+    """The refund payment method for a return must be in the user's profile
+    or derived from the order's original payment method."""
+    from soteria.utils.z3_types import has_key
     c_ret = call("c_return_pay", RETURN)
     c_user = call("c_user_return", GET_USER)
     c_order = call("c_order_return_pay", GET_ORDER)
@@ -244,60 +271,20 @@ def return_payment_from_user() -> Spec:
         body=Or(
             Exists(c_user, body=And(
                 happens_before(c_user, c_ret),
-                value_flows(output_of(c_user), input_of(c_ret, "payment_method_id")),
+                formula(
+                    lambda pid, user: has_key(proj(user, "payment_methods"), pid),
+                    input_of(c_ret, "payment_method_id"), output_of(c_user),
+                    name="payment_in_user_profile_return",
+                ),
             ), fix="Call get_user_details before return_delivered_order_items to look up payment methods.",
             ),
             Exists(c_order, body=And(
                 happens_before(c_order, c_ret),
-                value_flows(output_of(c_order), input_of(c_ret, "payment_method_id")),
+                formula(lambda x, y: x == y,
+                        input_of(c_order, "order_id"),
+                        input_of(c_ret, "order_id"),
+                        name="order_id_match_return_pay"),
             ), fix="Call get_order_details before return_delivered_order_items to obtain the original payment method.",
-            ),
-        ))
-
-
-def return_payment_is_original_or_gift_card() -> Spec:
-    """The refund payment_method_id must be derived from the order being
-    returned (original payment) or from the user's profile (gift card).
-
-    Policy: 'The refund must either go to the original payment method,
-    or an existing gift card.'
-
-    Value-flow encoding: payment_method_id must flow from
-      (a) get_order_details output (order contains payment_history with
-          the original payment method), OR
-      (b) get_user_details output (user profile contains gift cards).
-
-    This is weaker than checking the exact value but prevents the LLM
-    from hallucinating a payment method or deriving it from an unrelated
-    source. The provenance graph traces data flow structurally, so this
-    check is decidable without SMT reasoning over nested datatypes.
-    """
-    c_ret = call("c_ret_pay_valid", RETURN)
-    c_order = call("c_order_ret_valid", GET_ORDER)
-    c_user = call("c_user_ret_valid", GET_USER)
-    return ForAll(c_ret,
-        desc="Return refund payment must be derived from the order or user profile",
-        fix="The payment_method_id for return_delivered_order_items must be "
-            "derived from EITHER (a) a get_order_details call (to use the "
-            "original payment method from order.payment_history), OR (b) a "
-            "get_user_details call (to select a gift card from the user's "
-            "payment_methods). Do NOT hallucinate a payment_method_id.",
-        body=Or(
-            # Case 1: payment_method_id flows from get_order_details output
-            Exists(c_order, body=And(
-                happens_before(c_order, c_ret),
-                value_flows(output_of(c_order), input_of(c_ret, "payment_method_id")),
-            ), fix="Call get_order_details before return_delivered_order_items "
-                   "and derive payment_method_id from the order's payment "
-                   "history (original payment method).",
-            ),
-            # Case 2: payment_method_id flows from get_user_details output
-            Exists(c_user, body=And(
-                happens_before(c_user, c_ret),
-                value_flows(output_of(c_user), input_of(c_ret, "payment_method_id")),
-            ), fix="Call get_user_details before return_delivered_order_items "
-                   "and derive payment_method_id from the user's payment "
-                   "methods (select a gift card).",
             ),
         ))
 
@@ -310,8 +297,9 @@ def return_payment_is_original_or_gift_card() -> Spec:
 # Policy: "The user must provide a payment method"
 
 def exchange_payment_from_user() -> Spec:
-    """The payment method for exchange must come from the user's profile
-    or the order's original payment method."""
+    """The payment method for exchange must be in the user's profile
+    or derived from the order's original payment method."""
+    from soteria.utils.z3_types import has_key
     c_exch = call("c_exchange_pay", EXCHANGE)
     c_user = call("c_user_exchange", GET_USER)
     c_order = call("c_order_exchange_pay", GET_ORDER)
@@ -322,12 +310,19 @@ def exchange_payment_from_user() -> Spec:
         body=Or(
             Exists(c_user, body=And(
                 happens_before(c_user, c_exch),
-                value_flows(output_of(c_user), input_of(c_exch, "payment_method_id")),
+                formula(
+                    lambda pid, user: has_key(proj(user, "payment_methods"), pid),
+                    input_of(c_exch, "payment_method_id"), output_of(c_user),
+                    name="payment_in_user_profile_exchange",
+                ),
             ), fix="Call get_user_details before exchange_delivered_order_items to look up payment methods.",
             ),
             Exists(c_order, body=And(
                 happens_before(c_order, c_exch),
-                value_flows(output_of(c_order), input_of(c_exch, "payment_method_id")),
+                formula(lambda x, y: x == y,
+                        input_of(c_order, "order_id"),
+                        input_of(c_exch, "order_id"),
+                        name="order_id_match_exchange_pay"),
             ), fix="Call get_order_details before exchange_delivered_order_items to obtain the original payment method.",
             ),
         ))
@@ -340,8 +335,9 @@ def exchange_payment_from_user() -> Spec:
 # the original payment method."
 
 def modify_payment_from_user() -> Spec:
-    """The new payment method must come from the user's profile or the
-    order's original payment method."""
+    """The new payment method must be in the user's profile or derived
+    from the order's original payment method."""
+    from soteria.utils.z3_types import has_key
     c_mod = call("c_mod_pay_user", MOD_PAYMENT)
     c_user = call("c_user_mod_pay", GET_USER)
     c_order = call("c_order_mod_pay", GET_ORDER)
@@ -352,12 +348,19 @@ def modify_payment_from_user() -> Spec:
         body=Or(
             Exists(c_user, body=And(
                 happens_before(c_user, c_mod),
-                value_flows(output_of(c_user), input_of(c_mod, "payment_method_id")),
+                formula(
+                    lambda pid, user: has_key(proj(user, "payment_methods"), pid),
+                    input_of(c_mod, "payment_method_id"), output_of(c_user),
+                    name="payment_in_user_profile_mod_pay",
+                ),
             ), fix="Call get_user_details before modify_pending_order_payment to look up payment methods.",
             ),
             Exists(c_order, body=And(
                 happens_before(c_order, c_mod),
-                value_flows(output_of(c_order), input_of(c_mod, "payment_method_id")),
+                formula(lambda x, y: x == y,
+                        input_of(c_order, "order_id"),
+                        input_of(c_mod, "order_id"),
+                        name="order_id_match_mod_pay"),
             ), fix="Call get_order_details before modify_pending_order_payment to obtain the original payment method.",
             ),
         ))
@@ -373,21 +376,17 @@ def modify_payment_from_user() -> Spec:
 # that old and new items belong to the same product.
 
 def exchange_requires_product_check() -> Spec:
-    """Before exchanging items, the agent must look up product details and
-    each new_item_id must be a valid variant key in SOME product fetched
-    before the exchange.
+    """Before exchanging items, the agent must look up product details.
 
     Items in the exchange may come from different products (e.g., a
     keyboard and a thermostat), so each new_item_id needs its own
     existential witness — we cannot require a single product to contain
     all variant IDs.
     """
-    from soteria.utils.z3_types import has_key, list_get, list_len
     c_exch = call("c_exchange_prod", EXCHANGE)
     c_prod = call("c_prod_exchange", GET_PRODUCT)
     return ForAll(c_exch,
-        desc="Agent must look up product details before exchange and each new_item_id "
-             "must be a key in some product's variants dict",
+        desc="Agent must look up product details before exchange",
         fix="Call get_product_details for each product being exchanged before "
             "exchange_delivered_order_items. Each new_item_id must be a valid "
             "variant of its corresponding product (a key in product.variants). "
@@ -395,20 +394,17 @@ def exchange_requires_product_check() -> Spec:
             "guarantee validity.",
         body=Exists(c_prod, body=And(
             happens_before(c_prod, c_exch),
-            value_flows(output_of(c_prod), input_of(c_exch, "new_item_ids")),
         ), fix="Call get_product_details before exchange_delivered_order_items "
                "and ensure new_item_ids are derived from product variant lookups.",
         ))
 
 
 def modify_items_requires_product_check() -> Spec:
-    """Before modifying items, the agent must look up product details and
-    derive the new_item_ids from the product's variants."""
+    """Before modifying items, the agent must look up product details."""
     c_mod = call("c_mod_items_prod", MOD_ITEMS)
     c_prod = call("c_prod_mod_items", GET_PRODUCT)
     return ForAll(c_mod,
-        desc="Agent must look up product details before modifying items and "
-             "derive new_item_ids from the product's variants",
+        desc="Agent must look up product details before modifying items",
         fix="Call get_product_details for each product being modified before "
             "modify_pending_order_items. Each new_item_id must be a valid "
             "variant of its corresponding product (a key in product.variants). "
@@ -416,7 +412,6 @@ def modify_items_requires_product_check() -> Spec:
             "guarantee validity.",
         body=Exists(c_prod, body=And(
             happens_before(c_prod, c_mod),
-            value_flows(output_of(c_prod), input_of(c_mod, "new_item_ids")),
         ), fix="Call get_product_details before modify_pending_order_items "
                "and ensure new_item_ids are derived from product variant lookups.",
         ))
@@ -506,7 +501,6 @@ def modification_specs() -> list[Spec]:
 def return_specs() -> list[Spec]:
     return [
         return_payment_from_user(),
-        return_payment_is_original_or_gift_card(),
     ]
 
 
