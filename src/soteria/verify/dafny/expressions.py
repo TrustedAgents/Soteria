@@ -250,7 +250,14 @@ def _translate_select(expr: z3.ExprRef, args: list[z3.ExprRef], ctx: ExprContext
         dict_expr = array_expr.arg(0)
         return f"({_e(index, ctx)} in {_e(dict_expr, ctx)})"
 
-    # Generic array select (Lambda application)
+    # Lambda application: Select(Lambda([x], body), idx) → body[x := idx]
+    if z3.is_quantifier(array_expr) and array_expr.num_vars() == 1:
+        named = z3.Const("__lam_arg", array_expr.var_sort(0))
+        subst = z3.substitute_vars(array_expr.body(), named)
+        reduced = z3.simplify(z3.substitute(subst, (named, index)))
+        return _e(reduced, ctx)
+
+    # Generic array select
     return f"{_e(array_expr, ctx)}[{_e(index, ctx)}]"
 
 
@@ -374,23 +381,19 @@ def _try_translate_concat(
     then_branch = body.arg(1)
     else_branch = body.arg(2)
 
-    # cond: Var(0) < list_len(a)
+    # cond: Var(0) < len_a_expr
     if not (z3.is_app(cond) and cond.decl().kind() == z3.Z3_OP_LT):
         return None
     if not z3.is_var(cond.arg(0)):
         return None
-    len_a_expr = cond.arg(1)
-    if not (z3.is_app(len_a_expr) and len_a_expr.decl().name() == "list_len"):
-        return None
-    list_a = len_a_expr.arg(0)
 
-    # then: Select(list_elems(a), Var(0))
+    # then: Select(list_elems(a), Var(0)) — recover list_a from here
     if not (z3.is_app(then_branch) and then_branch.decl().kind() == z3.Z3_OP_SELECT):
         return None
     then_arr = then_branch.arg(0)
-    if not (z3.is_app(then_arr) and then_arr.decl().name() == "list_elems"
-            and then_arr.arg(0).eq(list_a)):
+    if not (z3.is_app(then_arr) and then_arr.decl().name() == "list_elems"):
         return None
+    list_a = then_arr.arg(0)
 
     # else: Select(list_elems(b), Var(0) - list_len(a))
     if not (z3.is_app(else_branch) and else_branch.decl().kind() == z3.Z3_OP_SELECT):
@@ -652,7 +655,14 @@ def _translate_quantifier(expr: z3.ExprRef, ctx: ExprContext) -> str:
     body_dfy = z3_expr_to_dafny(subst_body, ctx)
     binds = ", ".join(bindings)
     q = "forall" if is_forall else "exists"
-    return f"({q} {binds} :: {body_dfy})"
+
+    trigger = ""
+    if expr.num_patterns() > 0:
+        pat = expr.pattern(0)
+        terms = [z3.substitute_vars(pat.arg(k), *subs) for k in range(pat.num_args())]
+        trigger = " {:trigger " + ", ".join(z3_expr_to_dafny(t, ctx) for t in terms) + "}"
+
+    return f"({q} {binds}{trigger} :: {body_dfy})"
 
 
 def _try_unroll_concrete_quantifier(

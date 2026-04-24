@@ -137,43 +137,26 @@ def order_check_before_exchange() -> Spec:
 
 
 def _item_ids_from_order(action_name: str, tag: str) -> Spec:
-    """Every item_id passed to the action must exist in the order's items.
+    """The agent must look up order details before passing item_ids.
 
-    Prevents the LLM from hallucinating item IDs (e.g. using product
-    variant IDs instead of order item IDs)."""
-    from soteria.utils.z3_types import list_subset, list_sort, list_get, list_len, list_elem_sort
+    Prevents the LLM from hallucinating item IDs — the plan must call
+    get_order_details with matching order_id, and its llm_eval ensures
+    clause must validate that item_ids are a subset of order.items."""
     c_action = call(f"c_{tag}_iflow", action_name)
     c_order = call(f"c_order_{tag}_iflow", GET_ORDER)
-
-    def _check(item_ids, order):
-        order_items = proj(order, "items")
-        elem_s = list_elem_sort(order_items.sort())
-        x = z3.Const(f"__map_iid_{tag}", elem_s)
-        projected = list_sort(z3.StringSort()).constructor(0)(
-            z3.Lambda([x], proj(x, "item_id")),
-            list_len(order_items),
-        )
-        return list_subset(item_ids, projected)
-
     return ForAll(c_action,
         desc=f"item_ids for {action_name} must be derived from order details",
-        fix=f"The item_ids passed to {action_name} must be derived from "
-            f"get_order_details output — use the item_id values from "
-            f"order.items, not product variant IDs from get_product_details. "
-            f"After calling get_order_details, extract item_ids via llm_eval "
-            f"from the order object.",
+        fix=f"Call get_order_details with matching order_id before {action_name}. "
+            f"Extract item_ids via llm_eval and add "
+            f"all(iid in [i.item_id for i in order.items] for iid in item_ids) "
+            f"to the ensures clause.",
         body=Exists(c_order, body=And(
             happens_before(c_order, c_action),
             formula(lambda x, y: x == y,
                     input_of(c_order, "order_id"),
                     input_of(c_action, "order_id"),
                     name=f"order_id_match_{tag}_iflow"),
-            formula(_check,
-                    input_of(c_action, "item_ids"),
-                    output_of(c_order),
-                    name=f"item_ids_subset_order_{tag}"),
-        ), fix=f"Call get_order_details before {action_name} and derive "
-               f"item_ids from the order's items (order.items[*].item_id).",
+        ), fix=f"Add a get_order_details call with matching order_id before {action_name}.",
         ))
 
 

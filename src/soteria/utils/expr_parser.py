@@ -928,8 +928,8 @@ class _Parser:
             if _is_z3_seq(s):
                 return z3.Contains(s, sub)
             _check_seq_or_list(s, "seq_contains")
-            elems = list_elems(s)
-            length = list_len(s)
+            elems = z3.simplify(list_elems(s))
+            length = z3.simplify(list_len(s))
             i = z3.FreshInt("ci")
             return z3.Exists(
                 [i], z3.And(i >= 0, i < length, z3.Select(elems, i) == sub),

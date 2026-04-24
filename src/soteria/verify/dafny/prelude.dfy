@@ -45,6 +45,12 @@ function SeqIndexOf<T(==)>(s: seq<T>, elem: T, offset: int): int
   else SeqIndexOf(s, elem, offset + 1)
 }
 
+predicate SeqSubset<T(==)>(sub: seq<T>, sup: seq<T>)
+{
+  forall i {:trigger sub[i]} :: 0 <= i < |sub| ==>
+    exists j {:trigger sup[j]} :: 0 <= j < |sup| && sup[j] == sub[i]
+}
+
 function SeqReverse<T>(s: seq<T>): seq<T>
   ensures |SeqReverse(s)| == |s|
   ensures forall i :: 0 <= i < |s| ==> SeqReverse(s)[i] == s[|s| - 1 - i]

@@ -288,9 +288,12 @@ def list_subset(l1: z3.ExprRef, l2: z3.ExprRef) -> z3.BoolRef:
     """``True`` if every element of *l1* appears in *l2* (as a set).
 
     Useful for "cannot remove items — old items must still be present".
+    Simplifies accessor(constructor(...)) so that e.g.
+    ``list_len(list_map(..., s))`` reduces to ``list_len(s)``
+    rather than keeping the intermediate constructor wrapper.
     """
-    e1, n1 = list_elems(l1), list_len(l1)
-    e2, n2 = list_elems(l2), list_len(l2)
+    e1, n1 = z3.simplify(list_elems(l1)), z3.simplify(list_len(l1))
+    e2, n2 = z3.simplify(list_elems(l2)), z3.simplify(list_len(l2))
     i = z3.FreshInt("si")
     j = z3.FreshInt("sj")
     return z3.ForAll(
@@ -351,15 +354,15 @@ def list_map(
     """Build ``seq_map(lam, s)`` as a direct Lambda-backed ListArr.
 
     Returns a ListArr whose backing array is a Lambda that applies *lam*
-    to each element of *s*.  The solver reasons about the result natively
-    via ``Select(Lambda(...), j)`` simplification — no axioms needed.
+    to each element of *s*.  The body is simplified at construction time
+    to beta-reduce nested Lambda applications, ensuring that two
+    ``list_map`` calls with the same lambda and source produce
+    structurally identical Z3 expressions (modulo de Bruijn indices).
     """
     mk = list_sort(result_elem_sort).constructor(0)
     i = z3.FreshInt("mi")
-    return mk(
-        z3.Lambda([i], _apply_z3_lambda(lam, z3.Select(list_elems(s), i))),
-        list_len(s),
-    )
+    body = z3.simplify(_apply_z3_lambda(lam, z3.Select(list_elems(s), i)))
+    return mk(z3.Lambda([i], body), list_len(s))
 
 
 def list_mapi(
@@ -371,10 +374,8 @@ def list_mapi(
     """
     mk = list_sort(result_elem_sort).constructor(0)
     i = z3.FreshInt("mi")
-    return mk(
-        z3.Lambda([i], _apply_z3_lambda(lam, i, z3.Select(list_elems(s), i))),
-        list_len(s),
-    )
+    body = z3.simplify(_apply_z3_lambda(lam, i, z3.Select(list_elems(s), i)))
+    return mk(z3.Lambda([i], body), list_len(s))
 
 
 # ---- Axiomatized UF: seq_fold_left / seq_fold_lefti -----------------------
