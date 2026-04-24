@@ -798,10 +798,19 @@ def compile_plan(
 
         if tdef_action not in contracts:
             from soteria.utils.exceptions import UnrecoverableError
+            invoke_hint = ""
+            invoke_name = f"__invoke__{tdef_action}"
+            if invoke_name in contracts:
+                invoke_hint = (
+                    f"\n\nIt looks like '{tdef_action}' is a sub-plan, not a tool. "
+                    f"Use 'match invoke({tdef_action}, args): case accepted(...): ... case halted(): ...' "
+                    f"instead of 'call({tdef_action}, ...)'."
+                )
             logger.error(f"Transition {tdef.src} --[{tdef_action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
             raise UnrecoverableError(
                 f"Transition action {tdef_action!r} has no registered tool contract; cannot compile transition.\n"
                 f"Fix: use one of the available tools: {', '.join(contracts.keys())}. Check spelling of the tool name."
+                f"{invoke_hint}"
             )
 
         is_sub_plan = tdef.sub_plan_call is not None

@@ -179,3 +179,4 @@ class PlanDef:
     ensures: list[str] = field(default_factory=list)  # postcondition expression strings on inputs+outputs
     uses: list[str] = field(default_factory=list)  # sub-plan dependencies
     outputs: dict[str, str] = field(default_factory=dict)  # output var name → type string
+    state_descriptions: dict[str, str] = field(default_factory=dict)  # state_name → docstring
