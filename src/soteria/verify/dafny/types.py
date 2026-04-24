@@ -77,6 +77,14 @@ def z3_sort_to_dafny(sort: z3.SortRef, decls: DeclTracker) -> str:
     if isinstance(sort, z3.DatatypeSortRef):
         return _translate_datatype(sort, decls)
 
+    # --- Raw Array(Int, T) → seq<T> (from fields not wrapped in ListArr) ---
+    if kind == z3.Z3_ARRAY_SORT:
+        domain = sort.domain()
+        range_sort = sort.range()
+        if domain == z3.IntSort():
+            return f"seq<{z3_sort_to_dafny(range_sort, decls)}>"
+        return f"map<{z3_sort_to_dafny(domain, decls)}, {z3_sort_to_dafny(range_sort, decls)}>"
+
     raise ValueError(f"Unsupported Z3 sort for Dafny translation: {sort} (kind={kind})")
 
 

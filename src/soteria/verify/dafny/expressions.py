@@ -35,7 +35,12 @@ def z3_expr_to_dafny(expr: z3.ExprRef, ctx: ExprContext) -> str:
 
     # --- Literals ---
     if z3.is_int_value(expr):
-        return str(expr.as_long())
+        try:
+            return str(expr.as_long())
+        except ValueError as exc:
+            raise ValueError(
+                f"Z3 reports integer value but cannot convert: {expr.sexpr()[:200]}"
+            ) from exc
     if z3.is_rational_value(expr):
         r = expr.as_fraction()
         return f"({r.numerator}.0 / {r.denominator}.0)"
@@ -76,7 +81,13 @@ def z3_expr_to_dafny(expr: z3.ExprRef, ctx: ExprContext) -> str:
 def _translate_app(expr: z3.ExprRef, ctx: ExprContext) -> str:
     decl = expr.decl()
     kind = decl.kind()
-    name = decl.name()
+    try:
+        name = decl.name()
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError(
+            f"Cannot translate Z3 expression to Dafny: function declaration "
+            f"has non-decodable name (kind={kind}, expr={expr.sexpr()[:200]})"
+        ) from exc
     n = expr.num_args()
     args = [expr.arg(i) for i in range(n)]
 
