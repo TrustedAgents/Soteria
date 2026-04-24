@@ -834,11 +834,24 @@ def _build_ensures(plan: Plan, ctx: EmitterContext) -> list[str]:
 
 
 def _emit_hoisted_vars(plan: Plan, ctx: EmitterContext) -> list[str]:
-    """Declare all non-input plan variables at method top level."""
+    """Declare all non-input plan variables at method top level.
+
+    Input parameters that are reassigned in any transition are shadowed
+    with ``var x := x;`` — a standard Dafny pattern that creates a
+    mutable local at the method body level, visible to all state blocks.
+    """
     lines = []
     replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
-    declared: set[str] = set(plan.input_names) - replay_assigned
+    input_set: set[str] = set(plan.input_names) - replay_assigned
 
+    reassigned: set[str] = set()
+    for t in plan.transitions:
+        reassigned |= set(t.update.keys())
+    for vname in sorted(input_set & reassigned):
+        safe = _sanitize_dafny_id(vname)
+        lines.append(f"  var {safe} := {safe};")
+
+    declared = set(input_set)
     for state_label in plan.states:
         type_ctx = plan.typing_ctx.get(state_label, {})
         for vname, sort in type_ctx.items():

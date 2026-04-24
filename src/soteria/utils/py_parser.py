@@ -1653,6 +1653,13 @@ def _parse_plan_function(
         # Annotated assignment: var: type = value (inputs)
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             vname = stmt.target.id
+            if vname in outputs:
+                raise _error(
+                    f"'{vname}' is declared as both an output (in Outputs(...)) "
+                    f"and a top-level variable. Output variables cannot have "
+                    f"initial values — they must be assigned inside a state.",
+                    stmt, source,
+                )
             vtype = _annotation_to_type_str(stmt.annotation)
             variables[vname] = vtype
             input_names.append(vname)
