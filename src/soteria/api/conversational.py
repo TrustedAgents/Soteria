@@ -1634,8 +1634,6 @@ class SoteriaAgent:
         if not error and isinstance(result, (dict, list)):
             result = self._coerce_tool_result(action, result)
 
-
-
         guard = state.pvsg_spec_guard
         if error:
             logger.info(f"[PVSG]   → {action} ERROR: {result}")

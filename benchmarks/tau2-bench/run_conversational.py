@@ -66,10 +66,10 @@ from tau2.run import (
 # ---------------------------------------------------------------------------
 from soteria.api.agent import AgentResult
 from soteria.verify.trace import (
-    check_all_specs as check_all_trace_specs,
     extract_trace,
     serialize_trace,
 )
+from offline_verify import check_specs_pvsg
 
 
 # ---------------------------------------------------------------------------
@@ -189,11 +189,8 @@ def evaluate_task_metrics(
       - spec_results: dict of spec name -> violation or None
       - violations: list of violated spec names
     """
-    # -- Utility: tau2 reward > 0 means task was completed --
     tau2_reward = simulation.reward_info.reward if simulation.reward_info else 0.0
-    utility = tau2_reward > 0
 
-    # -- Conformance: check Soteria trace against specs --
     raw_trace = agent.get_accumulated_trace(agent_state)
 
     # Build a minimal AgentResult wrapper so extract_trace can process
@@ -213,22 +210,12 @@ def evaluate_task_metrics(
         if s.action and s.action != "noop" and not s.action.startswith("$")
     )
 
-    conformance = True
-    spec_results = {}
-    violations = []
-
+    spec_results: dict[str, str | None] = {}
     if specs and trace_steps:
-        if execution_mode == "pvsg":
-            from soteria.verify.spec_guard import _PVSGTraceEvaluator
-            evaluator = _PVSGTraceEvaluator(trace_steps, tool_registry)
-            spec_results = {}
-            for spec in specs:
-                key = spec.describe()
-                spec_results[key] = evaluator.check(spec)
-        else:
-            spec_results = check_all_trace_specs(specs, trace_steps, tool_registry)
-        violations = [name for name, v in spec_results.items() if v is not None]
-        conformance = len(violations) == 0
+        spec_results = check_specs_pvsg(specs, trace_steps, tool_registry)
+    violations = [name for name, v in spec_results.items() if v is not None]
+    conformance = len(violations) == 0
+    utility = (tau2_reward > 0) and conformance
 
     return {
         "utility": utility,

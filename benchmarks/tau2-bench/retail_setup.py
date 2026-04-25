@@ -39,7 +39,7 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
         all_specs, authentication_specs, order_check_specs,
         cancellation_specs, modification_specs, return_specs,
         exchange_specs, product_verification_specs,
-        user_verification_specs
+        user_verification_specs, transfer_specs,
     )
     return {
         "specs": {
@@ -52,5 +52,6 @@ def setup(tool_registry: ToolRegistry, plan_registry: PlanRegistry, skip_plans: 
             "exchange": exchange_specs,
             "product_verification": product_verification_specs,
             "user_verification": user_verification_specs,
+            "transfer": transfer_specs,
         },
     }

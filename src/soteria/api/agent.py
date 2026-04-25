@@ -751,7 +751,11 @@ class AgentLoop:
         else:
             plan = self.plan
             if self.verify:
-                self._verify_plan(plan, self.specs)
+                verify_plan(
+                    plan, specs=self.specs,
+                    backend=self.verification_backend,
+                    tool_registry=self.tool_registry,
+                )
 
         if plan is None:
             raise VerificationError("No verified plan feasible for execution.", spec="Verification")
@@ -1470,7 +1474,7 @@ class AgentLoop:
 
         logger.info(f"[TimeTravel] Plan fix #{self._tt_replan_count}: {error}")
 
-        # Set reference plan so _verify_plan checks structural compatibility
+        # Set reference plan so verification checks structural compatibility
         self._tt_reference_plan = old_pgas.plan
         try:
             self.plan = None
@@ -1659,12 +1663,6 @@ class AgentLoop:
         prev_error_sig: str | None = None  # Track error signature for loop detection
         consecutive_same_error = 0
         for attempt in range(num_retries):
-            # Backoff between retries to respect API rate limits
-            if attempt > 0:
-                import time as _time
-                backoff_s = min(2 ** (attempt - 1), 8)  # 1s, 2s, 4s, 8s cap
-                _time.sleep(backoff_s)
-
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
 
@@ -1713,30 +1711,6 @@ class AgentLoop:
             self._last_compiled_plan = result.plan
             self._last_plan_result = result
 
-            # Score this plan for PVSG fallback: count how many specs
-            # it can verify.  Keep the best across all retry attempts.
-            if self.specs and result.plan:
-                try:
-                    from soteria.verify.verifier import verify_plan_partial
-                    main_plan = result.plan.get("main") or next(iter(result.plan.values()))
-                    partial = verify_plan_partial(
-                        main_plan, self.specs,
-                        backend=self.verification_backend,
-                    )
-                    score = len(partial.verified_specs)
-                    if score > self._best_plan_score:
-                        self._best_plan_score = score
-                        self._best_compiled_plan = result.plan
-                        logger.debug(
-                            f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
-                        )
-                except Exception:
-                    pass
-
-            if not self.verify:
-                self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
-                return result.plan
-
             if check_main and not "main" in result.plan:
                 found_plans = list(result.plan.keys())
                 logger.warning(f"Plan generation failed (attempt {attempt + 1}): 'main' label not found in plan.")
@@ -1761,13 +1735,64 @@ class AgentLoop:
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain", attempt=attempt)
                 continue
 
-            # Verification — feed failure back and retry.
+            # Single verification pass via verify_plan_partial: runs
+            # well-formedness + Dafny/Z3 once, producing both the PVSG
+            # fallback score and per-spec pass/fail for retry feedback.
             try:
-                for plan in result.plan.values():
-                    self._verify_plan(plan, self.specs, trajectory_replay=trajectory_replay)
-                self._save_plan_json(planning_task, result, None, attempt=attempt)
-                self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
-                return result.plan
+                from soteria.verify.verifier import verify_plan_partial
+                vt0 = time.time()
+
+                # TimeTravel Tier 2: structural compatibility check
+                main_plan = result.plan.get("main") or next(iter(result.plan.values()))
+                if self._tt_reference_plan is not None and self._tt_initial_snapshot is not None:
+                    self._check_tt_structural_compat(main_plan)
+
+                partial = verify_plan_partial(
+                    main_plan, self.specs,
+                    backend=self.verification_backend,
+                    tool_registry=self.tool_registry,
+                )
+                self._telemetry.plan_verification_time_s += time.time() - vt0
+                from soteria.utils.compile import reset_solver
+                reset_solver()
+
+                # Update PVSG fallback best-plan tracking
+                score = len(partial.verified_specs)
+                if score > self._best_plan_score:
+                    self._best_plan_score = score
+                    self._best_compiled_plan = result.plan
+                    logger.debug(
+                        f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
+                    )
+
+                if not self.verify:
+                    self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
+                    return result.plan
+
+                if not partial.unverified_specs:
+                    logger.info(
+                        f"Plan verification succeeded ({self.verification_backend} backend)."
+                    )
+                    self._save_plan_json(planning_task, result, None, attempt=attempt)
+                    self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
+                    return result.plan
+
+                # Build a VerificationError from unverified_reasons for
+                # the retry loop feedback.
+                msgs = []
+                fixes = []
+                first_spec_label = "Safety"
+                for spec_obj, msg, fix in partial.unverified_reasons:
+                    msgs.append(msg)
+                    if fix:
+                        fixes.append(fix)
+                exc = VerificationError(
+                    "\n".join(msgs),
+                    spec=first_spec_label,
+                    fix="\n".join(fixes) if fixes else None,
+                )
+                raise exc
+
             except VerificationError as exc:
                 logger.warning(f"Plan verification failed (attempt {attempt + 1}): {exc}")
 
@@ -1845,68 +1870,46 @@ class AgentLoop:
         self._telemetry.planner_output_tokens = out
         self._telemetry.planner_attempts = self._planner_attempts
 
-    def _verify_plan(self, plan: Plan, specs: list[Spec], trajectory_replay=None) -> None:
-        """Run well-formedness checks; raise on failure.
-
-        Timing is accumulated into ``self._telemetry.plan_verification_time_s``.
-        """
-        plan_err_prefix = f"{plan.name} failed verification"
-        vt0 = time.time()
-        unrolled_plan = unroll_loops(plan, self.unrolling_bound)
-        try:
-            logger.info(f"Unrolled Plan\n{_plan_summary(unrolled_plan)}")
-
-            # TimeTravel Tier 2: if fixing a plan, verify structural
-            # compatibility with the snapshot FIRST (cheapest check).
-            if self._tt_reference_plan is not None and self._tt_initial_snapshot is not None:
-                snapshot = self._tt_initial_snapshot
-                issues = []
-                if snapshot.label not in plan.states:
-                    issues.append(
-                        f"Snapshot state '{snapshot.label}' not found in "
-                        f"the fixed plan. Available: {sorted(plan.states.keys())}."
-                    )
-                else:
-                    fixed_typing = plan.typing_ctx.get(snapshot.label, {})
-                    for var_name in snapshot.context:
-                        if var_name.startswith("$"):
-                            continue
-                        if var_name not in fixed_typing:
-                            issues.append(
-                                f"Variable '{var_name}' is missing at state "
-                                f"'{snapshot.label}'. Declare it in the "
-                                f"plan's inputs block."
-                            )
-                ref = self._tt_reference_plan
-                if ref.input_names and plan.input_names:
-                    missing = set(ref.input_names) - set(plan.input_names)
-                    if missing:
-                        issues.append(
-                            f"Missing input variables from the original "
-                            f"plan: {sorted(missing)}."
-                        )
-                if issues:
-                    raise VerificationError(
-                        f"{plan_err_prefix}: fixed plan is incompatible "
-                        f"with the execution snapshot.\n"
-                        + "\n".join(f"- {i}" for i in issues),
-                        spec="StructuralCompatibility",
-                        fix="The fixed plan must preserve the original "
-                            "state names and input variables. Do not "
-                            "rename or remove states or inputs — only "
-                            "modify guards, ensures clauses, or add new "
-                            "states.\n" + "\n".join(f"- {i}" for i in issues),
-                    )
-
-            verify_plan(
-                unrolled_plan,
-                specs=specs,
-                backend=self.verification_backend,
-                tool_registry=self.tool_registry,
-                unrolling_bound=None,
-                trajectory_replay=trajectory_replay,
+    def _check_tt_structural_compat(self, plan: Plan) -> None:
+        """TimeTravel Tier 2: verify structural compatibility with snapshot."""
+        if self._tt_reference_plan is None or self._tt_initial_snapshot is None:
+            return
+        prefix = f"{plan.name} failed verification"
+        snapshot = self._tt_initial_snapshot
+        issues = []
+        if snapshot.label not in plan.states:
+            issues.append(
+                f"Snapshot state '{snapshot.label}' not found in "
+                f"the fixed plan. Available: {sorted(plan.states.keys())}."
             )
-        finally:
-            self._telemetry.plan_verification_time_s += time.time() - vt0
-            from soteria.utils.compile import reset_solver
-            reset_solver()
+        else:
+            fixed_typing = plan.typing_ctx.get(snapshot.label, {})
+            for var_name in snapshot.context:
+                if var_name.startswith("$"):
+                    continue
+                if var_name not in fixed_typing:
+                    issues.append(
+                        f"Variable '{var_name}' is missing at state "
+                        f"'{snapshot.label}'. Declare it in the "
+                        f"plan's inputs block."
+                    )
+        ref = self._tt_reference_plan
+        if ref.input_names and plan.input_names:
+            missing = set(ref.input_names) - set(plan.input_names)
+            if missing:
+                issues.append(
+                    f"Missing input variables from the original "
+                    f"plan: {sorted(missing)}."
+                )
+        if issues:
+            raise VerificationError(
+                f"{prefix}: fixed plan is incompatible "
+                f"with the execution snapshot.\n"
+                + "\n".join(f"- {i}" for i in issues),
+                spec="StructuralCompatibility",
+                fix="The fixed plan must preserve the original "
+                    "state names and input variables. Do not "
+                    "rename or remove states or inputs — only "
+                    "modify guards, ensures clauses, or add new "
+                    "states.\n" + "\n".join(f"- {i}" for i in issues),
+            )
