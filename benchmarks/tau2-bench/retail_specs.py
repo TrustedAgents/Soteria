@@ -99,7 +99,8 @@ def order_id_format() -> Spec:
     return ForAll(c_order,
         desc="Order ID must start with '#'",
         fix="Ensure the order_id argument starts with '#'. "
-            "If the user provides an order ID without '#', prepend it.",
+            "If the user provides an order ID without '#', prepend it."
+            "Or, use a order_id.startswith('#') to check it before calling get_order_details.",
         body=formula(
             lambda oid: z3.PrefixOf(z3.StringVal("#"), oid),
             input_of(c_order, "order_id"),

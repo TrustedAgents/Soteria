@@ -211,6 +211,14 @@ def _ast_to_dsl(node: ast.expr, source: str) -> str:
         case ast.Call(func=ast.Name(id="any"), args=[gen]) if isinstance(gen, ast.GeneratorExp):
             return _convert_generator_builtin("seq_any", gen, source)
 
+        # -- s.startswith(prefix) → seq_prefixof(prefix, s) --
+        case ast.Call(func=ast.Attribute(value=obj, attr="startswith"), args=[prefix]):
+            return f"seq_prefixof({_ast_to_dsl(prefix, source)}, {_ast_to_dsl(obj, source)})"
+
+        # -- s.endswith(suffix) → seq_suffixof(suffix, s) --
+        case ast.Call(func=ast.Attribute(value=obj, attr="endswith"), args=[suffix]):
+            return f"seq_suffixof({_ast_to_dsl(suffix, source)}, {_ast_to_dsl(obj, source)})"
+
         # -- d.get(k, default) → dict_get_or(d, k, default) --
         case ast.Call(func=ast.Attribute(value=obj, attr="get"), args=args) if len(args) == 2:
             d = _ast_to_dsl(obj, source)
