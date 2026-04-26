@@ -18,12 +18,21 @@ from soteria.utils.compile import ToolRegistry, PlanRegistry, compile_plans, typ
 from soteria.utils.py_parser import parse_plans_py
 from soteria.utils.schemas import PlanDef, ToolDef
 from soteria.plan.plan import Plan
+from soteria.api.templates import get_template_for_task
 from loguru import logger
 
 DIR_PATH = Path(__file__).resolve().parent
 
 with open(os.path.join(DIR_PATH, "prompts", "plan_syntax.md")) as f:
     PLAN_DSL_FORMAT_PROMPT = f.read()
+
+# Load minimal syntax for Tier 1 (first attempt) - smaller prompt for faster generation
+_MINIMAL_SYNTAX_PATH = os.path.join(DIR_PATH, "prompts", "minimal_syntax.md")
+if os.path.isfile(_MINIMAL_SYNTAX_PATH):
+    with open(_MINIMAL_SYNTAX_PATH) as f:
+        MINIMAL_SYNTAX_PROMPT = f.read()
+else:
+    MINIMAL_SYNTAX_PROMPT = PLAN_DSL_FORMAT_PROMPT  # Fallback to full syntax
 
 # Load the minimal mistakes summary for base prompt (category-specific guidance loaded on-demand)
 _MISTAKES_SUMMARY_PATH = os.path.join(DIR_PATH, "prompts", "mistakes_summary.md")
@@ -310,6 +319,31 @@ _FIX_UNSUPPORTED_EXPR = (
     "construct — replace just that expression, not the whole plan."
 )
 
+_FIX_ACCEPTING_HALTING_INSIDE_STATE = (
+    "**Fix:** `accepting()` and `halting()` are TOP-LEVEL declarations, NOT statements inside states.\n\n"
+    "WRONG:\n"
+    "```python\n"
+    "@state\n"
+    "def done():\n"
+    "    accepting(result=x)  # Parser rejects this!\n"
+    "```\n\n"
+    "CORRECT:\n"
+    "```python\n"
+    "def main():\n"
+    "    @state\n"
+    "    def process():\n"
+    "        result = call(do_work, args)\n"
+    "        goto(done)  # Transition TO the terminal state\n"
+    "    \n"
+    "    @state\n"
+    "    def done():\n"
+    "        goto(done)  # Terminal states self-loop (required)\n"
+    "    \n"
+    "    accepting(done)  # Declare 'done' as terminal - OUTSIDE @state blocks\n"
+    "```\n"
+    "Key: `accepting(done)` declares that 'done' IS a terminal state. It goes at the end of main(), not inside @state."
+)
+
 
 def _match_parse_fix(error_str: str) -> str | None:
     """Return a fix-blurb for a single parse error message, or None."""
@@ -339,6 +373,8 @@ def _match_parse_fix(error_str: str) -> str | None:
         return _FIX_FOR_EACH
     if "Unsupported expression construct" in error_str or "are not supported in plan expressions" in error_str:
         return _FIX_UNSUPPORTED_EXPR
+    if "Unsupported statement" in error_str and ("accepting(" in error_str or "halting(" in error_str):
+        return _FIX_ACCEPTING_HALTING_INSIDE_STATE
     return None
 
 
@@ -816,6 +852,36 @@ When fixing a verifier error:
 - Do NOT repeat the same mistake.
 - Do NOT drop any input values from the user prompt.
 - All `accepting` states MUST complete every operation the user requested."""
+
+        # Tier 1: Minimal instructions for first attempt (faster, smaller prompt)
+        self._tier1_instructions = f"""\
+You are a plan generator. Given a task description, produce a plan as Python code.
+
+# Plan Syntax (Quick Reference)
+
+{MINIMAL_SYNTAX_PROMPT}
+
+# Available Tools
+
+{avail_tools}
+
+## Types
+
+{avail_types}
+
+## Custom Data Models
+
+{data_models_str}
+
+{examples_section}
+
+# Policy
+
+{self._policy_desc}"""
+
+        # Track which tier to use (1 = minimal, 2+ = full)
+        self._current_tier = 1
+
         self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])
 
@@ -831,11 +897,57 @@ When fixing a verifier error:
         if task_types:
             logger.debug(f"[Planner] Detected task types: {task_types}")
 
+        # Try to match a template for this task
+        template_prompt = get_template_for_task(task)
+        if template_prompt:
+            logger.info(f"[Planner] Matched template for task")
+            self._matched_template = True
+        else:
+            template_prompt = ""
+            self._matched_template = False
+
+        # Tier 2/3: Full instructions with task
         self._task_instructions = (
             self._base_instructions
             + task_guidance
+            + template_prompt
             + f"\n\n## Task\n{task}"
         )
+
+        # Tier 1: Minimal instructions with task and template (for first attempt)
+        self._tier1_task_instructions = (
+            self._tier1_instructions
+            + task_guidance
+            + template_prompt  # Templates are especially useful in tier 1
+            + f"\n\n## Task\n{task}"
+        )
+
+        # Reset tier for new task
+        self._current_tier = 1
+
+        # Start with tier 1 (minimal) instructions
+        self._predict.signature = self._predict.signature.with_instructions(
+            self._tier1_task_instructions
+        )
+        tier_info = "tier 1 (minimal)"
+        if self._matched_template:
+            tier_info += " + template"
+        logger.info(f"[Planner] Using {tier_info} prompt for first attempt")
+
+    def _escalate_tier(self, error_type: str) -> None:
+        """Escalate to higher tier based on error type.
+
+        Tier 1: Minimal syntax (first attempt)
+        Tier 2: Full syntax (parse/compile errors)
+        Tier 3: Full syntax + detailed guidance (verification errors)
+        """
+        if self._current_tier >= 2:
+            return  # Already at full tier
+
+        self._current_tier = 2
+        logger.info(f"[Planner] Escalating to tier 2 (full) prompt due to {error_type}")
+
+        # Switch to full instructions
         self._predict.signature = self._predict.signature.with_instructions(
             self._task_instructions
         )
@@ -887,12 +999,23 @@ When fixing a verifier error:
         -------
         PlannerResult
         """
-        logger.info(f"[Planner] Generating plan")
+        logger.info(f"[Planner] Generating plan (tier {self._current_tier})")
         self.plan_registry.reset()
 
-        # On retries, inject the error at the top of the instructions so it
-        # gets model attention before the 800-line DSL reference.
+        # On retries, escalate to full prompt and inject error guidance
         if verifier_msg:
+            # Determine error type for tier escalation
+            error_type = "unknown"
+            if "Parse error" in verifier_msg or "SyntaxError" in verifier_msg:
+                error_type = "parse"
+            elif "Expression error" in verifier_msg or "compile" in verifier_msg.lower():
+                error_type = "compile"
+            elif "verification" in verifier_msg.lower() or "Precondition" in verifier_msg:
+                error_type = "verification"
+
+            # Escalate to full prompt on any error
+            self._escalate_tier(error_type)
+
             predict = self._predict.deepcopy()
             predict.signature = predict.signature.with_instructions(
                 self._retry_instructions()
