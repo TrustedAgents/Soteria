@@ -303,6 +303,27 @@ def _to_z3_value(
         except (TypeError, ValueError, z3.Z3Exception):
             return None
 
+    # Dicts: coerce to a matching data model type before conversion
+    if isinstance(value, dict):
+        dict_keys = set(value.keys()) - {"__type__"}
+        for py_type, sort in typing_ctx.items():
+            if not isinstance(py_type, type) or not isinstance(sort, z3.DatatypeSortRef):
+                continue
+            try:
+                if hasattr(py_type, "model_validate"):
+                    coerced = py_type.model_validate(
+                        {k: v for k, v in value.items() if k != "__type__"}
+                    )
+                elif hasattr(py_type, "__dataclass_fields__"):
+                    coerced = py_type(
+                        **{k: v for k, v in value.items() if k != "__type__"}
+                    )
+                else:
+                    continue
+                return to_z3(coerced, sort)
+            except Exception:
+                continue
+
     # Lists: infer ListArr sort from element type
     if isinstance(value, (list, tuple)) and len(value) > 0:
         from soteria.utils.z3_types import list_sort
@@ -659,7 +680,7 @@ class _TraceEvaluator:
         typing_ctx = self.tool_registry.typing_ctx
         z3_values = [_to_z3_value(v, typing_ctx) for v in concrete_values]
         if any(v is None for v in z3_values):
-            logger.debug(
+            logger.warning(
                 f"Trace evaluator: cannot convert values to z3 for "
                 f"constraint '{spec.describe()}'"
             )
@@ -668,7 +689,7 @@ class _TraceEvaluator:
         try:
             pred = spec.predicate(*z3_values)
         except (AttributeError, z3.Z3Exception, TypeError, ValueError) as exc:
-            logger.debug(
+            logger.warning(
                 f"Trace evaluator: predicate raised {type(exc).__name__}: {exc} for "
                 f"constraint '{spec.describe()}'; "
                 f"z3 sorts: {[v.sort().name() for v in z3_values]}"

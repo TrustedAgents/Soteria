@@ -284,6 +284,16 @@ def check_tauto(expr: z3.ExprRef) -> bool:
         return s.check() == z3.unsat
 
 def to_z3(value: Any, sort: z3.SortRef) -> z3.ExprRef:
+    """Convert a concrete Python value to a Z3 expression of the given sort.
+
+    .. note::
+
+       Custom datatype sorts require *value* to be a data-model instance
+       (Pydantic ``BaseModel`` or ``dataclass``) — raw ``dict`` values are
+       **not** coerced automatically.  Callers that deal with JSON-origin
+       dicts (e.g. the trace evaluator) must coerce them to the appropriate
+       model type before calling this function.
+    """
     if isinstance(value, z3.ExprRef):
         if value.sort() != sort:
             raise TypeError(f"Z3 expression {value} has sort {value.sort()}, expected {sort}")

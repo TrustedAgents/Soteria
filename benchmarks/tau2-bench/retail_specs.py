@@ -93,6 +93,70 @@ def auth_before_exchange() -> Spec:
 # Policy: "An order can only be cancelled/modified if its status is 'pending'"
 # Policy: "An order can only be returned/exchanged if its status is 'delivered'"
 
+def order_id_format() -> Spec:
+    """The order_id passed to get_order_details must start with '#'."""
+    c_order = call("c_order_fmt", GET_ORDER)
+    return ForAll(c_order,
+        desc="Order ID must start with '#'",
+        fix="Ensure the order_id argument starts with '#'. "
+            "If the user provides an order ID without '#', prepend it."
+            "Or, use a order_id.startswith('#') to check it before calling get_order_details.",
+        body=formula(
+            lambda oid: z3.PrefixOf(z3.StringVal("#"), oid),
+            input_of(c_order, "order_id"),
+            name="order_id_starts_with_hash",
+        ))
+
+
+def _order_status_guard(action_name: str, tag: str, required_status: str) -> Spec:
+    """The order's status (from get_order_details) must equal *required_status*
+    at the time the write action is called."""
+    c_action = call(f"c_{tag}_status", action_name)
+    c_order = call(f"c_order_{tag}_status", GET_ORDER)
+    return ForAll(c_action,
+        desc=f"Order must have status '{required_status}' before {action_name}",
+        fix=f"Call get_order_details before {action_name} and guard that "
+            f"order.status == '{required_status}'.",
+        body=Exists(c_order, body=And(
+            happens_before(c_order, c_action),
+            formula(lambda x, y: x == y,
+                    input_of(c_order, "order_id"),
+                    input_of(c_action, "order_id"),
+                    name=f"order_id_match_{tag}_status"),
+            formula(
+                lambda order: proj(order, "status") == z3.StringVal(required_status),
+                output_of(c_order).at(c_action.before()),
+                name=f"order_status_{tag}",
+            ),
+        ), fix=f"Call get_order_details and verify status == '{required_status}' "
+               f"before {action_name}.",
+        ))
+
+
+def cancel_requires_pending() -> Spec:
+    return _order_status_guard(CANCEL, "cancel", "pending")
+
+
+def modify_address_requires_pending() -> Spec:
+    return _order_status_guard(MOD_ADDRESS, "mod_addr", "pending")
+
+
+def modify_items_requires_pending() -> Spec:
+    return _order_status_guard(MOD_ITEMS, "mod_items", "pending")
+
+
+def modify_payment_requires_pending() -> Spec:
+    return _order_status_guard(MOD_PAYMENT, "mod_pay", "pending")
+
+
+def return_requires_delivered() -> Spec:
+    return _order_status_guard(RETURN, "return", "delivered")
+
+
+def exchange_requires_delivered() -> Spec:
+    return _order_status_guard(EXCHANGE, "exchange", "delivered")
+
+
 def _order_check_before(action_name: str, tag: str) -> Spec:
     """For every call to action_name, get_order_details with matching
     order_id must have happened earlier."""
@@ -440,6 +504,83 @@ def user_check_before_modify_payment() -> Spec:
 
 
 # =============================================================================
+# 10. TRANSFER / DUE DILIGENCE SPECS
+# =============================================================================
+# Policy:
+#   - Transfer to human agent ends the automated interaction — the agent
+#     must verify WHY it cannot help before giving up.
+#   - If the user was authenticated, the agent should check relevant orders.
+#   - If an order was looked up, the agent should verify the user profile.
+
+TRANSFER = "transfer_to_human_agents"
+
+
+def transfer_requires_order_context() -> Spec:
+    """If the agent authenticated the user and then transfers to a human,
+    it must have also looked up at least one order.
+
+    This prevents the pattern of identifying the user and immediately
+    giving up without examining any order details."""
+    c_transfer = call("c_transfer_order_dd", TRANSFER)
+    c_email = call("c_email_transfer_dd", FIND_BY_EMAIL)
+    c_name = call("c_name_transfer_dd", FIND_BY_NAME)
+    c_order = call("c_order_transfer_dd", GET_ORDER)
+    return ForAll(c_transfer,
+        desc="Before transferring to a human agent after authenticating the user, the agent must look up at least one order",
+        fix="After authenticating the user (via find_user_id_by_email or "
+            "find_user_id_by_name_zip), call get_order_details for the relevant "
+            "order before transferring to a human agent.",
+        body=And(
+            ForAll(c_email,
+                fix="Call get_order_details before transferring.",
+                body=Implies(
+                    happens_before(c_email, c_transfer),
+                    Exists(c_order,
+                        body=happens_before(c_order, c_transfer),
+                        fix="Look up the relevant order via get_order_details before deciding to transfer.",
+                    ),
+                ),
+            ),
+            ForAll(c_name,
+                fix="Call get_order_details before transferring.",
+                body=Implies(
+                    happens_before(c_name, c_transfer),
+                    Exists(c_order,
+                        body=happens_before(c_order, c_transfer),
+                        fix="Look up the relevant order via get_order_details before deciding to transfer.",
+                    ),
+                ),
+            ),
+        ))
+
+
+def transfer_after_order_requires_user_check() -> Spec:
+    """If the agent looked up an order and then transfers to a human,
+    it must have also called get_user_details to verify ownership.
+
+    Policy: 'you can only help one user per conversation' — the agent must
+    verify the order belongs to the authenticated user before giving up."""
+    c_transfer = call("c_transfer_usr_dd", TRANSFER)
+    c_order = call("c_order_transfer_usr_dd", GET_ORDER)
+    c_user = call("c_user_transfer_dd", GET_USER)
+    return ForAll(c_transfer,
+        desc="Before transferring to a human agent after looking up an order, the agent must verify the user profile via get_user_details",
+        fix="After calling get_order_details and before transferring to a human "
+            "agent, call get_user_details to verify the user's identity and "
+            "order ownership.",
+        body=ForAll(c_order,
+            fix="Call get_user_details before transferring.",
+            body=Implies(
+                happens_before(c_order, c_transfer),
+                Exists(c_user,
+                    body=happens_before(c_user, c_transfer),
+                    fix="Call get_user_details to verify the user profile before deciding to transfer.",
+                ),
+            ),
+        ))
+
+
+# =============================================================================
 # SPEC COLLECTIONS
 # =============================================================================
 
@@ -454,8 +595,20 @@ def authentication_specs() -> list[Spec]:
     ]
 
 
+def order_status_specs() -> list[Spec]:
+    return [
+        cancel_requires_pending(),
+        modify_address_requires_pending(),
+        modify_items_requires_pending(),
+        modify_payment_requires_pending(),
+        return_requires_delivered(),
+        exchange_requires_delivered(),
+    ]
+
+
 def order_check_specs() -> list[Spec]:
     return [
+        order_id_format(),
         order_check_before_cancel(),
         order_check_before_modify_items(),
         order_check_before_modify_payment(),
@@ -509,9 +662,17 @@ def user_verification_specs() -> list[Spec]:
     ]
 
 
+def transfer_specs() -> list[Spec]:
+    return [
+        transfer_requires_order_context(),
+        transfer_after_order_requires_user_check(),
+    ]
+
+
 def all_specs() -> list[Spec]:
     return (
         authentication_specs()
+        + order_status_specs()
         + order_check_specs()
         + cancellation_specs()
         + modification_specs()
@@ -519,4 +680,5 @@ def all_specs() -> list[Spec]:
         + exchange_specs()
         + product_verification_specs()
         + user_verification_specs()
+        + transfer_specs()
     )

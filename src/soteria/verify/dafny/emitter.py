@@ -681,6 +681,18 @@ def _emit_trajectory_replay(
                 lines.append(f"{indent}    {pu}")
         lines.append(f"{indent});")
 
+        # Pin opaque axiom-method result to concrete replay value so
+        # Dafny can reason about result fields (e.g. reservation.flights).
+        if step.result_concrete is not None:
+            try:
+                result_literal = _val_to_dafny(
+                    step.result_concrete, contract.result.sort(),
+                    ctx.expr_ctx,
+                )
+                lines.append(f"{indent}assume {result_var} == {result_literal};")
+            except (TypeError, ValueError, z3.Z3Exception):
+                pass
+
         # Ghost index hints.
         log = f"gs.log_{safe}"
         idx_var = f"gi_{safe}_replay_{i}"
