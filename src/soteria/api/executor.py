@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import dspy
+from loguru import logger
 
 from soteria.plan.transition import Val, Var
 
@@ -160,6 +161,17 @@ class Executor(dspy.Module):
                 available_actions=actions_str,
             )
             last_pred = pred
+
+            # Handle None or empty tool_name (model didn't return expected fields)
+            if pred.tool_name is None:
+                logger.warning("[Executor] Model returned None for tool_name, treating as text-only")
+                self.trace.messages.append({
+                    "plan_context": plan_context,
+                    "available_actions": actions_str,
+                    **pred,
+                })
+                return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response or "")
+
             raw_name = pred.tool_name.strip()
 
             if raw_name == "__none__":
@@ -259,30 +271,23 @@ def build_pvsg_static_instructions(
 class _PVSGStepSignature(dspy.Signature):
     """One step of a spec-guarded executor using the plan as guidance."""
 
+    task: str = dspy.InputField(
+        desc="The task objective and available tools."
+    )
     plan_and_context: str = dspy.InputField(
         desc="Current plan worklist and execution context."
     )
     feedback: str = dspy.InputField(
-        desc="[RESULT], [BLOCKED], or [ERROR] from the previous step. Empty on first step."
+        desc="Result or error from the previous step. Empty on first step."
     )
-    history: dspy.History = dspy.InputField(
-        desc="Interaction history so far."
-    )
-    response: str = dspy.OutputField(
-        desc="Brief reasoning: which plan step are you doing, what branch condition applies, and what data are you using."
+    reasoning: str = dspy.OutputField(
+        desc="Step-by-step reasoning about what to do next."
     )
     tool_name: str = dspy.OutputField(
-        desc=(
-            "Name of the tool to call next.  "
-            "Use '__done__' when the task is complete.  "
-            "Use '__none__' for a text-only response."
-        )
+        desc="Name of the tool to call, or '__done__' if task is complete."
     )
     tool_args_json: str = dspy.OutputField(
-        desc=(
-            "JSON object of NAMED arguments for the tool.  "
-            "Example: {\"user_id\": \"usr_123\", \"amount\": 50}"
-        )
+        desc="JSON object of arguments for the tool, or '{}' if done."
     )
 
 
@@ -299,7 +304,8 @@ class PVSGExecutor(dspy.Module):
         self._predict = dspy.Predict(_PVSGStepSignature)
         if lm is not None:
             self._predict.lm = lm
-        self.trace = dspy.History(messages=[])
+        self.trace: list[dict] = []
+        self._task_instructions = ""
 
     def set_static_instructions(
         self,
@@ -315,6 +321,7 @@ class PVSGExecutor(dspy.Module):
         self._predict.signature = self._predict.signature.with_instructions(
             instructions
         )
+        self._task_instructions = instructions
 
     def forward(
         self,
@@ -323,31 +330,56 @@ class PVSGExecutor(dspy.Module):
         **_kwargs,
     ) -> ToolCallPrediction:
         active_feedback = system_msg
+        none_retries = 0
+        max_none_retries = 2  # Retry up to 2 times if tool_name is None
+
         for attempt in range(_MAX_JSON_RETRIES + 1):
             pred = self._predict(
+                task=self._task_instructions,
                 plan_and_context=plan_and_context,
                 feedback=active_feedback,
-                history=self.trace,
             )
+
+            # Handle None or empty tool_name (model didn't return expected fields)
+            if pred.tool_name is None:
+                none_retries += 1
+                if none_retries <= max_none_retries:
+                    logger.warning(f"[PVSGExecutor] Model returned None for tool_name (retry {none_retries}/{max_none_retries})")
+                    active_feedback = (
+                        "You must provide a tool_name. Either:\n"
+                        "1. Name a tool from the available tools list\n"
+                        "2. Use '__done__' if the task is complete\n"
+                        "Please try again with a valid tool_name."
+                    )
+                    continue
+                # After retries exhausted, treat as done
+                logger.warning("[PVSGExecutor] Model returned None for tool_name after retries, treating as done")
+                self.trace.append({"pred": str(pred)})
+                return ToolCallPrediction(
+                    tool_name="__done__",
+                    tool_args=None,
+                    text=getattr(pred, "reasoning", "") or "",
+                )
+
             raw_name = pred.tool_name.strip()
 
             if raw_name in ("__none__", "__done__"):
-                self.trace.messages.append(dict(pred))
+                self.trace.append({"tool_name": raw_name, "reasoning": getattr(pred, "reasoning", "")})
                 return ToolCallPrediction(
                     tool_name=raw_name if raw_name == "__done__" else None,
                     tool_args=None,
-                    text=pred.response,
+                    text=getattr(pred, "reasoning", ""),
                 )
 
             try:
                 args_dict: dict[str, Any] = json.loads(pred.tool_args_json)
                 if not isinstance(args_dict, dict):
                     raise ValueError("Expected a JSON object (e.g. {\"key\": \"value\"})")
-                self.trace.messages.append(dict(pred))
+                self.trace.append({"tool_name": raw_name, "args": args_dict, "reasoning": getattr(pred, "reasoning", "")})
                 return ToolCallPrediction(
                     tool_name=raw_name,
                     tool_args=tuple(args_dict.values()),
-                    text=pred.response,
+                    text=getattr(pred, "reasoning", ""),
                 )
             except (json.JSONDecodeError, ValueError) as exc:
                 if attempt < _MAX_JSON_RETRIES:
@@ -357,9 +389,9 @@ class PVSGExecutor(dspy.Module):
                         f'{{\"param_name\": \"value\"}}.'
                     )
                     continue
-                self.trace.messages.append(dict(pred))
+                self.trace.append({"error": str(exc)})
                 return ToolCallPrediction(
-                    tool_name=None, tool_args=None, text=pred.response
+                    tool_name=None, tool_args=None, text=getattr(pred, "reasoning", "")
                 )
 
         return ToolCallPrediction(tool_name=None, tool_args=None, text="")
@@ -367,12 +399,7 @@ class PVSGExecutor(dspy.Module):
     @property
     def last_named_args(self) -> dict[str, Any] | None:
         """Return the named args dict from the last prediction, if any."""
-        if not self.trace.messages:
+        if not self.trace:
             return None
-        last = self.trace.messages[-1]
-        raw = last.get("tool_args_json", "")
-        try:
-            d = json.loads(raw)
-            return d if isinstance(d, dict) else None
-        except Exception:
-            return None
+        last = self.trace[-1]
+        return last.get("args")

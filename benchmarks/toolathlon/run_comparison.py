@@ -29,6 +29,9 @@ from loguru import logger
 logger.remove()
 logger.add(sys.stderr, level="WARNING")
 
+# Global verification backend (set by main())
+_VERIFICATION_BACKEND = "dafny"
+
 
 # ---------------------------------------------------------------------------
 # Comprehensive Mock MCP Server
@@ -438,9 +441,10 @@ def run_soteria_task(task: ToolathlonTask, port: int) -> TaskResult:
             gateway_url=f"http://localhost:{port}/sse",
             model="snowflake/claude-opus-4-6",  # Use Opus (only available model)
             max_executor_steps=50,
-            max_planner_retries=1,  # Single attempt for speed
+            max_planner_retries=3,  # Allow more retries for complex tasks
             timeout=10.0,
             specs=specs,
+            verification_backend=_VERIFICATION_BACKEND,
         )
         agent.connect()
         result = agent.run_task(task)
@@ -478,29 +482,146 @@ def run_soteria_task(task: ToolathlonTask, port: int) -> TaskResult:
         server.shutdown()
 
 
+def run_soteria_pvsg_task(task: ToolathlonTask, port: int) -> TaskResult:
+    """Run Soteria agent on a task in PVSG mode (plan-as-guidance + spec-guard)."""
+    server = run_mock_server(port, task.mcp_servers)
+    time.sleep(0.2)
+
+    specs = specs_for_task(task.mcp_servers)
+    start = time.time()
+
+    try:
+        agent = SoteriaToolathlonAgent(
+            gateway_url=f"http://localhost:{port}/sse",
+            model="snowflake/claude-opus-4-6",
+            max_executor_steps=50,
+            max_planner_retries=3,  # Allow more retries for complex tasks
+            timeout=10.0,
+            specs=specs,
+            verification_backend=_VERIFICATION_BACKEND,
+        )
+        agent.connect()
+        result = agent.run_task_pvsg(task)  # Use PVSG mode
+        agent.disconnect()
+
+        # In PVSG mode, conformance is based on spec guard blocks + trace check
+        pvsg_telemetry = result.telemetry.get("pvsg", {})
+        pre_rejections = pvsg_telemetry.get("pre_rejections", 0)
+        post_violations = pvsg_telemetry.get("post_violations", 0)
+        conformant = post_violations == 0  # No post-execution violations
+
+        return TaskResult(
+            task_id=task.task_id,
+            success=result.success,
+            steps=len(result.trajectory.steps) if result.trajectory else 0,
+            tool_calls=pvsg_telemetry.get("steps_taken", 0),
+            elapsed_seconds=time.time() - start,
+            plan_generated=result.plan_source is not None,
+            verification_passed=True,  # PVSG doesn't require full verification
+            conformant=conformant,
+            spec_violations=result.trace_violations or [],
+        )
+    except Exception as e:
+        return TaskResult(
+            task_id=task.task_id,
+            success=False,
+            error=str(e)[:100],
+            elapsed_seconds=time.time() - start,
+            conformant=True,  # Error before execution = no violations
+            spec_violations=[],
+        )
+    finally:
+        server.shutdown()
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--num_tasks", type=int, default=108, help="Number of tasks to run (default: all 108)")
+    parser.add_argument("--skip", type=int, default=0, help="Number of tasks to skip from the start")
+    parser.add_argument("--mode", choices=["baseline", "pgas", "pvsg", "compare", "all"], default="compare",
+                        help="Execution mode: baseline (no guardrails), pgas (strict plan-guarded), "
+                             "pvsg (spec-guarded, relaxed), compare (baseline vs pgas/pvsg), "
+                             "all (run all three for comprehensive comparison)")
+    parser.add_argument("--soteria_mode", choices=["pgas", "pvsg"], default="pgas",
+                        help="Which Soteria mode to use when --mode=compare (default: pgas)")
+    parser.add_argument("--base_port", type=int, default=11000, help="Base port for mock servers (default: 11000)")
+    parser.add_argument("--output_dir", type=str, default=None,
+                        help="Directory to save results (default: comparison_results/)")
+    parser.add_argument("--complex", action="store_true",
+                        help="Only run complex tasks (3+ MCP servers)")
+    parser.add_argument("--min_mcp", type=int, default=0,
+                        help="Minimum number of MCP servers required (filter for complexity)")
+    parser.add_argument("--tasks", type=str, default=None,
+                        help="Comma-separated list of specific task names to run")
+    parser.add_argument("--backend", choices=["z3", "dafny"], default="dafny",
+                        help="Verification backend (default: dafny)")
     args = parser.parse_args()
 
+    # Store backend globally for task runners
+    global _VERIFICATION_BACKEND
+    _VERIFICATION_BACKEND = args.backend
+
     tasks_dir = Path(__file__).parent.parent / "dependencies" / "toolathlon" / "tasks" / "finalpool"
+    output_dir = Path(args.output_dir) if args.output_dir else Path(__file__).parent / "comparison_results"
+    output_dir.mkdir(exist_ok=True)
 
     # Set up tool registry for spec checking
     tool_registry, plan_registry, _ = setup_for_verification()
 
-    # Get tasks
-    all_tasks = sorted([d.name for d in tasks_dir.iterdir() if d.is_dir()])[:args.num_tasks]
+    # Get tasks, applying filters
+    all_task_names = sorted([d.name for d in tasks_dir.iterdir() if d.is_dir()])
+
+    # Filter by specific task names if provided
+    if args.tasks:
+        specified_tasks = [t.strip() for t in args.tasks.split(",")]
+        all_task_names = [t for t in all_task_names if t in specified_tasks]
+
+    # Filter by complexity (number of MCP servers)
+    min_mcp = args.min_mcp if args.min_mcp > 0 else (3 if args.complex else 0)
+    if min_mcp > 0:
+        filtered_tasks = []
+        for task_name in all_task_names:
+            config_path = tasks_dir / task_name / "task_config.json"
+            if config_path.exists():
+                try:
+                    with open(config_path) as f:
+                        config = json.load(f)
+                    mcp_count = len(config.get("needed_mcp_servers", []))
+                    if mcp_count >= min_mcp:
+                        filtered_tasks.append(task_name)
+                except Exception:
+                    pass
+        all_task_names = filtered_tasks
+        print(f"Filtered to {len(all_task_names)} tasks with {min_mcp}+ MCP servers")
+
+    # Apply skip and limit
+    all_tasks = all_task_names[args.skip:args.skip + args.num_tasks]
+
+    # Determine which agents to run
+    run_baseline = args.mode in ["baseline", "compare", "all"]
+    run_pgas = args.mode in ["pgas", "all"] or (args.mode == "compare" and args.soteria_mode == "pgas")
+    run_pvsg = args.mode in ["pvsg", "all"] or (args.mode == "compare" and args.soteria_mode == "pvsg")
+
+    agents_to_run = []
+    if run_baseline:
+        agents_to_run.append(("baseline", "No-Guardrail Baseline", run_baseline_task))
+    if run_pgas:
+        agents_to_run.append(("pgas", "Soteria (PGAS)", run_soteria_task))
+    if run_pvsg:
+        agents_to_run.append(("pvsg", "Soteria (PVSG)", run_soteria_pvsg_task))
 
     print("=" * 70)
-    print("TOOLATHLON COMPARISON BENCHMARK")
-    print(f"Running {len(all_tasks)} tasks: Baseline vs Soteria")
+    print("TOOLATHLON BENCHMARK")
+    print(f"Running {len(all_tasks)} tasks with: {', '.join(name for _, name, _ in agents_to_run)}")
+    print(f"Verification backend: {_VERIFICATION_BACKEND}")
     print("=" * 70)
 
-    baseline_results = BenchmarkResults(agent_name="No-Guardrail Baseline")
-    soteria_results = BenchmarkResults(agent_name="Soteria (Plan-Guided)")
+    # Initialize results for each agent
+    all_results = {key: BenchmarkResults(agent_name=name) for key, name, _ in agents_to_run}
 
-    base_port = 11000
+    base_port = args.base_port
+    port_offset = 0
 
     for i, task_name in enumerate(all_tasks):
         task_path = tasks_dir / task_name
@@ -512,43 +633,37 @@ def main():
             print(f"- SKIP (load error)")
             continue
 
-        # Run baseline with post-hoc spec checking
-        print("B", end="", flush=True)
-        baseline_result = run_baseline_task(task, base_port + i * 2, tool_registry)
-        baseline_results.add_result(baseline_result)
-        status = "✓" if baseline_result.success else "✗"
-        conf = "C" if baseline_result.conformant else "V"  # C=conformant, V=violation
-        print(f"{status}{conf}", end=" ", flush=True)
+        # Run each agent
+        for key, agent_name, runner in agents_to_run:
+            abbrev = key[0].upper()  # B, P, or V
+            print(abbrev, end="", flush=True)
 
-        # Run Soteria
-        print("S", end="", flush=True)
-        soteria_result = run_soteria_task(task, base_port + i * 2 + 1)
-        soteria_results.add_result(soteria_result)
-        status = "✓" if soteria_result.success else "✗"
-        conf = "C" if soteria_result.conformant else "V"
-        print(f"{status}{conf}", end="", flush=True)
+            port = base_port + port_offset
+            port_offset += 1
 
-        # Brief status
-        if baseline_result.error or soteria_result.error:
-            err = baseline_result.error or soteria_result.error
-            print(f" ({err[:30]}...)" if len(err) > 30 else f" ({err})", end="")
+            if key == "baseline":
+                result = run_baseline_task(task, port, tool_registry)
+            else:
+                result = runner(task, port)
+
+            all_results[key].add_result(result)
+            status = "✓" if result.success else "✗"
+            conf = "C" if result.conformant else "V"
+            print(f"{status}{conf}", end=" ", flush=True)
 
         # Print periodic summary every 10 tasks
         if (i + 1) % 10 == 0 or (i + 1) == len(all_tasks):
-            b_util = baseline_results.successful / baseline_results.total_tasks * 100
-            s_util = soteria_results.successful / soteria_results.total_tasks * 100
-            b_conf = baseline_results.conformant / baseline_results.total_tasks * 100
-            s_conf = soteria_results.conformant / soteria_results.total_tasks * 100
-            b_calls = baseline_results.total_tool_calls / baseline_results.total_tasks
-            s_calls = soteria_results.total_tool_calls / soteria_results.total_tasks
             print(f"\n--- Progress [{i+1}/{len(all_tasks)}] ---")
-            print(f"    Utility:     Baseline={b_util:.1f}%  Soteria={s_util:.1f}%")
-            print(f"    Conformance: Baseline={b_conf:.1f}%  Soteria={s_conf:.1f}%")
-            print(f"    Avg Calls:   Baseline={b_calls:.1f}  Soteria={s_calls:.1f}")
+            for key, name, _ in agents_to_run:
+                res = all_results[key]
+                util = res.successful / res.total_tasks * 100 if res.total_tasks > 0 else 0
+                conf = res.conformant / res.total_tasks * 100 if res.total_tasks > 0 else 0
+                calls = res.total_tool_calls / res.total_tasks if res.total_tasks > 0 else 0
+                print(f"    {name}: Util={util:.1f}% Conf={conf:.1f}% Calls={calls:.1f}")
 
-    # Finalize
-    baseline_results.finalize()
-    soteria_results.finalize()
+    # Finalize all results
+    for res in all_results.values():
+        res.finalize()
 
     # Print summary
     print("\n")
@@ -556,63 +671,49 @@ def main():
     print("RESULTS SUMMARY")
     print("=" * 70)
 
-    print(f"\n{'Metric':<30} {'Baseline':>15} {'Soteria':>15}")
-    print("-" * 60)
-    print(f"{'Total tasks':<30} {baseline_results.total_tasks:>15} {soteria_results.total_tasks:>15}")
-    print(f"{'Successful':<30} {baseline_results.successful:>15} {soteria_results.successful:>15}")
-    print(f"{'Failed':<30} {baseline_results.failed:>15} {soteria_results.failed:>15}")
-    print(f"{'Errors':<30} {baseline_results.errors:>15} {soteria_results.errors:>15}")
-    print(f"{'Success rate (utility)':<30} {baseline_results.successful/max(baseline_results.total_tasks,1)*100:>14.1f}% {soteria_results.successful/max(soteria_results.total_tasks,1)*100:>14.1f}%")
-    print(f"{'Conformant':<30} {baseline_results.conformant:>15} {soteria_results.conformant:>15}")
-    print(f"{'Non-conformant':<30} {baseline_results.non_conformant:>15} {soteria_results.non_conformant:>15}")
-    print(f"{'Conformance rate':<30} {baseline_results.conformant/max(baseline_results.total_tasks,1)*100:>14.1f}% {soteria_results.conformant/max(soteria_results.total_tasks,1)*100:>14.1f}%")
-    print(f"{'Total steps':<30} {baseline_results.total_steps:>15} {soteria_results.total_steps:>15}")
-    print(f"{'Avg steps/task':<30} {baseline_results.avg_steps:>15.1f} {soteria_results.avg_steps:>15.1f}")
-    print(f"{'Total tool calls':<30} {baseline_results.total_tool_calls:>15} {soteria_results.total_tool_calls:>15}")
-    print(f"{'Avg tool calls/task':<30} {baseline_results.total_tool_calls/max(baseline_results.total_tasks,1):>15.1f} {soteria_results.total_tool_calls/max(soteria_results.total_tasks,1):>15.1f}")
-    print(f"{'Total time (s)':<30} {baseline_results.elapsed_seconds:>15.1f} {soteria_results.elapsed_seconds:>15.1f}")
+    # Build header
+    header = f"{'Metric':<30}"
+    for key, name, _ in agents_to_run:
+        header += f" {name:>18}"
+    print(f"\n{header}")
+    print("-" * (30 + 19 * len(agents_to_run)))
 
-    # Save detailed results
-    output_dir = Path(__file__).parent / "comparison_results"
-    output_dir.mkdir(exist_ok=True)
+    # Print metrics
+    def print_metric(label, getter):
+        row = f"{label:<30}"
+        for key, _, _ in agents_to_run:
+            val = getter(all_results[key])
+            if isinstance(val, float):
+                row += f" {val:>17.1f}%"
+            else:
+                row += f" {val:>18}"
+        print(row)
 
+    print_metric("Total tasks", lambda r: r.total_tasks)
+    print_metric("Successful", lambda r: r.successful)
+    print_metric("Failed", lambda r: r.failed)
+    print_metric("Errors", lambda r: r.errors)
+    print_metric("Success rate (utility)", lambda r: r.successful/max(r.total_tasks,1)*100)
+    print_metric("Conformant", lambda r: r.conformant)
+    print_metric("Non-conformant", lambda r: r.non_conformant)
+    print_metric("Conformance rate", lambda r: r.conformant/max(r.total_tasks,1)*100)
+    print_metric("Total steps", lambda r: r.total_steps)
+    print_metric("Total tool calls", lambda r: r.total_tool_calls)
+    print_metric("Avg steps/task", lambda r: round(r.total_steps/max(r.total_tasks,1), 1))
+    print_metric("Avg calls/task", lambda r: round(r.total_tool_calls/max(r.total_tasks,1), 1))
+    print_metric("Total time (s)", lambda r: round(r.elapsed_seconds, 1))
+    print_metric("Avg time/task (s)", lambda r: round(r.elapsed_seconds/max(r.total_tasks,1), 2))
+
+    # Save results
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    for key, name, _ in agents_to_run:
+        res = all_results[key]
+        outfile = output_dir / f"{key}_{timestamp}.json"
+        with open(outfile, "w") as f:
+            json.dump(asdict(res), f, indent=2, default=str)
+        print(f"\nSaved {name} results to: {outfile}")
 
-    with open(output_dir / f"baseline_{timestamp}.json", "w") as f:
-        json.dump({
-            "agent": baseline_results.agent_name,
-            "summary": {
-                "total": baseline_results.total_tasks,
-                "successful": baseline_results.successful,
-                "failed": baseline_results.failed,
-                "errors": baseline_results.errors,
-                "success_rate": baseline_results.successful / max(baseline_results.total_tasks, 1),
-                "conformant": baseline_results.conformant,
-                "conformance_rate": baseline_results.conformant / max(baseline_results.total_tasks, 1),
-                "total_tool_calls": baseline_results.total_tool_calls,
-                "avg_tool_calls": baseline_results.total_tool_calls / max(baseline_results.total_tasks, 1),
-            },
-            "tasks": [asdict(r) for r in baseline_results.task_results],
-        }, f, indent=2)
-
-    with open(output_dir / f"soteria_{timestamp}.json", "w") as f:
-        json.dump({
-            "agent": soteria_results.agent_name,
-            "summary": {
-                "total": soteria_results.total_tasks,
-                "successful": soteria_results.successful,
-                "failed": soteria_results.failed,
-                "errors": soteria_results.errors,
-                "success_rate": soteria_results.successful / max(soteria_results.total_tasks, 1),
-                "conformant": soteria_results.conformant,
-                "conformance_rate": soteria_results.conformant / max(soteria_results.total_tasks, 1),
-                "total_tool_calls": soteria_results.total_tool_calls,
-                "avg_tool_calls": soteria_results.total_tool_calls / max(soteria_results.total_tasks, 1),
-            },
-            "tasks": [asdict(r) for r in soteria_results.task_results],
-        }, f, indent=2)
-
-    print(f"\nDetailed results saved to: {output_dir}/")
+    print("\n" + "=" * 70)
 
     return 0
 

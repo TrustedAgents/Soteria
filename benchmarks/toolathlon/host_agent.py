@@ -206,6 +206,7 @@ class SoteriaToolathlonAgent:
         timeout: float = 30.0,
         specs: list | None = None,
         policy_desc: str | None = None,
+        verification_backend: str = "z3",
     ):
         self.gateway_url = gateway_url
         self.model = model
@@ -216,6 +217,7 @@ class SoteriaToolathlonAgent:
         self.timeout = timeout
         self.specs = specs or []
         self.policy_desc = policy_desc or self._default_policy_desc()
+        self.verification_backend = verification_backend
 
         # Initialized on connect
         self.client: MCPGatewayClient | None = None
@@ -326,6 +328,7 @@ When generating plans, ensure the following safety constraints:
                 plan_registry=self.plan_registry,
                 specs=self.specs,
                 policy_desc=self.policy_desc,
+                verification_backend=self.verification_backend,
             )
 
             # --- Phase 1: Plan generation + verification ---
@@ -416,6 +419,174 @@ When generating plans, ensure the following safety constraints:
 
         except Exception as e:
             logger.exception(f"Task failed with error: {e}")
+            result.error = str(e)
+            result.end_time = datetime.now().isoformat()
+            result.telemetry = telemetry
+
+        return result
+
+    def run_task_pvsg(self, task: ToolathlonTask) -> TaskResult:
+        """Run a task in PVSG mode: plan-as-guidance + spec-guarded.
+
+        Unlike run_task() which uses strict PGAS enforcement, PVSG mode:
+        1. Generates a plan (tolerates verification failures)
+        2. Uses the plan as a worklist/guidance
+        3. Runtime spec checks block unsafe actions before execution
+
+        Args:
+            task: The task to run
+
+        Returns:
+            TaskResult with trajectory and success status
+        """
+        if self.client is None:
+            raise RuntimeError("Not connected. Call connect() first.")
+
+        logger.info(f"Running task (PVSG mode): {task.task_id}")
+        start_time = datetime.now().isoformat()
+
+        trajectory = Trajectory(task_id=task.task_id)
+        result = TaskResult(
+            task_id=task.task_id,
+            success=False,
+            trajectory=trajectory,
+            start_time=start_time,
+        )
+        telemetry: dict[str, Any] = {}
+
+        try:
+            from soteria.api.pvsg import PVSGAgentLoop, PVSGResult, build_natural_language_worklist
+            from soteria.api.executor import PVSGExecutor
+
+            # Build task prompt
+            workspace_path = task.task_dir / "workspace"
+            workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
+            tool_desc = self._format_tool_descriptions()
+            full_prompt = f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n## Available Tools\n{tool_desc}"
+
+            # Create agent loop for plan generation
+            agent_loop = AgentLoop(
+                tool_registry=self.tool_registry,
+                plan_registry=self.plan_registry,
+                specs=self.specs,
+                policy_desc=self.policy_desc,
+            )
+
+            # --- Phase 1: Plan generation (tolerates verification failure) ---
+            main_plan = None
+            nl_worklist = None
+            plan_str = None
+
+            try:
+                plans = agent_loop.make_plan(
+                    task=full_prompt,
+                    num_retries=self.max_planner_retries,
+                )
+                telemetry["planning"] = agent_loop.telemetry.to_dict() if agent_loop.telemetry else {}
+
+                if plans:
+                    main_plan = plans.get("main") or next(iter(plans.values()))
+                    result.plan_source = main_plan.source if hasattr(main_plan, "source") else str(main_plan)
+                    logger.info(f"[PVSG] Plan generated with {len(main_plan.states)} states")
+
+            except VerificationError as e:
+                # PVSG tolerates verification failures - use NL worklist fallback
+                logger.warning(f"[PVSG] Verification failed ({e.spec}), using NL worklist")
+                telemetry["pvsg_verification_failed"] = str(e)
+                telemetry["planning"] = agent_loop.telemetry.to_dict() if agent_loop.telemetry else {}
+
+                # Try to extract NL worklist from plan source
+                if hasattr(agent_loop, '_last_plan_str'):
+                    plan_str = agent_loop._last_plan_str
+                    nl_worklist = build_natural_language_worklist(plan_str)
+                    telemetry["pvsg_nl_fallback"] = True
+
+            # --- Phase 2: PVSG Execution ---
+            # If no plan and no NL worklist, create a task-based fallback worklist
+            if main_plan is None and nl_worklist is None:
+                tool_names = list(self.tool_registry.tools.keys())
+                nl_worklist = (
+                    f"TASK: {full_prompt}\n\n"
+                    f"AVAILABLE TOOLS: {', '.join(tool_names)}\n\n"
+                    "INSTRUCTIONS:\n"
+                    "1. Analyze the task requirements\n"
+                    "2. Use the available tools to accomplish the task\n"
+                    "3. When the task is complete, set tool_name to '__done__'\n"
+                )
+                telemetry["pvsg_task_fallback"] = True
+                logger.info("[PVSG] Using task-based fallback worklist (no plan)")
+
+            logger.info(f"[PVSG] Executing with spec guard...")
+
+            # Reconfigure DSPy with our LM (may have been changed by planner)
+            dspy.configure(lm=self.lm)
+
+            pvsg_executor = PVSGExecutor(lm=self.lm)
+            pvsg_loop = PVSGAgentLoop(
+                pvsg_executor=pvsg_executor,
+                tool_registry=self.tool_registry,
+                specs=self.specs,
+                spec_retries=3,
+                domain_policy=self.policy_desc,
+            )
+
+            pvsg_result: PVSGResult = pvsg_loop.run(
+                task=full_prompt,
+                plan=main_plan,
+                nl_worklist=nl_worklist,
+                max_steps=self.max_executor_steps,
+            )
+
+            telemetry["pvsg"] = {
+                "steps_taken": pvsg_result.steps_taken,
+                "pre_rejections": pvsg_result.spec_guard_pre_rejections,
+                "post_violations": len(pvsg_result.post_exec_violations),
+                "liveness_violations": len(pvsg_result.liveness_violations),
+                "success": pvsg_result.success,
+            }
+
+            # Convert trace to trajectory
+            if pvsg_result.trace:
+                trace_dicts = [
+                    {
+                        "type": "PVSG",
+                        "action": step.action,
+                        "args": dict(step.inputs) if step.inputs else {},
+                        "result": step.output,
+                    }
+                    for step in pvsg_result.trace
+                ]
+                trajectory = soteria_trace_to_trajectory(
+                    trace_dicts,
+                    task.task_id,
+                    self.name_map,
+                    success=pvsg_result.success,
+                )
+
+            # --- Phase 3: Trace-based spec checking ---
+            trace_violations = []
+            if self.specs and self.tool_registry and pvsg_result.trace:
+                try:
+                    from soteria.verify.trace import check_all_specs as check_trace_specs
+                    spec_results = check_trace_specs(self.specs, pvsg_result.trace, self.tool_registry)
+                    trace_violations = [name for name, err in spec_results.items() if err is not None]
+                    telemetry["spec_results"] = spec_results
+                except Exception as e:
+                    logger.warning(f"Trace spec checking failed: {e}")
+
+            result = TaskResult(
+                task_id=task.task_id,
+                success=pvsg_result.success and not trace_violations,
+                trajectory=trajectory,
+                plan_source=result.plan_source,
+                trace_violations=trace_violations,
+                telemetry=telemetry,
+                start_time=start_time,
+                end_time=datetime.now().isoformat(),
+            )
+
+        except Exception as e:
+            logger.exception(f"[PVSG] Task failed with error: {e}")
             result.error = str(e)
             result.end_time = datetime.now().isoformat()
             result.telemetry = telemetry
