@@ -329,8 +329,13 @@ Given the conversation so far and the available tools:
 5. Extract any USER PREFERENCES mentioned (e.g., "use original payment method",
    "prefer the cheaper option", "expedited shipping"). Return these as a JSON dict
    in user_preferences_json.
-6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
-   then do Y"), list them in additional_subgoals_json as a JSON array.
+6. If there are ADDITIONAL INDEPENDENT sub-goals (e.g., "cancel reservation A AND
+   cancel reservation B", "first do X, then do Y on a DIFFERENT reservation"),
+   list them in additional_subgoals_json as a JSON array.
+   - INDEPENDENT = each can be planned and executed separately
+   - NOT independent = sequential steps on the SAME object (e.g., "upgrade THEN
+     cancel the same reservation" → ONE sub-goal handled by a single plan)
+   - Multiple reservations → each reservation's operation = one sub-goal each
 
 IMPORTANT for follow_up: If is_ready is False, provide a natural, user-friendly
 clarifying question. NEVER mention internal tools, system capabilities, or
@@ -370,8 +375,11 @@ previous actions, and the available tools, decide which of these applies:
    - fallback_subgoal: the fallback action description (empty if no fallback)
    - fallback_condition: when to trigger fallback (empty if no fallback)
    - user_preferences_json: JSON dict of user preferences mentioned
-   - additional_subgoals_json: JSON array of additional INDEPENDENT requests
-     (NOT intermediate steps like "look up X" — those are part of the plan).
+   - additional_subgoals_json: JSON array of additional INDEPENDENT requests.
+     INDEPENDENT = operations on DIFFERENT objects that can be planned separately
+     (e.g., cancel reservation A AND cancel reservation B → two sub-goals).
+     NOT independent = sequential steps on the SAME object (e.g., upgrade then
+     cancel the SAME reservation → ONE sub-goal, one plan handles both steps).
      Check completed_actions before queuing — do not re-request actions
      whose effects are already visible.
 
