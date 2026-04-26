@@ -1502,7 +1502,7 @@ class SoteriaAgent:
 
             if raw_name == "__done__":
                 logger.info(f"[PVSG] Step {step_num}: __done__ — {reasoning}")
-                return self._handle_pvsg_completion(state)
+                return self._handle_pvsg_completion(state, done_text=reasoning)
 
             if raw_name == "__yield_to_user__":
                 logger.info(f"[PVSG] Step {step_num}: yield to user — {reasoning}")
@@ -1704,7 +1704,7 @@ class SoteriaAgent:
             ))
 
     def _handle_pvsg_completion(
-        self, state: SoteriaAgentState,
+        self, state: SoteriaAgentState, done_text: str = "",
     ) -> tuple[AgentResponse, SoteriaAgentState]:
         """Handle PVSG __done__ signal — check liveness with recovery."""
         from soteria.api.pvsg import render_plan_and_context
@@ -1786,7 +1786,7 @@ class SoteriaAgent:
         state.pvsg_worklist = None
         state.consecutive_stalls = 0
 
-        text = "Done."
+        text = done_text or "Done."
         if state.pending_subgoals:
             next_sg = state.pending_subgoals.pop(0)
             state.current_subgoal = next_sg.primary
