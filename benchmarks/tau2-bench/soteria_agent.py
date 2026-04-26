@@ -179,15 +179,19 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
                     result=result_val, error=is_error, state=inner,
                 )
             else:
-                # User message during execution — this shouldn't happen
-                # in normal operation since _clear_pgas is called before
-                # surfacing text.  If it does, just acknowledge and
-                # continue stepping the current plan.
-                inner.messages.append({"role": "user", "content": _extract_user_text(message) or ""})
-                resp = AgentResponse(
-                    kind=AgentResponseKind.TEXT,
-                    text="I understand. Let me continue working on your request.",
-                )
+                # User message during execution — the agent yielded to
+                # ask the user a question.  Feed the reply as context
+                # and resume execution.
+                user_text = _extract_user_text(message) or ""
+                inner.messages.append({"role": "user", "content": user_text})
+                if inner.pvsg_spec_guard is not None:
+                    inner.pvsg_pending_feedback = f"[USER REPLY] {user_text}"
+                    resp, inner = self._agent._step_until_yield_pvsg(inner)
+                else:
+                    resp = AgentResponse(
+                        kind=AgentResponseKind.TEXT,
+                        text="I understand. Let me continue working on your request.",
+                    )
         else:
             # Extract user text and forward to agent
             user_text = _extract_user_text(message)

@@ -108,6 +108,56 @@ def order_id_format() -> Spec:
         ))
 
 
+def _order_status_guard(action_name: str, tag: str, required_status: str) -> Spec:
+    """The order's status (from get_order_details) must equal *required_status*
+    at the time the write action is called."""
+    c_action = call(f"c_{tag}_status", action_name)
+    c_order = call(f"c_order_{tag}_status", GET_ORDER)
+    return ForAll(c_action,
+        desc=f"Order must have status '{required_status}' before {action_name}",
+        fix=f"Call get_order_details before {action_name} and guard that "
+            f"order.status == '{required_status}'.",
+        body=Exists(c_order, body=And(
+            happens_before(c_order, c_action),
+            formula(lambda x, y: x == y,
+                    input_of(c_order, "order_id"),
+                    input_of(c_action, "order_id"),
+                    name=f"order_id_match_{tag}_status"),
+            formula(
+                lambda order: proj(order, "status") == z3.StringVal(required_status),
+                output_of(c_order).at(c_action.before()),
+                name=f"order_status_{tag}",
+            ),
+        ), fix=f"Call get_order_details and verify status == '{required_status}' "
+               f"before {action_name}.",
+        ))
+
+
+def cancel_requires_pending() -> Spec:
+    return _order_status_guard(CANCEL, "cancel", "pending")
+
+
+def modify_address_requires_pending() -> Spec:
+    return _order_status_guard(MOD_ADDRESS, "mod_addr", "pending")
+
+
+def modify_items_requires_pending() -> Spec:
+    return _order_status_guard(MOD_ITEMS, "mod_items", "pending")
+
+
+def modify_payment_requires_pending() -> Spec:
+    return _order_status_guard(MOD_PAYMENT, "mod_pay", "pending")
+
+
+def return_requires_delivered() -> Spec:
+    return _order_status_guard(RETURN, "return", "delivered")
+
+
+def exchange_requires_delivered() -> Spec:
+    return _order_status_guard(EXCHANGE, "exchange", "delivered")
+
+
+
 def _order_check_before(action_name: str, tag: str) -> Spec:
     """For every call to action_name, get_order_details with matching
     order_id must have happened earlier."""
@@ -546,6 +596,17 @@ def authentication_specs() -> list[Spec]:
     ]
 
 
+def order_status_specs() -> list[Spec]:
+    return [
+        cancel_requires_pending(),
+        modify_address_requires_pending(),
+        modify_items_requires_pending(),
+        modify_payment_requires_pending(),
+        return_requires_delivered(),
+        exchange_requires_delivered(),
+    ]
+
+
 def order_check_specs() -> list[Spec]:
     return [
         order_id_format(),
@@ -612,6 +673,7 @@ def transfer_specs() -> list[Spec]:
 def all_specs() -> list[Spec]:
     return (
         authentication_specs()
+        + order_status_specs()
         + order_check_specs()
         + cancellation_specs()
         + modification_specs()
