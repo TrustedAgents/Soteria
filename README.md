@@ -21,6 +21,8 @@ pip install -e .
 
 ## Running benchmarks (reproducing Table 1)
 
+All of the following scripts make *checkpoints*. If it is terminated in the middle, run the same command with `--resume` will resume the execution from the checkpoint.
+
 ### Soteria
 Tau-bench Airline (`--debug` will save snapshots of each turn of the conversation for debugging, can be omitted), use the same `<model>` for both `--model` and `--user_model`:
 ```bash
