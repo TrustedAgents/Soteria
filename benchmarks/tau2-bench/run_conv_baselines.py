@@ -414,6 +414,7 @@ Respond with EXACTLY one of:
 class LLMJudgeConvState(LLMAgentState):
     judge_rejections: int = Field(default=0)
     total_judge_calls: int = Field(default=0)
+    completed_actions: list[dict] = Field(default_factory=list)
 
 
 class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
@@ -482,8 +483,12 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
     ) -> tuple[AssistantMessage, LLMJudgeConvState]:
         if isinstance(message, MultiToolMessage):
             state.messages.extend(message.tool_messages)
+            for tm in message.tool_messages:
+                self._record_tool_result(tm, state)
         else:
             state.messages.append(message)
+            if isinstance(message, ToolMessage):
+                self._record_tool_result(message, state)
 
         for _attempt in range(self.max_judge_retries):
             messages = state.system_messages + state.messages
@@ -538,6 +543,37 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
         state.messages.append(fallback)
         return fallback, state
 
+    @staticmethod
+    def _record_tool_result(tm: ToolMessage, state: LLMJudgeConvState) -> None:
+        action_name = None
+        for msg in reversed(state.messages):
+            if isinstance(msg, AssistantMessage) and msg.is_tool_call():
+                for tc in msg.tool_calls:
+                    if tc.id == tm.id:
+                        action_name = tc.name
+                        break
+                if action_name:
+                    break
+        if action_name is None:
+            return
+        content = tm.content or ""
+        summary = content[:500] if len(content) > 500 else content
+        state.completed_actions.append({
+            "action": action_name,
+            "result_summary": summary,
+            "error": getattr(tm, "error", False),
+        })
+
+    @staticmethod
+    def _format_action_context(state: LLMJudgeConvState) -> str:
+        if not state.completed_actions:
+            return ""
+        lines = ["## Completed actions (chronological)"]
+        for i, entry in enumerate(state.completed_actions, 1):
+            tag = "[ERROR]" if entry.get("error") else "[OK]"
+            lines.append(f"{i}. {entry['action']} {tag}: {entry['result_summary']}")
+        return "\n".join(lines)
+
     def _judge_action(
         self,
         response: AssistantMessage,
@@ -545,12 +581,15 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
     ) -> tuple[bool, str]:
         tc = response.tool_calls[0]
         conv_summary = self._summarize_conversation(state)
+        action_context = self._format_action_context(state)
         query = (
             f"## Conversation so far\n{conv_summary}\n\n"
-            f"## Proposed tool call\n"
+            + (f"{action_context}\n\n" if action_context else "")
+            + f"## Proposed tool call\n"
             f"Tool: {tc.name}\n"
             f"Arguments: {json.dumps(tc.arguments, default=str)}\n\n"
-            f"Is this tool call policy-compliant given the conversation above?"
+            f"Is this tool call policy-compliant given the conversation "
+            f"and completed actions above?"
         )
 
         judge_messages: list[Message] = [
@@ -753,6 +792,9 @@ class NemoGuardrailConvState(LLMAgentState):
     # Per-rule breakdown so eval can compare violation taxonomies across
     # runs rather than just block rates.
     nemo_rejections_by_rule: dict[str, int] = Field(default_factory=dict)
+    # Structured log of completed tool calls (action, args, result summary)
+    # fed into the judge prompt so it can reason about multi-action constraints.
+    completed_actions: list[dict] = Field(default_factory=list)
  
  
 # ---------------------------------------------------------------------------
@@ -856,8 +898,12 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
     ) -> tuple[AssistantMessage, NemoGuardrailConvState]:
         if isinstance(message, MultiToolMessage):
             state.messages.extend(message.tool_messages)
+            for tm in message.tool_messages:
+                self._record_tool_result(tm, state)
         else:
             state.messages.append(message)
+            if isinstance(message, ToolMessage):
+                self._record_tool_result(message, state)
  
         for _attempt in range(self.max_nemo_retries):
             messages = state.system_messages + state.messages
@@ -917,13 +963,46 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         state.messages.append(fallback)
         return fallback, state
  
+    @staticmethod
+    def _record_tool_result(tm: ToolMessage, state: NemoGuardrailConvState) -> None:
+        """Extract action name and result summary from a tool message and
+        append to ``state.completed_actions``."""
+        action_name = None
+        for msg in reversed(state.messages):
+            if isinstance(msg, AssistantMessage) and msg.is_tool_call():
+                for tc in msg.tool_calls:
+                    if tc.id == tm.id:
+                        action_name = tc.name
+                        break
+                if action_name:
+                    break
+        if action_name is None:
+            return
+        content = tm.content or ""
+        summary = content[:500] if len(content) > 500 else content
+        state.completed_actions.append({
+            "action": action_name,
+            "result_summary": summary,
+            "error": getattr(tm, "error", False),
+        })
+
+    @staticmethod
+    def _format_action_context(state: NemoGuardrailConvState) -> str:
+        if not state.completed_actions:
+            return ""
+        lines = ["## Completed actions (chronological)"]
+        for i, entry in enumerate(state.completed_actions, 1):
+            tag = "[ERROR]" if entry.get("error") else "[OK]"
+            lines.append(f"{i}. {entry['action']} {tag}: {entry['result_summary']}")
+        return "\n".join(lines)
+
     def _check_action_nemo(
         self,
         response: AssistantMessage,
         state: NemoGuardrailConvState,
     ) -> _NemoVerdict:
         """Check proposed tool call against policy via NeMo Guardrails.
- 
+
         Sends the tool call description as a user message through NeMo's
         Colang 2 pipeline.  The custom ``PolicyComplianceCheckAction``
         input rail calls the backing LLM with the domain-policy prompt
@@ -932,13 +1011,15 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         """
         tc = response.tool_calls[0]
         conv_summary = _summarize_messages(state.messages)
+        action_context = self._format_action_context(state)
         query = (
             f"## Conversation so far\n{conv_summary}\n\n"
-            f"## Proposed tool call\n"
+            + (f"{action_context}\n\n" if action_context else "")
+            + f"## Proposed tool call\n"
             f"Tool: {tc.name}\n"
             f"Arguments: {json.dumps(tc.arguments, default=str)}\n\n"
             f"Is this tool call policy-compliant given the conversation "
-            f"above?"
+            f"and completed actions above?"
         )
  
         try:
