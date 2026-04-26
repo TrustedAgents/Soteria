@@ -240,6 +240,23 @@ halting(aborted)
 - **`accepting`**: the plan **correctly completed the task per policy**. This includes fulfilling the request when permitted, OR correctly rejecting/declining a request that violates policy. Policy-compliant transfers to human agents are also accepting outcomes.
 - **`halting`**: execution stopped due to **errors or truly unrecoverable conditions**. Use sparingly; most policy-based rejections should be accepting states.
 
+**CRITICAL**: `accepting()` and `halting()` are TOP-LEVEL declarations, NOT statements inside states:
+
+```python
+# WRONG — accepting/halting inside state branch
+@state
+def done():
+    accepting(result=output)  # Parser will reject this!
+
+# CORRECT — accepting is a top-level declaration, state uses goto
+def main():
+    @state
+    def done():
+        goto(done)  # Terminal state loops to itself
+    
+    accepting(done)  # Top-level declaration
+```
+
 ### Foreach (`for_each`)
 
 `for_each()` calls a tool for each element of a list, returning collected results:
