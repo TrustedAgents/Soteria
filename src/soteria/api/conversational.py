@@ -1572,15 +1572,26 @@ class SoteriaAgent:
                         return self.handle_user_message(next_sg.primary, state)
                     return resp, state
                 # LLM returned no tool and no text — likely a DSPy extraction
-                # failure. After 3 consecutive empty steps, break out of PVSG
-                # mode rather than looping until max_steps is hit.
+                # failure. After 3 consecutive empty steps, abort immediately
+                # with an explicit reason rather than falling through to the
+                # generic step-limit handling.
                 _empty_text_only_streak += 1
                 if _empty_text_only_streak >= 3:
                     logger.warning(
                         f"[PVSG] {_empty_text_only_streak} consecutive empty "
-                        "responses — exiting PVSG loop"
+                        "responses — aborting PVSG (DSPy extraction failure)"
                     )
-                    break
+                    self._flush_pvsg_trace(state)
+                    state.pvsg_spec_guard = None
+                    state.pvsg_executor = None
+                    state.pvsg_worklist = None
+                    state.mode = "conversation"
+                    resp = AgentResponse(
+                        kind=AgentResponseKind.TEXT,
+                        text="I'm sorry, I wasn't able to complete your request. Please try again or ask a different question.",
+                    )
+                    state.messages.append({"role": "assistant", "content": resp.text})
+                    return resp, state
                 continue
 
             consecutive_text_steps = 0
@@ -1806,10 +1817,6 @@ class SoteriaAgent:
                 )
                 if worklist:
                     worklist.mark_done(action, na)
-                # F4: record in executor trace
-                executor.trace.messages.append({
-                    "tool_result": f"[RESULT] {action} → {result}",
-                })
 
             state.pvsg_recovery_iteration = 0
             violations = guard.check_liveness()

@@ -337,10 +337,14 @@ class _PVSGStepSignature(dspy.Signature):
     )
     user_message: str = dspy.OutputField(
         desc=(
-            "Required ONLY when tool_name is '__yield_to_user__': the clean, direct "
-            "customer-facing message to send to the user. Write exactly what you would say "
-            "to the customer — no internal analysis, no eligibility checklists, no policy "
-            "reasoning. For ALL other tool_name values, leave this field EMPTY."
+            "Customer-facing message shown to the user. Fill this field when:\n"
+            "- tool_name is '__yield_to_user__': the question or cost-confirmation message.\n"
+            "- tool_name is '__done__': a brief, friendly completion summary (e.g. 'Your "
+            "reservation has been updated.').\n"
+            "- tool_name is '__none__': an explanation of what happened or what you need "
+            "from the user.\n"
+            "Write exactly what you would say to the customer — no internal analysis, no "
+            "policy reasoning, no eligibility checklists. Leave EMPTY for all tool calls."
         )
     )
 
@@ -401,20 +405,19 @@ class PVSGExecutor(dspy.Module):
 
             if pred.tool_name is None:
                 self.trace.messages.append(_trace_entry(pred))
-                return ToolCallPrediction(tool_name=None, tool_args=None, text=getattr(pred, 'reasoning', None) or "")
+                # user_message is the customer-facing text; reasoning is internal only.
+                user_msg = getattr(pred, 'user_message', None) or ""
+                text = user_msg if user_msg.strip() else (getattr(pred, 'reasoning', None) or "")
+                return ToolCallPrediction(tool_name=None, tool_args=None, text=text)
             raw_name = pred.tool_name.strip()
 
             if raw_name in ("__none__", "__done__", "__yield_to_user__"):
                 self.trace.messages.append(_trace_entry(pred))
-                # For __yield_to_user__, use the dedicated user_message field so that
-                # internal reasoning (in 'reasoning') is never shown to the user.
-                # For __done__ / __none__, the text is just internal reasoning.
-                if raw_name == "__yield_to_user__":
-                    user_msg = getattr(pred, 'user_message', None) or ""
-                    # Fall back to reasoning only if user_message is empty (shouldn't happen)
-                    text = user_msg if user_msg.strip() else (getattr(pred, 'reasoning', None) or "")
-                else:
-                    text = getattr(pred, 'reasoning', None) or ""
+                # user_message is the customer-facing text for all sentinel values.
+                # reasoning is strictly internal chain-of-thought and must never be
+                # shown to the user.
+                user_msg = getattr(pred, 'user_message', None) or ""
+                text = user_msg if user_msg.strip() else (getattr(pred, 'reasoning', None) or "")
                 return ToolCallPrediction(
                     tool_name=raw_name if raw_name != "__none__" else None,
                     tool_args=None,
