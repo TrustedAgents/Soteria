@@ -264,6 +264,10 @@ class SoteriaAgentState:
     # ``SoteriaAgent.debug_snapshots`` is True.
     subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
 
+    # Persistent spec guard for pre-execution checks (prefetch lookups).
+    # Lives across sub-goals; its trace mirrors accumulated_trace.
+    spec_guard: Any = None            # SpecGuard instance
+
     # -- PVSG mode fields (only used when execution_mode == "pvsg") --
     pvsg_spec_guard: Any = None       # SpecGuard instance
     pvsg_executor: Any = None         # PVSGExecutor instance
@@ -329,8 +333,13 @@ Given the conversation so far and the available tools:
 5. Extract any USER PREFERENCES mentioned (e.g., "use original payment method",
    "prefer the cheaper option", "expedited shipping"). Return these as a JSON dict
    in user_preferences_json.
-6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
-   then do Y"), list them in additional_subgoals_json as a JSON array.
+6. If there are ADDITIONAL INDEPENDENT sub-goals (e.g., "cancel reservation A AND
+   cancel reservation B", "first do X, then do Y on a DIFFERENT reservation"),
+   list them in additional_subgoals_json as a JSON array.
+   - INDEPENDENT = each can be planned and executed separately
+   - NOT independent = sequential steps on the SAME object (e.g., "upgrade THEN
+     cancel the same reservation" → ONE sub-goal handled by a single plan)
+   - Multiple reservations → each reservation's operation = one sub-goal each
 
 IMPORTANT for follow_up: If is_ready is False, provide a natural, user-friendly
 clarifying question. NEVER mention internal tools, system capabilities, or
@@ -370,8 +379,11 @@ previous actions, and the available tools, decide which of these applies:
    - fallback_subgoal: the fallback action description (empty if no fallback)
    - fallback_condition: when to trigger fallback (empty if no fallback)
    - user_preferences_json: JSON dict of user preferences mentioned
-   - additional_subgoals_json: JSON array of additional INDEPENDENT requests
-     (NOT intermediate steps like "look up X" — those are part of the plan).
+   - additional_subgoals_json: JSON array of additional INDEPENDENT requests.
+     INDEPENDENT = operations on DIFFERENT objects that can be planned separately
+     (e.g., cancel reservation A AND cancel reservation B → two sub-goals).
+     NOT independent = sequential steps on the SAME object (e.g., upgrade then
+     cancel the SAME reservation → ONE sub-goal, one plan handles both steps).
      Check completed_actions before queuing — do not re-request actions
      whose effects are already visible.
 
@@ -524,7 +536,12 @@ class SoteriaAgent:
 
     def init_state(self) -> SoteriaAgentState:
         """Create a fresh agent state with the system prompt baked in."""
-        return SoteriaAgentState(system_prompt=self._system_prompt)
+        from soteria.verify.spec_guard import SpecGuard
+        state = SoteriaAgentState(system_prompt=self._system_prompt)
+        if self.specs:
+            tagged = [(s, False) for s in self.specs]
+            state.spec_guard = SpecGuard(tagged, self.tool_registry)
+        return state
 
     def handle_user_message(
         self,
@@ -657,7 +674,15 @@ class SoteriaAgent:
         # cleared). Only reuse if execution context covers all declared
         # input variables — otherwise the plan would start with unbound
         # variables.
-        cache_key = self._plan_cache_key(planning_subgoal)
+        #
+        # PVSG mode: skip the cache entirely.  In PVSG mode each subgoal
+        # description may be superficially similar (both match "cancel") but
+        # require a different plan (e.g., "upgrade then cancel" vs. "cancel
+        # directly").  Reusing a stale cached plan here causes the agent to
+        # repeat the same wrong sequence across subgoals.  The planning LLM
+        # is fast enough that the cache offers little benefit in PVSG mode.
+        _use_cache = (self._execution_mode != "pvsg")
+        cache_key = self._plan_cache_key(planning_subgoal) if _use_cache else None
         cached_plan = self._plan_cache.get(cache_key) if cache_key else None
         if cached_plan is not None:
             ctx_keys = set(state.execution_context.keys())
@@ -1468,12 +1493,19 @@ class SoteriaAgent:
 
         max_steps = 50
         max_rejections = self._pvsg_spec_retries
+        _empty_text_only_streak = 0  # consecutive None-tool + empty-text steps
         guard = state.pvsg_spec_guard
         executor = state.pvsg_executor
         worklist = state.pvsg_worklist
         plan = state.plan
         feedback = state.pvsg_pending_feedback or ""
         state.pvsg_pending_feedback = ""
+
+        # Clear stale trace from previous PVSG sessions.  All relevant context
+        # (completed steps, tool results) is already reflected in plan_and_context
+        # and feedback, so carrying over old history only causes DSPy's ChatAdapter
+        # to misformat the next LLM call and get None for all output fields.
+        executor.trace.messages.clear()
 
         ctx_values = {
             k: entry.value for k, entry in state.execution_context.items()
@@ -1511,13 +1543,6 @@ class SoteriaAgent:
                 resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
                 return resp, state
 
-            if raw_name == "__yield_to_user__":
-                logger.info(f"[PVSG] Step {step_num}: yield to user — {reasoning}")
-                text = pred.text or "Could you provide more information?"
-                state.messages.append({"role": "assistant", "content": text})
-                resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
-                return resp, state
-
             if raw_name is None or raw_name == "__none__":
                 consecutive_text_steps += 1
                 logger.info(f"[PVSG] Step {step_num}: text-only "
@@ -1529,6 +1554,7 @@ class SoteriaAgent:
                         feedback = reasoning + " If you need information from the user, use __yield_to_user__ with a text prompt."
                         continue
                 if pred.text:
+                    _empty_text_only_streak = 0
                     self._flush_pvsg_trace(state)
                     state.pvsg_spec_guard = None
                     state.pvsg_executor = None
@@ -1544,6 +1570,27 @@ class SoteriaAgent:
                         )
                         state.current_subgoal = next_sg.primary
                         return self.handle_user_message(next_sg.primary, state)
+                    return resp, state
+                # LLM returned no tool and no text — likely a DSPy extraction
+                # failure. After 3 consecutive empty steps, abort immediately
+                # with an explicit reason rather than falling through to the
+                # generic step-limit handling.
+                _empty_text_only_streak += 1
+                if _empty_text_only_streak >= 3:
+                    logger.warning(
+                        f"[PVSG] {_empty_text_only_streak} consecutive empty "
+                        "responses — aborting PVSG (DSPy extraction failure)"
+                    )
+                    self._flush_pvsg_trace(state)
+                    state.pvsg_spec_guard = None
+                    state.pvsg_executor = None
+                    state.pvsg_worklist = None
+                    state.mode = "conversation"
+                    resp = AgentResponse(
+                        kind=AgentResponseKind.TEXT,
+                        text="I'm sorry, I wasn't able to complete your request. Please try again or ask a different question.",
+                    )
+                    state.messages.append({"role": "assistant", "content": resp.text})
                     return resp, state
                 continue
 
@@ -1574,8 +1621,15 @@ class SoteriaAgent:
                 action, positional_args, self.tool_registry
             )
 
-            # Spec guard pre-check
-            violation = guard.check_proposed_action(action, named_args)
+            # Spec guard pre-check: use coerced args so the trace evaluator
+            # receives properly-typed Pydantic objects instead of raw JSON
+            # dicts.  Without this, _to_z3_value cannot find the Z3 sort for
+            # dict-valued fields (e.g. payment_methods list elements) and the
+            # safety spec silently passes, allowing invalid payment IDs.
+            coerced_named_args = positional_to_named(
+                action, positional_args, self.tool_registry
+            )
+            violation = guard.check_proposed_action(action, coerced_named_args)
             if violation is not None:
                 state.pvsg_rejection_count += 1
                 logger.info(
@@ -1602,22 +1656,22 @@ class SoteriaAgent:
                 logger.info(f"[PVSG]   → yielding to orchestrator")
                 state.pending_action = action
                 state.pending_args = positional_args
+                # Store coerced named args so commit_action in the tool-result
+                # handler also receives properly-typed objects (not raw dicts).
+                state.pvsg_named_args = coerced_named_args
                 return self._yield_tool_call(state, action, positional_args)
 
             # Local tool — execute directly
             result, error = self.tool_registry.eval_action(action, positional_args)
             if error:
                 feedback = f"[ERROR] {action}: {error}"
-                executor.trace.messages.append({
-                    "tool_result": f"ERROR calling {action}: {error}",
-                })
                 logger.info(f"[PVSG]   → ERROR: {error}")
                 continue
 
             logger.info(f"[PVSG]   → OK: {str(result)[:300]}")
 
-            # Commit to spec guard
-            guard.commit_action(action, named_args, result)
+            # Commit to spec guard (use coerced named args for same reason as pre-check)
+            guard.commit_action(action, coerced_named_args, result)
 
             # Update context with tagged result
             from soteria.api.pvsg import make_tagged_result
@@ -1629,9 +1683,6 @@ class SoteriaAgent:
             state.execution_context[ctx_key] = ContextEntry(
                 value=tagged, tag="pvsg_result",
             )
-            executor.trace.messages.append({
-                "tool_result": f"[RESULT] {action} → {result}",
-            })
             if worklist is not None:
                 worklist.mark_done(action, named_args)
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
@@ -1660,10 +1711,6 @@ class SoteriaAgent:
         guard = state.pvsg_spec_guard
         if error:
             logger.info(f"[PVSG]   → {action} ERROR: {result}")
-            # B1: record error in executor trace
-            state.pvsg_executor.trace.messages.append({
-                "tool_result": f"[ERROR] {action}: {result}",
-            })
             state.pvsg_pending_feedback = f"[ERROR] {action}: {result}"
         else:
             logger.info(f"[PVSG]   → {action} OK: {str(result)[:300]}")
@@ -1679,9 +1726,6 @@ class SoteriaAgent:
             )
             if state.pvsg_worklist is not None:
                 state.pvsg_worklist.mark_done(action, named_args)
-            state.pvsg_executor.trace.messages.append({
-                "tool_result": f"[RESULT] {action} → {result}",
-            })
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
             state.pvsg_pending_feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"
 
@@ -1773,10 +1817,6 @@ class SoteriaAgent:
                 )
                 if worklist:
                     worklist.mark_done(action, na)
-                # F4: record in executor trace
-                executor.trace.messages.append({
-                    "tool_result": f"[RESULT] {action} → {result}",
-                })
 
             state.pvsg_recovery_iteration = 0
             violations = guard.check_liveness()
@@ -2968,11 +3008,17 @@ class SoteriaAgent:
     ) -> None:
         """Pre-fetch read-only lookups predicted from the sub-goal description.
 
+        Each candidate lookup is checked against ``state.spec_guard``
+        before execution.  Accepted lookups are committed so subsequent
+        spec checks see correct ordering.  Rejected lookups are silently
+        skipped (the executor will handle them during plan execution).
+
         Analyzes the sub-goal text and existing context to determine which
         lookups the plan will likely need, executes them synchronously, and
         stores the results in execution context.  This saves the planner
         from generating lookup states for data we can obtain in advance.
         """
+
         import json
 
         subgoal_lower = subgoal.lower()
@@ -3022,6 +3068,16 @@ class SoteriaAgent:
             if lookup_key in state.completed_lookups:
                 continue
 
+            # Check spec guard before executing
+            if state.spec_guard is not None:
+                violation = state.spec_guard.check_proposed_action(name, resolvable_args)
+                if violation is not None:
+                    logger.debug(
+                        f"[SoteriaAgent] Prefetch blocked by spec guard: "
+                        f"{name} — {violation.spec_description}"
+                    )
+                    continue
+
             # Execute the lookup
             try:
                 args = named_to_positional(
@@ -3041,6 +3097,10 @@ class SoteriaAgent:
 
             if tool_error is not None:
                 continue
+
+            # Commit to spec guard so subsequent checks see this action
+            if state.spec_guard is not None:
+                state.spec_guard.commit_action(name, resolvable_args, tool_result)
 
             state.completed_lookups.add(lookup_key)
 
@@ -3075,11 +3135,19 @@ class SoteriaAgent:
     ) -> AgentResponse | None:
         """Try to answer the user via read-only tool lookups.
 
+        In PVSG mode this always returns ``None`` so execution falls through
+        to planning.  PVSG plans execute all tool calls through the
+        spec-guarded executor; read-only lookups here would bypass the spec
+        guard and add unguarded events to accumulated_trace.
+
         Invokes up to ``_MAX_READ_ONLY_LOOKUPS`` read-only tools
         synchronously, accumulating results in the execution context.
         Returns a response if the question is answered, or ``None`` to
         fall through to planning.
         """
+        if self._execution_mode == "pvsg":
+            return None
+
         import json
         import dspy
 
