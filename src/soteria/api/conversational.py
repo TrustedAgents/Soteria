@@ -1480,7 +1480,7 @@ class SoteriaAgent:
         }
 
         nl_worklist = getattr(state, '_pvsg_nl_worklist', None)
-
+        consecutive_text_steps = 0
         for step_num in range(max_steps):
             if plan is not None and worklist is not None:
                 plan_ctx = render_plan_and_context(plan, worklist, ctx_values)
@@ -1504,8 +1504,23 @@ class SoteriaAgent:
                 logger.info(f"[PVSG] Step {step_num}: __done__ — {reasoning}")
                 return self._handle_pvsg_completion(state)
 
+            if raw_name == "__yield_to_user__":
+                logger.info(f"[PVSG] Step {step_num}: yield to user — {reasoning}")
+                text = pred.text or "Could you provide more information?"
+                state.messages.append({"role": "assistant", "content": text})
+                resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
+                return resp, state
+
             if raw_name is None or raw_name == "__none__":
-                logger.info(f"[PVSG] Step {step_num}: text-only — {reasoning}")
+                consecutive_text_steps += 1
+                logger.info(f"[PVSG] Step {step_num}: text-only "
+                            f"({consecutive_text_steps}/{_TEXT_STEP_THRESHOLD}) — {reasoning}")
+                if consecutive_text_steps < _TEXT_STEP_THRESHOLD:
+                    worklist_open = worklist is not None and not worklist.is_complete()
+                    nl_mode = worklist is None and nl_worklist is not None
+                    if worklist_open or nl_mode:
+                        feedback = reasoning + " If you need information from the user, use __yield_to_user__ with a text prompt."
+                        continue
                 if pred.text:
                     self._flush_pvsg_trace(state)
                     state.pvsg_spec_guard = None
@@ -1525,6 +1540,7 @@ class SoteriaAgent:
                     return resp, state
                 continue
 
+            consecutive_text_steps = 0
             action = raw_name
             named_args = executor.last_named_args or {}
             state.pvsg_named_args = named_args

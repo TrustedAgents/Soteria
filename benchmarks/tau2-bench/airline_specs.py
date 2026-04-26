@@ -160,6 +160,7 @@ def cancel_eligibility() -> Spec:
       (c) business class flight       →  cabin == 'business'
       (d) travel insurance             →  insurance == 'yes'
     """
+    from soteria.utils.z3_types import list_elems, list_len
     c_cancel = call("c_cancel_elig", CANCEL)
     c_resv = call("c_resv_elig", GET_RESV)
     c_hours = call("c_hours_elig", HOURS_DIFF)
@@ -188,7 +189,17 @@ def cancel_eligibility() -> Spec:
                 Exists(c_check_cancelled, body=And(
                     happens_before(c_check_cancelled, c_cancel),
                     formula(
-                        lambda flights, resv: flights == proj(resv, "flights"),
+                        lambda flights, resv: z3.And(
+                            list_len(flights) == list_len(proj(resv, "flights")),
+                            z3.ForAll(
+                                [z3.FreshInt("fi_elig")],
+                                lambda i: z3.Implies(
+                                    z3.And(i >= 0, i < list_len(flights)),
+                                    proj(z3.Select(list_elems(flights), i), "flight_number")
+                                    == proj(z3.Select(list_elems(proj(resv, "flights")), i), "flight_number")
+                                )
+                            )
+                        ),
                         input_of(c_check_cancelled, "flights"), output_of(c_resv),
                         name="check_cancelled_flights_eq_resv",
                     ),
@@ -959,6 +970,7 @@ def cancel_reason_verification() -> Spec:
       (c) airline cancelled a flight (check_no_cancelled == False),
       (d) booking within 24 hours (hours_difference <= 24).
     """
+    from soteria.utils.z3_types import list_elems, list_len
     c_cancel = call("c_cancel_reason", CANCEL)
     c_resv = call("c_resv_reason", GET_RESV)
     c_hours = call("c_hours_reason", HOURS_DIFF)
@@ -986,7 +998,17 @@ def cancel_reason_verification() -> Spec:
                 Exists(c_check_cancelled, body=And(
                     happens_before(c_check_cancelled, c_cancel),
                     formula(
-                        lambda flights, resv: flights == proj(resv, "flights"),
+                        lambda flights, resv: z3.And(
+                            list_len(flights) == list_len(proj(resv, "flights")),
+                            z3.ForAll(
+                                [z3.FreshInt("fi_reason")],
+                                lambda i: z3.Implies(
+                                    z3.And(i >= 0, i < list_len(flights)),
+                                    proj(z3.Select(list_elems(flights), i), "flight_number")
+                                    == proj(z3.Select(list_elems(proj(resv, "flights")), i), "flight_number")
+                                )
+                            )
+                        ),
                         input_of(c_check_cancelled, "flights"), output_of(c_resv),
                         name="check_cancelled_flights_eq_resv_reason",
                     ),

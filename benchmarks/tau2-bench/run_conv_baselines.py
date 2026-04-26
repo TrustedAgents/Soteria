@@ -60,6 +60,7 @@ from soteria.verify.trace import (
 from offline_verify import check_specs_pvsg
 from run_experiments import _SafeJSONEncoder
 
+from tau2.data_model.simulation import SimulationRun
 from tau2.registry import registry
 from tau2.run import (
     run_simulation,
@@ -267,60 +268,30 @@ def _agent_generate(
     tools: list[Tool] | None = None,
     **kwargs,
 ) -> tuple[AssistantMessage, dict[str, int]]:
-    """Generate next agent action using DSPy structured prediction.
+    """Generate next agent action using litellm's native tool-calling API.
 
-    Uses create_lm() for uniform LLM access across all providers (including
-    Snowflake).  The LLM outputs tool decisions as text fields, which are
-    parsed into tau2 AssistantMessages.  This replaces litellm's tool calling
-    API, which has compatibility issues with Snowflake Cortex.
+    Uses tau2's ``generate()`` function which passes tool JSON schemas to the
+    LLM via the ``tools`` parameter in the completion request.  The LLM
+    returns structured ``tool_calls`` objects — no text parsing needed.
 
     Returns (AssistantMessage, usage_dict).
     """
-    system_prompt, conversation = _format_conversation_text(messages)
-    tool_desc = _format_tool_descriptions(tools) if tools else "No tools available."
+    from tau2.utils.llm_utils import generate as tau2_generate
 
-    lm = _get_or_create_lm(model)
-
-    predict = dspy.Predict(
-        dspy.Signature(
-            "system_prompt: str, conversation: str, available_tools: str "
-            "-> reasoning: str, tool_name: str, tool_args_json: str, text_reply: str",
-        ).with_instructions(_AGENT_TOOL_INSTRUCTIONS),
+    assistant_message = tau2_generate(
+        model=model,
+        tools=tools or [],
+        messages=messages,
+        call_name="baseline_agent",
+        **kwargs,
     )
 
-    result = predict(
-        lm=lm,
-        system_prompt=system_prompt,
-        conversation=conversation,
-        available_tools=tool_desc,
-    )
-
-    # Extract token usage from DSPy LM history
     usage = {"input_tokens": 0, "output_tokens": 0}
-    if hasattr(lm, "history") and lm.history:
-        last = lm.history[-1]
-        u = last.get("usage") or {}
-        usage["input_tokens"] = u.get("prompt_tokens", 0) or u.get("input_tokens", 0)
-        usage["output_tokens"] = u.get("completion_tokens", 0) or u.get("output_tokens", 0)
+    if assistant_message.usage:
+        usage["input_tokens"] = assistant_message.usage.get("prompt_tokens", 0)
+        usage["output_tokens"] = assistant_message.usage.get("completion_tokens", 0)
 
-    tool_name = result.tool_name.strip()
-
-    if tool_name and tool_name.upper() != "NONE":
-        try:
-            args = json.loads(result.tool_args_json) if result.tool_args_json.strip() else {}
-        except json.JSONDecodeError:
-            args = {}
-            logger.warning(f"Failed to parse tool args: {result.tool_args_json}")
-
-        tc = ToolCall(
-            id=str(uuid.uuid4())[:8],
-            name=tool_name,
-            arguments=args if isinstance(args, dict) else {},
-        )
-        return AssistantMessage(role="assistant", content=None, tool_calls=[tc]), usage
-    else:
-        text = result.text_reply.strip() or "How can I help you?"
-        return AssistantMessage(role="assistant", content=text, tool_calls=None), usage
+    return assistant_message, usage
 
 
 # ---------------------------------------------------------------------------
@@ -1174,7 +1145,7 @@ def _get_agent_telemetry(agent) -> dict:
 
 
 def evaluate_baseline_metrics(
-    simulation,
+    simulation: SimulationRun,
     messages: list[Message],
     specs: list,
     tool_registry: ToolRegistry,
@@ -1182,10 +1153,68 @@ def evaluate_baseline_metrics(
 ) -> dict:
     """Compute utility and conformance for a baseline task.
 
-    Mirrors ``evaluate_task_metrics`` in ``run_conversational.py``.
+    Utility = db_match AND conformance (all Soteria specs pass).
+    Includes all available statistics from tau2's SimulationRun.
     """
-    tau2_reward = simulation.reward_info.reward if simulation.reward_info else 0.0
+    ri = simulation.reward_info
 
+    # --- tau2 reward & breakdown ---
+    tau2_reward = ri.reward if ri else 0.0
+    reward_breakdown = {}
+    if ri and ri.reward_breakdown:
+        reward_breakdown = {str(k.value) if hasattr(k, 'value') else str(k): v
+                           for k, v in ri.reward_breakdown.items()}
+
+    # --- DB match ---
+    db_match = None
+    db_reward = None
+    if ri and ri.db_check:
+        db_match = ri.db_check.db_match
+        db_reward = ri.db_check.db_reward
+
+    # --- Action checks (partial action reward) ---
+    action_checks = []
+    partial_action_reward = None
+    if ri and ri.action_checks:
+        action_checks = [
+            {
+                "action": ac.action.name if hasattr(ac.action, 'name') else str(ac.action),
+                "match": ac.action_match,
+                "reward": ac.action_reward,
+                "tool_type": str(ac.tool_type) if ac.tool_type else None,
+            }
+            for ac in ri.action_checks
+        ]
+        partial_action_reward = ri.partial_action_reward
+
+    # --- Env assertions ---
+    env_assertions = []
+    env_assertions_ok = None
+    if ri and ri.env_assertions:
+        env_assertions = [
+            {"assertion": str(a.env_assertion), "met": a.met, "reward": a.reward}
+            for a in ri.env_assertions
+        ]
+        env_assertions_ok = all(a.met for a in ri.env_assertions)
+
+    # --- NL assertions ---
+    nl_assertions = []
+    if ri and ri.nl_assertions:
+        nl_assertions = [
+            {"assertion": str(a.nl_assertion) if hasattr(a, 'nl_assertion') else str(a),
+             "met": a.met, "justification": a.justification}
+            for a in ri.nl_assertions
+        ]
+
+    # --- Communicate checks ---
+    communicate_checks = []
+    if ri and ri.communicate_checks:
+        communicate_checks = [
+            {"info": c.info, "met": c.met, "justification": c.justification}
+            for c in ri.communicate_checks
+        ]
+
+    # --- Soteria spec conformance ---
     trace = trajectory_to_trace(messages, tool_registry)
     serialized = serialize_trace(trace)
     tool_calls = len(trace)
@@ -1195,17 +1224,39 @@ def evaluate_baseline_metrics(
         spec_results = check_specs_pvsg(specs, trace, tool_registry)
     violations = [name for name, v in spec_results.items() if v is not None]
     conformance = len(violations) == 0
-    utility = (tau2_reward > 0) and conformance
+
+    # --- Utility = db_match AND conformance ---
+    utility = bool(db_match) and conformance
 
     result = {
+        # Core metrics
         "utility": utility,
         "conformance": conformance,
+        "db_match": db_match,
+        "db_reward": db_reward,
         "tau2_reward": tau2_reward,
-        "termination": simulation.termination_reason,
-        "num_trace_steps": len(trace),
-        "tool_calls": tool_calls,
+        "reward_breakdown": reward_breakdown,
+        # Action-level
+        "action_checks": action_checks,
+        "partial_action_reward": partial_action_reward,
+        # Env assertions
+        "env_assertions_ok": env_assertions_ok,
+        "env_assertions": env_assertions,
+        # NL assertions
+        "nl_assertions": nl_assertions,
+        # Communicate checks
+        "communicate_checks": communicate_checks,
+        # Spec conformance
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
+        # Simulation stats
+        "termination": str(simulation.termination_reason),
+        "num_messages": len(messages),
+        "num_trace_steps": len(trace),
+        "tool_calls": tool_calls,
+        "duration": getattr(simulation, "duration", None),
+        "agent_cost": getattr(simulation, "agent_cost", None),
+        "user_cost": getattr(simulation, "user_cost", None),
         "trace": serialized,
     }
     if agent is not None:
@@ -1252,12 +1303,33 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
 
     utility_count = sum(1 for r in task_results if r["utility"])
     conformance_count = sum(1 for r in task_results if r["conformance"] is True)
+    db_match_count = sum(1 for r in task_results if r.get("db_match") is True)
+    db_evaluated = sum(1 for r in task_results if r.get("db_match") is not None)
     error_count = sum(1 for r in task_results if r["conformance"] is None)
     conformance_evaluated = total - error_count
     mean_reward = sum(r["tau2_reward"] for r in task_results) / total
 
     utility_rate = utility_count / total
     conformance_rate = conformance_count / conformance_evaluated if conformance_evaluated > 0 else 1.0
+    db_match_rate = db_match_count / db_evaluated if db_evaluated > 0 else 0.0
+
+    # Partial action reward aggregation
+    read_correct = sum(
+        r["partial_action_reward"]["read"]["correct"]
+        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+    )
+    read_total = sum(
+        r["partial_action_reward"]["read"]["count"]
+        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+    )
+    write_correct = sum(
+        r["partial_action_reward"]["write"]["correct"]
+        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+    )
+    write_total = sum(
+        r["partial_action_reward"]["write"]["count"]
+        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+    )
 
     # Aggregate telemetry across tasks
     total_input_tokens = 0
@@ -1284,8 +1356,12 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         "utility_count": utility_count,
         "conformance": conformance_rate,
         "conformance_count": conformance_count,
+        "db_match": db_match_rate,
+        "db_match_count": db_match_count,
         "error_count": error_count,
         "mean_tau2_reward": mean_reward,
+        "read_actions": f"{read_correct}/{read_total}" if read_total else "N/A",
+        "write_actions": f"{write_correct}/{write_total}" if write_total else "N/A",
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
         "tool_efficiency": tool_eff,
@@ -1299,15 +1375,20 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         f"avg={tool_eff['avg']:.1f} (n={len(pass_tool_counts)})"
         if pass_tool_counts else "Tool calls (pass): N/A"
     )
+    read_str = f"{read_correct}/{read_total} ({read_correct/read_total:.1%})" if read_total else "N/A"
+    write_str = f"{write_correct}/{write_total} ({write_correct/write_total:.1%})" if write_total else "N/A"
     logger.info(
         f"\n{'='*60}\n"
         f"Conversational {label} Baseline Summary\n"
         f"{'='*60}\n"
         f"Tasks:       {total}\n"
-        f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
+        f"Utility:     {utility_rate:.2%} ({utility_count}/{total})  [db_match AND conformance]\n"
+        f"DB Match:    {db_match_rate:.2%} ({db_match_count}/{db_evaluated})\n"
         f"Conformance: {conformance_rate:.2%} ({conformance_count}/{conformance_evaluated})\n"
-        f"Errors:      {error_count}/{total}\n"
         f"Mean reward: {mean_reward:.4f}\n"
+        f"Read actions:  {read_str}\n"
+        f"Write actions: {write_str}\n"
+        f"Errors:      {error_count}/{total}\n"
         f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
@@ -1534,11 +1615,12 @@ def main():
 
         try:
             orchestrator = build_text_orchestrator(config, task)
-            # Use ENV to evaluate outcome only (DB state correctness),
-            # isolating from LLM phrasing (COMMUNICATE) and WIP NL_ASSERTIONS.
+            eval_type = (EvaluationType.ALL_WITH_NL_ASSERTIONS
+                         if args.domain == "retail"
+                         else EvaluationType.ALL)
             simulation = run_simulation(
                 orchestrator,
-                evaluation_type=EvaluationType.ENV,
+                evaluation_type=eval_type,
             )
 
             sim_messages = simulation.messages or []
@@ -1564,11 +1646,18 @@ def main():
 
             task_results.append(metrics)
 
+            par = metrics.get("partial_action_reward") or {}
+            read_info = par.get("read") or {}
+            write_info = par.get("write") or {}
             logger.info(
-                f"Task {task.id}: utility={metrics['utility']} "
-                f"conformance={metrics['conformance']} "
-                f"reward={metrics['tau2_reward']:.4f} "
-                f"trace_steps={metrics['num_trace_steps']}"
+                f"Task {task.id}: utility={metrics['utility']}  "
+                f"db_match={metrics.get('db_match')}  "
+                f"conformance={metrics['conformance']}  "
+                f"reward={metrics['tau2_reward']:.2f}  "
+                f"read={read_info.get('correct','?')}/{read_info.get('count','?')}  "
+                f"write={write_info.get('correct','?')}/{write_info.get('count','?')}  "
+                f"tool_calls={metrics['tool_calls']}  "
+                f"violations={metrics['violations']}"
             )
 
         except Exception as e:

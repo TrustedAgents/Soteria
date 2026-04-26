@@ -234,6 +234,13 @@ def build_pvsg_static_instructions(
         "  Do NOT retry the blocked action. Read the violation, take the prerequisite",
         "  step, or transfer to a human agent.",
         "- When the task is complete, set tool_name to '__done__'.",
+        "- If you need information from the user before you can continue,",
+        "  set tool_name to '__yield_to_user__'. Your response text will be",
+        "  sent to the user and execution resumes when they reply.",
+        "- If a plan step's result is already in the execution context",
+        "  WITH THE SAME ARGUMENTS you would pass, SKIP that step.",
+        "  But after any state-changing action (cancel, update, book, exchange,",
+        "  etc.), prior read results may be stale — re-fetch if needed.",
         "",
         "For tool_args_json, pass a JSON object with NAMED arguments using ACTUAL VALUES",
         "from the execution context — NOT variable names from the plan.",
@@ -275,6 +282,7 @@ class _PVSGStepSignature(dspy.Signature):
         desc=(
             "Name of the tool to call next.  "
             "Use '__done__' when the task is complete.  "
+            "Use '__yield_to_user__' to ask the user a question and wait for their reply.  "
             "Use '__none__' for a text-only response."
         )
     )
@@ -331,10 +339,10 @@ class PVSGExecutor(dspy.Module):
             )
             raw_name = pred.tool_name.strip()
 
-            if raw_name in ("__none__", "__done__"):
+            if raw_name in ("__none__", "__done__", "__yield_to_user__"):
                 self.trace.messages.append(dict(pred))
                 return ToolCallPrediction(
-                    tool_name=raw_name if raw_name == "__done__" else None,
+                    tool_name=raw_name if raw_name != "__none__" else None,
                     tool_args=None,
                     text=pred.response,
                 )

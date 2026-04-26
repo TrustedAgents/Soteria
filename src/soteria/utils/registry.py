@@ -158,6 +158,7 @@ class ToolRegistry:
     def register(self, tool_def: ToolDef) -> None:
         self.tools[tool_def.name] = tool_def.callable
         self.defs[tool_def.name] = tool_def
+        self._invalidate_openai_cache()
 
     def get_description(self, tool_name: str) -> str:
         tool_def = self.defs.get(tool_name)
@@ -193,6 +194,121 @@ class ToolRegistry:
         """Return the set of tool names that mutate external state (WRITE tools)."""
         return {name for name, td in self.defs.items() if td.mutates_state}
     
+    # -- OpenAI function-calling schemas (cached) -------------------------
+
+    def _build_openai_schema(self, tool_def: ToolDef) -> dict[str, Any]:
+        """Build an OpenAI function-calling schema from a ``ToolDef``.
+
+        Builds a Pydantic model directly from the callable's
+        ``inspect.signature`` (preserving annotations and defaults),
+        then calls ``model_json_schema()`` — same approach as tau2-bench.
+
+        As a side effect, any unseen Python types encountered in the
+        callable's annotations are compiled to Z3 sorts and registered
+        in both ``typing_ctx`` and ``nominal_pyty_ctx``.  Bare
+        ``list`` / ``dict`` without type arguments are rejected.
+        """
+        from pydantic import create_model
+        from soteria.utils.data_model_transformer import _type_to_sort
+
+        fn = tool_def.callable
+        if fn is None:
+            raise ValueError(f"Tool '{tool_def.name}' has no callable")
+
+        sig = inspect.signature(fn)
+        try:
+            hints = get_type_hints(fn)
+        except Exception:
+            hints = {}
+
+        fields: dict[str, Any] = {}
+        for pname, param in sig.parameters.items():
+            if pname in ("self", "cls"):
+                continue
+            if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+                continue
+            anno = hints.get(pname, param.annotation)
+            if anno is param.empty:
+                anno = Any
+            default = param.default
+            if default is param.empty:
+                default = ...
+            self._ensure_type_registered(anno, _type_to_sort)
+            fields[pname] = (anno, default)
+
+        # Also register the return type
+        ret = hints.get("return")
+        if ret is not None and ret is not type(None):
+            self._ensure_type_registered(ret, _type_to_sort)
+
+        params_model = create_model(f"{tool_def.name}_params", **fields)
+        return {
+            "type": "function",
+            "function": {
+                "name": tool_def.name,
+                "description": tool_def.description or "",
+                "parameters": params_model.model_json_schema(),
+            },
+        }
+
+    def _ensure_type_registered(self, py_type: Any, _type_to_sort: Any) -> None:
+        """Register *py_type* in both Z3 and Python type contexts if unseen.
+
+        Skips primitives and ``Any``.  For compound types like
+        ``list[FlightInfo]``, recursively discovers and registers all
+        nested types.  Bare ``list`` / ``dict`` (no type args) are
+        rejected by ``_type_to_sort``.
+        """
+        if py_type is None or py_type is Any:
+            return
+        if py_type in (str, int, float, bool):
+            return
+        if py_type in self.typing_ctx:
+            return
+
+        type_map: dict[type, z3.SortRef] = dict(self.typing_ctx)
+        try:
+            _type_to_sort(py_type, type_map)
+        except (TypeError, ValueError):
+            return
+
+        new_entries = {
+            cls: sort for cls, sort in type_map.items()
+            if cls not in self.typing_ctx and isinstance(sort, z3.SortRef)
+        }
+        if new_entries:
+            self.update_typing_ctx(new_entries)
+
+    @property
+    def openai_schemas(self) -> dict[str, dict[str, Any]]:
+        """Precomputed OpenAI function-calling schemas, keyed by tool name.
+
+        Computed lazily on first access and cached.  Invalidated when
+        ``register()`` is called.  The Orchestrator/Guardrails read
+        this instead of recomputing schemas per executor step.
+        """
+        if not hasattr(self, "_openai_schemas_cache") or self._openai_schemas_cache is None:
+            self._openai_schemas_cache: dict[str, dict[str, Any]] = {}
+            for name, td in self.defs.items():
+                try:
+                    self._openai_schemas_cache[name] = self._build_openai_schema(td)
+                except Exception:
+                    logger.warning(f"Failed to build OpenAI schema for tool '{name}'")
+        return self._openai_schemas_cache
+
+    def get_openai_schemas(self, tool_names: list[str] | None = None) -> list[dict[str, Any]]:
+        """Get OpenAI schemas for a subset of tools (or all if *None*).
+
+        Used by guardrails to filter available tools per executor step.
+        """
+        schemas = self.openai_schemas
+        if tool_names is None:
+            return list(schemas.values())
+        return [schemas[n] for n in tool_names if n in schemas]
+
+    def _invalidate_openai_cache(self) -> None:
+        self._openai_schemas_cache = None
+
     def update_contract(self, tool: str | Callable, contract: ContractDef):
         """Update the contract for a registered tool."""
         if isinstance(tool, str):
