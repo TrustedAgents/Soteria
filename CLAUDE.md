@@ -88,33 +88,25 @@ Two CI jobs with different dependency requirements:
 ## Architecture Overview
 
 ```
-User  <-->  Orchestrator (agents/orchestrator.py)
-                |
-        ┌───────┴───────┐
-        v               v
-    Planner         Executor          (both extend agents/base.py:LLMAgent)
-  (agents/planner)  (agents/executor)
-        |               |
-        v               v
-   Plan DSL         LiteLLM tool calling
-        |               |
-        v               v
-   compile (utils/)  Guardrail (agents/guardrails.py)
-        |            ┌──┴──┐
-        v            v     v
-   verify (verify/) PGAS  PVSG/SpecGuard
-                   (system.py)
+Task  -->  Decomposer (api/decomposer.py)  -->  Blueprint
+               |                                     |
+               v                                     v
+          Planner (api/planner.py)  <-- enriched task + blueprint
+               |
+               v
+          Plan DSL  -->  compile (utils/)  -->  verify (verify/)
+               |                                     |
+               v                                     v
+User/LLM  -->  AgentLoop (system.py)  -->  Plan FSM (plan/)
+                    |                          |
+                    v                          v
+              Tool Execution            Verification (verify/)
+              (eval_action)             (progress, specs, pgraph)
+                    |                          |
+                    v                          v
+              State Updates             Z3 Solver
+              (eval_z3)                 (guards, contracts, axioms)
 ```
-
-The **Orchestrator** manages message history and dispatches tool calls
-internally via ``ToolRegistry`` (tau2-bench pattern).  The **Executor**
-decides tool-vs-text; the **Guardrail** constrains available tools and
-validates choices.  All agents use **LiteLLM** (not DSPy) for LLM calls.
-
-### Legacy: `src/soteria/api/` (deprecated)
-
-The old DSPy-based agent layer.  Kept for reference; new code should
-use ``soteria.agents`` instead.
 
 ## Core Modules
 
@@ -218,30 +210,13 @@ dfy_source = emit_dafny(plan, specs=specs)
 
 **Tests:** `tests/test_dafny_spec_emission.py` — 21 unit tests covering call record generation, ghost state, spec action collection, cycle detection, halting state fix, spec assertion translation, and end-to-end emission. Does not require Dafny installed.
 
-### `src/soteria/agents/` — Agent Framework (LiteLLM-based)
-
-The primary agent layer.  Replaces the DSPy-based ``api/`` layer.
-
-- **`messages.py`**: Lightweight message types (`SystemMessage`, `UserMessage`, `AssistantMessage`, `ToolMessage`, `ToolCall`). `MessageAdapter` protocol for pluggable external-format conversion. `to_litellm_dicts()` / `from_litellm_response()` for LiteLLM interop.
-- **`llm.py`**: `LLMConfig`, `LLMUsage`, `generate()` — thin LiteLLM wrapper with Snowflake routing. `llm_eval_spec_to_tool_schema()` converts compiled `LLMEvalSpec` to OpenAI tool schema. `make_llm_eval_fn()` creates tool-calling llm_eval callback.
-- **`base.py`**: `AgentState` (externalized state with `system_messages`, `messages`, `usage`) and `LLMAgent[StateT]` (stateless generic base class). Agents are pure functions: `(message, state) → (response, state)`.
-- **`planner.py`**: `Planner(LLMAgent[PlannerState])` — plan generation via text completion. Ports all prompt construction, error formatting, task-type detection from `api/planner.py`.
-- **`executor.py`**: `Executor(LLMAgent[ExecutorState])` — mode-agnostic, uses native LiteLLM tool calling. `PGAS_EXECUTOR_PROMPT` exported for PGAS guardrail. `parallel_tool_calls=False`.
-- **`guardrails.py`**: `Guardrail` ABC with `before_step`, `after_step`, `on_tool_result`, `is_complete`, `check_before_done`. Implementations: `PGASGuardrail` (strict FSM), `PVSGGuardrail` (plan-as-guidance + spec guard + liveness recovery), `LLMJudgeGuardrail` (per-action LLM review). `DONE_TOOL_SCHEMA` and `YIELD_TO_USER_TOOL_SCHEMA` for executor control.
-- **`orchestrator.py`**: `Orchestrator` — thin message/context management layer. Runs execution loop internally (tau2-style), dispatching tools via `ToolRegistry.eval_action()`. `handle_user_message()` is the public API. Supports `allow_user_interaction` (via `__yield_to_user__` tool) and NL-worklist fallback when plan compilation fails.
-- **`prompts/`**: Plan DSL syntax reference, expression syntax, common mistakes, category-specific error guidance.
-
-### `src/soteria/api/` — Legacy Agent API (deprecated)
-
-DSPy-based layer.  Kept for reference; new code uses ``soteria.agents``.
-
-- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. Supports `Decomposer` and **TimeTravel** with two-tier recovery.
-- **`planner.py`**: DSPy-based plan generation with retry on verification failure.
-- **`executor.py`**: DSPy-based plan execution engine.
-- **`decomposer.py`**: Breaks tasks into sub-goals.
-- **`error_handlers.py`**: Maps `VerificationError.spec` values to LLM-facing fix guidance.
-- **`conversational.py`**: `SoteriaAgent` — old conversational agent. `benchmarks/tau2-bench/soteria_agent.py` is its tau2-bench adapter.
-- **`pvsg.py`**: PVSG execution engine (Worklist, SpecGuard integration). `Worklist` and `render_plan_and_context` are still used by the new `PVSGGuardrail`.
+### `src/soteria/api/` — Agent API
+- **`agent.py`**: `AgentLoop` — orchestrates LLM interaction, plan execution, and verification. Supports `Decomposer` (`use_decomposer=True`) and **TimeTravel** (`enable_time_travel=True`) with two-tier recovery (rewind + incremental replan).
+- **`planner.py`**: LLM-based plan generation with retry on verification failure. Error feedback is categorised (parse, compile, well-formedness, spec) and batched — one retry surfaces every site.
+- **`executor.py`**: Plan execution engine.
+- **`decomposer.py`**: Breaks tasks into sub-goals with `strategy="reuse"` or `"fresh"`.
+- **`error_handlers.py`**: Maps `VerificationError.spec` values to LLM-facing fix guidance and loads the relevant `prompts/mistakes/*.md` snippet.
+- **`conversational.py`**: `SoteriaAgent` — generic plan-guarded conversational agent. Per-sub-goal planning + PGAS execution in a step-and-yield loop. Framework-agnostic; `benchmarks/tau2-bench/soteria_agent.py` provides the tau2-bench adapter.
 
 ### `src/soteria/settings.py` — Credential & endpoint resolution
 Reads `.soteria/settings.json` (walked up from cwd).  `resolve_api_key`, `resolve_base_url`, `get_settings_error_message` are the public helpers — the three eval scripts and `run_conversational.py` all route through them instead of reading env vars directly.
@@ -327,7 +302,7 @@ outputs are tau2's native `SimulationRun` objects.
 
 ## Maintenance
 
-**Keep `src/soteria/agents/prompts/plan_syntax.md` in sync** whenever the plan parser or compiler changes. This is the LLM-facing reference for plan syntax. Update on changes to: `py_parser.py` (plan structure), `expr_parser.py` (expression grammar), `z3_types.py`/`data_model_transformer.py` (types). (Copy exists in `api/prompts/` for the deprecated layer.)
+**Keep `src/soteria/api/prompts/plan_syntax.md` in sync** whenever the plan parser or compiler changes. This is the LLM-facing reference for plan syntax. Update on changes to: `py_parser.py` (plan structure), `expr_parser.py` (expression grammar), `z3_types.py`/`data_model_transformer.py` (types).
 
 **Keep `airline_specs.py` in sync** when changing Z3 encodings. Use `proj(expr, field_name)` from `soteria.verify` for field access in specs.
 
