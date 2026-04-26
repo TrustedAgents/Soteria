@@ -1511,6 +1511,13 @@ class SoteriaAgent:
                 resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
                 return resp, state
 
+            if raw_name == "__yield_to_user__":
+                logger.info(f"[PVSG] Step {step_num}: yield to user — {reasoning}")
+                text = pred.text or "Could you provide more information?"
+                state.messages.append({"role": "assistant", "content": text})
+                resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
+                return resp, state
+
             if raw_name is None or raw_name == "__none__":
                 consecutive_text_steps += 1
                 logger.info(f"[PVSG] Step {step_num}: text-only "

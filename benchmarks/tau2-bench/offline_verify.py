@@ -272,8 +272,6 @@ def main():
             if all(d[tid]["utility"] and d[tid]["conformance"] for d in per_file_tasks)
         }
 
-        print(success_ids)
-
         print(f"Tool-use efficiency (n={len(success_ids)} tasks successful in all files):")
         for r, tasks_by_id in zip(all_results, per_file_tasks):
             calls = [tasks_by_id[tid]["tool_calls"] for tid in sorted(success_ids)]
