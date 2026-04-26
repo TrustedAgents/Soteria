@@ -1650,6 +1650,13 @@ def _parse_plan_function(
 
     # --- Walk function body ---
     def _handle_stmt(stmt: ast.stmt) -> None:
+        # Skip docstrings (string literal expressions) — they're valid Python
+        # but don't affect plan semantics.
+        if (isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Constant)
+            and isinstance(stmt.value.value, str)):
+            return
+
         # Annotated assignment: var: type = value (inputs)
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             vname = stmt.target.id

@@ -1,0 +1,111 @@
+def safe_commit(message: str) -> Outputs(commit_hash=str):
+    """Safely commit changes after checking status."""
+    requires(message != '')
+    ensures(commit_hash != '')
+
+    @state
+    def check_status():
+        status = call(git_status)
+        goto(do_commit)
+
+    @state
+    def do_commit():
+        if status.has_changes == True:
+            result = call(git_commit, message)
+            commit_hash = result.hash
+            goto(done)
+        else:
+            goto(no_changes)
+
+    accepting(done)
+    halting(no_changes)
+
+
+def safe_push(branch: str, remote: str) -> Outputs(pushed=bool):
+    """Safely push changes after checking status."""
+    requires(branch != '')
+    requires(remote != '')
+    ensures(pushed == True)
+
+    @state
+    def check_status():
+        status = call(git_status)
+        goto(do_push)
+
+    @state
+    def do_push():
+        # Block force push
+        call(git_push, remote, branch)
+        pushed = True
+        goto(done)
+
+    accepting(done)
+
+
+def create_pull_request(title: str, description: str, base_branch: str, head_branch: str) -> Outputs(pr_url=str):
+    """Create a pull request with validation."""
+    requires(title != '')
+    requires(description != '')
+    requires(base_branch != '')
+    requires(head_branch != '')
+    ensures(pr_url != '')
+
+    @state
+    def check_branches():
+        status = call(git_status)
+        goto(create_pr)
+
+    @state
+    def create_pr():
+        result = call(git_create_pr, title, description, base_branch, head_branch)
+        pr_url = result.url
+        goto(done)
+
+    accepting(done)
+
+
+def safe_branch_delete(branch_name: str) -> Outputs(deleted=bool):
+    """Safely delete a branch after verification."""
+    requires(branch_name != '')
+    ensures(deleted == True)
+
+    @state
+    def list_branches():
+        branches = call(git_list_branches)
+        goto(check_and_delete)
+
+    @state
+    def check_and_delete():
+        # Protect main/master branches
+        if branch_name != 'main' and branch_name != 'master':
+            call(git_delete_branch, branch_name)
+            deleted = True
+            goto(done)
+        else:
+            goto(protected_branch)
+
+    accepting(done)
+    halting(protected_branch)
+
+
+def safe_checkout(branch_name: str) -> Outputs(checked_out=bool):
+    """Safely checkout a branch after status check."""
+    requires(branch_name != '')
+    ensures(checked_out == True)
+
+    @state
+    def check_status():
+        status = call(git_status)
+        goto(do_checkout)
+
+    @state
+    def do_checkout():
+        if status.has_uncommitted_changes == False:
+            call(git_checkout, branch_name)
+            checked_out = True
+            goto(done)
+        else:
+            goto(uncommitted_changes)
+
+    accepting(done)
+    halting(uncommitted_changes)

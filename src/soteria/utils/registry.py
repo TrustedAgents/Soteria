@@ -76,6 +76,15 @@ _BUILTIN_PYTYPE_MAP = {
     "list[str]": List[str],
 }
 
+
+def _parse_type_str(type_str: str) -> type:
+    """Parse a DSL type string into a Python type.
+
+    Used for auto-generating contracts from ToolDef parameters.
+    Falls back to ``str`` for unknown types.
+    """
+    return _BUILTIN_PYTYPE_MAP.get(type_str.lower(), str)
+
 def type_str_to_sort(
     type_str: str | type,
     custom_sorts: dict[str, z3.SortRef] | None = None,
@@ -156,6 +165,28 @@ class ToolRegistry:
         self.defs["noop"] = noop_tool
 
     def register(self, tool_def: ToolDef) -> None:
+        # Auto-generate a contract_def if one isn't provided.
+        # This ensures the tool can be used in plan compilation.
+        if tool_def.contract_def is None:
+            param_list = [
+                ParamDef(name=p.name, type=p.type, description=p.description)
+                for p in tool_def.parameters
+            ]
+            tool_def = ToolDef(
+                name=tool_def.name,
+                description=tool_def.description,
+                parameters=tool_def.parameters,
+                callable=tool_def.callable,
+                contract_def=ContractDef(
+                    params=param_list,
+                    result_type="str",  # Default return type
+                    pre="true",
+                    post="true",
+                ),
+                intervention=tool_def.intervention,
+                contract_source=tool_def.contract_source or "auto-generated",
+                mutates_state=tool_def.mutates_state,
+            )
         self.tools[tool_def.name] = tool_def.callable
         self.defs[tool_def.name] = tool_def
 
