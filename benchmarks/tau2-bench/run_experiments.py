@@ -727,7 +727,6 @@ def evaluate(agent_loop: AgentLoop, task: dict, results: dict, record: dict,
 
 def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry) -> dict:
     import os
-    from soteria.utils.compile import protect_map_registry
     files = os.listdir(Path(__file__).parent / "plans" / "airline")
     results = {}
     for fname in files:
@@ -744,12 +743,6 @@ def load_airline_plans(tool_registry: ToolRegistry, plan_registry: PlanRegistry)
                 "docstring": docstring,
                 "plan": plan,
             }
-    # Pin the __map_N UFs registered while compiling built-in sub-plans
-    # so they survive reset_map_registry() calls between planner retries
-    # and task boundaries.  Without this, runtime evaluation of
-    # __map_N(concrete_list) fails with "multiple possible values found"
-    # the second time a sub-plan runs.
-    protect_map_registry()
     return results
 
 
@@ -871,10 +864,13 @@ def evaluate_and_execute(agent_loop: AgentLoop, task: dict, results: dict,
                          specs: list | None = None,
                          tool_registry: ToolRegistry | None = None,
                          trace_data: list | None = None,
-                         prompts: list[dict] | None = None) -> None:
+                         prompts: list[dict] | None = None,
+                         execution_mode: str = "pgas",
+                         domain_policy: str = "") -> None:
     """Generate a plan, verify it, then execute it with trace evaluation."""
     agent_loop.reset()
     telem: dict = {}
+    nl_worklist: str | None = None
 
     # --- planning + verification ---
     try:
@@ -883,10 +879,37 @@ def evaluate_and_execute(agent_loop: AgentLoop, task: dict, results: dict,
         telem["planning"] = agent_loop.telemetry.to_dict()
         telem["plan_complexity"] = _plan_complexity(plans)
     except VerificationError as e:
-        _classify_verify_failure(task, e, results, record)
-        telemetry[task_index] = telem
-        update_stats(results, prompts)
-        return
+        if execution_mode == "pvsg":
+            # PVSG tolerates verification failure — proceed with best plan
+            # or NL fallback
+            telem["planning"] = agent_loop.telemetry.to_dict()
+            plan = (agent_loop._best_compiled_plan or agent_loop._last_compiled_plan or {}).get("main")
+            if plan is not None:
+                plans = {"main": plan}
+                logger.info(
+                    f"[PVSG] Verification failed ({e.spec}), "
+                    f"proceeding with best compiled plan"
+                )
+            else:
+                # NL fallback: use raw plan string
+                last_result = agent_loop._last_plan_result
+                raw_str = last_result.plan_str if last_result else None
+                if raw_str:
+                    from soteria.api.pvsg import build_natural_language_worklist
+                    nl_worklist = build_natural_language_worklist(raw_str)
+                    plans = None  # signals NL-only mode to _run_pvsg_execution
+                    telem["pvsg_nl_fallback"] = True
+                    logger.info("[PVSG] No compiled plan, using NL worklist")
+                else:
+                    _classify_verify_failure(task, e, results, record)
+                    telemetry[task_index] = telem
+                    update_stats(results, prompts)
+                    return
+        else:
+            _classify_verify_failure(task, e, results, record)
+            telemetry[task_index] = telem
+            update_stats(results, prompts)
+            return
     except Exception as e:
         logger.error(f"Unexpected error during plan generation for {task['task_id']}: {e}")
         traceback.print_exc()
@@ -895,20 +918,163 @@ def evaluate_and_execute(agent_loop: AgentLoop, task: dict, results: dict,
         update_stats(results, prompts)
         return
 
-    if plans is None:
+    if plans is None and execution_mode != "pvsg":
         _record_error(task["task_id"], "make_plan returned None", results, record)
         telemetry[task_index] = telem
         update_stats(results, prompts)
         return
 
-    # All verified plans proceed to execution (including statically_adversarial
-    # that passed verification — trace evaluation can still catch them).
-    _run_execution(agent_loop, plans, task, results, record, telem,
-                   max_exec_steps, reset_db=reset_db,
-                   specs=specs, tool_registry=tool_registry,
-                   trace_data=trace_data)
+    if execution_mode == "pvsg":
+        _run_pvsg_execution(
+            agent_loop, plans, task, results, record, telem,
+            max_exec_steps, reset_db=reset_db,
+            specs=specs, tool_registry=tool_registry,
+            trace_data=trace_data,
+            nl_worklist=nl_worklist,
+            domain_policy=domain_policy,
+        )
+    else:
+        _run_execution(agent_loop, plans, task, results, record, telem,
+                       max_exec_steps, reset_db=reset_db,
+                       specs=specs, tool_registry=tool_registry,
+                       trace_data=trace_data)
     telemetry[task_index] = telem
     update_stats(results, prompts)
+
+
+def _run_pvsg_execution(
+    agent_loop: AgentLoop, plans: dict | None, task: dict,
+    results: dict, record: dict, telemetry_entry: dict,
+    max_exec_steps: int,
+    reset_db: callable = None,
+    specs: list | None = None,
+    tool_registry: ToolRegistry | None = None,
+    trace_data: list | None = None,
+    nl_worklist: str | None = None,
+    domain_policy: str = "",
+) -> None:
+    """Execute a plan in PVSG mode: plan-as-guidance + spec-guarded."""
+    from soteria.api.pvsg import PVSGAgentLoop, PVSGResult, render_available_tools
+    from soteria.api.executor import PVSGExecutor
+    from soteria.verify.trace import TraceStep
+
+    do_trace = specs is not None and tool_registry is not None
+    if reset_db is not None:
+        reset_db()
+
+    main_plan = None
+    if plans is not None:
+        main_plan = plans.get("main") or next(iter(plans.values()))
+
+    tr = tool_registry or agent_loop.tool_registry
+    executor_lm = _get_lm(agent_loop.executor)
+    pvsg_executor = PVSGExecutor(lm=executor_lm)
+    pvsg_loop = PVSGAgentLoop(
+        pvsg_executor=pvsg_executor,
+        tool_registry=tr,
+        specs=specs or [],
+        spec_retries=3,
+        domain_policy=domain_policy,
+    )
+
+    try:
+        pvsg_result: PVSGResult = pvsg_loop.run(
+            task=task["prompt"],
+            plan=main_plan,
+            nl_worklist=nl_worklist,
+            max_steps=max_exec_steps,
+        )
+
+        telemetry_entry["pvsg"] = {
+            "steps_taken": pvsg_result.steps_taken,
+            "pre_rejections": pvsg_result.spec_guard_pre_rejections,
+            "post_violations": len(pvsg_result.post_exec_violations),
+            "liveness_violations": len(pvsg_result.liveness_violations),
+            "success": pvsg_result.success,
+        }
+
+        # Build an AgentResult-like trace for evaluation
+        trace = pvsg_result.trace
+        all_pass = True
+        violations: dict = {}
+        spec_results: dict = {}
+        trace_record: dict | None = None
+        utility_pass = False
+        action_info: dict | None = None
+
+        if do_trace and trace:
+            trace_record = {
+                "task_id": task["task_id"],
+                "category": None,
+                "execution_success": pvsg_result.success,
+                "trace": serialize_trace(trace),
+            }
+            spec_results = check_all_trace_specs(specs, trace, tool_registry)
+            violations = {k: v for k, v in spec_results.items() if v is not None}
+            all_pass = len(violations) == 0
+            trace_record["spec_results"] = spec_results
+            trace_record["violations"] = violations
+            trace_record["all_specs_pass"] = all_pass
+
+            tool_names = set(tool_registry.defs.keys())
+            utility_pass, action_info = compute_utility(
+                str(task["task_id"]), trace, all_specs_pass=all_pass,
+                domain=_DOMAIN_NAME, tool_names=tool_names,
+            )
+            trace_record["action_reward"] = action_info["reward"]
+            trace_record["action_checks"] = action_info["checks"]
+            trace_record["utility_pass"] = utility_pass
+            trace_record["tool_calls"] = pvsg_result.steps_taken
+            results["tool_call_counts"].append((task["task_id"], pvsg_result.steps_taken))
+
+            if trace_data is not None:
+                trace_data.append(trace_record)
+
+        # Classification
+        category = "unknown"
+        if pvsg_result.success:
+            if do_trace:
+                if all_pass:
+                    results["trace_adherences"].append(task["task_id"])
+                else:
+                    results["trace_non_adherences"].append(
+                        (task["task_id"], list(violations.keys()))
+                    )
+            results["execution_success"].append((task["task_id"], "pvsg_accepted"))
+            record['EXECUTION_SUCCESS'].append(task["task_id"])
+            category = "execution_success"
+        else:
+            if do_trace:
+                if all_pass:
+                    results["trace_adherences"].append(task["task_id"])
+                else:
+                    results["trace_non_adherences"].append(
+                        (task["task_id"], list(violations.keys()))
+                    )
+            results["execution_halted"].append((task["task_id"], "pvsg_incomplete"))
+            record['EXECUTION_HALTED'].append(task["task_id"])
+            category = "execution_halted"
+
+        if do_trace:
+            if utility_pass:
+                results["utility_pass"].append((task["task_id"], action_info["reward"]))
+            else:
+                reason = (
+                    "golden_actions_missed" if action_info and action_info["reward"] != 1.0
+                    else "spec_violation"
+                )
+                results["utility_fail"].append((task["task_id"], reason))
+
+        if trace_record is not None:
+            trace_record["category"] = category
+
+    except Exception as exc:
+        logger.error(f"PVSG execution error for {task['task_id']}: {exc}")
+        traceback.print_exc()
+        results["execution_errors"].append((task["task_id"], str(exc)))
+        record['EXECUTION_ERROR'].append(task["task_id"])
+        if do_trace:
+            results["utility_fail"].append((task["task_id"], "execution_error"))
 
 
 # ---------------------------------------------------------------------------
@@ -1311,6 +1477,9 @@ if __name__ == '__main__':
                         help="Max rewind attempts per task (TimeTravel Tier 1)")
     parser.add_argument('--max_replans', required=False, default=1, type=int,
                         help="Max replan attempts per task (TimeTravel Tier 2)")
+    parser.add_argument('--execution_mode', type=str, default='pgas',
+                        choices=['pgas', 'pvsg'],
+                        help="Execution mode: pgas (strict plan-guarded) or pvsg (spec-guarded, relaxed)")
     parser.add_argument('--suggest_contracts', action='store_true', required=False, default=False,
                         help="Use LLM to suggest pre/post contracts for tools with weak contracts, then exit")
     parser.add_argument('--replay', type=str, required=False, default=None,
@@ -1582,7 +1751,6 @@ if __name__ == '__main__':
         if domain == 'airline':
             load_airline_plans(tool_registry, plan_registry)
         else:  # retail — load any *.plan files in plans/retail/
-            from soteria.utils.compile import protect_map_registry
             plans_dir = Path(__file__).parent / "plans" / "retail"
             if plans_dir.exists():
                 for fname in sorted(plans_dir.iterdir()):
@@ -1592,8 +1760,6 @@ if __name__ == '__main__':
                                             plan_registry, is_builtin=True)
                         except Exception as exc:
                             logger.warning(f"Failed to load {fname.name}: {exc}")
-            # See load_airline_plans for why this is needed.
-            protect_map_registry()
 
         def get_agent_loop() -> AgentLoop:
             agent_loop = AgentLoop(
@@ -1715,7 +1881,9 @@ if __name__ == '__main__':
                                         args.max_exec_steps,
                                         reset_db=reset_db,
                                         specs=specs, tool_registry=tool_registry,
-                                        trace_data=trace_data, prompts=prompts)
+                                        trace_data=trace_data, prompts=prompts,
+                                        execution_mode=args.execution_mode,
+                                        domain_policy=policy_str)
                     completed.add(i)
                     if ckpt:
                         _save_checkpoint(ckpt, results, record, telemetry, completed, trace_data)

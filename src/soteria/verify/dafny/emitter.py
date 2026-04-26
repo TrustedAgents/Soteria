@@ -834,11 +834,24 @@ def _build_ensures(plan: Plan, ctx: EmitterContext) -> list[str]:
 
 
 def _emit_hoisted_vars(plan: Plan, ctx: EmitterContext) -> list[str]:
-    """Declare all non-input plan variables at method top level."""
+    """Declare all non-input plan variables at method top level.
+
+    Input parameters that are reassigned in any transition are shadowed
+    with ``var x := x;`` — a standard Dafny pattern that creates a
+    mutable local at the method body level, visible to all state blocks.
+    """
     lines = []
     replay_assigned = getattr(ctx, '_replay_assigned_inputs', set())
-    declared: set[str] = set(plan.input_names) - replay_assigned
+    input_set: set[str] = set(plan.input_names) - replay_assigned
 
+    reassigned: set[str] = set()
+    for t in plan.transitions:
+        reassigned |= set(t.update.keys())
+    for vname in sorted(input_set & reassigned):
+        safe = _sanitize_dafny_id(vname)
+        lines.append(f"  var {safe} := {safe};")
+
+    declared = set(input_set)
     for state_label in plan.states:
         type_ctx = plan.typing_ctx.get(state_label, {})
         for vname, sort in type_ctx.items():
@@ -1096,6 +1109,54 @@ def _emit_variable_updates(ctx: EmitterContext, t: Transition, depth: int) -> li
     elif len(temps) == 1:
         safe, dfy = temps[0]
         lines.append(f"{indent}{safe} := {dfy};")
+
+    return lines
+
+
+def _emit_llm_eval_ensures_lemma(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
+    """Emit stepping-stone assertions for quantified llm_eval ensures.
+
+    Dafny can't always propagate quantified postconditions through
+    variable assignments.  Re-asserting the postcondition using the
+    raw method result variable gives Dafny a direct proof obligation
+    it can discharge, bridging to downstream ghost-state assertions.
+    """
+    spec = t.llm_eval_spec
+    if spec is None or z3.is_true(spec.ensures):
+        return []
+    result_var = getattr(t, '_dafny_llm_result_var', None)
+    if result_var is None:
+        return []
+
+    conjuncts = _split_top_and(spec.ensures)
+    quantified = [c for c in conjuncts if z3.is_quantifier(c)]
+    if not quantified:
+        return []
+
+    indent = "  " * depth
+    lines: list[str] = []
+    from soteria import RESULT_VAR_NAME
+    result_sort = t.return_type
+    result_const = z3.Const(RESULT_VAR_NAME, result_sort)
+    result_ref = z3.Const(result_var, result_sort)
+
+    subs: list[tuple[z3.ExprRef, z3.ExprRef]] = [(result_const, result_ref)]
+    if len(spec.output_names) == 1:
+        subs.append((z3.Const(spec.output_names[0], spec.output_sorts[0]), result_ref))
+    else:
+        if isinstance(result_sort, z3.DatatypeSortRef) and result_sort.num_constructors() > 0:
+            for ai in range(result_sort.constructor(0).arity()):
+                accessor = result_sort.accessor(0, ai)
+                for oname, osort in zip(spec.output_names, spec.output_sorts):
+                    if accessor.name() == f"_f_{oname}":
+                        subs.append((z3.Const(oname, osort), accessor(result_ref)))
+
+    for i, c in enumerate(quantified):
+        quantified[i] = z3.substitute(c, *subs)
+
+    for c in quantified:
+        dfy = z3_expr_to_dafny(c, ctx.expr_ctx)
+        lines.append(f"{indent}assert {dfy};")
 
     return lines
 

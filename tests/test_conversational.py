@@ -10,6 +10,7 @@ import pytest
 from soteria.api.conversational import (
     AgentResponse,
     AgentResponseKind,
+    ContextEntry,
     SoteriaAgent,
     SoteriaAgentState,
     _ToolCallYield,
@@ -346,7 +347,9 @@ class TestPGASStepAndYield:
         state = agent.init_state()
 
         # Simulate execution_context from a previous sub-goal
-        state.execution_context["user_id"] = "stale_user"
+        state.execution_context["user_id"] = ContextEntry(
+            value="stale_user", tag="execution",
+        )
 
         plan = Plan._parse_legacy_dsl_for_tests("""
         plan main {
@@ -381,7 +384,9 @@ class TestPGASStepAndYield:
         )
         state = agent.init_state()
 
-        state.execution_context["user_id"] = "ctx_user"
+        state.execution_context["user_id"] = ContextEntry(
+            value="ctx_user", tag="execution",
+        )
 
         # Type-only declaration — no explicit value
         plan = Plan._parse_legacy_dsl_for_tests("""
@@ -671,7 +676,7 @@ class TestExtractProvenance:
             ),
         ]
         prov = SoteriaAgent._extract_provenance(trace)
-        assert prov == {"user_details": "from get_user(user_id)"}
+        assert prov == {"user_details": frozenset({"user_id"})}
 
     def test_extracts_llm_eval_provenance(self):
         trace = [
@@ -682,7 +687,7 @@ class TestExtractProvenance:
             ),
         ]
         prov = SoteriaAgent._extract_provenance(trace)
-        assert prov == {"intent": "from infer_intent(message)"}
+        assert prov == {"intent": frozenset({"message"})}
 
     def test_skips_internal_vars(self):
         trace = [

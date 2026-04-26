@@ -1824,3 +1824,141 @@ class TestListStoreTranslation:
         assert "+" not in dfy, (
             f"Set-at-index should NOT emit append '+', got: {dfy}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Lambda-based seq_map / seq_mapi → Dafny seq comprehension
+# ---------------------------------------------------------------------------
+
+class TestListMapTranslation:
+    """list_map / list_mapi produce Lambda-backed ListArr expressions
+    that must translate to Dafny ``seq(n, (i_) => body)`` comprehensions."""
+
+    def test_map_int_increment(self):
+        """list_map(x -> x+1, s) → seq(|s|, (i_: int) ... => s[i_] + 1)"""
+        from soteria.utils.z3_types import list_sort, list_map
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        s = z3.Const("nums", ls)
+        x = z3.Int("x")
+        lam = z3.Lambda([x], x + 1)
+        mapped = list_map(lam, s, z3.IntSort())
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(mapped, ctx)
+        assert "seq(" in dfy, f"Should emit seq comprehension, got: {dfy}"
+        assert "|nums|" in dfy, f"Should reference |nums| for length, got: {dfy}"
+        assert "SeqFromArray" not in dfy
+
+    def test_map_field_projection(self):
+        """list_map(p -> p.name, items) → seq comprehension projecting a field."""
+        from soteria.utils.z3_types import list_sort, list_map
+        from soteria.utils.data_model_transformer import to_z3_datatype
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+        from pydantic import BaseModel
+
+        class Item(BaseModel):
+            name: str
+            price: int
+
+        type_map: dict[type, z3.SortRef] = {}
+        item_sort = to_z3_datatype(Item, type_map)
+        ls_item = list_sort(item_sort)
+        items = z3.Const("items", ls_item)
+
+        p = z3.Const("p", item_sort)
+        name_acc = item_sort.accessor(0, 0)
+        lam = z3.Lambda([p], name_acc(p))
+        mapped = list_map(lam, items, z3.StringSort())
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(mapped, ctx)
+        assert "seq(" in dfy, f"Should emit seq comprehension, got: {dfy}"
+        assert "SeqFromArray" not in dfy
+
+    def test_mapi_indexed(self):
+        """list_mapi((i,x) -> x+i, s) → seq comprehension with index."""
+        from soteria.utils.z3_types import list_sort, list_mapi
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        s = z3.Const("vals", ls)
+        i = z3.Int("i")
+        x = z3.Int("x")
+        lam = z3.Lambda([i, x], x + i)
+        mapped = list_mapi(lam, s, z3.IntSort())
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(mapped, ctx)
+        assert "seq(" in dfy, f"Should emit seq comprehension, got: {dfy}"
+        assert "SeqFromArray" not in dfy
+
+    def test_map_does_not_produce_SeqFromArray(self):
+        """Any Lambda-backed list should use seq() not SeqFromArray."""
+        from soteria.utils.z3_types import list_sort, list_map
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        s = z3.Const("xs", ls)
+        x = z3.Int("x")
+        mapped = list_map(z3.Lambda([x], x * 2), s, z3.IntSort())
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(mapped, ctx)
+        assert "SeqFromArray" not in dfy
+        assert "seq(" in dfy
+
+    def test_map_via_parser_emits_seq_comprehension(self):
+        """End-to-end: DSL string → parse → Dafny translation."""
+        from soteria.utils.z3_types import list_sort
+        from soteria.utils.expr_parser import parse_expr
+        from soteria.verify.dafny.expressions import z3_expr_to_dafny, ExprContext
+        from soteria.verify.dafny.types import DeclTracker
+
+        ls = list_sort(z3.IntSort())
+        expr = parse_expr("seq_map(x -> x * 3, s)", {"s": ls}, {})
+
+        ctx = ExprContext(decls=DeclTracker())
+        dfy = z3_expr_to_dafny(expr, ctx)
+        assert "seq(" in dfy, f"Parsed map should emit seq(), got: {dfy}"
+        assert "SeqFromArray" not in dfy
+
+    @pytest.mark.slow
+    @pytest.mark.requires_dafny
+    def test_dafny_verify_map_plan(self):
+        """Plan with seq_map in a guard/update passes Dafny verification."""
+        from soteria.verify.dafny.driver import run_dafny_verify
+
+        tr = ToolRegistry()
+        def get_items() -> list[int]:
+            return []
+        tool_def_from_callable(get_items, tr)
+
+        pr = PlanRegistry()
+        plan_text = """
+def main():
+    @state
+    def start():
+        items = call(get_items)
+        doubled = [x * 2 for x in items]
+        goto(done)
+    accepting(done)
+"""
+        plans = Plan.parse_from(plan_text, tr, pr)
+        plan = plans["main"]
+        plan.analyze()
+
+        dfy = emit_dafny(plan, specs=[])
+        assert "SeqFromArray" not in dfy
+        assert "seq(" in dfy
+
+        result = run_dafny_verify(dfy, timeout_sec=120)
+        assert result.passed, (
+            f"Map plan failed Dafny verify:\n"
+            + "\n".join(f"  {e.spec}: {e.msg}" for e in result.errors)
+        )

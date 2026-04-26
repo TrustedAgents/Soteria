@@ -45,6 +45,12 @@ function SeqIndexOf<T(==)>(s: seq<T>, elem: T, offset: int): int
   else SeqIndexOf(s, elem, offset + 1)
 }
 
+predicate SeqSubset<T(==)>(sub: seq<T>, sup: seq<T>)
+{
+  forall i {:trigger sub[i]} :: 0 <= i < |sub| ==>
+    exists j {:trigger sup[j]} :: 0 <= j < |sup| && sup[j] == sub[i]
+}
+
 function SeqReverse<T>(s: seq<T>): seq<T>
   ensures |SeqReverse(s)| == |s|
   ensures forall i :: 0 <= i < |s| ==> SeqReverse(s)[i] == s[|s| - 1 - i]
@@ -83,7 +89,7 @@ lemma StringOrder_Total(a: string, b: string)
 
 predicate SeqContains<T(==)>(s: seq<T>, sub: seq<T>)
 {
-  exists i :: 0 <= i <= |s| - |sub| && s[i..i + |sub|] == sub
+  exists i {:trigger s[i..i + |sub|]} :: 0 <= i <= |s| - |sub| && s[i..i + |sub|] == sub
 }
 
 predicate SeqIsPrefix<T(==)>(pre: seq<T>, s: seq<T>)

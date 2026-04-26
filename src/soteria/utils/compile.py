@@ -42,7 +42,7 @@ from soteria.utils.z3_types import (  # noqa: F401
     _dict_map_sort, dict_sort, is_dict_sort, dict_key_sort, dict_val_sort,
     _dict_vals, _dict_keys, dict_get, dict_put, has_key,
     dict_remove, dict_get_or, dict_keys_subset,
-    _get_list_uf, list_map_expr, list_mapi_expr,
+    _get_list_uf, list_map, list_mapi,
     list_fold_uf, list_foldi_uf, list_count_uf, list_indexof_uf,
     _apply_z3_lambda,
 )
@@ -798,10 +798,19 @@ def compile_plan(
 
         if tdef_action not in contracts:
             from soteria.utils.exceptions import UnrecoverableError
+            invoke_hint = ""
+            invoke_name = f"__invoke__{tdef_action}"
+            if invoke_name in contracts:
+                invoke_hint = (
+                    f"\n\nIt looks like '{tdef_action}' is a sub-plan, not a tool. "
+                    f"Use 'match invoke({tdef_action}, args): case accepted(...): ... case halted(): ...' "
+                    f"instead of 'call({tdef_action}, ...)'."
+                )
             logger.error(f"Transition {tdef.src} --[{tdef_action}]--> {tdef.dst} has no registered contract; available contracts: {', '.join(contracts.keys())}")
             raise UnrecoverableError(
                 f"Transition action {tdef_action!r} has no registered tool contract; cannot compile transition.\n"
                 f"Fix: use one of the available tools: {', '.join(contracts.keys())}. Check spelling of the tool name."
+                f"{invoke_hint}"
             )
 
         is_sub_plan = tdef.sub_plan_call is not None

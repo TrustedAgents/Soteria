@@ -1612,6 +1612,7 @@ def _parse_plan_function(
     state_order: list[str] = []
     uses: list[str] = []
     outputs: dict[str, str] = {}
+    state_descriptions: dict[str, str] = {}
 
     def _register_state(label: str) -> None:
         if label not in state_order:
@@ -1652,6 +1653,13 @@ def _parse_plan_function(
         # Annotated assignment: var: type = value (inputs)
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             vname = stmt.target.id
+            if vname in outputs:
+                raise _error(
+                    f"'{vname}' is declared as both an output (in Outputs(...)) "
+                    f"and a top-level variable. Output variables cannot have "
+                    f"initial values — they must be assigned inside a state.",
+                    stmt, source,
+                )
             vtype = _annotation_to_type_str(stmt.annotation)
             variables[vname] = vtype
             input_names.append(vname)
@@ -1708,20 +1716,26 @@ def _parse_plan_function(
                     f"States access plan variables directly.",
                     stmt, source,
                 )
+            # Extract docstring (if any) before parsing the body.
+            docstring = ast.get_docstring(stmt)
+            if docstring:
+                state_descriptions[sname] = docstring
+            body = stmt.body
+            if docstring:
+                body = [s for s in body
+                        if not (isinstance(s, ast.Expr)
+                                and isinstance(s.value, ast.Constant)
+                                and isinstance(s.value.value, str))]
             if collector is None:
                 try:
-                    for tdef in _parse_state_body(source, sname, stmt.body):
+                    for tdef in _parse_state_body(source, sname, body):
                         _register_state(tdef.dst)
                         transitions.append(tdef)
                 except ValueError as exc:
                     raise ValueError(f"In state '{sname}': {exc}") from exc
             else:
-                # Catch body-level violations (e.g. empty body, prefix/suffix
-                # around if/match).  Per-branch errors are already routed
-                # through the collector by _parse_state_body / _collect_if_branches;
-                # the ``_parse_plan_function`` scope prepends the plan name.
                 try:
-                    collected_tdefs = _parse_state_body(source, sname, stmt.body, collector)
+                    collected_tdefs = _parse_state_body(source, sname, body, collector)
                 except ValueError as exc:
                     collector.record(f"state '{sname}'", exc)
                     return
@@ -1783,6 +1797,7 @@ def _parse_plan_function(
         uses=uses,
         outputs=outputs,
         source=source,
+        state_descriptions=state_descriptions,
     )
 
 

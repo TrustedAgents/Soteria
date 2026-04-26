@@ -934,8 +934,8 @@ class _Parser:
             if _is_z3_seq(s):
                 return z3.Contains(s, sub)
             _check_seq_or_list(s, "seq_contains")
-            elems = list_elems(s)
-            length = list_len(s)
+            elems = z3.simplify(list_elems(s))
+            length = z3.simplify(list_len(s))
             i = z3.FreshInt("ci")
             return z3.Exists(
                 [i], z3.And(i >= 0, i < length, z3.Select(elems, i) == sub),
@@ -1082,7 +1082,7 @@ class _Parser:
         """
         from soteria.utils.compile import (
             list_elems, list_len, list_elem_sort,
-            list_map_expr, list_mapi_expr,
+            list_map, list_mapi,
             list_fold_uf, list_foldi_uf,
             list_count_uf,
         )
@@ -1235,18 +1235,14 @@ class _Parser:
             # count_equals
             return z3.And(_exists_k_distinct(n), z3.Not(_exists_k_distinct(n + 1)))
 
-        # ---- Axiomatized: seq_map / seq_mapi ----
+        # ---- Direct Lambda: seq_map / seq_mapi ----
         lam = z3.Lambda(binder_vars, body)
 
         if fn == "seq_map":
-            result, axioms = list_map_expr(lam, s, body.sort())
-            self.axioms.extend(axioms)
-            return result
+            return list_map(lam, s, body.sort())
 
         if fn == "seq_mapi":
-            result, axioms = list_mapi_expr(lam, s, body.sort())
-            self.axioms.extend(axioms)
-            return result
+            return list_mapi(lam, s, body.sort())
 
         # ---- Axiomatized UFs: seq_fold_left ----
 

@@ -110,9 +110,12 @@ Output variables are also plan variables and must be assigned on every path to a
 
 Each `@state`-decorated nested function defines a state. **The first `@state` function is the initial state.**
 
+Each `@state` function should include a one-line docstring describing the step's purpose:
+
 ```python
 @state
 def my_state():
+    """Check conditions and process the entity."""
     if x > 0:
         result = call(do_something, x, 'label')
         x = x - 1
@@ -123,8 +126,9 @@ def my_state():
 
 - **Guard** (`if`/`elif`/`else`): boolean expression. Must only reference variables already assigned.
 - **`else:`**: fires when none of the `if`/`elif` guards are true.
-- **`var = call(tool, args)`**: invokes a tool and captures its return value. You can then access fields via `var.field` in subsequent assignments within the same branch.
+- **`var = call(tool, args)`**: invokes a tool and captures its return value. You can then access fields via `var.field` in subsequent assignments within the same branch. **`call()` is only for tools, NOT for sub-plans** — use `invoke()` for sub-plans declared in `uses()`.
 - **`call(tool, args)`** (bare, no assignment): for side-effect-only tools where you don't need the return value (e.g., `call(send_message, text)`, `call(transfer_to_human_agents, reason)`).
+- **NEVER use `call()` on a sub-plan name.** If the plan has `uses(update_flights)`, you must use `match invoke(update_flights, ...): case accepted(...): ... case halted(): ...` — not `call(update_flights, ...)`.
 - **Updates** (`var = expr`): assignments evaluated **in parallel** after the call. All RHS expressions see *pre-update* values. To use a computed value sequentially, split into a separate state.
 - **`goto(state)`**: mandatory in every branch — specifies the destination state.
 

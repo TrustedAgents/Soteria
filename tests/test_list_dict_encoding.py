@@ -244,30 +244,28 @@ class TestExprParserTier2:
 # seq_map: fully-defined (solver can reason about elements)
 # ===========================================================================
 
-class TestSeqMapAxiomatized:
+class TestSeqMap:
     def test_seq_map_sort(self):
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         assert is_list_sort(e.sort())
 
-    def test_seq_map_produces_axioms(self):
-        """parse_expr_with_axioms returns axioms for seq_map."""
+    def test_seq_map_no_axioms(self):
+        """Lambda-based map produces no axioms."""
         expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
-        assert len(axioms) >= 2, "seq_map should produce length + element axioms"
+        assert len(axioms) == 0
 
     def test_seq_map_len_preservation(self):
-        """Solver can prove len preservation given axioms."""
-        expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        """Solver proves len preservation natively (no axioms needed)."""
+        expr = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)
         claim = list_len(expr) == list_len(s_var)
         solver = z3.Solver()
-        for ax in axioms:
-            solver.add(ax)
         solver.add(z3.Not(claim))
-        assert solver.check() == z3.unsat, "Solver should prove len preservation with axioms"
+        assert solver.check() == z3.unsat
 
     def test_seq_map_element_access(self):
-        """Solver can prove element-wise semantics given axioms."""
-        expr, axioms = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        """Solver proves element-wise semantics natively (no axioms needed)."""
+        expr = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         s_var = z3.Const("s", LS_INT)
         i = z3.Int("i")
         claim = z3.Implies(
@@ -275,13 +273,11 @@ class TestSeqMapAxiomatized:
             list_get(expr, i) == list_get(s_var, i) + 1,
         )
         solver = z3.Solver()
-        for ax in axioms:
-            solver.add(ax)
         solver.add(z3.Not(claim))
-        assert solver.check() == z3.unsat, "Solver should prove element-wise semantics with axioms"
+        assert solver.check() == z3.unsat
 
     def test_seq_map_concrete_eval_z3(self):
-        """eval_z3 can evaluate seq_map on a concrete list via the registry."""
+        """eval_z3 evaluates seq_map on a concrete list via Lambda simplification."""
         concrete = to_z3([10, 20, 30], LS_INT)
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         substituted = z3.substitute(e, (z3.Const("s", LS_INT), concrete))
@@ -295,56 +291,16 @@ class TestSeqMapAxiomatized:
         result = eval_z3(substituted, {})
         assert result == []
 
-    def test_protected_map_survives_reset(self):
-        """protect_map_registry preserves entries across reset_map_registry.
-
-        Regression: before the fix, reset_map_registry wiped all entries,
-        causing built-in sub-plan transitions that reference __map_N(...) at
-        runtime to fail with 'multiple possible values found' inside
-        solve_for_value(list_len(__map_N(concrete_list))).
-        """
-        from soteria.utils.z3_types import (
-            _map_registry, _map_protected, reset_map_registry, protect_map_registry,
-        )
-
-        saved_protected = set(_map_protected)
-        try:
-            # Register a "built-in" map and protect it.
-            e_builtin = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
-            builtin_decl_name = e_builtin.decl().name()
-            assert builtin_decl_name in _map_registry
-            protect_map_registry()
-
-            # Register a "transient" map (e.g. from a planner attempt).
-            e_transient = parse_expr("seq_map(x -> x * 2, s)", {"s": LS_INT}, {})
-            transient_decl_name = e_transient.decl().name()
-            assert transient_decl_name in _map_registry
-            assert transient_decl_name != builtin_decl_name
-
-            # Reset clears only the transient entry.
-            reset_map_registry()
-            assert builtin_decl_name in _map_registry, "protected entry must survive"
-            assert transient_decl_name not in _map_registry, "transient entry must be cleared"
-
-            # The built-in UF still evaluates correctly on a concrete list.
-            concrete = to_z3([10, 20, 30], LS_INT)
-            substituted = z3.substitute(e_builtin, (z3.Const("s", LS_INT), concrete))
-            assert eval_z3(substituted, {}) == [11, 21, 31]
-        finally:
-            _map_protected.clear()
-            _map_protected.update(saved_protected)
-            reset_map_registry()
-
     def test_seq_mapi_sort(self):
         e = parse_expr("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
         assert is_list_sort(e.sort())
 
-    def test_seq_mapi_produces_axioms(self):
+    def test_seq_mapi_no_axioms(self):
         _, axioms = parse_expr_with_axioms("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
-        assert len(axioms) >= 2
+        assert len(axioms) == 0
 
     def test_seq_mapi_concrete_eval_z3(self):
-        """eval_z3 can evaluate seq_mapi: result[i] = s[i] + i."""
+        """eval_z3 evaluates seq_mapi: result[i] = s[i] + i."""
         concrete = to_z3([10, 20, 30], LS_INT)
         e = parse_expr("seq_mapi(i, x -> x + i, s)", {"s": LS_INT}, {})
         substituted = z3.substitute(e, (z3.Const("s", LS_INT), concrete))
@@ -352,26 +308,15 @@ class TestSeqMapAxiomatized:
         assert result == [10, 21, 32]
 
     def test_seq_map_two_independent_maps(self):
-        """Two seq_map calls produce independent UFs (not conflated)."""
-        e1, ax1 = parse_expr_with_axioms("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
-        e2, ax2 = parse_expr_with_axioms("seq_map(x -> x * 2, s)", {"s": LS_INT}, {})
-        # They should be different expressions
-        assert not e1.eq(e2)
-        # Both should produce correct results independently
+        """Two seq_map calls produce distinct expressions with correct results."""
+        e1 = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
+        e2 = parse_expr("seq_map(x -> x * 2, s)", {"s": LS_INT}, {})
         concrete = to_z3([5, 10], LS_INT)
         s_var = z3.Const("s", LS_INT)
         r1 = eval_z3(z3.substitute(e1, (s_var, concrete)), {})
         r2 = eval_z3(z3.substitute(e2, (s_var, concrete)), {})
         assert r1 == [6, 11]
         assert r2 == [10, 20]
-
-    def test_reset_map_registry(self):
-        """reset_map_registry clears the UF registry."""
-        from soteria.utils.z3_types import reset_map_registry, _map_registry
-        _ = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
-        assert len(_map_registry) > 0
-        reset_map_registry()
-        assert len(_map_registry) == 0
 
 
 # ===========================================================================
@@ -427,7 +372,7 @@ class TestSeqMapCustomTypes:
         )
         assert is_list_sort(expr.sort())
         assert list_elem_sort(expr.sort()) == z3.IntSort()
-        assert len(axioms) >= 2
+        assert len(axioms) == 0
 
     def test_seq_map_field_projection_concrete(self):
         """Concrete eval of seq_map extracting fields."""
@@ -450,7 +395,7 @@ class TestSeqMapCustomTypes:
         )
         assert is_list_sort(expr.sort())
         assert list_elem_sort(expr.sort()) == self.segment_sort
-        assert len(axioms) >= 2
+        assert len(axioms) == 0
 
     def test_seq_map_constructor_concrete(self):
         """Concrete eval of seq_map constructing data types."""
@@ -482,38 +427,31 @@ class TestSeqMapCustomTypes:
 
     def test_seq_map_result_in_seq_all(self):
         """Solver proves: seq_all(x -> x >= 0, seq_map(x -> x * x, s))."""
-        expr, axioms = parse_expr_with_axioms(
+        expr = parse_expr(
             "seq_all(y -> y >= 0, seq_map(x -> x * x, s))", {"s": LS_INT}, {},
         )
         solver = z3.Solver()
-        for ax in axioms:
-            solver.add(ax)
         solver.add(z3.Not(expr))
         assert solver.check() == z3.unsat, "x*x is always >= 0"
 
     def test_seq_map_result_in_seq_len(self):
-        """Solver proves: seq_len(seq_map(f, s)) == seq_len(s) via axioms."""
-        expr, axioms = parse_expr_with_axioms(
+        """Solver proves: seq_len(seq_map(f, s)) == seq_len(s) natively."""
+        expr = parse_expr(
             "seq_len(seq_map(x -> x + 1, s))", {"s": LS_INT}, {},
         )
         s_var = z3.Const("s", LS_INT)
         solver = z3.Solver()
-        for ax in axioms:
-            solver.add(ax)
         solver.add(expr != list_len(s_var))
         assert solver.check() == z3.unsat
 
     def test_seq_map_result_in_seq_contains(self):
         """Solver proves: seq_contains(seq_map(x -> x * 2, s), 6) for s=[1,2,3]."""
-        expr, axioms = parse_expr_with_axioms(
+        expr = parse_expr(
             "seq_contains(seq_map(x -> x * 2, s), 6)", {"s": LS_INT}, {},
         )
         concrete = to_z3([1, 2, 3], LS_INT)
         substituted = z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
-        sub_axioms = [z3.substitute(a, (z3.Const("s", LS_INT), concrete)) for a in axioms]
         solver = z3.Solver()
-        for a in sub_axioms:
-            solver.add(a)
         solver.add(z3.Not(substituted))
         assert solver.check() == z3.unsat, "6 should be in [2,4,6]"
 
@@ -532,16 +470,14 @@ class TestSeqMapCustomTypes:
         """Solver proves: if seq_all(p -> p.x > 0, points),
         then seq_all(y -> y > 0, seq_map(p -> p.x, points))."""
         env = {"points": self.ls_point}
-        premise, ax1 = parse_expr_with_axioms(
+        premise = parse_expr(
             "seq_all(p -> p.x > 0, points)", env, self.custom_sorts,
         )
-        conclusion, ax2 = parse_expr_with_axioms(
+        conclusion = parse_expr(
             "seq_all(y -> y > 0, seq_map(p -> p.x, points))",
             env, self.custom_sorts,
         )
         solver = z3.Solver()
-        for ax in ax1 + ax2:
-            solver.add(ax)
         solver.add(premise)
         solver.add(z3.Not(conclusion))
         assert solver.check() == z3.unsat, \
@@ -594,7 +530,7 @@ class TestEvalZ3:
         return z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
 
     def test_seq_map(self):
-        """seq_map is axiomatized; eval_z3 computes concretely via registry."""
+        """eval_z3 evaluates Lambda-backed seq_map via simplification."""
         concrete = to_z3([10, 20, 30], LS_INT)
         e = parse_expr("seq_map(x -> x + 1, s)", {"s": LS_INT}, {})
         result = eval_z3(self._subst(e, concrete), {})

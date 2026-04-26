@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from soteria.plan import Plan
@@ -200,6 +201,22 @@ def check_contract_coverage(
     return warnings
 
 
+@dataclass
+class PartialVerificationResult:
+    """Result of partial plan verification.
+
+    Splits specs into verified (statically proven) and unverified
+    (failed static proof but may be checkable at runtime).  Both sets
+    are passed to the runtime :class:`SpecGuard` for monitoring.
+    """
+    plan: Plan
+    verified_specs: list[Spec] = field(default_factory=list)
+    unverified_specs: list[Spec] = field(default_factory=list)
+    unverified_reasons: list[tuple[Spec, str, str | None]] = field(default_factory=list)
+    well_formedness_passed: bool = True
+    well_formedness_error: str | None = None
+
+
 def _collect_actions(nodes: list, actions: set[str]) -> None:
     """Recursively collect action names from QCall quantifiers in spec trees."""
     for node in nodes:
@@ -284,6 +301,103 @@ def verify_plan(
         _run_z3_backend(target, specs, prefix, tool_registry)
 
     return target
+
+
+def verify_plan_partial(
+    plan: Plan,
+    specs: list[Spec] | None = None,
+    backend: str | None = None,
+    tool_registry: ToolRegistry | None = None,
+    unrolling_bound: int | None = 5,
+) -> PartialVerificationResult:
+    """Verify a plan, tolerating spec failures.
+
+    Well-formedness failures still raise :class:`VerificationError`
+    (structurally broken plans can't be executed).  Spec failures are
+    collected and returned in the result rather than raising.
+
+    Both verified and unverified specs should be passed to the runtime
+    :class:`SpecGuard` — a spec that fails static proof may still be
+    checkable at runtime via trace evaluation.
+    """
+    from soteria.settings import resolve_verifier_backend
+    backend = resolve_verifier_backend(backend)
+
+    specs = specs or []
+    if unrolling_bound is not None:
+        target = unroll_loops(plan, unrolling_bound)
+    else:
+        target = plan
+
+    prefix = f"{target.name} failed verification"
+
+    # Well-formedness: still hard-fails
+    _check_well_formedness(target, prefix)
+
+    if not specs:
+        return PartialVerificationResult(plan=target)
+
+    # Run backend to get per-spec results
+    verified: list[Spec] = []
+    unverified: list[Spec] = []
+    unverified_reasons: list[tuple[Spec, str, str | None]] = []
+
+    if backend == "dafny":
+        verifier = Verifier(target, backend="dafny")
+        verifier.specs = list(specs)
+        _all_ok, results = verifier.check_all()
+        for spec, ok, msg, fix_prompt in results:
+            if ok:
+                verified.append(spec)
+            else:
+                unverified.append(spec)
+                unverified_reasons.append((spec, msg, fix_prompt))
+    else:
+        # Z3 backend: run progress checks first (non-fatal in partial mode)
+        from soteria.verify.progress import (
+            guard_feasible,
+            precondition_feasible,
+            ensures_hold,
+        )
+        for check_fn, label in [
+            (guard_feasible, "GuardFeasibility"),
+            (precondition_feasible, "PreconditionFeasibility"),
+            (ensures_hold, "EnsuresPostcondition"),
+        ]:
+            ok, msg = check_fn(target)
+            if not ok:
+                logger.warning(f"[Verify/partial] {label} check failed: {msg}")
+
+        if tool_registry is not None:
+            for w in check_contract_coverage(specs, tool_registry):
+                logger.warning(f"[Contract coverage] {w}")
+
+        verifier = Verifier(target, backend="z3")
+        for s in specs:
+            verifier.add(s)
+        _all_ok, results = verifier.check_all()
+        verifier.finish()
+        for spec, ok, msg, fix_prompt in results:
+            if ok:
+                verified.append(spec)
+            else:
+                unverified.append(spec)
+                unverified_reasons.append((spec, msg, fix_prompt))
+
+    if unverified:
+        logger.info(
+            f"[Verify/partial] {len(verified)}/{len(specs)} specs verified, "
+            f"{len(unverified)} unverified"
+        )
+    else:
+        logger.info("[Verify/partial] All specs verified.")
+
+    return PartialVerificationResult(
+        plan=target,
+        verified_specs=verified,
+        unverified_specs=unverified,
+        unverified_reasons=unverified_reasons,
+    )
 
 
 def _check_well_formedness(plan: Plan, prefix: str) -> None:
