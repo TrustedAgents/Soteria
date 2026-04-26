@@ -919,17 +919,16 @@ When fixing a verifier error:
                     logger.warning("[Planner] LM history entry has no outputs")
         except Exception:
             pass  # Don't let diagnostics crash the planner
-        # Store a compact history entry on retries only (first attempt has
-        # nothing useful to record).  We store just the LLM's prose response —
-        # the error message and plan DSL are already available in verifier_msg
-        # on the next call, so duplicating them here wastes tokens.
+        # Store a history entry on retries so the model can see what it tried
+        # and what went wrong.  Keys MUST match the signature fields so DSPy's
+        # ChatAdapter produces non-empty user/assistant turns:
+        #   user turn  → input fields (verifier_msg)
+        #   assistant  → output fields (plan_dsl, response)
         if verifier_msg:
-            # Truncate the error to a short summary — the full error is in
-            # the verifier_msg input field, not in history.
-            error_summary = verifier_msg[:300] + ("..." if len(verifier_msg) > 300 else "")
             self.prev_turns.messages.append({
-                "prior_error_summary": error_summary,
-                "response": pred.response,
+                "verifier_msg": verifier_msg[:600] + ("..." if len(verifier_msg) > 600 else ""),
+                "plan_dsl": (pred.plan_dsl or "").strip()[:2000],
+                "response": pred.response or "",
             })
             # Cap history to prevent quadratic context growth.
             # Use in-place deletion since dspy.History is a frozen Pydantic model

@@ -343,16 +343,31 @@ def verify_plan_partial(
     unverified_reasons: list[tuple[Spec, str, str | None]] = []
 
     if backend == "dafny":
-        verifier = Verifier(target, backend="dafny")
-        verifier.specs = list(specs)
-        _all_ok, results = verifier.check_all()
-        for spec, ok, msg, fix_prompt in results:
-            if ok:
-                verified.append(spec)
+        use_z3_fallback = False
+        try:
+            verifier = Verifier(target, backend="dafny")
+            verifier.specs = list(specs)
+            _all_ok, results = verifier.check_all()
+            for spec, ok, msg, fix_prompt in results:
+                if ok:
+                    verified.append(spec)
+                else:
+                    unverified.append(spec)
+                    unverified_reasons.append((spec, msg, fix_prompt))
+        except ValueError as exc:
+            if "cyclic" in str(exc).lower() or "back-edge" in str(exc).lower():
+                logger.warning(
+                    f"[Verify/partial] Dafny backend rejected cyclic plan "
+                    f"'{target.name}'; falling back to Z3 backend for specs."
+                )
+                use_z3_fallback = True
             else:
-                unverified.append(spec)
-                unverified_reasons.append((spec, msg, fix_prompt))
-    else:
+                raise
+        if not use_z3_fallback:
+            pass  # already processed above
+        else:
+            backend = "z3"  # fall through to Z3 block below
+    if backend == "z3":
         # Z3 backend: run progress checks first (non-fatal in partial mode)
         from soteria.verify.progress import (
             guard_feasible,
@@ -505,11 +520,25 @@ def _run_dafny_backend(
     from soteria.verify.dafny import verify_plan_dafny
 
     logger.info("[Verify/Dafny] Running Dafny verification...")
-    dafny_result = verify_plan_dafny(
-        plan, specs,
-        tool_registry=tool_registry,
-        trajectory_replay=trajectory_replay,
-    )
+    try:
+        dafny_result = verify_plan_dafny(
+            plan, specs,
+            tool_registry=tool_registry,
+            trajectory_replay=trajectory_replay,
+        )
+    except ValueError as exc:
+        if "cyclic" in str(exc).lower() or "back-edge" in str(exc).lower():
+            raise VerificationError(
+                f"{prefix}: {exc}",
+                spec="CyclicPlan",
+                fix=(
+                    "The plan contains cycles (back-edges) that the Dafny backend "
+                    "cannot handle. Either switch to the Z3 backend "
+                    "(`backend='z3'`) or restructure the plan to eliminate cycles "
+                    "by unrolling loops manually."
+                ),
+            ) from exc
+        raise
     if not dafny_result.passed:
         # Surface translation errors (emitter bugs) before verification errors
         translation_errors = [e for e in dafny_result.errors
@@ -524,7 +553,28 @@ def _run_dafny_backend(
                 f"This is a bug in the Dafny backend, not a plan issue."
             )
         errors = dafny_result.errors
-        msgs = [e.msg for e in errors]
+        if not errors:
+            # Dafny returned non-zero but no structured errors were parsed.
+            # This typically means the plan has expressions that Dafny cannot
+            # prove from the opaque {:axiom} tool contracts (e.g. checking
+            # fields of tool return values). Surface the raw output so the
+            # planner has something actionable.
+            raw_snippet = dafny_result.raw_output.strip()[-1200:] if dafny_result.raw_output else "(no output)"
+            raise VerificationError(
+                f"{prefix}: Dafny could not verify the plan. "
+                f"This is often caused by guards or postconditions that depend on "
+                f"fields of tool return values — Dafny cannot prove these from "
+                f"opaque tool contracts. Simplify guards to avoid checking return "
+                f"fields directly, or restructure the plan so values are passed "
+                f"through explicitly.\nDafny output (last 1200 chars):\n{raw_snippet}",
+                spec="DafnyUnprovable",
+                fix=(
+                    "Remove or weaken guards/ensures clauses that check specific "
+                    "fields of tool return values (e.g. `reservation.status == 'cancelled'`). "
+                    "Dafny cannot prove these from opaque {:axiom} tool contracts. "
+                    "Trust tool postconditions implicitly and use runtime checks instead."
+                ),
+            )
         specs_found = list(dict.fromkeys(e.spec for e in errors))
         fixes = list(dict.fromkeys(e.fix for e in errors if e.fix))
         raise VerificationError(

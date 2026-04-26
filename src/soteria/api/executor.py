@@ -160,6 +160,13 @@ class Executor(dspy.Module):
                 available_actions=actions_str,
             )
             last_pred = pred
+            if pred.tool_name is None:
+                self.trace.messages.append({
+                    "plan_context": plan_context,
+                    "available_actions": actions_str,
+                    **pred,
+                })
+                return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response or "")
             raw_name = pred.tool_name.strip()
 
             if raw_name == "__none__":
@@ -276,7 +283,13 @@ class _PVSGStepSignature(dspy.Signature):
         desc="Interaction history so far."
     )
     response: str = dspy.OutputField(
-        desc="Brief reasoning: which plan step are you doing, what branch condition applies, and what data are you using."
+        desc=(
+            "When tool_name is '__yield_to_user__': write ONLY a clean, concise customer-facing "
+            "message (what you would say directly to the user — no internal reasoning, no policy "
+            "analysis, no bullet lists of eligibility checks). "
+            "Otherwise: brief internal reasoning about which plan step you are executing, "
+            "what branch condition applies, and what data you are using."
+        )
     )
     tool_name: str = dspy.OutputField(
         desc=(
@@ -337,10 +350,24 @@ class PVSGExecutor(dspy.Module):
                 feedback=active_feedback,
                 history=self.trace,
             )
+
+            # DSPy's ChatAdapter formats each history message as a user/assistant
+            # pair: user turn = input fields, assistant turn = output fields.
+            # Include both input and output fields so the user turn is not empty.
+            def _trace_entry(p):
+                return {
+                    "plan_and_context": plan_and_context,
+                    "feedback": active_feedback,
+                    **dict(p),
+                }
+
+            if pred.tool_name is None:
+                self.trace.messages.append(_trace_entry(pred))
+                return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response or "")
             raw_name = pred.tool_name.strip()
 
             if raw_name in ("__none__", "__done__", "__yield_to_user__"):
-                self.trace.messages.append(dict(pred))
+                self.trace.messages.append(_trace_entry(pred))
                 return ToolCallPrediction(
                     tool_name=raw_name if raw_name != "__none__" else None,
                     tool_args=None,
@@ -351,7 +378,7 @@ class PVSGExecutor(dspy.Module):
                 args_dict: dict[str, Any] = json.loads(pred.tool_args_json)
                 if not isinstance(args_dict, dict):
                     raise ValueError("Expected a JSON object (e.g. {\"key\": \"value\"})")
-                self.trace.messages.append(dict(pred))
+                self.trace.messages.append(_trace_entry(pred))
                 return ToolCallPrediction(
                     tool_name=raw_name,
                     tool_args=tuple(args_dict.values()),
@@ -365,7 +392,7 @@ class PVSGExecutor(dspy.Module):
                         f'{{\"param_name\": \"value\"}}.'
                     )
                     continue
-                self.trace.messages.append(dict(pred))
+                self.trace.messages.append(_trace_entry(pred))
                 return ToolCallPrediction(
                     tool_name=None, tool_args=None, text=pred.response
                 )
