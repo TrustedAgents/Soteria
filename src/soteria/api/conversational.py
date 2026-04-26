@@ -264,6 +264,10 @@ class SoteriaAgentState:
     # ``SoteriaAgent.debug_snapshots`` is True.
     subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
 
+    # Persistent spec guard for pre-execution checks (prefetch lookups).
+    # Lives across sub-goals; its trace mirrors accumulated_trace.
+    spec_guard: Any = None            # SpecGuard instance
+
     # -- PVSG mode fields (only used when execution_mode == "pvsg") --
     pvsg_spec_guard: Any = None       # SpecGuard instance
     pvsg_executor: Any = None         # PVSGExecutor instance
@@ -532,7 +536,12 @@ class SoteriaAgent:
 
     def init_state(self) -> SoteriaAgentState:
         """Create a fresh agent state with the system prompt baked in."""
-        return SoteriaAgentState(system_prompt=self._system_prompt)
+        from soteria.verify.spec_guard import SpecGuard
+        state = SoteriaAgentState(system_prompt=self._system_prompt)
+        if self.specs:
+            tagged = [(s, False) for s in self.specs]
+            state.spec_guard = SpecGuard(tagged, self.tool_registry)
+        return state
 
     def handle_user_message(
         self,
@@ -2992,19 +3001,16 @@ class SoteriaAgent:
     ) -> None:
         """Pre-fetch read-only lookups predicted from the sub-goal description.
 
-        In PVSG mode this is skipped entirely.  PVSG plans handle all tool
-        calls through the spec-guarded executor; pre-plan fetches would add
-        events to accumulated_trace without going through the spec guard,
-        potentially creating ordering-spec violations (e.g. get_flight_status
-        called before get_reservation_details via a user-supplied flight number).
+        Each candidate lookup is checked against ``state.spec_guard``
+        before execution.  Accepted lookups are committed so subsequent
+        spec checks see correct ordering.  Rejected lookups are silently
+        skipped (the executor will handle them during plan execution).
 
         Analyzes the sub-goal text and existing context to determine which
         lookups the plan will likely need, executes them synchronously, and
         stores the results in execution context.  This saves the planner
         from generating lookup states for data we can obtain in advance.
         """
-        if self._execution_mode == "pvsg":
-            return
 
         import json
 
@@ -3055,6 +3061,16 @@ class SoteriaAgent:
             if lookup_key in state.completed_lookups:
                 continue
 
+            # Check spec guard before executing
+            if state.spec_guard is not None:
+                violation = state.spec_guard.check_proposed_action(name, resolvable_args)
+                if violation is not None:
+                    logger.debug(
+                        f"[SoteriaAgent] Prefetch blocked by spec guard: "
+                        f"{name} — {violation.spec_description}"
+                    )
+                    continue
+
             # Execute the lookup
             try:
                 args = named_to_positional(
@@ -3074,6 +3090,10 @@ class SoteriaAgent:
 
             if tool_error is not None:
                 continue
+
+            # Commit to spec guard so subsequent checks see this action
+            if state.spec_guard is not None:
+                state.spec_guard.commit_action(name, resolvable_args, tool_result)
 
             state.completed_lookups.add(lookup_key)
 
