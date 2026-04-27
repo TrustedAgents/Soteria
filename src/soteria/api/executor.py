@@ -114,6 +114,21 @@ class _PlanStepSignature(dspy.Signature):
 
 _MAX_JSON_RETRIES = 2
 
+# Maximum number of trace entries passed to the LLM as history.
+# Older entries are dropped to limit prompt size.
+_MAX_TRACE_ENTRIES = 10
+
+
+def _windowed_trace(trace: dspy.History) -> dspy.History:
+    """Return a windowed view of the trace for prompt construction."""
+    msgs = trace.messages
+    if len(msgs) <= _MAX_TRACE_ENTRIES:
+        return trace
+    windowed = msgs[-_MAX_TRACE_ENTRIES:]
+    omitted = len(msgs) - _MAX_TRACE_ENTRIES
+    header = {"_note": f"[... {omitted} earlier steps omitted ...]"}
+    return dspy.History(messages=[header] + windowed)
+
 
 class Executor(dspy.Module):
     """
@@ -155,7 +170,7 @@ class Executor(dspy.Module):
         for attempt in range(_MAX_JSON_RETRIES + 1):
             pred = self._predict(
                 plan_context=plan_context,
-                history=self.trace,
+                history=_windowed_trace(self.trace),
                 system_msg=active_system_msg,
                 available_actions=actions_str,
             )
@@ -383,7 +398,7 @@ class PVSGExecutor(dspy.Module):
             pred = self._predict(
                 plan_and_context=plan_and_context,
                 feedback=active_feedback,
-                history=self.trace,
+                history=_windowed_trace(self.trace),
             )
 
             # DSPy's ChatAdapter formats each history message as a user/assistant

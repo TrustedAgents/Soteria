@@ -403,9 +403,7 @@ previous actions, and the available tools, decide which of these applies:
      Check completed_actions before queuing — do not re-request actions
      whose effects are already visible.
 
-<policy>
-{policy}
-</policy>
+(The domain policy is provided in the system prompt above.)
 """
 
 _ARTICULATE_RESPONSE_INSTRUCTIONS = """\
@@ -2933,9 +2931,7 @@ class SoteriaAgent:
         predict = dspy.Predict(
             self._sig_route_and_extract.with_instructions(
                 state.system_prompt + "\n\n"
-                + _COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS.format(
-                    policy=self.policy_desc
-                )
+                + _COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS
             ),
             lm=self._executor_lm,
         )

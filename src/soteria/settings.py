@@ -33,6 +33,15 @@ needs an ``api_key`` and optionally a ``model``. Snowflake also requires
 ``base_url`` for the Cortex endpoint. OpenRouter needs only ``api_key``
 (the model is passed via ``--model openrouter/google/gemini-3-flash``).
 
+The optional ``max_completion_tokens`` top-level field overrides the
+default maximum output tokens for the Snowflake LM (default: 65536).
+Example::
+
+    {
+        "max_completion_tokens": 65536,
+        "providers": { ... }
+    }
+
 The optional ``verifier_backend`` field selects the verification backend
 (``"z3"`` or ``"dafny"``; default ``"dafny"``).  The ``dafny_config``
 section configures the Dafny executable path and extra arguments.
