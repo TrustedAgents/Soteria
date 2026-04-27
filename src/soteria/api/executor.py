@@ -314,13 +314,6 @@ class _PVSGStepSignature(dspy.Signature):
     history: dspy.History = dspy.InputField(
         desc="Interaction history so far."
     )
-    reasoning: str = dspy.OutputField(
-        desc=(
-            "Internal chain-of-thought: which plan step you are executing, what branch "
-            "condition applies, what data you are using, and what action to take next. "
-            "This is NEVER shown to the user — write freely here."
-        )
-    )
     tool_name: str = dspy.OutputField(
         desc=(
             "Name of the tool to call next.  "
@@ -405,19 +398,13 @@ class PVSGExecutor(dspy.Module):
 
             if pred.tool_name is None:
                 self.trace.messages.append(_trace_entry(pred))
-                # user_message is the customer-facing text; reasoning is internal only.
-                user_msg = getattr(pred, 'user_message', None) or ""
-                text = user_msg if user_msg.strip() else (getattr(pred, 'reasoning', None) or "")
+                text = getattr(pred, 'user_message', None) or ""
                 return ToolCallPrediction(tool_name=None, tool_args=None, text=text)
             raw_name = pred.tool_name.strip()
 
             if raw_name in ("__none__", "__done__", "__yield_to_user__"):
                 self.trace.messages.append(_trace_entry(pred))
-                # user_message is the customer-facing text for all sentinel values.
-                # reasoning is strictly internal chain-of-thought and must never be
-                # shown to the user.
-                user_msg = getattr(pred, 'user_message', None) or ""
-                text = user_msg if user_msg.strip() else (getattr(pred, 'reasoning', None) or "")
+                text = getattr(pred, 'user_message', None) or ""
                 return ToolCallPrediction(
                     tool_name=raw_name if raw_name != "__none__" else None,
                     tool_args=None,
@@ -432,7 +419,7 @@ class PVSGExecutor(dspy.Module):
                 return ToolCallPrediction(
                     tool_name=raw_name,
                     tool_args=tuple(args_dict.values()),
-                    text=getattr(pred, 'reasoning', None) or "",
+                    text=getattr(pred, 'user_message', None) or "",
                 )
             except (json.JSONDecodeError, ValueError) as exc:
                 if attempt < _MAX_JSON_RETRIES:
@@ -444,7 +431,7 @@ class PVSGExecutor(dspy.Module):
                     continue
                 self.trace.messages.append(_trace_entry(pred))
                 return ToolCallPrediction(
-                    tool_name=None, tool_args=None, text=getattr(pred, 'reasoning', None) or ""
+                    tool_name=None, tool_args=None, text=getattr(pred, 'user_message', None) or ""
                 )
 
         return ToolCallPrediction(tool_name=None, tool_args=None, text="")
