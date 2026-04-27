@@ -34,6 +34,7 @@ import traceback
 from pathlib import Path
 
 from loguru import logger
+from soteria.utils.telemetry import Timer
 
 # ---------------------------------------------------------------------------
 # Soteria imports
@@ -703,6 +704,8 @@ def main():
         logger.info(f"--- Task {task.id} ---")
 
         try:
+            task_timer = Timer()
+
             # Build orchestrator (creates fresh agent, user, env per task)
             orchestrator = build_text_orchestrator(config, task)
 
@@ -713,10 +716,14 @@ def main():
                 orchestrator,
                 evaluation_type=EvaluationType.ALL if args.domain == "airline" else EvaluationType.ALL_WITH_NL_ASSERTIONS,
             )
+            task_timer.stop()
 
             # Access agent and its state from the orchestrator
             agent: Tau2SoteriaAgent = orchestrator.agent
             agent_state = orchestrator.agent_state
+
+            # Record end-to-end time into agent telemetry
+            agent_state.inner.telemetry.total_wall_clock_s = task_timer.elapsed
 
             # Compute utility and conformance
             metrics = evaluate_task_metrics(
@@ -728,6 +735,7 @@ def main():
                 execution_mode=args.execution_mode,
             )
             metrics["task_id"] = task.id
+            metrics["end_to_end_time_s"] = task_timer.elapsed
 
             task_results.append(metrics)
 

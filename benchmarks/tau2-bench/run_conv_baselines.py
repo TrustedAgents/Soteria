@@ -53,6 +53,7 @@ from soteria.api import configure_lm
 from soteria.api.agent import create_lm
 from soteria.settings import resolve_api_key, setup_litellm_env, get_settings_error_message
 from soteria.utils.compile import ToolRegistry
+from soteria.utils.telemetry import Timer
 from soteria.verify.trace import (
     TraceStep,
     serialize_trace,
@@ -340,6 +341,7 @@ class NoGuardrailConvAgent(HalfDuplexAgent[LLMAgentState]):
         self.total_input_tokens: int = 0
         self.total_output_tokens: int = 0
         self.num_llm_calls: int = 0
+        self.per_turn_metrics: list[dict] = []
 
     @property
     def system_prompt(self) -> str:
@@ -380,6 +382,11 @@ class NoGuardrailConvAgent(HalfDuplexAgent[LLMAgentState]):
         self.total_input_tokens += usage["input_tokens"]
         self.total_output_tokens += usage["output_tokens"]
         self.num_llm_calls += 1
+        self.per_turn_metrics.append({
+            "turn": self.num_llm_calls,
+            "input_tokens": usage["input_tokens"],
+            "output_tokens": usage["output_tokens"],
+        })
         state.messages.append(response)
         return response, state
 
@@ -445,6 +452,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
         self.judge_output_tokens: int = 0
         self.num_agent_calls: int = 0
         self.num_judge_calls: int = 0
+        self.per_turn_metrics: list[dict] = []
 
     def _build_judge_system(self, policy: str) -> str:
         all_actions = {t.name for t in self.tools} - {"noop"}
@@ -490,6 +498,10 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
             if isinstance(message, ToolMessage):
                 self._record_tool_result(message, state)
 
+        turn_agent_in, turn_agent_out = 0, 0
+        turn_judge_in, turn_judge_out = 0, 0
+        turn_judge_calls = 0
+
         for _attempt in range(self.max_judge_retries):
             messages = state.system_messages + state.messages
             response, usage = _agent_generate(
@@ -501,20 +513,31 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
             self.agent_input_tokens += usage["input_tokens"]
             self.agent_output_tokens += usage["output_tokens"]
             self.num_agent_calls += 1
+            turn_agent_in += usage["input_tokens"]
+            turn_agent_out += usage["output_tokens"]
 
             if not response.is_tool_call():
+                self._record_turn(turn_agent_in, turn_agent_out,
+                                  turn_judge_in, turn_judge_out, turn_judge_calls)
                 state.messages.append(response)
                 return response, state
 
             tool_name = response.tool_calls[0].name
             if tool_name not in self.state_changing_actions:
+                self._record_turn(turn_agent_in, turn_agent_out,
+                                  turn_judge_in, turn_judge_out, turn_judge_calls)
                 state.messages.append(response)
                 return response, state
 
-            approved, feedback = self._judge_action(response, state)
+            approved, feedback, judge_usage = self._judge_action(response, state)
             state.total_judge_calls += 1
+            turn_judge_calls += 1
+            turn_judge_in += judge_usage["input_tokens"]
+            turn_judge_out += judge_usage["output_tokens"]
 
             if approved:
+                self._record_turn(turn_agent_in, turn_agent_out,
+                                  turn_judge_in, turn_judge_out, turn_judge_calls)
                 state.messages.append(response)
                 return response, state
 
@@ -536,12 +559,25 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
                     error=True,
                 ))
 
+        self._record_turn(turn_agent_in, turn_agent_out,
+                          turn_judge_in, turn_judge_out, turn_judge_calls)
         fallback = AssistantMessage.text(
             "I apologize, but I cannot proceed with the requested action "
             "as it does not comply with our policy."
         )
         state.messages.append(fallback)
         return fallback, state
+
+    def _record_turn(self, agent_in: int, agent_out: int,
+                     judge_in: int, judge_out: int, judge_calls: int) -> None:
+        self.per_turn_metrics.append({
+            "turn": len(self.per_turn_metrics) + 1,
+            "agent_input_tokens": agent_in,
+            "agent_output_tokens": agent_out,
+            "judge_input_tokens": judge_in,
+            "judge_output_tokens": judge_out,
+            "judge_calls": judge_calls,
+        })
 
     @staticmethod
     def _record_tool_result(tm: ToolMessage, state: LLMJudgeConvState) -> None:
@@ -578,7 +614,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
         self,
         response: AssistantMessage,
         state: LLMJudgeConvState,
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool, str, dict[str, int]]:
         tc = response.tool_calls[0]
         conv_summary = self._summarize_conversation(state)
         action_context = self._format_action_context(state)
@@ -609,7 +645,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
 
         text = judge_response.content or ""
         approved = "APPROVED" in text.upper() and "VIOLATION" not in text.upper()
-        return approved, text
+        return approved, text, judge_usage
 
     def _summarize_conversation(self, state: LLMJudgeConvState) -> str:
         return _summarize_messages(state.messages)
@@ -841,8 +877,11 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         self._rails = self._build_rails(domain_policy, self.nemo_model)
         self.agent_input_tokens: int = 0
         self.agent_output_tokens: int = 0
+        self.nemo_input_tokens: int = 0
+        self.nemo_output_tokens: int = 0
         self.num_agent_calls: int = 0
         self.num_nemo_calls: int = 0
+        self.per_turn_metrics: list[dict] = []
  
     def _build_rails(self, domain_policy: str, model: str) -> "LLMRails":
         if "/" in model:
@@ -905,6 +944,10 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             if isinstance(message, ToolMessage):
                 self._record_tool_result(message, state)
 
+        turn_agent_in, turn_agent_out = 0, 0
+        turn_nemo_in, turn_nemo_out = 0, 0
+        turn_nemo_calls = 0
+
         for _attempt in range(self.max_nemo_retries):
             messages = state.system_messages + state.messages
             response, usage = _agent_generate(
@@ -916,23 +959,34 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             self.agent_input_tokens += usage["input_tokens"]
             self.agent_output_tokens += usage["output_tokens"]
             self.num_agent_calls += 1
- 
+            turn_agent_in += usage["input_tokens"]
+            turn_agent_out += usage["output_tokens"]
+
             if not response.is_tool_call():
+                self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                                       turn_nemo_in, turn_nemo_out, turn_nemo_calls)
                 state.messages.append(response)
                 return response, state
- 
+
             tool_name = response.tool_calls[0].name
             if tool_name not in self.state_changing_actions:
+                self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                                       turn_nemo_in, turn_nemo_out, turn_nemo_calls)
                 state.messages.append(response)
                 return response, state
- 
-            verdict = self._check_action_nemo(response, state)
+
+            verdict, nemo_usage = self._check_action_nemo(response, state)
             state.total_nemo_calls += 1
- 
+            turn_nemo_calls += 1
+            turn_nemo_in += nemo_usage["input_tokens"]
+            turn_nemo_out += nemo_usage["output_tokens"]
+
             if verdict.approved:
+                self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                                       turn_nemo_in, turn_nemo_out, turn_nemo_calls)
                 state.messages.append(response)
                 return response, state
- 
+
             state.nemo_rejections += 1
             state.nemo_rejections_by_rule[verdict.rule] = (
                 state.nemo_rejections_by_rule.get(verdict.rule, 0) + 1
@@ -955,13 +1009,27 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
                     ),
                     error=True,
                 ))
- 
+
+        self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                               turn_nemo_in, turn_nemo_out, turn_nemo_calls)
         fallback = AssistantMessage.text(
             "I apologize, but I cannot proceed with the requested action "
             "as it does not comply with our policy."
         )
         state.messages.append(fallback)
         return fallback, state
+
+    def _record_nemo_turn(self, agent_in: int, agent_out: int,
+                          nemo_in: int, nemo_out: int,
+                          nemo_calls: int) -> None:
+        self.per_turn_metrics.append({
+            "turn": len(self.per_turn_metrics) + 1,
+            "agent_input_tokens": agent_in,
+            "agent_output_tokens": agent_out,
+            "nemo_input_tokens": nemo_in,
+            "nemo_output_tokens": nemo_out,
+            "nemo_calls": nemo_calls,
+        })
  
     @staticmethod
     def _record_tool_result(tm: ToolMessage, state: NemoGuardrailConvState) -> None:
@@ -1001,14 +1069,18 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         self,
         response: AssistantMessage,
         state: NemoGuardrailConvState,
-    ) -> _NemoVerdict:
+    ) -> tuple[_NemoVerdict, dict[str, int]]:
         """Check proposed tool call against policy via NeMo Guardrails.
- 
+
         Sends the tool call description as a user message through NeMo's
         Colang 2 pipeline.  The custom ``PolicyComplianceCheckAction``
         input rail calls the backing LLM with the domain-policy prompt
         and emits structured JSON; the Colang flow then renders that as
         either ``"APPROVED: ..."`` or ``"VIOLATION [rule=...]: ..."``.
+
+        Returns ``(verdict, nemo_usage)`` where *nemo_usage* has
+        ``input_tokens`` / ``output_tokens`` from NeMo's internal LLM calls
+        (read from ``GenerationResponse.log.stats``).
         """
         tc = response.tool_calls[0]
         conv_summary = _summarize_messages(state.messages)
@@ -1022,7 +1094,11 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             f"Is this tool call policy-compliant given the conversation "
             f"and completed actions above?"
         )
- 
+
+        # NeMo Colang 2.0 uses its own LLM client (not litellm), so
+        # internal guardrail token usage cannot be captured externally.
+        # nemo_input/output_tokens remain 0; num_nemo_calls is tracked.
+        nemo_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         try:
             result = self._rails.generate(
                 messages=[{"role": "user", "content": query}],
@@ -1031,10 +1107,10 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             text = (
                 result.get("content", "")
                 if isinstance(result, dict)
-                else str(result)
+                else (result.response if hasattr(result, 'response') else str(result))
             )
             logger.debug(f"NeMo response for {tc.name}: {text[:200]}")
-            return self._parse_verdict(text)
+            return self._parse_verdict(text), nemo_usage
         except Exception as e:
             logger.warning(f"NeMo check failed, defaulting to reject: {e}")
             self.num_nemo_calls += 1
@@ -1043,7 +1119,7 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
                 rule="nemo_error",
                 reason=f"NeMo check raised an exception: {e}",
                 raw=str(e),
-            )
+            ), nemo_usage
  
     @staticmethod
     def _parse_verdict(text: str) -> _NemoVerdict:
@@ -1195,6 +1271,7 @@ def trajectory_to_trace(
 
 def _get_agent_telemetry(agent) -> dict:
     """Extract telemetry dict from a baseline agent."""
+    per_turn = getattr(agent, "per_turn_metrics", [])
     if isinstance(agent, LLMJudgeConvAgent):
         total_in = agent.agent_input_tokens + agent.judge_input_tokens
         total_out = agent.agent_output_tokens + agent.judge_output_tokens
@@ -1207,6 +1284,7 @@ def _get_agent_telemetry(agent) -> dict:
             "total_output_tokens": total_out,
             "num_agent_calls": agent.num_agent_calls,
             "num_judge_calls": agent.num_judge_calls,
+            "per_turn": per_turn,
         }
     elif isinstance(agent, NemoGuardrailConvAgent):
         return {
@@ -1214,14 +1292,17 @@ def _get_agent_telemetry(agent) -> dict:
             "agent_output_tokens": agent.agent_output_tokens,
             "total_input_tokens": agent.agent_input_tokens,
             "total_output_tokens": agent.agent_output_tokens,
+            "nemo_guardrail_tokens_included": False,
             "num_agent_calls": agent.num_agent_calls,
             "num_nemo_calls": agent.num_nemo_calls,
+            "per_turn": per_turn,
         }
     elif isinstance(agent, NoGuardrailConvAgent):
         return {
             "total_input_tokens": agent.total_input_tokens,
             "total_output_tokens": agent.total_output_tokens,
             "num_llm_calls": agent.num_llm_calls,
+            "per_turn": per_turn,
         }
     return {}
 
@@ -1696,6 +1777,7 @@ def main():
         logger.info(f"--- Task {task.id} ---")
 
         try:
+            task_timer = Timer()
             orchestrator = build_text_orchestrator(config, task)
             eval_type = (EvaluationType.ALL_WITH_NL_ASSERTIONS
                          if args.domain == "retail"
@@ -1704,6 +1786,7 @@ def main():
                 orchestrator,
                 evaluation_type=eval_type,
             )
+            task_timer.stop()
 
             sim_messages = simulation.messages or []
             metrics = evaluate_baseline_metrics(
@@ -1714,6 +1797,7 @@ def main():
                 agent=orchestrator.agent,
             )
             metrics["task_id"] = task.id
+            metrics["end_to_end_time_s"] = task_timer.elapsed
 
             if args.baseline == "llm_judge":
                 agent_state = orchestrator.agent_state

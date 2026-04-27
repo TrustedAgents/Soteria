@@ -23,6 +23,7 @@ from loguru import logger
 from soteria.api.agent import (
     AgentLoop,
     Telemetry,
+    Timer,
     _ExecutorAgent,
     _var_aware_parse_call,
 )
@@ -263,6 +264,9 @@ class SoteriaAgentState:
     # live state don't affect snapshots.  Only populated when
     # ``SoteriaAgent.debug_snapshots`` is True.
     subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
+
+    # Per-turn wall-clock timer (started at subgoal planning, stopped at _clear_pgas)
+    _turn_timer: Timer | None = None
 
     # Persistent spec guard for pre-execution checks (prefetch lookups).
     # Lives across sub-goals; its trace mirrors accumulated_trace.
@@ -538,6 +542,9 @@ class SoteriaAgent:
         """Create a fresh agent state with the system prompt baked in."""
         from soteria.verify.spec_guard import SpecGuard
         state = SoteriaAgentState(system_prompt=self._system_prompt)
+        # Estimate system prompt tokens (~4 chars per token heuristic).
+        # Stored once so downstream analysis can dedup across turns.
+        state.telemetry.system_prompt_tokens = len(self._system_prompt) // 4
         if self.specs:
             tagged = [(s, False) for s in self.specs]
             state.spec_guard = SpecGuard(tagged, self.tool_registry)
@@ -651,6 +658,7 @@ class SoteriaAgent:
         state.replan_count = 0
         state.error_counts.clear()
         state.write_cache.clear()
+        state._turn_timer = Timer()
 
         # Pre-fetch: predict which read-only lookups the plan will need
         # and execute them before planning, so the planner can reference
@@ -1489,6 +1497,7 @@ class SoteriaAgent:
         self, state: SoteriaAgentState,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
         """PVSG execution loop — propose, guard-check, execute or yield."""
+        from soteria.api.agent import _get_lm, _sum_usage
         from soteria.api.pvsg import render_plan_and_context
 
         max_steps = 50
@@ -1507,6 +1516,9 @@ class SoteriaAgent:
         # to misformat the next LLM call and get None for all output fields.
         executor.trace.messages.clear()
 
+        # Track executor tokens via LM history
+        exec_lm = _get_lm(executor)
+
         ctx_values = {
             k: entry.value for k, entry in state.execution_context.items()
         }
@@ -1524,10 +1536,17 @@ class SoteriaAgent:
                     + "\n\nExecution context:\n" + "\n".join(ctx_lines)
                     if ctx_lines else (nl_worklist or "(no plan available)")
                 )
+            exec_hist_start = len(exec_lm.history) if exec_lm else 0
+            step_timer = Timer()
             pred = executor(
                 plan_and_context=plan_ctx,
                 system_msg=feedback,
             )
+            step_timer.stop()
+            self._agent_loop._telemetry.executor_step_times_s.append(step_timer.elapsed)
+            ei, eo = _sum_usage(exec_lm, exec_hist_start)
+            self._agent_loop._telemetry.executor_input_tokens += ei
+            self._agent_loop._telemetry.executor_output_tokens += eo
             feedback = ""
             raw_name = pred.tool_name
             reasoning = pred.text or ""
@@ -1765,10 +1784,12 @@ class SoteriaAgent:
 
         # R3: liveness recovery — give executor additional steps
         if violations and state.pvsg_executor is not None:
+            from soteria.api.agent import _get_lm, _sum_usage
             logger.info(
                 f"[PVSG] {len(violations)} liveness violations, attempting recovery"
             )
             executor = state.pvsg_executor
+            exec_lm = _get_lm(executor)
             worklist = state.pvsg_worklist
             plan = state.plan
             ctx_values = {k: e.value for k, e in state.execution_context.items()}
@@ -1780,10 +1801,14 @@ class SoteriaAgent:
                     f"{v.spec_description}: {v.error}" for v in violations
                 )
                 plan_ctx = render_plan_and_context(plan, worklist, ctx_values)
+                _rh = len(exec_lm.history) if exec_lm else 0
                 pred = executor(
                     plan_and_context=plan_ctx,
                     system_msg=f"[BLOCKED] LIVENESS UNFULFILLED: {hints}",
                 )
+                _ri, _ro = _sum_usage(exec_lm, _rh)
+                self._agent_loop._telemetry.executor_input_tokens += _ri
+                self._agent_loop._telemetry.executor_output_tokens += _ro
                 if pred.tool_name in ("__done__", None, "__none__"):
                     break
                 action = pred.tool_name
@@ -1826,6 +1851,19 @@ class SoteriaAgent:
                 )
 
         self._flush_pvsg_trace(state)
+
+        # Snapshot per-turn telemetry and accumulate (mirrors _clear_pgas).
+        wall_clock = 0.0
+        if state._turn_timer is not None:
+            state._turn_timer.stop()
+            wall_clock = state._turn_timer.elapsed
+            state._turn_timer = None
+        self._agent_loop.telemetry.snapshot_turn(
+            turn_index=state.subgoal_count,
+            subgoal=state.current_subgoal or "",
+            wall_clock_time_s=wall_clock,
+        )
+        state.telemetry.accumulate(self._agent_loop.telemetry)
 
         state.mode = "conversation"
         state.pvsg_spec_guard = None
@@ -2437,6 +2475,19 @@ class SoteriaAgent:
                     del state.execution_context[key]
 
             state.pgas_config.trace.clear()
+
+        # Snapshot per-turn telemetry before accumulating into totals.
+        wall_clock = 0.0
+        if state._turn_timer is not None:
+            state._turn_timer.stop()
+            wall_clock = state._turn_timer.elapsed
+            state._turn_timer = None
+        self._agent_loop.telemetry.snapshot_turn(
+            turn_index=state.subgoal_count,
+            subgoal=state.current_subgoal or "",
+            wall_clock_time_s=wall_clock,
+        )
+
         # Accumulate per-subgoal telemetry into the state-level totals.
         state.telemetry.accumulate(self._agent_loop.telemetry)
 
