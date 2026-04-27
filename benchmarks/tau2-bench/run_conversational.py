@@ -754,7 +754,7 @@ def main():
             tool_registry=tool_registry,
             execution_mode=args.execution_mode,
         )
-        metrics["task_id"] = task.id
+        metrics["task_id"] = str(task.id)
         metrics["end_to_end_time_s"] = task_timer.elapsed
         return metrics
 

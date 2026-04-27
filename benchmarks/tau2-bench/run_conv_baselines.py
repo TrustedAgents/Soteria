@@ -1816,7 +1816,7 @@ def main():
             tool_registry=tool_registry,
             agent=orchestrator.agent,
         )
-        metrics["task_id"] = task.id
+        metrics["task_id"] = str(task.id)
         metrics["end_to_end_time_s"] = task_timer.elapsed
         if args.baseline == "llm_judge":
             agent_state = orchestrator.agent_state

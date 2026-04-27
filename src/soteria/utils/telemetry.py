@@ -44,7 +44,7 @@ class Timer:
             self.start()
 
     def start(self) -> Timer:
-        self._t0 = time.time()
+        self._t0 = time.monotonic()
         self._lap_t = self._t0
         self._stopped = None
         return self
@@ -52,12 +52,12 @@ class Timer:
     def stop(self) -> float:
         if self._t0 is None:
             return 0.0
-        self._stopped = time.time()
+        self._stopped = time.monotonic()
         return self.elapsed
 
     def lap(self, name: str) -> float:
         """Record a named lap time (delta since last lap or start)."""
-        now = time.time()
+        now = time.monotonic()
         delta = now - (self._lap_t or now)
         self.laps[name] = delta
         self._lap_t = now
@@ -67,7 +67,7 @@ class Timer:
     def elapsed(self) -> float:
         if self._t0 is None:
             return 0.0
-        end = self._stopped if self._stopped is not None else time.time()
+        end = self._stopped if self._stopped is not None else time.monotonic()
         return end - self._t0
 
     def __enter__(self) -> Timer:
@@ -293,6 +293,19 @@ class Telemetry:
         self.planner_attempts += other.planner_attempts
         self.executor_retries += other.executor_retries
         self.per_turn.extend(other.per_turn)
+        self.verification.calls.extend(other.verification.calls)
+        self.verification.total_time_s += other.verification.total_time_s
+        self.plan_milestones = PlanMilestones(
+            time_to_first_compiled_s=other.plan_milestones.time_to_first_compiled_s,
+            first_compiled_input_tokens=other.plan_milestones.first_compiled_input_tokens,
+            first_compiled_output_tokens=other.plan_milestones.first_compiled_output_tokens,
+            first_compiled_attempt=other.plan_milestones.first_compiled_attempt,
+            time_to_first_verified_s=other.plan_milestones.time_to_first_verified_s,
+            first_verified_input_tokens=other.plan_milestones.first_verified_input_tokens,
+            first_verified_output_tokens=other.plan_milestones.first_verified_output_tokens,
+            first_verified_attempt=other.plan_milestones.first_verified_attempt,
+            total_generation_time_s=other.plan_milestones.total_generation_time_s,
+        )
 
     def snapshot_turn(self, turn_index: int, subgoal: str = "",
                       wall_clock_time_s: float = 0.0) -> TurnTelemetry:
