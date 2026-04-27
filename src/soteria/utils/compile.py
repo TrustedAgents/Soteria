@@ -1207,8 +1207,13 @@ def compile_plan(
                                         elif "literal" in arg_dict:
                                             try:
                                                 args_template.append(_parse(str(arg_dict["literal"]), elem_ctx, custom_sorts))
-                                            except Exception:
-                                                args_template.append(arg_dict["literal"])
+                                            except Exception as exc:
+                                                raise ValueError(
+                                                    f"Error compiling plan '{plan_def.name}': "
+                                                    f"foreach at {t.src}->{t.dst}: "
+                                                    f"cannot parse arg '{arg_dict['literal']}' "
+                                                    f"with element type {elem_sort}: {exc}"
+                                                ) from exc
                                     else:
                                         args_template.append(arg_dict)
                                 t.foreach_spec = _ForeachSpec(
