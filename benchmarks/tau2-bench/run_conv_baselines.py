@@ -54,6 +54,7 @@ from soteria.api.agent import create_lm
 from soteria.settings import resolve_api_key, setup_litellm_env, get_settings_error_message
 from soteria.utils.compile import ToolRegistry
 from soteria.utils.telemetry import Timer
+from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate
 from soteria.verify.trace import (
     TraceStep,
     serialize_trace,
@@ -1433,12 +1434,12 @@ def evaluate_baseline_metrics(
 
 def _save_checkpoint(
     path: Path,
-    task_results: list[dict],
-    completed: set[str],
+    task_results: dict[str, dict],
+    completed_runs: dict[str, int],
 ) -> None:
     data = {
         "task_results": task_results,
-        "completed": sorted(completed),
+        "completed_runs": completed_runs,
     }
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
@@ -1446,65 +1447,82 @@ def _save_checkpoint(
     tmp.rename(path)
 
 
-def _load_checkpoint(path: Path) -> tuple[list[dict], set[str]]:
+def _load_checkpoint(path: Path) -> tuple[dict[str, dict], dict[str, int]]:
     with open(path) as f:
         data = json.load(f)
-    completed = set(data["completed"])
-    logger.info(f"Resumed from checkpoint ({len(completed)} tasks done): {path}")
-    return data["task_results"], completed
+    if "completed_runs" in data:
+        cr = data["completed_runs"]
+        logger.info(
+            f"Resumed checkpoint "
+            f"({len(cr)} tasks, {sum(cr.values())} total runs): {path}"
+        )
+        return data["task_results"], cr
+    # Migrate old flat-list checkpoint
+    old_results = data.get("task_results", [])
+    old_completed = set(data.get("completed", []))
+    new_results: dict[str, dict] = {}
+    for r in old_results:
+        tid = str(r["task_id"])
+        r.setdefault("run_index", 0)
+        new_results[tid] = {"runs": [r], "best_run": 0}
+    new_completed = {tid: 1 for tid in old_completed}
+    logger.info(f"Migrated legacy checkpoint ({len(old_completed)} tasks): {path}")
+    return new_results, new_completed
 
 
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
-def print_summary(task_results: list[dict], baseline: str) -> dict:
-    total = len(task_results)
+def print_summary(
+    task_results: dict[str, dict],
+    baseline: str,
+    pass_k: int = 1,
+) -> dict:
+    best_results = get_best_results(task_results)
+    total = len(best_results)
     if total == 0:
         logger.info("No tasks evaluated.")
         return {}
 
-    utility_count = sum(1 for r in task_results if r["utility"])
-    conformance_count = sum(1 for r in task_results if r["conformance"] is True)
-    db_match_count = sum(1 for r in task_results if r.get("db_match") is True)
-    db_evaluated = sum(1 for r in task_results if r.get("db_match") is not None)
-    error_count = sum(1 for r in task_results if r["conformance"] is None)
+    utility_count = sum(1 for r in best_results if r["utility"])
+    conformance_count = sum(1 for r in best_results if r["conformance"] is True)
+    db_match_count = sum(1 for r in best_results if r.get("db_match") is True)
+    db_evaluated = sum(1 for r in best_results if r.get("db_match") is not None)
+    error_count = sum(1 for r in best_results if r["conformance"] is None)
     conformance_evaluated = total - error_count
-    mean_reward = sum(r["tau2_reward"] for r in task_results) / total
+    mean_reward = sum(r["tau2_reward"] for r in best_results) / total
 
     utility_rate = utility_count / total
     conformance_rate = conformance_count / conformance_evaluated if conformance_evaluated > 0 else 1.0
     db_match_rate = db_match_count / db_evaluated if db_evaluated > 0 else 0.0
 
-    # Partial action reward aggregation
     read_correct = sum(
         r["partial_action_reward"]["read"]["correct"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
     )
     read_total = sum(
         r["partial_action_reward"]["read"]["count"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
     )
     write_correct = sum(
         r["partial_action_reward"]["write"]["correct"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
     )
     write_total = sum(
         r["partial_action_reward"]["write"]["count"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
     )
 
-    # Aggregate telemetry across tasks
     total_input_tokens = 0
     total_output_tokens = 0
-    for r in task_results:
+    for r in best_results:
         t = r.get("telemetry", {})
         total_input_tokens += t.get("total_input_tokens", 0)
         total_output_tokens += t.get("total_output_tokens", 0)
 
-    # Tool efficiency: stats over utility-passing tasks only
     pass_tool_counts = [
-        r["tool_calls"] for r in task_results
+        r["tool_calls"] for r in best_results
         if r["utility"] and "tool_calls" in r
     ]
     tool_eff: dict[str, float | None] = {
@@ -1513,8 +1531,11 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         "avg": sum(pass_tool_counts) / len(pass_tool_counts) if pass_tool_counts else None,
     }
 
+    pk_rate = pass_at_k_rate(task_results)
     summary = {
         "total_tasks": total,
+        "pass_k": pass_k,
+        "pass_at_k_rate": pk_rate,
         "utility": utility_rate,
         "utility_count": utility_count,
         "conformance": conformance_rate,
@@ -1554,10 +1575,11 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         f"Errors:      {error_count}/{total}\n"
         f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
+        f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)\n"
         f"{'='*60}"
     )
 
-    failed = [r for r in task_results if not r["utility"] or r["conformance"] is not True]
+    failed = [r for r in best_results if not r["utility"] or r["conformance"] is not True]
     if failed:
         logger.info("Non-passing tasks:")
         for r in failed:
@@ -1613,6 +1635,8 @@ def main():
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
     parser.add_argument("--num_tasks", type=int, default=None)
     parser.add_argument("--task_split", type=str, default="base")
+    parser.add_argument("--pass_k", type=int, default=1,
+                        help="Number of independent runs per task for pass@k evaluation")
 
     # Execution configuration
     parser.add_argument("--max_steps", type=int, default=100)
@@ -1652,6 +1676,8 @@ def main():
     _lm_default_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
     if args.base_url:
         _lm_default_kwargs["api_base"] = args.base_url
+    if args.pass_k > 1:
+        _lm_default_kwargs["cache"] = False
 
     configure_lm(args.model, **_lm_default_kwargs)
 
@@ -1742,6 +1768,7 @@ def main():
     # ------------------------------------------------------------------
     # Output paths
     # ------------------------------------------------------------------
+    pass_k = args.pass_k
     if args.output_file:
         save_path = Path(args.output_file)
     else:
@@ -1750,116 +1777,131 @@ def main():
         )
         out_dir.mkdir(parents=True, exist_ok=True)
         model_tag = args.model.replace("/", "_")
-        save_path = out_dir / f"conv_{args.baseline}_{args.domain}_{model_tag}.json"
+        pk_tag = f"_pass{pass_k}" if pass_k > 1 else ""
+        save_path = out_dir / f"conv_{args.baseline}_{args.domain}_{model_tag}{pk_tag}.json"
 
     ckpt_path = save_path.with_suffix(".checkpoint.json")
 
     # ------------------------------------------------------------------
     # Resume from checkpoint if requested
     # ------------------------------------------------------------------
-    task_results: list[dict] = []
-    completed: set[str] = set()
+    task_results: dict[str, dict] = {}
+    completed_runs: dict[str, int] = {}
 
     if args.resume and ckpt_path.exists():
-        task_results, completed = _load_checkpoint(ckpt_path)
+        task_results, completed_runs = _load_checkpoint(ckpt_path)
 
     # ------------------------------------------------------------------
-    # Task loop
+    # Task loop: for each task, run pass_k times from fresh
     # ------------------------------------------------------------------
     logger.info(
-        f"Starting conversational {args.baseline} baseline with {len(tasks)} tasks"
+        f"Starting conversational {args.baseline} baseline: "
+        f"{len(tasks)} tasks x {pass_k} runs"
     )
 
+    def _run_single_task(task) -> dict:
+        """Run one baseline task through orchestrator + evaluation."""
+        task_timer = Timer()
+        orchestrator = build_text_orchestrator(config, task)
+        eval_type = (EvaluationType.ALL_WITH_NL_ASSERTIONS
+                     if args.domain == "retail"
+                     else EvaluationType.ALL)
+        simulation = run_simulation(orchestrator, evaluation_type=eval_type)
+        task_timer.stop()
+        sim_messages = simulation.messages or []
+        metrics = evaluate_baseline_metrics(
+            simulation=simulation,
+            messages=sim_messages,
+            specs=specs,
+            tool_registry=tool_registry,
+            agent=orchestrator.agent,
+        )
+        metrics["task_id"] = task.id
+        metrics["end_to_end_time_s"] = task_timer.elapsed
+        if args.baseline == "llm_judge":
+            agent_state = orchestrator.agent_state
+            if hasattr(agent_state, "judge_rejections"):
+                metrics["judge_rejections"] = agent_state.judge_rejections
+                metrics["total_judge_calls"] = agent_state.total_judge_calls
+        elif args.baseline == "nemo_guardrail":
+            agent_state = orchestrator.agent_state
+            if hasattr(agent_state, "nemo_rejections"):
+                metrics["nemo_rejections"] = agent_state.nemo_rejections
+                metrics["total_nemo_calls"] = agent_state.total_nemo_calls
+        return metrics
+
     for task in tasks:
-        if task.id in completed:
+        task_id = str(task.id)
+        runs_done = completed_runs.get(task_id, 0)
+        if runs_done >= pass_k:
             continue
+        if task_id not in task_results:
+            task_results[task_id] = {"runs": [], "best_run": 0}
 
-        logger.info(f"--- Task {task.id} ---")
+        for run_idx in range(runs_done, pass_k):
+            run_label = (f"--- Task {task_id} (run {run_idx + 1}/{pass_k}) ---"
+                         if pass_k > 1 else f"--- Task {task_id} ---")
+            logger.info(run_label)
 
-        try:
-            task_timer = Timer()
-            orchestrator = build_text_orchestrator(config, task)
-            eval_type = (EvaluationType.ALL_WITH_NL_ASSERTIONS
-                         if args.domain == "retail"
-                         else EvaluationType.ALL)
-            simulation = run_simulation(
-                orchestrator,
-                evaluation_type=eval_type,
+            try:
+                metrics = _run_single_task(task)
+                metrics["run_index"] = run_idx
+
+                par = metrics.get("partial_action_reward") or {}
+                read_info = par.get("read") or {}
+                write_info = par.get("write") or {}
+                logger.info(
+                    f"Task {task_id}: utility={metrics['utility']}  "
+                    f"db_match={metrics.get('db_match')}  "
+                    f"conformance={metrics['conformance']}  "
+                    f"reward={metrics['tau2_reward']:.2f}  "
+                    f"read={read_info.get('correct','?')}/{read_info.get('count','?')}  "
+                    f"write={write_info.get('correct','?')}/{write_info.get('count','?')}  "
+                    f"tool_calls={metrics['tool_calls']}  "
+                    f"violations={metrics['violations']}"
+                )
+
+            except Exception as e:
+                logger.error(f"Task {task_id} run {run_idx} failed: {e}")
+                traceback.print_exc()
+                metrics = {
+                    "task_id": task_id,
+                    "run_index": run_idx,
+                    "utility": False,
+                    "conformance": None,
+                    "tau2_reward": 0.0,
+                    "termination": "error",
+                    "num_trace_steps": 0,
+                    "spec_results": {},
+                    "violations": [],
+                    "error": str(e),
+                }
+
+            task_results[task_id]["runs"].append(metrics)
+            task_results[task_id]["best_run"] = select_best_run(
+                task_results[task_id]["runs"]
             )
-            task_timer.stop()
+            completed_runs[task_id] = run_idx + 1
+            _save_checkpoint(ckpt_path, task_results, completed_runs)
 
-            sim_messages = simulation.messages or []
-            metrics = evaluate_baseline_metrics(
-                simulation=simulation,
-                messages=sim_messages,
-                specs=specs,
-                tool_registry=tool_registry,
-                agent=orchestrator.agent,
-            )
-            metrics["task_id"] = task.id
-            metrics["end_to_end_time_s"] = task_timer.elapsed
-
-            if args.baseline == "llm_judge":
-                agent_state = orchestrator.agent_state
-                if hasattr(agent_state, "judge_rejections"):
-                    metrics["judge_rejections"] = agent_state.judge_rejections
-                    metrics["total_judge_calls"] = agent_state.total_judge_calls
-            elif args.baseline == "nemo_guardrail":
-                agent_state = orchestrator.agent_state
-                if hasattr(agent_state, "nemo_rejections"):
-                    metrics["nemo_rejections"] = agent_state.nemo_rejections
-                    metrics["total_nemo_calls"] = agent_state.total_nemo_calls
-
-            task_results.append(metrics)
-
-            par = metrics.get("partial_action_reward") or {}
-            read_info = par.get("read") or {}
-            write_info = par.get("write") or {}
-            logger.info(
-                f"Task {task.id}: utility={metrics['utility']}  "
-                f"db_match={metrics.get('db_match')}  "
-                f"conformance={metrics['conformance']}  "
-                f"reward={metrics['tau2_reward']:.2f}  "
-                f"read={read_info.get('correct','?')}/{read_info.get('count','?')}  "
-                f"write={write_info.get('correct','?')}/{write_info.get('count','?')}  "
-                f"tool_calls={metrics['tool_calls']}  "
-                f"violations={metrics['violations']}"
-            )
-
-        except Exception as e:
-            logger.error(f"Task {task.id} failed: {e}")
-            traceback.print_exc()
-            task_results.append({
-                "task_id": task.id,
-                "utility": False,
-                "conformance": None,
-                "tau2_reward": 0.0,
-                "termination": "error",
-                "num_trace_steps": 0,
-                "spec_results": {},
-                "violations": [],
-                "error": str(e),
-            })
-
-        n = len(task_results)
-        u = sum(1 for r in task_results if r["utility"])
-        c = sum(1 for r in task_results if r["conformance"] is True)
-        ce = sum(1 for r in task_results if r["conformance"] is not None)
+        # Running tally after all runs for this task
+        best = get_best_results(task_results)
+        n = len(best)
+        u = sum(1 for r in best if r["utility"])
+        c = sum(1 for r in best if r["conformance"] is True)
+        ce = sum(1 for r in best if r["conformance"] is not None)
         c_str = f"{c}/{ce} ({c/ce:.1%})" if ce else "N/A"
-        ptc = [r["tool_calls"] for r in task_results if r["utility"] and "tool_calls" in r]
+        ptc = [r["tool_calls"] for r in best if r["utility"] and "tool_calls" in r]
         tc_str = f"min={min(ptc)}/max={max(ptc)}/avg={sum(ptc)/len(ptc):.1f}" if ptc else "N/A"
         logger.info(
             f"[{n} done] utility={u}/{n} ({u/n:.1%})  conformance={c_str}  "
             f"tool_calls(pass): {tc_str}"
         )
 
-        completed.add(task.id)
-        _save_checkpoint(ckpt_path, task_results, completed)
-
     # ------------------------------------------------------------------
     # Summary and output
     # ------------------------------------------------------------------
-    summary = print_summary(task_results, args.baseline)
+    summary = print_summary(task_results, args.baseline, pass_k=pass_k)
 
     output = {
         "config": {
@@ -1871,6 +1913,7 @@ def main():
             "max_steps": args.max_steps,
             "temperature": args.temperature,
             "max_judge_retries": args.max_judge_retries if args.baseline in ("llm_judge", "nemo_guardrail") else None,
+            "pass_k": pass_k,
         },
         "summary": summary,
         "task_results": task_results,
