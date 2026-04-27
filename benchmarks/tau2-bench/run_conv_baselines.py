@@ -54,7 +54,7 @@ from soteria.api.agent import create_lm
 from soteria.settings import resolve_api_key, setup_litellm_env, get_settings_error_message
 from soteria.utils.compile import ToolRegistry
 from soteria.utils.telemetry import Timer
-from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate
+from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate, pass_at_k_db_match_rate
 from soteria.verify.trace import (
     TraceStep,
     serialize_trace,
@@ -1532,10 +1532,12 @@ def print_summary(
     }
 
     pk_rate = pass_at_k_rate(task_results)
+    pk_db_rate = pass_at_k_db_match_rate(task_results)
     summary = {
         "total_tasks": total,
         "pass_k": pass_k,
         "pass_at_k_rate": pk_rate,
+        "pass_at_k_db_match_rate": pk_db_rate,
         "utility": utility_rate,
         "utility_count": utility_count,
         "conformance": conformance_rate,
@@ -1575,7 +1577,8 @@ def print_summary(
         f"Errors:      {error_count}/{total}\n"
         f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
-        f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)\n"
+        f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)  "
+        f"db_match@{pass_k}: {pk_db_rate:.2%} (any run db_match=True)\n"
         f"{'='*60}"
     )
 

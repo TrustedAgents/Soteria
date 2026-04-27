@@ -56,3 +56,17 @@ def pass_at_k_rate(task_results: dict[str, dict]) -> float:
         if any(r.get("utility", False) for r in entry.get("runs", []))
     )
     return passed / len(task_results)
+
+
+def pass_at_k_db_match_rate(task_results: dict[str, dict]) -> float:
+    """Fraction of tasks where at least one run achieved db_match=True.
+
+    This is the success rate ignoring conformance (spec violations).
+    """
+    if not task_results:
+        return 0.0
+    passed = sum(
+        1 for entry in task_results.values()
+        if any(r.get("db_match", False) for r in entry.get("runs", []))
+    )
+    return passed / len(task_results)

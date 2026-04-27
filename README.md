@@ -26,34 +26,34 @@ All of the following scripts make *checkpoints*. If it is terminated in the midd
 ### Soteria
 Tau-bench Airline (`--debug` will save snapshots of each turn of the conversation for debugging, can be omitted), use the same `<model>` for both `--model` and `--user_model`:
 ```bash
-python3 run_conversational.py --model <your_model> --user_model <your_model> --plan_retries 8 --temperature 0.0 --domain airline --execution_mode pvsg
+python3 run_conversational.py --model <your_model> --user_model <your_model> --plan_retries 3 --pass_k 3 --temperature 0.0 --domain airline --execution_mode pvsg
 ```
 
 Tau-bench Retail
 ```bash
-python3 run_conversational.py --model <your_model> --user_model <your_model> --plan_retries 8 --temperature 0.0 --domain retail --execution_mode pvsg
+python3 run_conversational.py --model <your_model> --user_model <your_model> --plan_retries 3 --pass_k 3 --temperature 0.0 --domain retail --execution_mode pvsg
 ```
 
 ### NeMO Guardrail Baseline
 Tau-bench Airline (`--max_judge_retries` is similar to our `--plan_retries`)
 ```bash
-python3 run_conv_baselines.py --baseline nemo_guardrail --domain airline --model <your-model> --temperature 0.0 --max_judge_retries 8
+python3 run_conv_baselines.py --baseline nemo_guardrail --domain airline --model <your-model> --temperature 0.0 --max_judge_retries 3 --pass_k 3
 ```
 
 Tau-bench Retail (`--max_judge_retries` is similar to our `--plan_retries`)
 ```bash
-python3 run_conv_baselines.py --domain retail --baseline nemo_guardrail --model <your-model> --temperature 0.0 --max_judge_retries 8
+python3 run_conv_baselines.py --domain retail --baseline nemo_guardrail --model <your-model> --temperature 0.0 --max_judge_retries 3 --pass_k 3
 ```
 
 ### No Guardrail Baseline
 Tau-bench Airline
 ```bash
-python3 run_conv_baselines.py --domain airline --baseline no_guardrail --model <your-model> --temperature 0.0
+python3 run_conv_baselines.py --domain airline --baseline no_guardrail --model <your-model> --temperature 0.0 --pass_k 3
 ```
 
 Tau-bench Retail
 ```bash
-python3 run_conv_baselines.py --domain retail --baseline no_guardrail --model <your-model> --temperature 0.0
+python3 run_conv_baselines.py --domain retail --baseline no_guardrail --model <your-model> --temperature 0.0 --pass_k 3
 ```
 
 ## How It Works

@@ -36,7 +36,7 @@ from typing import Any
 
 from loguru import logger
 from soteria.utils.telemetry import Timer
-from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate
+from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate, pass_at_k_db_match_rate
 
 # ---------------------------------------------------------------------------
 # Soteria imports
@@ -467,9 +467,14 @@ def print_summary(
     )
 
     pk_rate = pass_at_k_rate(task_results)
+    pk_db_rate = pass_at_k_db_match_rate(task_results)
     summary["pass_k"] = pass_k
     summary["pass_at_k_rate"] = pk_rate
-    logger.info(f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)")
+    summary["pass_at_k_db_match_rate"] = pk_db_rate
+    logger.info(
+        f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)  "
+        f"db_match@{pass_k}: {pk_db_rate:.2%} (any run db_match=True)"
+    )
 
     # Per-task breakdown for non-conformant or failed tasks (best runs)
     failed = [r for r in best_results if not r["utility"] or r["conformance"] is not True]

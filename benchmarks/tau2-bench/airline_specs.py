@@ -299,6 +299,14 @@ def modify_flights_same_origin_dest() -> Spec:
             And(happens_before(c_resv, c_update),
                 C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id"))),
             Or(
+                # Cabin-only change: cabin differs from current reservation,
+                # flights stay the same so no search is needed.
+                formula(
+                    lambda resv, new_cabin: new_cabin != proj(resv, "cabin"),
+                    output_of(c_resv).at(c_update.before()),
+                    input_of(c_update, "cabin"),
+                    name="cabin_only_change_od",
+                ),
                 # A matching direct search exists before the update
                 Exists(c_srch_d,
                     fix="Call search_direct_flight with the reservation's origin and destination before update_reservation_flights.",
