@@ -806,8 +806,10 @@ class SoteriaAgent:
                         logger.info("[SoteriaAgent] Plan all-halting — falling back to text reply")
                         state.subgoal_count -= 1  # undo premature increment
                         state.consecutive_stalls += 1
+                        self._accumulate_failed_planning(state)
                         return self._generate_text_reply(state), state
                     logger.warning(f"[SoteriaAgent] Plan generation failed (non-recoverable): {e}")
+                    self._accumulate_failed_planning(state)
                     resp = AgentResponse(
                         kind=AgentResponseKind.TEXT,
                         text=(
@@ -818,6 +820,7 @@ class SoteriaAgent:
                     return resp, state
             except Exception as e:
                 logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
+                self._accumulate_failed_planning(state)
                 resp = AgentResponse(
                     kind=AgentResponseKind.TEXT,
                     text=(
@@ -2414,6 +2417,25 @@ class SoteriaAgent:
                     f" -> '{ev.dst_label}'"
                 )
         return "\n".join(lines) or "(no actions recorded)"
+
+    def _accumulate_failed_planning(self, state: SoteriaAgentState) -> None:
+        """Snapshot and accumulate planner telemetry after a failed planning phase.
+
+        Called on exception paths where ``make_plan`` raises but no PGAS
+        execution happens — without this, planner token usage from failed
+        retries would be silently dropped.
+        """
+        wall_clock = 0.0
+        if state._turn_timer is not None:
+            state._turn_timer.stop()
+            wall_clock = state._turn_timer.elapsed
+            state._turn_timer = None
+        self._agent_loop.telemetry.snapshot_turn(
+            turn_index=state.subgoal_count,
+            subgoal=state.current_subgoal or "",
+            wall_clock_time_s=wall_clock,
+        )
+        state.telemetry.accumulate(self._agent_loop.telemetry)
 
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
         # Flush any unaccumulated trace events before clearing.
