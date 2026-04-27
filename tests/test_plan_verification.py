@@ -41,12 +41,13 @@ def env():
 
     plans_dir = _bench / "plans" / "airline"
     if plans_dir.exists():
+        import warnings
         for f in sorted(plans_dir.iterdir()):
             if f.suffix == ".plan" and f.stem not in ("modify_flight",):
                 try:
                     Plan.parse_from(f.read_text(), tr, pr, is_builtin=True)
-                except Exception:
-                    pass
+                except Exception as e:
+                    warnings.warn(f"Failed to load plan {f.name}: {e}")
 
     agent = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[], verify=False, verification_backend="z3")
 

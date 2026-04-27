@@ -892,11 +892,28 @@ class SoteriaAgent:
             f"sigma_types={sigma_types}"
         )
 
-        # Install eval_action that returns the cached result
+        # Install a one-shot eval_action that returns the cached result on the
+        # first call, then reverts to the original.  This prevents an
+        # auto-fire transition (llm_eval / foreach) that fires before the
+        # pending tool-call transition is consumed from inadvertently
+        # receiving the injected result.
+        original_eval = state.pgas.eval_action
+        _consumed = False
+
         if error:
-            state.pgas.eval_action = lambda _f, _a: (None, str(result))
+            _cached_return = (None, str(result))
         else:
-            state.pgas.eval_action = lambda _f, _a: (result, None)
+            _cached_return = (result, None)
+
+        def _one_shot_eval(action, args):
+            nonlocal _consumed
+            if not _consumed:
+                _consumed = True
+                return _cached_return
+            # Subsequent calls fall back to the original eval_action
+            return original_eval(action, args)
+
+        state.pgas.eval_action = _one_shot_eval
 
         # Clear pending
         state.pending_action = None
@@ -2571,7 +2588,12 @@ class SoteriaAgent:
                     )
                     del state.execution_context[key]
 
-            state.pgas_config.trace.clear()
+            # Reassign a new empty list rather than calling .clear() on the
+            # shared reference held by every SystemConfig in this execution
+            # chain (see _next() in system.py for the shared-reference
+            # contract).  Calling .clear() would retroactively erase trace
+            # events from already-processed configs.
+            state.pgas_config = state.pgas_config._replace(trace=[])
 
         # Snapshot per-turn telemetry before accumulating into totals.
         wall_clock = 0.0
@@ -2713,14 +2735,16 @@ class SoteriaAgent:
         completed_subgoals = [sg for sg in state.completed_subgoals] if state.completed_subgoals else []
         pending_subgoals = [sg.primary for sg in state.pending_subgoals] if state.pending_subgoals else []
 
-        extract = dspy.Predict(
-            dspy.Signature(
+        if not hasattr(self, '_sig_extract_subgoal'):
+            self._sig_extract_subgoal = dspy.Signature(
                 "conversation: str, available_tools: str, completed_actions: str, "
                 "completed_subgoals: list[str], pending_subgoals: list[str] -> "
                 "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
                 "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
                 "user_preferences_json: str, additional_subgoals_json: str",
-            ).with_instructions(
+            )
+        extract = dspy.Predict(
+            self._sig_extract_subgoal.with_instructions(
                 state.system_prompt + "\n\n" + _SUBGOAL_EXTRACTION_INSTRUCTIONS
             ),
         )
@@ -2855,10 +2879,12 @@ class SoteriaAgent:
 
         conversation = self._format_conversation(state)
 
-        reply_gen = dspy.Predict(
-            dspy.Signature(
+        if not hasattr(self, '_sig_text_reply'):
+            self._sig_text_reply = dspy.Signature(
                 "conversation: str -> reply: str",
-            ).with_instructions(
+            )
+        reply_gen = dspy.Predict(
+            self._sig_text_reply.with_instructions(
                 state.system_prompt + "\n\n" + _TEXT_REPLY_INSTRUCTIONS
             ),
         )
@@ -2896,14 +2922,16 @@ class SoteriaAgent:
         known_context = self._format_context_with_provenance(state)
         tool_descriptions = self._format_tool_list()
 
-        predict = dspy.Predict(
-            dspy.Signature(
+        if not hasattr(self, '_sig_route_and_extract'):
+            self._sig_route_and_extract = dspy.Signature(
                 "conversation: str, known_context: str, available_tools: str -> "
                 "can_answer: bool, reply: str, "
                 "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
                 "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
                 "user_preferences_json: str, additional_subgoals_json: str",
-            ).with_instructions(
+            )
+        predict = dspy.Predict(
+            self._sig_route_and_extract.with_instructions(
                 state.system_prompt + "\n\n"
                 + _COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS.format(
                     policy=self.policy_desc
@@ -3095,14 +3123,16 @@ class SoteriaAgent:
 
         known_context = self._format_context_with_provenance(state)
 
-        predict = dspy.Predict(
-            dspy.Signature(
-                "conversation: str, action_summary: str, known_context: str -> reply: str",
-            ).with_instructions(
-                _ARTICULATE_RESPONSE_INSTRUCTIONS.format(policy=self.policy_desc)
-            ),
-            lm=self._executor_lm,
-        )
+        if not hasattr(self, '_predict_articulate_response'):
+            self._predict_articulate_response = dspy.Predict(
+                dspy.Signature(
+                    "conversation: str, action_summary: str, known_context: str -> reply: str",
+                ).with_instructions(
+                    _ARTICULATE_RESPONSE_INSTRUCTIONS.format(policy=self.policy_desc)
+                ),
+                lm=self._executor_lm,
+            )
+        predict = self._predict_articulate_response
 
         try:
             result = predict(
@@ -3321,15 +3351,17 @@ class SoteriaAgent:
         for iteration in range(_MAX_READ_ONLY_LOOKUPS):
             known_context = self._format_context_with_provenance(state)
 
-            predict = dspy.Predict(
-                dspy.Signature(
-                    "conversation: str, known_context: str, available_tools: str "
-                    "-> needs_lookup: bool, tool_name: str, tool_args_json: str, reply: str",
-                ).with_instructions(
-                    _READ_ONLY_LOOKUP_INSTRUCTIONS.format(policy=self.policy_desc)
-                ),
-                lm=self._executor_lm,
-            )
+            if not hasattr(self, '_predict_read_only_lookup'):
+                self._predict_read_only_lookup = dspy.Predict(
+                    dspy.Signature(
+                        "conversation: str, known_context: str, available_tools: str "
+                        "-> needs_lookup: bool, tool_name: str, tool_args_json: str, reply: str",
+                    ).with_instructions(
+                        _READ_ONLY_LOOKUP_INSTRUCTIONS.format(policy=self.policy_desc)
+                    ),
+                    lm=self._executor_lm,
+                )
+            predict = self._predict_read_only_lookup
 
             try:
                 result = predict(

@@ -128,12 +128,17 @@ class Verifier:
                 results.append((spec, True, f"PASS: {desc}", None))
             return True, results
         else:
-            # Map errors back to specs where possible
             all_ok = True
             matched_specs: set[int] = set()
+            # Collect unmatched errors to report separately at the end.
+            unmatched_errors: list = []
+
             for err in result.errors:
                 if err.spec == "Safety":
-                    # Try to match to a spec by description in the message
+                    # Try to match to a spec by description substring in the
+                    # error message.  The @vc annotation stores spec.describe()
+                    # verbatim so this is a reliable signal when present.
+                    matched = False
                     for i, spec in enumerate(self.specs):
                         if i not in matched_specs:
                             desc = spec.describe()
@@ -141,19 +146,37 @@ class Verifier:
                                 results.append((spec, False, f"FAIL: {desc} — {err.msg}", err.fix))
                                 matched_specs.add(i)
                                 all_ok = False
+                                matched = True
                                 break
-                    else:
-                        # No matching spec — report as generic
-                        if self.specs:
-                            s = self.specs[0]
-                            results.append((s, False, f"FAIL: {err.msg}", err.fix))
+                    if not matched:
+                        # Could not attribute to any spec — accumulate for
+                        # reporting as an unattributed error below.
+                        unmatched_errors.append(err)
                         all_ok = False
                 else:
-                    # Well-formedness error — report against first spec if any
-                    if self.specs:
-                        s = self.specs[0]
-                        results.append((s, False, f"FAIL [{err.spec}]: {err.msg}", err.fix))
+                    # Well-formedness / progress error — not tied to a specific
+                    # safety spec.  Accumulate as unattributed.
+                    unmatched_errors.append(err)
                     all_ok = False
+
+            # Report unattributed errors.  We attach them to the first spec
+            # only as a tuple-type carrier (callers iterate the list); the
+            # message makes clear that attribution failed.
+            for err in unmatched_errors:
+                msg = (
+                    f"FAIL [unattributed Dafny error, spec={err.spec}]: {err.msg}"
+                )
+                fix = err.fix or None
+                if self.specs:
+                    # Use first spec as carrier so the tuple type is satisfied.
+                    # Callers should not infer spec identity from this slot when
+                    # the message starts with "FAIL [unattributed".
+                    results.append((self.specs[0], False, msg, fix))
+                else:
+                    # No specs registered — log and skip adding to results
+                    # (nothing meaningful to attach to).
+                    logger.warning(f"[Verify/Dafny] {msg}")
+
             # Mark unmatched specs as passed
             for i, spec in enumerate(self.specs):
                 if i not in matched_specs and not any(
