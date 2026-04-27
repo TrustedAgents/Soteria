@@ -1494,6 +1494,10 @@ class SoteriaAgent:
         if self._pvsg_executor is None:
             self._pvsg_executor = PVSGExecutor(lm=self._executor_lm)
         state.pvsg_executor = self._pvsg_executor
+        # Clear trace from any previous PVSG session so stale history
+        # doesn't cause DSPy formatting issues.  Within a session
+        # (yield-to-user / resume), the trace is preserved.
+        state.pvsg_executor.trace.messages.clear()
 
         # Set static instructions once (objective + tools + policy + unverified specs)
         from soteria.api.pvsg import render_available_tools
@@ -1527,11 +1531,9 @@ class SoteriaAgent:
         feedback = state.pvsg_pending_feedback or ""
         state.pvsg_pending_feedback = ""
 
-        # Clear stale trace from previous PVSG sessions.  All relevant context
-        # (completed steps, tool results) is already reflected in plan_and_context
-        # and feedback, so carrying over old history only causes DSPy's ChatAdapter
-        # to misformat the next LLM call and get None for all output fields.
-        executor.trace.messages.clear()
+        # NOTE: trace is cleared in _init_pvsg when a new session starts.
+        # Within a session (e.g. across yield-to-user / resume cycles),
+        # the trace is preserved so the LLM sees the full conversation.
 
         # Track executor tokens via LM history
         exec_lm = _get_lm(executor)
