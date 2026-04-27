@@ -39,6 +39,7 @@ class DafnyResult:
     errors: list[VerificationError] = field(default_factory=list)
     raw_output: str = ""
     dfy_source: str = ""
+    duration_s: float = 0.0
 
 
 def run_dafny_verify(
@@ -68,6 +69,7 @@ def run_dafny_verify(
         Structured verification result.
     """
     from soteria.settings import load_dafny_config
+    from soteria.utils.telemetry import Timer
 
     cfg = load_dafny_config()
     dafny_bin = dafny_path or cfg.dafny_path
@@ -96,6 +98,7 @@ def run_dafny_verify(
         if os.path.isdir(dotnet_root):
             dafny_env["DOTNET_ROOT"] = dotnet_root
 
+    timer = Timer()
     try:
         proc = subprocess.run(
             cmd,
@@ -104,6 +107,7 @@ def run_dafny_verify(
             timeout=timeout_sec,
             env=dafny_env,
         )
+        timer.stop()
         raw_output = proc.stdout + proc.stderr
         errors = _parse_dafny_errors(dfy_content, raw_output)
         passed = proc.returncode == 0 and len(errors) == 0
@@ -113,9 +117,11 @@ def run_dafny_verify(
             errors=errors,
             raw_output=raw_output,
             dfy_source=dfy_content,
+            duration_s=timer.elapsed,
         )
 
     except FileNotFoundError:
+        timer.stop()
         return DafnyResult(
             passed=False,
             errors=[VerificationError(
@@ -133,9 +139,11 @@ def run_dafny_verify(
             )],
             raw_output="",
             dfy_source=dfy_content,
+            duration_s=timer.elapsed,
         )
 
     except subprocess.TimeoutExpired:
+        timer.stop()
         return DafnyResult(
             passed=False,
             errors=[VerificationError(
@@ -151,6 +159,7 @@ def run_dafny_verify(
             )],
             raw_output="",
             dfy_source=dfy_content,
+            duration_s=timer.elapsed,
         )
 
     finally:

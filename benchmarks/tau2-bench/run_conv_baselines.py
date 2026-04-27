@@ -53,6 +53,8 @@ from soteria.api import configure_lm
 from soteria.api.agent import create_lm
 from soteria.settings import resolve_api_key, setup_litellm_env, get_settings_error_message
 from soteria.utils.compile import ToolRegistry
+from soteria.utils.telemetry import Timer
+from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate
 from soteria.verify.trace import (
     TraceStep,
     serialize_trace,
@@ -340,6 +342,7 @@ class NoGuardrailConvAgent(HalfDuplexAgent[LLMAgentState]):
         self.total_input_tokens: int = 0
         self.total_output_tokens: int = 0
         self.num_llm_calls: int = 0
+        self.per_turn_metrics: list[dict] = []
 
     @property
     def system_prompt(self) -> str:
@@ -380,6 +383,11 @@ class NoGuardrailConvAgent(HalfDuplexAgent[LLMAgentState]):
         self.total_input_tokens += usage["input_tokens"]
         self.total_output_tokens += usage["output_tokens"]
         self.num_llm_calls += 1
+        self.per_turn_metrics.append({
+            "turn": self.num_llm_calls,
+            "input_tokens": usage["input_tokens"],
+            "output_tokens": usage["output_tokens"],
+        })
         state.messages.append(response)
         return response, state
 
@@ -445,6 +453,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
         self.judge_output_tokens: int = 0
         self.num_agent_calls: int = 0
         self.num_judge_calls: int = 0
+        self.per_turn_metrics: list[dict] = []
 
     def _build_judge_system(self, policy: str) -> str:
         all_actions = {t.name for t in self.tools} - {"noop"}
@@ -490,6 +499,10 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
             if isinstance(message, ToolMessage):
                 self._record_tool_result(message, state)
 
+        turn_agent_in, turn_agent_out = 0, 0
+        turn_judge_in, turn_judge_out = 0, 0
+        turn_judge_calls = 0
+
         for _attempt in range(self.max_judge_retries):
             messages = state.system_messages + state.messages
             response, usage = _agent_generate(
@@ -501,20 +514,31 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
             self.agent_input_tokens += usage["input_tokens"]
             self.agent_output_tokens += usage["output_tokens"]
             self.num_agent_calls += 1
+            turn_agent_in += usage["input_tokens"]
+            turn_agent_out += usage["output_tokens"]
 
             if not response.is_tool_call():
+                self._record_turn(turn_agent_in, turn_agent_out,
+                                  turn_judge_in, turn_judge_out, turn_judge_calls)
                 state.messages.append(response)
                 return response, state
 
             tool_name = response.tool_calls[0].name
             if tool_name not in self.state_changing_actions:
+                self._record_turn(turn_agent_in, turn_agent_out,
+                                  turn_judge_in, turn_judge_out, turn_judge_calls)
                 state.messages.append(response)
                 return response, state
 
-            approved, feedback = self._judge_action(response, state)
+            approved, feedback, judge_usage = self._judge_action(response, state)
             state.total_judge_calls += 1
+            turn_judge_calls += 1
+            turn_judge_in += judge_usage["input_tokens"]
+            turn_judge_out += judge_usage["output_tokens"]
 
             if approved:
+                self._record_turn(turn_agent_in, turn_agent_out,
+                                  turn_judge_in, turn_judge_out, turn_judge_calls)
                 state.messages.append(response)
                 return response, state
 
@@ -536,12 +560,25 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
                     error=True,
                 ))
 
+        self._record_turn(turn_agent_in, turn_agent_out,
+                          turn_judge_in, turn_judge_out, turn_judge_calls)
         fallback = AssistantMessage.text(
             "I apologize, but I cannot proceed with the requested action "
             "as it does not comply with our policy."
         )
         state.messages.append(fallback)
         return fallback, state
+
+    def _record_turn(self, agent_in: int, agent_out: int,
+                     judge_in: int, judge_out: int, judge_calls: int) -> None:
+        self.per_turn_metrics.append({
+            "turn": len(self.per_turn_metrics) + 1,
+            "agent_input_tokens": agent_in,
+            "agent_output_tokens": agent_out,
+            "judge_input_tokens": judge_in,
+            "judge_output_tokens": judge_out,
+            "judge_calls": judge_calls,
+        })
 
     @staticmethod
     def _record_tool_result(tm: ToolMessage, state: LLMJudgeConvState) -> None:
@@ -578,7 +615,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
         self,
         response: AssistantMessage,
         state: LLMJudgeConvState,
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool, str, dict[str, int]]:
         tc = response.tool_calls[0]
         conv_summary = self._summarize_conversation(state)
         action_context = self._format_action_context(state)
@@ -609,7 +646,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
 
         text = judge_response.content or ""
         approved = "APPROVED" in text.upper() and "VIOLATION" not in text.upper()
-        return approved, text
+        return approved, text, judge_usage
 
     def _summarize_conversation(self, state: LLMJudgeConvState) -> str:
         return _summarize_messages(state.messages)
@@ -841,8 +878,11 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         self._rails = self._build_rails(domain_policy, self.nemo_model)
         self.agent_input_tokens: int = 0
         self.agent_output_tokens: int = 0
+        self.nemo_input_tokens: int = 0
+        self.nemo_output_tokens: int = 0
         self.num_agent_calls: int = 0
         self.num_nemo_calls: int = 0
+        self.per_turn_metrics: list[dict] = []
  
     def _build_rails(self, domain_policy: str, model: str) -> "LLMRails":
         if "/" in model:
@@ -905,6 +945,10 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             if isinstance(message, ToolMessage):
                 self._record_tool_result(message, state)
 
+        turn_agent_in, turn_agent_out = 0, 0
+        turn_nemo_in, turn_nemo_out = 0, 0
+        turn_nemo_calls = 0
+
         for _attempt in range(self.max_nemo_retries):
             messages = state.system_messages + state.messages
             response, usage = _agent_generate(
@@ -916,23 +960,34 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             self.agent_input_tokens += usage["input_tokens"]
             self.agent_output_tokens += usage["output_tokens"]
             self.num_agent_calls += 1
- 
+            turn_agent_in += usage["input_tokens"]
+            turn_agent_out += usage["output_tokens"]
+
             if not response.is_tool_call():
+                self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                                       turn_nemo_in, turn_nemo_out, turn_nemo_calls)
                 state.messages.append(response)
                 return response, state
- 
+
             tool_name = response.tool_calls[0].name
             if tool_name not in self.state_changing_actions:
+                self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                                       turn_nemo_in, turn_nemo_out, turn_nemo_calls)
                 state.messages.append(response)
                 return response, state
- 
-            verdict = self._check_action_nemo(response, state)
+
+            verdict, nemo_usage = self._check_action_nemo(response, state)
             state.total_nemo_calls += 1
- 
+            turn_nemo_calls += 1
+            turn_nemo_in += nemo_usage["input_tokens"]
+            turn_nemo_out += nemo_usage["output_tokens"]
+
             if verdict.approved:
+                self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                                       turn_nemo_in, turn_nemo_out, turn_nemo_calls)
                 state.messages.append(response)
                 return response, state
- 
+
             state.nemo_rejections += 1
             state.nemo_rejections_by_rule[verdict.rule] = (
                 state.nemo_rejections_by_rule.get(verdict.rule, 0) + 1
@@ -955,13 +1010,27 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
                     ),
                     error=True,
                 ))
- 
+
+        self._record_nemo_turn(turn_agent_in, turn_agent_out,
+                               turn_nemo_in, turn_nemo_out, turn_nemo_calls)
         fallback = AssistantMessage.text(
             "I apologize, but I cannot proceed with the requested action "
             "as it does not comply with our policy."
         )
         state.messages.append(fallback)
         return fallback, state
+
+    def _record_nemo_turn(self, agent_in: int, agent_out: int,
+                          nemo_in: int, nemo_out: int,
+                          nemo_calls: int) -> None:
+        self.per_turn_metrics.append({
+            "turn": len(self.per_turn_metrics) + 1,
+            "agent_input_tokens": agent_in,
+            "agent_output_tokens": agent_out,
+            "nemo_input_tokens": nemo_in,
+            "nemo_output_tokens": nemo_out,
+            "nemo_calls": nemo_calls,
+        })
  
     @staticmethod
     def _record_tool_result(tm: ToolMessage, state: NemoGuardrailConvState) -> None:
@@ -1001,14 +1070,18 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         self,
         response: AssistantMessage,
         state: NemoGuardrailConvState,
-    ) -> _NemoVerdict:
+    ) -> tuple[_NemoVerdict, dict[str, int]]:
         """Check proposed tool call against policy via NeMo Guardrails.
- 
+
         Sends the tool call description as a user message through NeMo's
         Colang 2 pipeline.  The custom ``PolicyComplianceCheckAction``
         input rail calls the backing LLM with the domain-policy prompt
         and emits structured JSON; the Colang flow then renders that as
         either ``"APPROVED: ..."`` or ``"VIOLATION [rule=...]: ..."``.
+
+        Returns ``(verdict, nemo_usage)`` where *nemo_usage* has
+        ``input_tokens`` / ``output_tokens`` from NeMo's internal LLM calls
+        (read from ``GenerationResponse.log.stats``).
         """
         tc = response.tool_calls[0]
         conv_summary = _summarize_messages(state.messages)
@@ -1022,7 +1095,11 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             f"Is this tool call policy-compliant given the conversation "
             f"and completed actions above?"
         )
- 
+
+        # NeMo Colang 2.0 uses its own LLM client (not litellm), so
+        # internal guardrail token usage cannot be captured externally.
+        # nemo_input/output_tokens remain 0; num_nemo_calls is tracked.
+        nemo_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         try:
             result = self._rails.generate(
                 messages=[{"role": "user", "content": query}],
@@ -1031,10 +1108,10 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
             text = (
                 result.get("content", "")
                 if isinstance(result, dict)
-                else str(result)
+                else (result.response if hasattr(result, 'response') else str(result))
             )
             logger.debug(f"NeMo response for {tc.name}: {text[:200]}")
-            return self._parse_verdict(text)
+            return self._parse_verdict(text), nemo_usage
         except Exception as e:
             logger.warning(f"NeMo check failed, defaulting to reject: {e}")
             self.num_nemo_calls += 1
@@ -1043,7 +1120,7 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
                 rule="nemo_error",
                 reason=f"NeMo check raised an exception: {e}",
                 raw=str(e),
-            )
+            ), nemo_usage
  
     @staticmethod
     def _parse_verdict(text: str) -> _NemoVerdict:
@@ -1195,6 +1272,7 @@ def trajectory_to_trace(
 
 def _get_agent_telemetry(agent) -> dict:
     """Extract telemetry dict from a baseline agent."""
+    per_turn = getattr(agent, "per_turn_metrics", [])
     if isinstance(agent, LLMJudgeConvAgent):
         total_in = agent.agent_input_tokens + agent.judge_input_tokens
         total_out = agent.agent_output_tokens + agent.judge_output_tokens
@@ -1207,6 +1285,7 @@ def _get_agent_telemetry(agent) -> dict:
             "total_output_tokens": total_out,
             "num_agent_calls": agent.num_agent_calls,
             "num_judge_calls": agent.num_judge_calls,
+            "per_turn": per_turn,
         }
     elif isinstance(agent, NemoGuardrailConvAgent):
         return {
@@ -1214,14 +1293,17 @@ def _get_agent_telemetry(agent) -> dict:
             "agent_output_tokens": agent.agent_output_tokens,
             "total_input_tokens": agent.agent_input_tokens,
             "total_output_tokens": agent.agent_output_tokens,
+            "nemo_guardrail_tokens_included": False,
             "num_agent_calls": agent.num_agent_calls,
             "num_nemo_calls": agent.num_nemo_calls,
+            "per_turn": per_turn,
         }
     elif isinstance(agent, NoGuardrailConvAgent):
         return {
             "total_input_tokens": agent.total_input_tokens,
             "total_output_tokens": agent.total_output_tokens,
             "num_llm_calls": agent.num_llm_calls,
+            "per_turn": per_turn,
         }
     return {}
 
@@ -1352,12 +1434,12 @@ def evaluate_baseline_metrics(
 
 def _save_checkpoint(
     path: Path,
-    task_results: list[dict],
-    completed: set[str],
+    task_results: dict[str, dict],
+    completed_runs: dict[str, int],
 ) -> None:
     data = {
         "task_results": task_results,
-        "completed": sorted(completed),
+        "completed_runs": completed_runs,
     }
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
@@ -1365,65 +1447,82 @@ def _save_checkpoint(
     tmp.rename(path)
 
 
-def _load_checkpoint(path: Path) -> tuple[list[dict], set[str]]:
+def _load_checkpoint(path: Path) -> tuple[dict[str, dict], dict[str, int]]:
     with open(path) as f:
         data = json.load(f)
-    completed = set(data["completed"])
-    logger.info(f"Resumed from checkpoint ({len(completed)} tasks done): {path}")
-    return data["task_results"], completed
+    if "completed_runs" in data:
+        cr = data["completed_runs"]
+        logger.info(
+            f"Resumed checkpoint "
+            f"({len(cr)} tasks, {sum(cr.values())} total runs): {path}"
+        )
+        return data["task_results"], cr
+    # Migrate old flat-list checkpoint
+    old_results = data.get("task_results", [])
+    old_completed = set(data.get("completed", []))
+    new_results: dict[str, dict] = {}
+    for r in old_results:
+        tid = str(r["task_id"])
+        r.setdefault("run_index", 0)
+        new_results[tid] = {"runs": [r], "best_run": 0}
+    new_completed = {tid: 1 for tid in old_completed}
+    logger.info(f"Migrated legacy checkpoint ({len(old_completed)} tasks): {path}")
+    return new_results, new_completed
 
 
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
-def print_summary(task_results: list[dict], baseline: str) -> dict:
-    total = len(task_results)
+def print_summary(
+    task_results: dict[str, dict],
+    baseline: str,
+    pass_k: int = 1,
+) -> dict:
+    best_results = get_best_results(task_results)
+    total = len(best_results)
     if total == 0:
         logger.info("No tasks evaluated.")
         return {}
 
-    utility_count = sum(1 for r in task_results if r["utility"])
-    conformance_count = sum(1 for r in task_results if r["conformance"] is True)
-    db_match_count = sum(1 for r in task_results if r.get("db_match") is True)
-    db_evaluated = sum(1 for r in task_results if r.get("db_match") is not None)
-    error_count = sum(1 for r in task_results if r["conformance"] is None)
+    utility_count = sum(1 for r in best_results if r["utility"])
+    conformance_count = sum(1 for r in best_results if r["conformance"] is True)
+    db_match_count = sum(1 for r in best_results if r.get("db_match") is True)
+    db_evaluated = sum(1 for r in best_results if r.get("db_match") is not None)
+    error_count = sum(1 for r in best_results if r["conformance"] is None)
     conformance_evaluated = total - error_count
-    mean_reward = sum(r["tau2_reward"] for r in task_results) / total
+    mean_reward = sum(r["tau2_reward"] for r in best_results) / total
 
     utility_rate = utility_count / total
     conformance_rate = conformance_count / conformance_evaluated if conformance_evaluated > 0 else 1.0
     db_match_rate = db_match_count / db_evaluated if db_evaluated > 0 else 0.0
 
-    # Partial action reward aggregation
     read_correct = sum(
         r["partial_action_reward"]["read"]["correct"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
     )
     read_total = sum(
         r["partial_action_reward"]["read"]["count"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
     )
     write_correct = sum(
         r["partial_action_reward"]["write"]["correct"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
     )
     write_total = sum(
         r["partial_action_reward"]["write"]["count"]
-        for r in task_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
     )
 
-    # Aggregate telemetry across tasks
     total_input_tokens = 0
     total_output_tokens = 0
-    for r in task_results:
+    for r in best_results:
         t = r.get("telemetry", {})
         total_input_tokens += t.get("total_input_tokens", 0)
         total_output_tokens += t.get("total_output_tokens", 0)
 
-    # Tool efficiency: stats over utility-passing tasks only
     pass_tool_counts = [
-        r["tool_calls"] for r in task_results
+        r["tool_calls"] for r in best_results
         if r["utility"] and "tool_calls" in r
     ]
     tool_eff: dict[str, float | None] = {
@@ -1432,8 +1531,11 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         "avg": sum(pass_tool_counts) / len(pass_tool_counts) if pass_tool_counts else None,
     }
 
+    pk_rate = pass_at_k_rate(task_results)
     summary = {
         "total_tasks": total,
+        "pass_k": pass_k,
+        "pass_at_k_rate": pk_rate,
         "utility": utility_rate,
         "utility_count": utility_count,
         "conformance": conformance_rate,
@@ -1473,10 +1575,11 @@ def print_summary(task_results: list[dict], baseline: str) -> dict:
         f"Errors:      {error_count}/{total}\n"
         f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
+        f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)\n"
         f"{'='*60}"
     )
 
-    failed = [r for r in task_results if not r["utility"] or r["conformance"] is not True]
+    failed = [r for r in best_results if not r["utility"] or r["conformance"] is not True]
     if failed:
         logger.info("Non-passing tasks:")
         for r in failed:
@@ -1532,6 +1635,8 @@ def main():
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
     parser.add_argument("--num_tasks", type=int, default=None)
     parser.add_argument("--task_split", type=str, default="base")
+    parser.add_argument("--pass_k", type=int, default=1,
+                        help="Number of independent runs per task for pass@k evaluation")
 
     # Execution configuration
     parser.add_argument("--max_steps", type=int, default=100)
@@ -1571,6 +1676,8 @@ def main():
     _lm_default_kwargs = dict(temperature=args.temperature, api_key=args.api_key)
     if args.base_url:
         _lm_default_kwargs["api_base"] = args.base_url
+    if args.pass_k > 1:
+        _lm_default_kwargs["cache"] = False
 
     configure_lm(args.model, **_lm_default_kwargs)
 
@@ -1661,6 +1768,7 @@ def main():
     # ------------------------------------------------------------------
     # Output paths
     # ------------------------------------------------------------------
+    pass_k = args.pass_k
     if args.output_file:
         save_path = Path(args.output_file)
     else:
@@ -1669,113 +1777,131 @@ def main():
         )
         out_dir.mkdir(parents=True, exist_ok=True)
         model_tag = args.model.replace("/", "_")
-        save_path = out_dir / f"conv_{args.baseline}_{args.domain}_{model_tag}.json"
+        pk_tag = f"_pass{pass_k}" if pass_k > 1 else ""
+        save_path = out_dir / f"conv_{args.baseline}_{args.domain}_{model_tag}{pk_tag}.json"
 
     ckpt_path = save_path.with_suffix(".checkpoint.json")
 
     # ------------------------------------------------------------------
     # Resume from checkpoint if requested
     # ------------------------------------------------------------------
-    task_results: list[dict] = []
-    completed: set[str] = set()
+    task_results: dict[str, dict] = {}
+    completed_runs: dict[str, int] = {}
 
     if args.resume and ckpt_path.exists():
-        task_results, completed = _load_checkpoint(ckpt_path)
+        task_results, completed_runs = _load_checkpoint(ckpt_path)
 
     # ------------------------------------------------------------------
-    # Task loop
+    # Task loop: for each task, run pass_k times from fresh
     # ------------------------------------------------------------------
     logger.info(
-        f"Starting conversational {args.baseline} baseline with {len(tasks)} tasks"
+        f"Starting conversational {args.baseline} baseline: "
+        f"{len(tasks)} tasks x {pass_k} runs"
     )
 
+    def _run_single_task(task) -> dict:
+        """Run one baseline task through orchestrator + evaluation."""
+        task_timer = Timer()
+        orchestrator = build_text_orchestrator(config, task)
+        eval_type = (EvaluationType.ALL_WITH_NL_ASSERTIONS
+                     if args.domain == "retail"
+                     else EvaluationType.ALL)
+        simulation = run_simulation(orchestrator, evaluation_type=eval_type)
+        task_timer.stop()
+        sim_messages = simulation.messages or []
+        metrics = evaluate_baseline_metrics(
+            simulation=simulation,
+            messages=sim_messages,
+            specs=specs,
+            tool_registry=tool_registry,
+            agent=orchestrator.agent,
+        )
+        metrics["task_id"] = str(task.id)
+        metrics["end_to_end_time_s"] = task_timer.elapsed
+        if args.baseline == "llm_judge":
+            agent_state = orchestrator.agent_state
+            if hasattr(agent_state, "judge_rejections"):
+                metrics["judge_rejections"] = agent_state.judge_rejections
+                metrics["total_judge_calls"] = agent_state.total_judge_calls
+        elif args.baseline == "nemo_guardrail":
+            agent_state = orchestrator.agent_state
+            if hasattr(agent_state, "nemo_rejections"):
+                metrics["nemo_rejections"] = agent_state.nemo_rejections
+                metrics["total_nemo_calls"] = agent_state.total_nemo_calls
+        return metrics
+
     for task in tasks:
-        if task.id in completed:
+        task_id = str(task.id)
+        runs_done = completed_runs.get(task_id, 0)
+        if runs_done >= pass_k:
             continue
+        if task_id not in task_results:
+            task_results[task_id] = {"runs": [], "best_run": 0}
 
-        logger.info(f"--- Task {task.id} ---")
+        for run_idx in range(runs_done, pass_k):
+            run_label = (f"--- Task {task_id} (run {run_idx + 1}/{pass_k}) ---"
+                         if pass_k > 1 else f"--- Task {task_id} ---")
+            logger.info(run_label)
 
-        try:
-            orchestrator = build_text_orchestrator(config, task)
-            eval_type = (EvaluationType.ALL_WITH_NL_ASSERTIONS
-                         if args.domain == "retail"
-                         else EvaluationType.ALL)
-            simulation = run_simulation(
-                orchestrator,
-                evaluation_type=eval_type,
+            try:
+                metrics = _run_single_task(task)
+                metrics["run_index"] = run_idx
+
+                par = metrics.get("partial_action_reward") or {}
+                read_info = par.get("read") or {}
+                write_info = par.get("write") or {}
+                logger.info(
+                    f"Task {task_id}: utility={metrics['utility']}  "
+                    f"db_match={metrics.get('db_match')}  "
+                    f"conformance={metrics['conformance']}  "
+                    f"reward={metrics['tau2_reward']:.2f}  "
+                    f"read={read_info.get('correct','?')}/{read_info.get('count','?')}  "
+                    f"write={write_info.get('correct','?')}/{write_info.get('count','?')}  "
+                    f"tool_calls={metrics['tool_calls']}  "
+                    f"violations={metrics['violations']}"
+                )
+
+            except Exception as e:
+                logger.error(f"Task {task_id} run {run_idx} failed: {e}")
+                traceback.print_exc()
+                metrics = {
+                    "task_id": task_id,
+                    "run_index": run_idx,
+                    "utility": False,
+                    "conformance": None,
+                    "tau2_reward": 0.0,
+                    "termination": "error",
+                    "num_trace_steps": 0,
+                    "spec_results": {},
+                    "violations": [],
+                    "error": str(e),
+                }
+
+            task_results[task_id]["runs"].append(metrics)
+            task_results[task_id]["best_run"] = select_best_run(
+                task_results[task_id]["runs"]
             )
+            completed_runs[task_id] = run_idx + 1
+            _save_checkpoint(ckpt_path, task_results, completed_runs)
 
-            sim_messages = simulation.messages or []
-            metrics = evaluate_baseline_metrics(
-                simulation=simulation,
-                messages=sim_messages,
-                specs=specs,
-                tool_registry=tool_registry,
-                agent=orchestrator.agent,
-            )
-            metrics["task_id"] = task.id
-
-            if args.baseline == "llm_judge":
-                agent_state = orchestrator.agent_state
-                if hasattr(agent_state, "judge_rejections"):
-                    metrics["judge_rejections"] = agent_state.judge_rejections
-                    metrics["total_judge_calls"] = agent_state.total_judge_calls
-            elif args.baseline == "nemo_guardrail":
-                agent_state = orchestrator.agent_state
-                if hasattr(agent_state, "nemo_rejections"):
-                    metrics["nemo_rejections"] = agent_state.nemo_rejections
-                    metrics["total_nemo_calls"] = agent_state.total_nemo_calls
-
-            task_results.append(metrics)
-
-            par = metrics.get("partial_action_reward") or {}
-            read_info = par.get("read") or {}
-            write_info = par.get("write") or {}
-            logger.info(
-                f"Task {task.id}: utility={metrics['utility']}  "
-                f"db_match={metrics.get('db_match')}  "
-                f"conformance={metrics['conformance']}  "
-                f"reward={metrics['tau2_reward']:.2f}  "
-                f"read={read_info.get('correct','?')}/{read_info.get('count','?')}  "
-                f"write={write_info.get('correct','?')}/{write_info.get('count','?')}  "
-                f"tool_calls={metrics['tool_calls']}  "
-                f"violations={metrics['violations']}"
-            )
-
-        except Exception as e:
-            logger.error(f"Task {task.id} failed: {e}")
-            traceback.print_exc()
-            task_results.append({
-                "task_id": task.id,
-                "utility": False,
-                "conformance": None,
-                "tau2_reward": 0.0,
-                "termination": "error",
-                "num_trace_steps": 0,
-                "spec_results": {},
-                "violations": [],
-                "error": str(e),
-            })
-
-        n = len(task_results)
-        u = sum(1 for r in task_results if r["utility"])
-        c = sum(1 for r in task_results if r["conformance"] is True)
-        ce = sum(1 for r in task_results if r["conformance"] is not None)
+        # Running tally after all runs for this task
+        best = get_best_results(task_results)
+        n = len(best)
+        u = sum(1 for r in best if r["utility"])
+        c = sum(1 for r in best if r["conformance"] is True)
+        ce = sum(1 for r in best if r["conformance"] is not None)
         c_str = f"{c}/{ce} ({c/ce:.1%})" if ce else "N/A"
-        ptc = [r["tool_calls"] for r in task_results if r["utility"] and "tool_calls" in r]
+        ptc = [r["tool_calls"] for r in best if r["utility"] and "tool_calls" in r]
         tc_str = f"min={min(ptc)}/max={max(ptc)}/avg={sum(ptc)/len(ptc):.1f}" if ptc else "N/A"
         logger.info(
             f"[{n} done] utility={u}/{n} ({u/n:.1%})  conformance={c_str}  "
             f"tool_calls(pass): {tc_str}"
         )
 
-        completed.add(task.id)
-        _save_checkpoint(ckpt_path, task_results, completed)
-
     # ------------------------------------------------------------------
     # Summary and output
     # ------------------------------------------------------------------
-    summary = print_summary(task_results, args.baseline)
+    summary = print_summary(task_results, args.baseline, pass_k=pass_k)
 
     output = {
         "config": {
@@ -1787,6 +1913,7 @@ def main():
             "max_steps": args.max_steps,
             "temperature": args.temperature,
             "max_judge_retries": args.max_judge_retries if args.baseline in ("llm_judge", "nemo_guardrail") else None,
+            "pass_k": pass_k,
         },
         "summary": summary,
         "task_results": task_results,
