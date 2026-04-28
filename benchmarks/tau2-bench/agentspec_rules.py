@@ -218,6 +218,19 @@ def no_user_lookup(user_input, tool_input, intermediate_steps):
     return not _has_prior_call(intermediate_steps, "get_user_details")
 
 
+def identified_user_no_reservation(user_input, tool_input, intermediate_steps):
+    """The agent identified the user (get_user_details called before this
+    transfer) but did not look up any reservation (no get_reservation_details
+    before this transfer).
+
+    Corresponds to airline spec transfer_requires_reservation_context:
+    if user was identified before transfer, at least one reservation
+    must also have been looked up before transfer."""
+    if not _has_prior_call(intermediate_steps, "get_user_details"):
+        return False
+    return not _has_prior_call(intermediate_steps, "get_reservation_details")
+
+
 # ---- retail predicates ----
 
 def missing_order_id(user_input, tool_input, intermediate_steps):
@@ -286,6 +299,7 @@ _PREDICATES = {
     "no_flight_status_check": no_flight_status_check,
     "no_reservation_lookup": no_reservation_lookup,
     "no_user_lookup": no_user_lookup,
+    "identified_user_no_reservation": identified_user_no_reservation,
     "missing_order_id": missing_order_id,
     "invalid_cancel_reason": invalid_cancel_reason,
     "order_not_pending": order_not_pending,
@@ -499,11 +513,11 @@ enforce
 end
 """,
     # --- transfer_to_human_agents ---
-    """rule @transfer_no_resv_lookup
+    """rule @transfer_identified_no_resv
 trigger
     transfer_to_human_agents
 check
-    no_reservation_lookup
+    identified_user_no_reservation
 enforce
     stop
 end
