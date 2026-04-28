@@ -183,25 +183,6 @@ def no_prior_flown_check(user_input, tool_input, intermediate_steps):
     return not _has_prior_call(intermediate_steps, "check_no_flown")
 
 
-def no_cancel_eligibility(user_input, tool_input, intermediate_steps):
-    """Cancel without any observable eligibility signal.
-
-    Checks whether the conversation history contains evidence of at least
-    one eligibility path: business cabin, insurance, hours_difference call,
-    or check_no_cancelled call.  This is a heuristic — it doesn't verify
-    argument matching or return values like Soteria does."""
-    resv = _find_result(intermediate_steps, "get_reservation_details")
-    if isinstance(resv, dict):
-        if resv.get("cabin") == "business":
-            return False
-        if resv.get("insurance") == "yes":
-            return False
-    if _has_prior_call(intermediate_steps, "hours_difference"):
-        return False
-    if _has_prior_call(intermediate_steps, "check_no_cancelled"):
-        return False
-    return True
-
 
 def no_flight_status_check(user_input, tool_input, intermediate_steps):
     """No get_flight_status call in conversation history."""
@@ -295,7 +276,6 @@ _PREDICATES = {
     "missing_user_id": missing_user_id,
     "excessive_certificate_amount": excessive_certificate_amount,
     "no_prior_flown_check": no_prior_flown_check,
-    "no_cancel_eligibility": no_cancel_eligibility,
     "no_flight_status_check": no_flight_status_check,
     "no_reservation_lookup": no_reservation_lookup,
     "no_user_lookup": no_user_lookup,
@@ -350,15 +330,6 @@ trigger
     cancel_reservation
 check
     no_prior_flown_check
-enforce
-    stop
-end
-""",
-    """rule @cancel_no_eligibility
-trigger
-    cancel_reservation
-check
-    no_cancel_eligibility
 enforce
     stop
 end

@@ -162,9 +162,73 @@ All scripts support:
 | `--offline_verify` | Re-run trace-based spec checking on saved results |
 | `--output_dir` | Directory for output files |
 
+## Analysis & Plotting Scripts
+
+All scripts live in `plotting/` and operate on result JSON files.
+
+### Compare Baselines
+
+Generate a table comparing Soteria against baselines on utility, conformance,
+DB match, and per-task cost (pass@1, using first run):
+
+```bash
+python plotting/compare_baselines.py \
+    results/conversational/retail-gpt-5.4-mini/*.json
+
+# Markdown or LaTeX output
+python plotting/compare_baselines.py results/*.json --format markdown
+python plotting/compare_baselines.py results/*.json --format latex
+
+# Sort by cost instead of utility
+python plotting/compare_baselines.py results/*.json --sort cost
+```
+
+### Soteria Planner Analysis
+
+Three figures from a single Soteria result file:
+
+1. **Verification time vs plan complexity** — scatter plot (num_states → seconds)
+2. **Cost growth per retry** — bar chart (input/output cost per attempt + cumulative)
+3. **Outcome breakdown per retry** — stacked area (verified / spec failure / parse error / compile error)
+
+```bash
+python plotting/plot_soteria_analysis.py \
+    results/conversational/retail-gpt-5.4-mini/conv_retail_openai_gpt-5.4-mini_retry8.json \
+    -o figures/
+```
+
+### Retry Cap Tradeoff
+
+Simulates different planner retry caps (1–8) and plots token cost vs
+verification success:
+
+```bash
+python plotting/plot_retry_breakdown.py \
+    results/conversational/airline-gpt-5.4-mini-pass-at-3/conv_airline_openai_gpt-5.4-mini_retry8_pass_at_1.json \
+    -o figures/retry_breakdown.png
+```
+
+### Fair Token Comparison
+
+Deduplicates the shared prompt prefix across planner retries for fair cost
+comparison against baselines (accounts for server-side prompt caching):
+
+```bash
+python plotting/fair_token_comparison.py \
+    results/conversational/airline-gpt-5.4-mini-pass-at-3/
+```
+
+### Compare Runs
+
+Compare two result files side-by-side (per-task diff):
+
+```bash
+python plotting/compare_runs.py result_a.json result_b.json
+```
+
 ## Metrics
 
-All three methods are evaluated on the same trace-based spec checking:
+All methods are evaluated on the same trace-based spec checking:
 
 - **Conformance** — fraction of executions that satisfy all formal specs
 - **Utility** — fraction of tasks where the trace matches tau2's golden actions
