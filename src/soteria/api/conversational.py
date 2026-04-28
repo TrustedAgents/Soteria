@@ -2591,7 +2591,7 @@ class SoteriaAgent:
             # chain (see _next() in system.py for the shared-reference
             # contract).  Calling .clear() would retroactively erase trace
             # events from already-processed configs.
-            state.pgas_config = state.pgas_config._replace(trace=[])
+            state.pgas_config.trace = []
 
         # Snapshot per-turn telemetry before accumulating into totals.
         wall_clock = 0.0

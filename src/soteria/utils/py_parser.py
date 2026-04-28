@@ -522,10 +522,12 @@ def _annotation_to_type_str(node: ast.expr, source: str) -> str:
             return f"dict[{_annotation_to_type_str(k, source)}, {_annotation_to_type_str(v, source)}]"
         case ast.Subscript(value=ast.Name(id="Optional"), slice=elem):
             return f"Optional[{_annotation_to_type_str(elem, source)}]"
+        case ast.Subscript(value=ast.Name(id="Literal")):
+            return "str"
         case ast.Subscript(value=ast.Name(id=base_name)):
             raise _error(
                 f"Unsupported parameterized type '{ast.unparse(node)}'; "
-                f"only list[T], dict[K,V], and Optional[T] are supported",
+                f"only list[T], dict[K,V], Optional[T], and Literal[...] are supported",
                 node, source,
             )
         case ast.Name(id=name):

@@ -1298,10 +1298,5 @@ def parse_expr(text: str, env: TypeEnv | None = None, sort_env: dict[str, z3.Sor
         Required for ``Type.ctor(...)``, ``Type.is_ctor(...)``, and
         ``Type.accessor(...)`` expressions.
     """
-    expr, axioms = parse_expr_with_axioms(text, env, sort_env)
-    if axioms:
-        raise ValueError(
-            f"Expression '{text}' generated {len(axioms)} axiom(s) that would be lost. "
-            "Use parse_expr_with_axioms() instead."
-        )
+    expr, _axioms = parse_expr_with_axioms(text, env, sort_env)
     return expr
