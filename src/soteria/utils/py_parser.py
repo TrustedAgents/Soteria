@@ -501,7 +501,7 @@ def _convert_generic_call(
 # Type annotation conversion
 # ---------------------------------------------------------------------------
 
-def _annotation_to_type_str(node: ast.expr) -> str:
+def _annotation_to_type_str(node: ast.expr, source: str) -> str:
     """Convert a Python type annotation AST node to a DSL type string."""
     match node:
         case ast.Name(id="int"):
@@ -517,9 +517,19 @@ def _annotation_to_type_str(node: ast.expr) -> str:
         case ast.Name(id="real"):
             return "real"
         case ast.Subscript(value=ast.Name(id="list"), slice=elem):
-            return f"list[{_annotation_to_type_str(elem)}]"
+            return f"list[{_annotation_to_type_str(elem, source)}]"
         case ast.Subscript(value=ast.Name(id="dict"), slice=ast.Tuple(elts=[k, v])):
-            return f"dict[{_annotation_to_type_str(k)}, {_annotation_to_type_str(v)}]"
+            return f"dict[{_annotation_to_type_str(k, source)}, {_annotation_to_type_str(v, source)}]"
+        case ast.Subscript(value=ast.Name(id="Optional"), slice=elem):
+            return f"Optional[{_annotation_to_type_str(elem, source)}]"
+        case ast.Subscript(value=ast.Name(id="Literal")):
+            return "str"
+        case ast.Subscript(value=ast.Name(id=base_name)):
+            raise _error(
+                f"Unsupported parameterized type '{ast.unparse(node)}'; "
+                f"only list[T], dict[K,V], Optional[T], and Literal[...] are supported",
+                node, source,
+            )
         case ast.Name(id=name):
             return name  # custom datatype — pass through
         case _:
@@ -1074,7 +1084,7 @@ def _parse_llm_eval(
                 assign, source,
             )
         oname = target.id
-        otype = _annotation_to_type_str(assign.annotation)
+        otype = _annotation_to_type_str(assign.annotation, source)
         outputs.append(LLMEvalOutputDef(name=oname, type=otype))
     else:
         # Multi-output: a, b = llm_eval(...)
@@ -1101,7 +1111,7 @@ def _parse_llm_eval(
                 )
             outputs.append(LLMEvalOutputDef(
                 name=elt.id,
-                type=_annotation_to_type_str(decls[elt.id]),
+                type=_annotation_to_type_str(decls[elt.id], source),
             ))
 
     # --- Extract infer args ---
@@ -1630,7 +1640,7 @@ def _parse_plan_function(
     for arg in func.args.args:
         vname = arg.arg
         if arg.annotation:
-            vtype = _annotation_to_type_str(arg.annotation)
+            vtype = _annotation_to_type_str(arg.annotation, source)
         else:
             raise _error(
                 f"Parameter '{vname}' must have a type annotation, e.g. {vname}: str",
@@ -1646,7 +1656,7 @@ def _parse_plan_function(
         if isinstance(ret, ast.Call) and isinstance(ret.func, ast.Name) and ret.func.id == "Outputs":
             for kw in ret.keywords:
                 oname = kw.arg
-                otype = _annotation_to_type_str(kw.value)
+                otype = _annotation_to_type_str(kw.value, source)
                 outputs[oname] = otype
                 variables[oname] = otype
         else:
@@ -1668,7 +1678,7 @@ def _parse_plan_function(
                     f"initial values — they must be assigned inside a state.",
                     stmt, source,
                 )
-            vtype = _annotation_to_type_str(stmt.annotation)
+            vtype = _annotation_to_type_str(stmt.annotation, source)
             variables[vname] = vtype
             input_names.append(vname)
             if stmt.value is not None:

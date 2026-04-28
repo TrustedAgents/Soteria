@@ -23,7 +23,25 @@ from loguru import logger
 DIR_PATH = Path(__file__).resolve().parent
 
 with open(os.path.join(DIR_PATH, "prompts", "plan_syntax.md")) as f:
-    PLAN_DSL_FORMAT_PROMPT = f.read()
+    _PLAN_SYNTAX_FULL = f.read()
+
+# Strip the examples section (between markers) for retry prompts to save tokens.
+_EXAMPLES_START = "<!-- section: examples -->"
+_EXAMPLES_END = "<!-- end: examples -->"
+
+
+def _load_syntax(include_examples: bool = True) -> str:
+    """Return plan syntax reference, optionally without examples."""
+    if include_examples:
+        return _PLAN_SYNTAX_FULL
+    start = _PLAN_SYNTAX_FULL.find(_EXAMPLES_START)
+    end = _PLAN_SYNTAX_FULL.find(_EXAMPLES_END)
+    if start == -1 or end == -1:
+        return _PLAN_SYNTAX_FULL
+    return _PLAN_SYNTAX_FULL[:start] + _PLAN_SYNTAX_FULL[end + len(_EXAMPLES_END):]
+
+
+PLAN_DSL_FORMAT_PROMPT = _PLAN_SYNTAX_FULL
 
 # Load the minimal mistakes summary for base prompt (category-specific guidance loaded on-demand)
 _MISTAKES_SUMMARY_PATH = os.path.join(DIR_PATH, "prompts", "mistakes_summary.md")
@@ -847,8 +865,13 @@ When fixing a verifier error:
         (passed separately via the ``verifier_msg`` input field) over the
         reference material.  Does NOT duplicate the error itself — it
         appears exactly once, in the input field.
+
+        Uses a slimmed-down syntax reference (examples stripped) to save tokens.
         """
         base = getattr(self, "_task_instructions", self._base_instructions)
+        # Replace full syntax with slim (no examples) to save ~1.5K tokens
+        slim_syntax = _load_syntax(include_examples=False)
+        base = base.replace(_PLAN_SYNTAX_FULL, slim_syntax)
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"

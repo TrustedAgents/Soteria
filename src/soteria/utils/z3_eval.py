@@ -236,7 +236,20 @@ def _collect_arr_consts(expr: z3.ExprRef) -> list[z3.ExprRef]:
     return result
 
 
-def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
+def solve_for_value(expr: z3.ExprRef, check_unique: bool = True) -> z3.ExprRef:
+    """Solve for a concrete value of *expr*.
+
+    Parameters
+    ----------
+    expr:
+        The Z3 expression to evaluate.
+    check_unique:
+        When ``True`` (default), a second solver call verifies that the
+        returned value is the *only* satisfying assignment.  This is the
+        safe default for verification paths.  Set to ``False`` in runtime
+        evaluation contexts where the state is already concrete — this
+        halves the number of solver invocations per call.
+    """
     expr = z3.simplify(expr)
     v = z3.Const("$__val__", expr.sort())
     with get_solver() as s:
@@ -256,14 +269,15 @@ def solve_for_value(expr: z3.ExprRef) -> z3.ExprRef:
         # now_val (the model may omit constants that only appear inside
         # composite values).
         arr_consts = _collect_arr_consts(now_val)
-        for c in arr_consts:
-            s.add(c == m.eval(c, model_completion=True))
-        for d in m.decls():
-            if d.name().startswith("arr!"):
-                s.add(d() == m[d])
-        s.add(v != now_val)
-        if s.check() == z3.sat:
-            raise ValueError(f"Expression {expr} is not fully solved; multiple possible values found: {now_val} and {s.model()[v]}")
+        if check_unique:
+            for c in arr_consts:
+                s.add(c == m.eval(c, model_completion=True))
+            for d in m.decls():
+                if d.name().startswith("arr!"):
+                    s.add(d() == m[d])
+            s.add(v != now_val)
+            if s.check() == z3.sat:
+                raise ValueError(f"Expression {expr} is not fully solved; multiple possible values found: {now_val} and {s.model()[v]}")
         # Substitute array bases with their concrete model values so
         # the returned expression is fully ground.  Without this,
         # nested calls to solve_for_value would re-interpret these
@@ -531,7 +545,7 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         if is_list_sort(sort):
             elems_arr = z3.simplify(list_elems(expr))
             length_expr = z3.simplify(list_len(expr))
-            length = solve_for_value(length_expr).as_long()
+            length = solve_for_value(length_expr, check_unique=False).as_long()
             return [
                 from_z3(
                     z3.simplify(z3.Select(elems_arr, z3.IntVal(i))),
@@ -554,7 +568,7 @@ def from_z3(expr: z3.ExprRef, nominal_pyty_ctx: dict[str, type]) -> Val:
         return make_value_for(field_values, py_type)
 
     # --- Opaque expression: need the solver ---
-    solved = solve_for_value(expr)
+    solved = solve_for_value(expr, check_unique=False)
     if solved.eq(expr):
         raise TypeError(
             f"Unsupported Z3 expression type for conversion: "

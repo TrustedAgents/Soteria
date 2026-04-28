@@ -490,7 +490,8 @@ class TestSeqMapCustomTypes:
 
 class TestAxiomatizedUFs:
     def test_seq_fold_left_sort(self):
-        e = parse_expr("seq_fold_left(acc, x -> acc + x, 0, s)", {"s": LS_INT}, {})
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        e, _ax = parse_expr_with_axioms("seq_fold_left(acc, x -> acc + x, 0, s)", {"s": LS_INT}, {})
         assert e.sort() == z3.IntSort()
 
     def test_count_at_most_sort(self):
@@ -498,7 +499,8 @@ class TestAxiomatizedUFs:
         assert e.sort() == z3.BoolSort()
 
     def test_seq_indexof_sort(self):
-        e = parse_expr("seq_indexof(s, 20, 0)", {"s": LS_INT}, {})
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        e, _axioms = parse_expr_with_axioms("seq_indexof(s, 20, 0)", {"s": LS_INT}, {})
         assert e.sort() == z3.IntSort()
 
     def test_seq_indexof_axioms_returned(self):
@@ -529,6 +531,12 @@ class TestEvalZ3:
     def _subst(self, expr, concrete):
         return z3.substitute(expr, (z3.Const("s", LS_INT), concrete))
 
+    def _parse(self, text, env):
+        """Parse expression, returning only the expr (axioms not needed for concrete eval)."""
+        from soteria.utils.expr_parser import parse_expr_with_axioms
+        e, _ax = parse_expr_with_axioms(text, env, {})
+        return e
+
     def test_seq_map(self):
         """eval_z3 evaluates Lambda-backed seq_map via simplification."""
         concrete = to_z3([10, 20, 30], LS_INT)
@@ -538,7 +546,7 @@ class TestEvalZ3:
 
     def test_seq_fold_left_sum(self):
         concrete = to_z3([10, 20, 30], LS_INT)
-        e = parse_expr("seq_fold_left(acc, x -> acc + x, 0, s)", {"s": LS_INT}, {})
+        e = self._parse("seq_fold_left(acc, x -> acc + x, 0, s)", {"s": LS_INT})
         result = eval_z3(self._subst(e, concrete), {})
         assert result == 60
 
@@ -552,19 +560,19 @@ class TestEvalZ3:
 
     def test_seq_indexof_found(self):
         concrete = to_z3([10, 20, 30], LS_INT)
-        e = parse_expr("seq_indexof(s, 20, 0)", {"s": LS_INT}, {})
+        e = self._parse("seq_indexof(s, 20, 0)", {"s": LS_INT})
         result = eval_z3(self._subst(e, concrete), {})
         assert result == 1
 
     def test_seq_indexof_not_found(self):
         concrete = to_z3([10, 20, 30], LS_INT)
-        e = parse_expr("seq_indexof(s, 99, 0)", {"s": LS_INT}, {})
+        e = self._parse("seq_indexof(s, 99, 0)", {"s": LS_INT})
         result = eval_z3(self._subst(e, concrete), {})
         assert result == -1
 
     def test_seq_fold_left_empty(self):
         concrete = to_z3([], LS_INT)
-        e = parse_expr("seq_fold_left(acc, x -> acc + x, 100, s)", {"s": LS_INT}, {})
+        e = self._parse("seq_fold_left(acc, x -> acc + x, 100, s)", {"s": LS_INT})
         result = eval_z3(self._subst(e, concrete), {})
         assert result == 100
 

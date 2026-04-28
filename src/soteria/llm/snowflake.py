@@ -14,6 +14,22 @@ import dspy
 
 logger = logging.getLogger(__name__)
 
+# Default max_completion_tokens when not overridden by caller or settings.
+_DEFAULT_MAX_COMPLETION_TOKENS = 65536
+
+
+def _resolve_max_completion_tokens() -> int:
+    """Read max_completion_tokens from .soteria/settings.json, else use default."""
+    try:
+        from soteria.settings import _load_raw_settings
+        raw = _load_raw_settings()
+        val = raw.get("max_completion_tokens")
+        if val is not None:
+            return int(val)
+    except Exception:
+        pass
+    return _DEFAULT_MAX_COMPLETION_TOKENS
+
 
 class SnowflakeLM(dspy.LM):
     """DSPy LM that uses OpenAI client directly for Snowflake Cortex.
@@ -116,9 +132,10 @@ class SnowflakeLM(dspy.LM):
         elif max_comp_val is not None:
             max_completion_tokens = max_comp_val
         else:
-            max_completion_tokens = 4096
-        # Cap for Snowflake (some models have lower limits)
-        max_completion_tokens = min(max_completion_tokens, 16000)
+            # Check settings.json for a configured default
+            max_completion_tokens = _resolve_max_completion_tokens()
+        # Cap for Snowflake endpoint
+        max_completion_tokens = min(max_completion_tokens, 65536)
 
         for param in ("lm", "signature", "demos", "config", "cache", "reasoning_effort"):
             call_kwargs.pop(param, None)
