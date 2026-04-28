@@ -224,6 +224,7 @@ def build_pvsg_static_instructions(
     available_tools: str,
     domain_policy: str = "",
     unverified_specs: str = "",
+    supplementary_prompt: str = "",
 ) -> str:
     """Build the STABLE part of the system prompt (set once per plan)."""
     parts = [
@@ -299,6 +300,8 @@ def build_pvsg_static_instructions(
             unverified_specs,
         ])
     parts.extend(["", "═══ AVAILABLE TOOLS ═══", available_tools])
+    if supplementary_prompt:
+        parts.extend(["", "═══ ADDITIONAL INSTRUCTIONS ═══", supplementary_prompt])
     return "\n".join(parts)
 
 
@@ -363,10 +366,11 @@ class PVSGExecutor(dspy.Module):
         available_tools: str,
         domain_policy: str = "",
         unverified_specs: str = "",
+        supplementary_prompt: str = "",
     ) -> None:
         instructions = build_pvsg_static_instructions(
             task_objective, available_tools, domain_policy,
-            unverified_specs,
+            unverified_specs, supplementary_prompt,
         )
         self._predict.signature = self._predict.signature.with_instructions(
             instructions

@@ -642,6 +642,7 @@ class AgentLoop:
         self._last_plan_result: Any = None
         self._best_compiled_plan: dict | None = None
         self._best_plan_score: int = -1  # number of verified specs
+        self._best_partial_result = None
         # TimeTravel state
         self.enable_time_travel = enable_time_travel
         self.max_rewinds = max_rewinds
@@ -663,6 +664,7 @@ class AgentLoop:
         self._telemetry = Telemetry()
         self._best_compiled_plan = None
         self._best_plan_score = -1
+        self._best_partial_result = None
         self._last_compiled_plan = None
         self._last_plan_result = None
         # Clear executor conversation history
@@ -1654,6 +1656,7 @@ class AgentLoop:
         for attempt in range(num_retries):
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
+            self._last_plan_result = result
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
@@ -1772,6 +1775,7 @@ class AgentLoop:
                 if score > self._best_plan_score:
                     self._best_plan_score = score
                     self._best_compiled_plan = result.plan
+                    self._best_partial_result = partial
                     logger.debug(
                         f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
                     )
