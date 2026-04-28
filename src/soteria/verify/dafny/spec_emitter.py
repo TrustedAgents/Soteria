@@ -16,6 +16,7 @@ Translation rules:
 from __future__ import annotations
 
 import json
+import re
 from typing import Optional
 
 import z3
@@ -498,8 +499,10 @@ def _emit_constraint(spec, ctx: _EmitCtx) -> str | None:
 
     # Substitute z3 constant names with log field access expressions.
     # Use sanitized names since z3_expr_to_dafny applies _sanitize_dafny_id.
+    # Use word-boundary regex to avoid corrupting identifiers that share a prefix.
     for z3_name, dafny_access in dafny_substitutions:
-        dfy = dfy.replace(_sanitize_dafny_id(z3_name), dafny_access)
+        old = _sanitize_dafny_id(z3_name)
+        dfy = re.sub(r'\b' + re.escape(old) + r'\b', dafny_access, dfy)
 
     return dfy
 

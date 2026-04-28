@@ -14,6 +14,7 @@ Dafny's own verification infrastructure (Boogie → Z3) generates all VCs:
 from __future__ import annotations
 
 import json
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -1343,7 +1344,7 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
         else:
             subst_arg = z3.substitute(arg, (elem_var_const, fi_const))
             dfy_arg = z3_expr_to_dafny(subst_arg, ctx.expr_ctx)
-            dfy_arg = dfy_arg.replace(_sanitize_dafny_id("__fi_elem__"), fi_expr_str)
+            dfy_arg = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fi_elem__")) + r'\b', fi_expr_str, dfy_arg)
             arg_strs.append(dfy_arg)
     call_args = ", ".join(arg_strs)
 
@@ -1367,7 +1368,7 @@ def _emit_foreach(ctx: EmitterContext, t: Transition, depth: int) -> list[str]:
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fi_const))
         guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
-        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fi_elem__"), fi_expr_str)
+        guard_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fi_elem__")) + r'\b', fi_expr_str, guard_dfy)
         lines.append(f"{indent}  if {guard_dfy} {{")
         lines.append(f"{indent}    var fr := {safe_action}({call_args}); {vc_info}")
         lines.append(f"{indent}    {res_var} := {res_var} + [fr];")
@@ -1425,15 +1426,15 @@ def _build_foreach_witness_invariant(
             post_expr = z3.substitute(post_expr, (param, subst_arg))
 
     post_dfy = z3_expr_to_dafny(post_expr, ctx.expr_ctx)
-    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj__"), f"{res_var}[fj]")
-    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[{idx_var}[fj]]")
+    post_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fj__")) + r'\b', f"{res_var}[fj]", post_dfy)
+    post_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fj_idx__")) + r'\b', f"{list_dfy}[{idx_var}[fj]]", post_dfy)
 
     has_guard = fs.elem_guard is not None and not z3.is_true(fs.elem_guard)
     guard_clause = ""
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fj_idx))
         guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
-        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[{idx_var}[fj]]")
+        guard_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fj_idx__")) + r'\b', f"{list_dfy}[{idx_var}[fj]]", guard_dfy)
         guard_clause = f"{guard_dfy} && "
 
     return (
@@ -1477,14 +1478,14 @@ def _build_foreach_post_proof(
             post_expr = z3.substitute(post_expr, (param, subst_arg))
 
     post_dfy = z3_expr_to_dafny(post_expr, ctx.expr_ctx)
-    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj__"), f"{res_var}[i]")
-    post_dfy = post_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[j]")
+    post_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fj__")) + r'\b', f"{res_var}[i]", post_dfy)
+    post_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fj_idx__")) + r'\b', f"{list_dfy}[j]", post_dfy)
 
     guard_clause = ""
     if has_guard:
         guard_expr = z3.substitute(fs.elem_guard, (elem_var_const, fj_idx))
         guard_dfy = z3_expr_to_dafny(guard_expr, ctx.expr_ctx)
-        guard_dfy = guard_dfy.replace(_sanitize_dafny_id("__fj_idx__"), f"{list_dfy}[j]")
+        guard_dfy = re.sub(r'\b' + re.escape(_sanitize_dafny_id("__fj_idx__")) + r'\b', f"{list_dfy}[j]", guard_dfy)
         guard_clause = f" && {guard_dfy}"
 
     lines = [

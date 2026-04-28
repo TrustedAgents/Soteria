@@ -771,6 +771,8 @@ class ExistsState(Spec):
     def check(self, pgraph: ProvGraph, env: Env, proof_cache: dict) -> str | None:
         last_err = None
         for s in pgraph.ctx._state_by_id.values():
+            if not _is_state_reachable(s, pgraph):
+                continue
             new_env = {**env, self.qstate.name: s}
             last_err = self.body.check(pgraph, new_env, proof_cache)
             if last_err is None:
