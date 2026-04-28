@@ -837,6 +837,10 @@ def transfer_specs() -> list[Spec]:
 
 
 def liveness_specs() -> list[Spec]:
+    # Liveness specs are advisory — they catch the pattern where the
+    # agent authenticates/looks up an order but never acts, which may
+    # be legitimate for read-only inquiries.  Excluded from all_specs()
+    # to avoid false positives; call explicitly for stricter evaluation.
     return [
         order_lookup_requires_action_or_transfer(),
         auth_requires_action_or_transfer(),
@@ -856,5 +860,5 @@ def all_specs() -> list[Spec]:
         + product_verification_specs()
         + user_verification_specs()
         + transfer_specs()
-        + liveness_specs()
+        # liveness_specs() excluded: too strict for read-only conversations
     )
