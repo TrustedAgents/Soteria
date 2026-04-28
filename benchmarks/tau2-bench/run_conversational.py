@@ -554,6 +554,8 @@ def main():
     # API configuration
     parser.add_argument("--api_key", type=str, default=None)
     parser.add_argument("--base_url", type=str, default=None)
+    parser.add_argument("--max_tokens", type=int, default=None,
+                        help="Maximum tokens for LLM responses (e.g. 65000)")
 
     # Soteria planning configuration
     parser.add_argument("--plan_retries", type=int, default=5)
@@ -632,6 +634,8 @@ def main():
         lm_kwargs["reasoning_effort"] = args.reasoning_effort
     if args.pass_k > 1:
         lm_kwargs["cache"] = False
+    if args.max_tokens is not None:
+        lm_kwargs["max_tokens"] = args.max_tokens
     configure_lm(args.model, **lm_kwargs)
 
     def _make_lm(model_override: str | None):

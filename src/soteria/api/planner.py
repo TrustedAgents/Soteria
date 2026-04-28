@@ -100,19 +100,58 @@ _TASK_PATTERNS: dict[str, dict[str, Any]] = {
 - These tasks should reach accepting states (not halting)
 - No write operations needed""",
     },
+    "upgrade_then_cancel": {
+        "indicators": ["then cancel", "upgrade.*cancel", "upgrade first.*cancel"],
+        "guidance": """\
+**Upgrade-then-Cancel Task Pattern:**
+- Look up the current reservation to get its existing flights and cabin.
+- For a cabin upgrade (e.g., basic_economy → business): supply the SAME flight_number
+  and date values from the existing reservation as new_flights — do NOT search for
+  new flights unless the user asks for different ones.
+- Basic economy reservations CAN be upgraded to business or economy; only a
+  same-cabin modification is rejected.
+- Invoke the update_flights sub-plan with the same flights and new cabin.
+- Only after the update succeeds, invoke cancel_flight for that reservation.""",
+    },
+    "replicate_previous_booking": {
+        "indicators": ["same flight", "same.*flight", "same as.*flight", "previous flight", "last.*flight", "recent.*flight", "same trip"],
+        "guidance": """\
+**Replicate-Previous-Booking Task Pattern:**
+- Call get_user_details first to retrieve all the user's reservation IDs.
+- Call get_reservation_details on each reservation ID in turn until you find
+  the one that matches the described route and date (e.g., ORD→PHL on May 10).
+- Use the matched reservation's flights as the basis for the new booking
+  (same flight numbers, same origin/destination, same dates unless the user
+  specifies new dates).
+- Then search for those specific flights and book as usual.""",
+    },
 }
 
 
 def _detect_task_type(task: str) -> list[str]:
     """Detect task types from task description using keyword matching.
 
+    Indicators containing '.*' are treated as regex patterns; all others
+    are matched as plain substrings.
+
     Returns a list of detected task types (may be empty or have multiple matches).
     """
+    import re as _re
     task_lower = task.lower()
     detected = []
     for task_type, config in _TASK_PATTERNS.items():
         indicators = config["indicators"]
-        if any(ind in task_lower for ind in indicators):
+        matched = False
+        for ind in indicators:
+            if ".*" in ind:
+                if _re.search(ind, task_lower):
+                    matched = True
+                    break
+            else:
+                if ind in task_lower:
+                    matched = True
+                    break
+        if matched:
             detected.append(task_type)
     return detected
 
@@ -122,8 +161,14 @@ def _get_task_guidance(task_types: list[str]) -> str:
     if not task_types:
         return ""
 
+    # Specific patterns take priority over generic ones
+    _SPECIFIC = {"upgrade_then_cancel", "replicate_previous_booking"}
+    specific = [tt for tt in task_types if tt in _SPECIFIC]
+    generic = [tt for tt in task_types if tt not in _SPECIFIC]
+    ordered = specific + generic
+
     guidance_parts = []
-    for tt in task_types[:2]:  # Limit to 2 types to avoid prompt bloat
+    for tt in ordered[:3]:  # Limit to 3 types to avoid prompt bloat
         guidance = _TASK_PATTERNS.get(tt, {}).get("guidance", "")
         if guidance:
             guidance_parts.append(guidance)

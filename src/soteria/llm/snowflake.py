@@ -15,7 +15,8 @@ import dspy
 logger = logging.getLogger(__name__)
 
 # Default max_completion_tokens when not overridden by caller or settings.
-_DEFAULT_MAX_COMPLETION_TOKENS = 65536
+# Snowflake Cortex API hard limit is 64000; keep a small margin.
+_DEFAULT_MAX_COMPLETION_TOKENS = 63000
 
 
 def _resolve_max_completion_tokens() -> int:
@@ -134,8 +135,8 @@ class SnowflakeLM(dspy.LM):
         else:
             # Check settings.json for a configured default
             max_completion_tokens = _resolve_max_completion_tokens()
-        # Cap for Snowflake endpoint
-        max_completion_tokens = min(max_completion_tokens, 65536)
+        # Cap for Snowflake endpoint (API hard limit is 64000)
+        max_completion_tokens = min(max_completion_tokens, 64000)
 
         for param in ("lm", "signature", "demos", "config", "cache", "reasoning_effort"):
             call_kwargs.pop(param, None)
