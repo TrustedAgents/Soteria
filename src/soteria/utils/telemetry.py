@@ -126,11 +126,35 @@ class VerificationMetrics:
 # ---------------------------------------------------------------------------
 
 @dataclass
+class PlannerAttemptMetrics:
+    """Per-attempt token usage and outcome for a single planner retry."""
+    attempt: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    compiled: bool = False
+    verified: bool = False
+    error_category: str = ""
+
+    def to_dict(self) -> dict:
+        d: dict = {
+            "attempt": self.attempt,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "compiled": self.compiled,
+            "verified": self.verified,
+        }
+        if self.error_category:
+            d["error_category"] = self.error_category
+        return d
+
+
+@dataclass
 class PlanMilestones:
     """Timing milestones during plan generation retry loop.
 
     All times are relative to the start of the planning phase.
     Token counts are cumulative up to the milestone point.
+    ``per_attempt`` records the per-retry token usage and outcome.
     """
     time_to_first_compiled_s: float | None = None
     first_compiled_input_tokens: int = 0
@@ -141,6 +165,7 @@ class PlanMilestones:
     first_verified_output_tokens: int = 0
     first_verified_attempt: int = 0
     total_generation_time_s: float = 0.0
+    per_attempt: list[PlannerAttemptMetrics] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -153,6 +178,7 @@ class PlanMilestones:
             "first_verified_output_tokens": self.first_verified_output_tokens,
             "first_verified_attempt": self.first_verified_attempt,
             "total_generation_time_s": self.total_generation_time_s,
+            "per_attempt": [a.to_dict() for a in self.per_attempt],
         }
 
 
@@ -305,6 +331,7 @@ class Telemetry:
             first_verified_output_tokens=other.plan_milestones.first_verified_output_tokens,
             first_verified_attempt=other.plan_milestones.first_verified_attempt,
             total_generation_time_s=other.plan_milestones.total_generation_time_s,
+            per_attempt=list(other.plan_milestones.per_attempt),
         )
 
     def snapshot_turn(self, turn_index: int, subgoal: str = "",
@@ -328,6 +355,7 @@ class Telemetry:
                 first_verified_output_tokens=self.plan_milestones.first_verified_output_tokens,
                 first_verified_attempt=self.plan_milestones.first_verified_attempt,
                 total_generation_time_s=self.plan_milestones.total_generation_time_s,
+                per_attempt=list(self.plan_milestones.per_attempt),
             ),
             verification=VerificationMetrics(
                 calls=list(self.verification.calls),

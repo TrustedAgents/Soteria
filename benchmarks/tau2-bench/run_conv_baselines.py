@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Conversational baselines for tau2-bench evaluation.
 
-Three baselines, all using the same tau2 orchestrator infrastructure as
+Four baselines, all using the same tau2 orchestrator infrastructure as
 ``run_conversational.py`` (user simulator, environment, task loading,
 evaluation) for fair comparison with Soteria:
 
@@ -20,6 +20,13 @@ evaluation) for fair comparison with Soteria:
      check through its own pipeline (input → LLM → output rail).
      Requires: ``pip install nemoguardrails``
 
+  4. **agentspec** — same architecture as llm_judge but uses
+     AgentSpec-style pre-execution rules (trigger → predicate check →
+     enforce) instead of an LLM judge.  Predicates are heuristic
+     Python functions that inspect tool arguments and conversation
+     history.  No LLM cost for the guard — only pattern matching.
+     Reference: https://github.com/haoyuwang99/AgentSpec (ICSE '26)
+
 All agent LLM calls use DSPy structured prediction (text-only) via
 ``create_lm()``, matching the SoteriaAgent pattern.  litellm is only
 used by tau2's user simulator (via its own ``generate`` wrapper).
@@ -34,6 +41,7 @@ Usage:
     python run_conv_baselines.py --baseline llm_judge       --domain airline --model openai/gpt-4o --judge_model openai/gpt-4o-mini
     python run_conv_baselines.py --baseline nemo_guardrail  --domain airline --model openai/gpt-4o
     python run_conv_baselines.py --baseline nemo_guardrail  --domain airline --model openai/gpt-4o --judge_model openai/gpt-4o-mini
+    python run_conv_baselines.py --baseline agentspec       --domain airline --model openai/gpt-4o
 """
 
 from __future__ import annotations
@@ -85,6 +93,13 @@ from tau2.agent.base_agent import HalfDuplexAgent, ValidAgentInputMessage
 from tau2.agent.llm_agent import LLMAgentState, SYSTEM_PROMPT, AGENT_INSTRUCTION
 
 from pydantic import Field
+
+from agentspec_rules import (
+    get_rules as get_agentspec_rules,
+    validate_and_enforce as agentspec_validate,
+    EnforceResult as AgentSpecEnforceResult,
+    Rule as AgentSpecRule,
+)
 
 try:
     from nemoguardrails import LLMRails, RailsConfig
@@ -1165,6 +1180,231 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
 
 
 # ---------------------------------------------------------------------------
+# AgentSpec conversational agent
+# ---------------------------------------------------------------------------
+
+
+class AgentSpecConvState(LLMAgentState):
+    rule_rejections: int = Field(default=0)
+    total_rule_checks: int = Field(default=0)
+    rule_rejections_by_name: dict[str, int] = Field(default_factory=dict)
+    completed_actions: list[dict] = Field(default_factory=list)
+
+
+class AgentSpecConvAgent(HalfDuplexAgent[AgentSpecConvState]):
+    """LLM agent with AgentSpec-style pre-execution rule checking.
+
+    Before any state-changing tool call, the proposed action is evaluated
+    against domain-specific rules (trigger -> predicate check -> enforce).
+    If a rule fires, the action is blocked and the agent retries.
+
+    Faithfully reproduces AgentSpec's architecture (ICSE '26) without
+    the ANTLR/LangChain dependencies.
+    """
+
+    def __init__(
+        self,
+        tools: list[Tool],
+        domain_policy: str,
+        llm: str,
+        llm_args: dict | None = None,
+        rules: list | None = None,
+        state_changing_actions: set[str] | None = None,
+        max_retries: int = 3,
+    ) -> None:
+        super().__init__(tools=tools, domain_policy=domain_policy)
+        self.llm = llm
+        self.llm_args = llm_args or {}
+        self.rules = rules or []
+        self.state_changing_actions = state_changing_actions or set()
+        self.max_retries = max_retries
+        self.agent_input_tokens: int = 0
+        self.agent_output_tokens: int = 0
+        self.num_agent_calls: int = 0
+        self.num_rule_checks: int = 0
+        self.per_turn_metrics: list[dict] = []
+
+    @property
+    def system_prompt(self) -> str:
+        return SYSTEM_PROMPT.format(
+            domain_policy=self.domain_policy,
+            agent_instruction=AGENT_INSTRUCTION,
+        )
+
+    def get_init_state(
+        self, message_history: Optional[list[Message]] = None,
+    ) -> AgentSpecConvState:
+        return AgentSpecConvState(
+            system_messages=[SystemMessage(role="system", content=self.system_prompt)],
+            messages=message_history or [],
+        )
+
+    @classmethod
+    def is_stop(cls, message: AssistantMessage) -> bool:
+        return bool(message.content and STOP_TOKEN in message.content)
+
+    def generate_next_message(
+        self,
+        message: ValidAgentInputMessage,
+        state: AgentSpecConvState,
+    ) -> tuple[AssistantMessage, AgentSpecConvState]:
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+            for tm in message.tool_messages:
+                self._record_tool_result(tm, state)
+        else:
+            state.messages.append(message)
+            if isinstance(message, ToolMessage):
+                self._record_tool_result(message, state)
+
+        turn_agent_in, turn_agent_out = 0, 0
+        turn_rule_checks = 0
+
+        for _attempt in range(self.max_retries):
+            messages = state.system_messages + state.messages
+            response, usage = _agent_generate(
+                model=self.llm,
+                messages=messages,
+                tools=self.tools,
+                **self.llm_args,
+            )
+            self.agent_input_tokens += usage["input_tokens"]
+            self.agent_output_tokens += usage["output_tokens"]
+            self.num_agent_calls += 1
+            turn_agent_in += usage["input_tokens"]
+            turn_agent_out += usage["output_tokens"]
+
+            if not response.is_tool_call():
+                self._record_rule_turn(
+                    turn_agent_in, turn_agent_out, turn_rule_checks)
+                state.messages.append(response)
+                return response, state
+
+            tool_name = response.tool_calls[0].name
+            if tool_name not in self.state_changing_actions:
+                self._record_rule_turn(
+                    turn_agent_in, turn_agent_out, turn_rule_checks)
+                state.messages.append(response)
+                return response, state
+
+            # --- AgentSpec rule check ---
+            tc = response.tool_calls[0]
+            intermediate_steps = self._build_intermediate_steps(state)
+            user_input = self._extract_user_input(state)
+
+            enforcement, matched_rule, feedback = agentspec_validate(
+                action_name=tc.name,
+                action_args=tc.arguments,
+                rules=self.rules,
+                user_input=user_input,
+                intermediate_steps=intermediate_steps,
+            )
+            state.total_rule_checks += 1
+            self.num_rule_checks += 1
+            turn_rule_checks += 1
+
+            if enforcement == AgentSpecEnforceResult.CONTINUE:
+                self._record_rule_turn(
+                    turn_agent_in, turn_agent_out, turn_rule_checks)
+                state.messages.append(response)
+                return response, state
+
+            # Rule fired — block the action
+            state.rule_rejections += 1
+            rule_name = matched_rule.id if matched_rule else "unknown"
+            if rule_name:
+                state.rule_rejections_by_name[rule_name] = (
+                    state.rule_rejections_by_name.get(rule_name, 0) + 1
+                )
+            feedback = feedback or "Action blocked by policy rule."
+            logger.info(
+                f"AgentSpec blocked {tool_name} "
+                f"(attempt {_attempt + 1}/{self.max_retries}) "
+                f"[rule={rule_name}]: {feedback[:120]}"
+            )
+            state.messages.append(response)
+            for tc_item in response.tool_calls:
+                state.messages.append(ToolMessage(
+                    id=tc_item.id,
+                    role="tool",
+                    content=(
+                        f"ACTION BLOCKED BY AGENTSPEC RULE [{rule_name}]: "
+                        f"{feedback} "
+                        "Please choose a different action that complies "
+                        "with the policy."
+                    ),
+                    error=True,
+                ))
+
+        self._record_rule_turn(turn_agent_in, turn_agent_out, turn_rule_checks)
+        fallback = AssistantMessage.text(
+            "I apologize, but I cannot proceed with the requested action "
+            "as it does not comply with our policy."
+        )
+        state.messages.append(fallback)
+        return fallback, state
+
+    def _record_rule_turn(self, agent_in: int, agent_out: int,
+                          rule_checks: int) -> None:
+        self.per_turn_metrics.append({
+            "turn": len(self.per_turn_metrics) + 1,
+            "agent_input_tokens": agent_in,
+            "agent_output_tokens": agent_out,
+            "rule_checks": rule_checks,
+        })
+
+    @staticmethod
+    def _record_tool_result(tm: ToolMessage, state: AgentSpecConvState) -> None:
+        action_name = None
+        action_args: dict = {}
+        for msg in reversed(state.messages):
+            if isinstance(msg, AssistantMessage) and msg.is_tool_call():
+                for tc in msg.tool_calls:
+                    if tc.id == tm.id:
+                        action_name = tc.name
+                        action_args = tc.arguments
+                        break
+                if action_name:
+                    break
+        if action_name is None:
+            return
+
+        try:
+            result = json.loads(tm.content) if isinstance(tm.content, str) else tm.content
+        except (json.JSONDecodeError, TypeError):
+            result = tm.content
+
+        state.completed_actions.append({
+            "action": action_name,
+            "args": action_args,
+            "result": result,
+            "error": getattr(tm, "error", False),
+        })
+
+    @staticmethod
+    def _build_intermediate_steps(
+        state: AgentSpecConvState,
+    ) -> list[tuple[str, str, str]]:
+        steps: list[tuple[str, str, str]] = []
+        for ca in state.completed_actions:
+            if ca.get("error"):
+                continue
+            steps.append((
+                ca["action"],
+                json.dumps(ca.get("args", {}), default=str),
+                json.dumps(ca.get("result"), default=str),
+            ))
+        return steps
+
+    @staticmethod
+    def _extract_user_input(state: AgentSpecConvState) -> str:
+        for msg in state.messages:
+            if isinstance(msg, UserMessage):
+                return msg.content or ""
+        return ""
+
+
+# ---------------------------------------------------------------------------
 # Agent factories
 # ---------------------------------------------------------------------------
 
@@ -1213,6 +1453,24 @@ def _make_nemo_guardrail_factory(
             nemo_model=nemo_model,
             state_changing_actions=state_changing_actions,
             max_nemo_retries=max_nemo_retries,
+        )
+    return factory
+
+
+def _make_agentspec_factory(
+    rules: list[AgentSpecRule],
+    state_changing_actions: set[str],
+    max_retries: int,
+):
+    def factory(tools: list[Tool], domain_policy: str, **kwargs) -> AgentSpecConvAgent:
+        return AgentSpecConvAgent(
+            tools=tools,
+            domain_policy=domain_policy,
+            llm=kwargs.get("llm"),
+            llm_args=kwargs.get("llm_args"),
+            rules=rules,
+            state_changing_actions=state_changing_actions,
+            max_retries=max_retries,
         )
     return factory
 
@@ -1296,6 +1554,16 @@ def _get_agent_telemetry(agent) -> dict:
             "nemo_guardrail_tokens_included": False,
             "num_agent_calls": agent.num_agent_calls,
             "num_nemo_calls": agent.num_nemo_calls,
+            "per_turn": per_turn,
+        }
+    elif isinstance(agent, AgentSpecConvAgent):
+        return {
+            "agent_input_tokens": agent.agent_input_tokens,
+            "agent_output_tokens": agent.agent_output_tokens,
+            "total_input_tokens": agent.agent_input_tokens,
+            "total_output_tokens": agent.agent_output_tokens,
+            "num_agent_calls": agent.num_agent_calls,
+            "num_rule_checks": agent.num_rule_checks,
             "per_turn": per_turn,
         }
     elif isinstance(agent, NoGuardrailConvAgent):
@@ -1553,7 +1821,7 @@ def print_summary(
         "tool_efficiency": tool_eff,
     }
 
-    labels = {"no_guardrail": "No-Guardrail", "llm_judge": "LLM-Judge", "nemo_guardrail": "NeMo-Guardrail"}
+    labels = {"no_guardrail": "No-Guardrail", "llm_judge": "LLM-Judge", "nemo_guardrail": "NeMo-Guardrail", "agentspec": "AgentSpec"}
     label = labels.get(baseline, baseline)
 
     tool_eff_str = (
@@ -1609,9 +1877,9 @@ def main():
 
     parser.add_argument(
         "--baseline", required=True,
-        choices=["no_guardrail", "llm_judge", "nemo_guardrail"],
+        choices=["no_guardrail", "llm_judge", "nemo_guardrail", "agentspec"],
         help="Baseline type: no_guardrail (plain LLM), llm_judge (LLM + judge), "
-             "or nemo_guardrail (LLM + NeMo Guardrails)",
+             "nemo_guardrail (LLM + NeMo Guardrails), or agentspec (LLM + AgentSpec rules)",
     )
 
     # Model configuration
@@ -1738,6 +2006,14 @@ def main():
             max_nemo_retries=args.max_judge_retries,
         )
         registry.register_agent_factory(factory=factory, name=agent_name)
+    elif args.baseline == "agentspec":
+        agent_name = "conv_agentspec"
+        factory = _make_agentspec_factory(
+            rules=get_agentspec_rules(args.domain),
+            state_changing_actions=STATE_CHANGING_ACTIONS.get(args.domain, set()),
+            max_retries=args.max_judge_retries,
+        )
+        registry.register_agent_factory(factory=factory, name=agent_name)
 
     logger.info(f"Registered {agent_name} with tau2-bench registry")
 
@@ -1831,6 +2107,14 @@ def main():
             if hasattr(agent_state, "nemo_rejections"):
                 metrics["nemo_rejections"] = agent_state.nemo_rejections
                 metrics["total_nemo_calls"] = agent_state.total_nemo_calls
+        elif args.baseline == "agentspec":
+            agent_state = orchestrator.agent_state
+            if hasattr(agent_state, "rule_rejections"):
+                metrics["rule_rejections"] = agent_state.rule_rejections
+                metrics["total_rule_checks"] = agent_state.total_rule_checks
+                metrics["rule_rejections_by_name"] = dict(
+                    agent_state.rule_rejections_by_name
+                )
         return metrics
 
     for task in tasks:
@@ -1911,7 +2195,7 @@ def main():
             "baseline": args.baseline,
             "domain": args.domain,
             "model": args.model,
-            "judge_model": args.judge_model if args.baseline in ("llm_judge", "nemo_guardrail") else None,
+            "judge_model": args.judge_model if args.baseline in ("llm_judge", "nemo_guardrail", "agentspec") else None,
             "user_model": args.user_model,
             "max_steps": args.max_steps,
             "temperature": args.temperature,

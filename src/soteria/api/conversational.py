@@ -484,6 +484,7 @@ class SoteriaAgent:
         debug_snapshots: bool = False,
         execution_mode: Literal["pgas", "pvsg"] = "pgas",
         pvsg_spec_retries: int = 3,
+        supplementary_executor_prompt: str = "",
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -535,6 +536,7 @@ class SoteriaAgent:
         # Execution mode
         self._execution_mode = execution_mode
         self._pvsg_spec_retries = pvsg_spec_retries
+        self._supplementary_executor_prompt = supplementary_executor_prompt
 
         # Executor for PGAS
         self._executor = Executor(lm=executor_lm)
@@ -739,26 +741,26 @@ class SoteriaAgent:
                         f"[SoteriaAgent] Cached plan template under key '{cache_key}'"
                     )
             except VerificationError as e:
-                # In PVSG mode, tolerate spec failures and proceed with
-                # the last compiled plan.  Well-formedness and adversarial
-                # failures still propagate.
+                # In PVSG mode, always try to recover: the runtime spec
+                # guard will enforce safety.  Use the best compiled plan
+                # if any attempt compiled, otherwise fall back to a
+                # natural language worklist from the raw plan text.
                 _pvsg_recovered = False
-                if (self._execution_mode == "pvsg"
-                        and e.spec not in ("Adversarial", "NoAcceptingState",
-                                           "Well-formedness")):
+                if self._execution_mode == "pvsg":
                     best = self._agent_loop._best_compiled_plan
                     fallback = best or self._agent_loop._last_compiled_plan
                     if fallback is not None:
                         plan = fallback.get("main") or next(iter(fallback.values()))
                         score = self._agent_loop._best_plan_score
                         logger.info(
-                            f"[SoteriaAgent/PVSG] Verification failed ({e.spec}), "
-                            f"using best plan ({score}/{len(self.specs)} specs verified)"
+                            f"[SoteriaAgent/PVSG] Plan error ({e.spec}), "
+                            f"using best compiled plan ({score}/{len(self.specs)} specs verified)"
                         )
                         _pvsg_recovered = True
                     else:
                         # No compiled plan — try natural language worklist
-                        # from the last raw plan string
+                        # from the last raw plan string (even failed attempts
+                        # have plan_str with the LLM's output).
                         last_result = self._agent_loop._last_plan_result
                         raw_str = last_result.plan_str if last_result and hasattr(last_result, 'plan_str') else None
                         if raw_str:
@@ -772,14 +774,7 @@ class SoteriaAgent:
                             plan = None  # signals NL-only mode
 
                 if _pvsg_recovered and plan is not None:
-                    from soteria.verify.verifier import verify_plan_partial
-                    try:
-                        state.pvsg_partial_result = verify_plan_partial(
-                            plan, self.specs,
-                            backend=self._agent_loop.verification_backend,
-                        )
-                    except (VerificationError, RuntimeError):
-                        state.pvsg_partial_result = None
+                    state.pvsg_partial_result = self._agent_loop._best_partial_result
                 elif _pvsg_recovered:
                     state.pvsg_partial_result = None
                 else:
@@ -1527,6 +1522,7 @@ class SoteriaAgent:
             available_tools=render_available_tools(self.tool_registry),
             domain_policy=self.policy_desc or "",
             unverified_specs=unverified_text,
+            supplementary_prompt=self._supplementary_executor_prompt,
         )
 
     def _step_until_yield_pvsg(

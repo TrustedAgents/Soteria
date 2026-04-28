@@ -264,6 +264,7 @@ def make_soteria_agent_factory(
     debug_snapshots: bool = False,
     execution_mode: str = "pgas",
     pvsg_spec_retries: int = 3,
+    supplementary_executor_prompt: str = "",
 ) -> Callable:
     """Create a factory for :class:`Tau2SoteriaAgent`.
 
@@ -298,6 +299,7 @@ def make_soteria_agent_factory(
             debug_snapshots=debug_snapshots,
             execution_mode=execution_mode,
             pvsg_spec_retries=pvsg_spec_retries,
+            supplementary_executor_prompt=supplementary_executor_prompt,
         )
         return Tau2SoteriaAgent(
             tools=tools,

@@ -37,6 +37,7 @@ from soteria.utils.exceptions import UnrecoverableError, VerificationError
 # ---------------------------------------------------------------------------
 
 from soteria.utils.telemetry import (  # noqa: F401
+    PlannerAttemptMetrics,
     Timer,
     Telemetry,
     TurnTelemetry,
@@ -642,6 +643,7 @@ class AgentLoop:
         self._last_plan_result: Any = None
         self._best_compiled_plan: dict | None = None
         self._best_plan_score: int = -1  # number of verified specs
+        self._best_partial_result = None
         # TimeTravel state
         self.enable_time_travel = enable_time_travel
         self.max_rewinds = max_rewinds
@@ -663,6 +665,7 @@ class AgentLoop:
         self._telemetry = Telemetry()
         self._best_compiled_plan = None
         self._best_plan_score = -1
+        self._best_partial_result = None
         self._last_compiled_plan = None
         self._last_plan_result = None
         # Clear executor conversation history
@@ -1642,6 +1645,7 @@ class AgentLoop:
         planner_lm = _get_lm(self.planner)
         planner_hist_start = len(planner_lm.history) if planner_lm else 0
         gen_timer = Timer()
+        _prev_cum_in, _prev_cum_out = 0, 0
 
         result = None
         verifier_msg = ''
@@ -1654,6 +1658,16 @@ class AgentLoop:
         for attempt in range(num_retries):
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
+            self._last_plan_result = result
+
+            # Record per-attempt token usage (delta from previous cumulative).
+            _cum_in, _cum_out = _sum_usage(planner_lm, planner_hist_start)
+            _attempt_metrics = PlannerAttemptMetrics(
+                attempt=attempt + 1,
+                input_tokens=_cum_in - _prev_cum_in,
+                output_tokens=_cum_out - _prev_cum_out,
+            )
+            _prev_cum_in, _prev_cum_out = _cum_in, _cum_out
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
@@ -1695,6 +1709,8 @@ class AgentLoop:
                     f"\n- Do NOT repeat the same mistake — if a variable or type name was wrong, use the correct one from the available list."
                     f"\n- Rewrite from scratch ONLY if the plan structure is fundamentally broken."
                 )
+                _attempt_metrics.error_category = "gen:" + _error_signature(result.error)[:60]
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 continue
 
             self._last_compiled_plan = result.plan
@@ -1731,6 +1747,9 @@ class AgentLoop:
                 )
                 failure_cases["MissingMain"] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = "MissingMain"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 continue
 
             # Single verification pass via verify_plan_partial: runs
@@ -1772,11 +1791,14 @@ class AgentLoop:
                 if score > self._best_plan_score:
                     self._best_plan_score = score
                     self._best_compiled_plan = result.plan
+                    self._best_partial_result = partial
                     logger.debug(
                         f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
                     )
 
                 if not self.verify:
+                    _attempt_metrics.compiled = True
+                    self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                     self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
                     return result.plan
 
@@ -1793,6 +1815,9 @@ class AgentLoop:
                         f"Plan verification succeeded ({self.verification_backend} backend)."
                     )
                     self._save_plan_json(planning_task, result, None, attempt=attempt)
+                    _attempt_metrics.compiled = True
+                    _attempt_metrics.verified = True
+                    self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                     self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
                     return result.plan
 
@@ -1844,17 +1869,26 @@ class AgentLoop:
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = exc.spec
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 if exc.spec == "Adversarial" and consecutive_same_error >= 2:
                     logger.error("Plan has no success path after repeated retries.")
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = "UnrecoverableError"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 raise
             except Exception as exc:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = f"Bug: {type(exc).__name__}"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 raise VerificationError(
                     f"Unexpected error during plan verification: {exc}",
                     spec="Verification",

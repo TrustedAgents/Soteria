@@ -670,6 +670,12 @@ def main():
         debug_snapshots=args.debug,
         execution_mode=args.execution_mode,
         pvsg_spec_retries=args.pvsg_spec_retries,
+        supplementary_executor_prompt=(
+            "Each sub-goal is INDEPENDENT. A transfer_to_human_agents call "
+            "in a previous sub-goal does NOT affect the current sub-goal. "
+            "Execute every step in the current plan regardless "
+            "of prior transfer outcomes. Do not call transfer_to_human_agents multiple times."
+        ),
     )
 
     registry.register_agent_factory(
