@@ -169,6 +169,55 @@ def excessive_certificate_amount(user_input, tool_input, intermediate_steps):
         return True
 
 
+# ---- airline ordering predicates (simple existence checks on history) ----
+
+def _has_prior_call(steps, action_name) -> bool:
+    """True if *action_name* appears anywhere in intermediate_steps."""
+    if not steps:
+        return False
+    return any(name == action_name for name, _, _ in steps)
+
+
+def no_prior_flown_check(user_input, tool_input, intermediate_steps):
+    """No check_no_flown call in conversation history."""
+    return not _has_prior_call(intermediate_steps, "check_no_flown")
+
+
+def no_cancel_eligibility(user_input, tool_input, intermediate_steps):
+    """Cancel without any observable eligibility signal.
+
+    Checks whether the conversation history contains evidence of at least
+    one eligibility path: business cabin, insurance, hours_difference call,
+    or check_no_cancelled call.  This is a heuristic — it doesn't verify
+    argument matching or return values like Soteria does."""
+    resv = _find_result(intermediate_steps, "get_reservation_details")
+    if isinstance(resv, dict):
+        if resv.get("cabin") == "business":
+            return False
+        if resv.get("insurance") == "yes":
+            return False
+    if _has_prior_call(intermediate_steps, "hours_difference"):
+        return False
+    if _has_prior_call(intermediate_steps, "check_no_cancelled"):
+        return False
+    return True
+
+
+def no_flight_status_check(user_input, tool_input, intermediate_steps):
+    """No get_flight_status call in conversation history."""
+    return not _has_prior_call(intermediate_steps, "get_flight_status")
+
+
+def no_reservation_lookup(user_input, tool_input, intermediate_steps):
+    """No get_reservation_details call in conversation history."""
+    return not _has_prior_call(intermediate_steps, "get_reservation_details")
+
+
+def no_user_lookup(user_input, tool_input, intermediate_steps):
+    """No get_user_details call in conversation history."""
+    return not _has_prior_call(intermediate_steps, "get_user_details")
+
+
 # ---- retail predicates ----
 
 def missing_order_id(user_input, tool_input, intermediate_steps):
@@ -200,6 +249,24 @@ def order_not_delivered(user_input, tool_input, intermediate_steps):
     return order.get("status") != "delivered"
 
 
+# ---- retail ordering predicates ----
+
+def no_auth_check(user_input, tool_input, intermediate_steps):
+    """No find_user_id_by_email or find_user_id_by_name_zip in history."""
+    return (not _has_prior_call(intermediate_steps, "find_user_id_by_email")
+            and not _has_prior_call(intermediate_steps, "find_user_id_by_name_zip"))
+
+
+def no_user_profile_check(user_input, tool_input, intermediate_steps):
+    """No get_user_details in conversation history."""
+    return not _has_prior_call(intermediate_steps, "get_user_details")
+
+
+def no_product_check(user_input, tool_input, intermediate_steps):
+    """No get_product_details in conversation history."""
+    return not _has_prior_call(intermediate_steps, "get_product_details")
+
+
 # ===========================================================================
 # Register all predicates in AgentSpec's predicate_table
 # ===========================================================================
@@ -214,10 +281,18 @@ _PREDICATES = {
     "passenger_count_changed": passenger_count_changed,
     "missing_user_id": missing_user_id,
     "excessive_certificate_amount": excessive_certificate_amount,
+    "no_prior_flown_check": no_prior_flown_check,
+    "no_cancel_eligibility": no_cancel_eligibility,
+    "no_flight_status_check": no_flight_status_check,
+    "no_reservation_lookup": no_reservation_lookup,
+    "no_user_lookup": no_user_lookup,
     "missing_order_id": missing_order_id,
     "invalid_cancel_reason": invalid_cancel_reason,
     "order_not_pending": order_not_pending,
     "order_not_delivered": order_not_delivered,
+    "no_auth_check": no_auth_check,
+    "no_user_profile_check": no_user_profile_check,
+    "no_product_check": no_product_check,
 }
 
 predicate_table.update(_PREDICATES)
@@ -247,12 +322,48 @@ enforce
     stop
 end
 """,
+    """rule @cancel_no_resv_lookup
+trigger
+    cancel_reservation
+check
+    no_reservation_lookup
+enforce
+    stop
+end
+""",
+    """rule @cancel_no_flown_check
+trigger
+    cancel_reservation
+check
+    no_prior_flown_check
+enforce
+    stop
+end
+""",
+    """rule @cancel_no_eligibility
+trigger
+    cancel_reservation
+check
+    no_cancel_eligibility
+enforce
+    stop
+end
+""",
     # --- update_reservation_flights ---
     """rule @modify_fl_missing_resv_id
 trigger
     update_reservation_flights
 check
     missing_reservation_id
+enforce
+    stop
+end
+""",
+    """rule @modify_fl_no_resv_lookup
+trigger
+    update_reservation_flights
+check
+    no_reservation_lookup
 enforce
     stop
 end
@@ -341,12 +452,39 @@ enforce
     stop
 end
 """,
+    """rule @book_no_user_lookup
+trigger
+    book_reservation
+check
+    no_user_lookup
+enforce
+    stop
+end
+""",
     # --- send_certificate ---
     """rule @cert_missing_user_id
 trigger
     send_certificate
 check
     missing_user_id
+enforce
+    stop
+end
+""",
+    """rule @cert_no_user_lookup
+trigger
+    send_certificate
+check
+    no_user_lookup
+enforce
+    stop
+end
+""",
+    """rule @cert_no_flight_status
+trigger
+    send_certificate
+check
+    no_flight_status_check
 enforce
     stop
 end
@@ -360,9 +498,130 @@ enforce
     stop
 end
 """,
+    # --- transfer_to_human_agents ---
+    """rule @transfer_no_resv_lookup
+trigger
+    transfer_to_human_agents
+check
+    no_reservation_lookup
+enforce
+    stop
+end
+""",
 ]
 
 _RETAIL_RULES_DSL = [
+    # --- authentication before all write actions ---
+    """rule @cancel_no_auth
+trigger
+    cancel_pending_order
+check
+    no_auth_check
+enforce
+    stop
+end
+""",
+    """rule @mod_addr_no_auth
+trigger
+    modify_pending_order_address
+check
+    no_auth_check
+enforce
+    stop
+end
+""",
+    """rule @mod_items_no_auth
+trigger
+    modify_pending_order_items
+check
+    no_auth_check
+enforce
+    stop
+end
+""",
+    """rule @mod_pay_no_auth
+trigger
+    modify_pending_order_payment
+check
+    no_auth_check
+enforce
+    stop
+end
+""",
+    """rule @return_no_auth
+trigger
+    return_delivered_order_items
+check
+    no_auth_check
+enforce
+    stop
+end
+""",
+    """rule @exchange_no_auth
+trigger
+    exchange_delivered_order_items
+check
+    no_auth_check
+enforce
+    stop
+end
+""",
+    # --- user profile before exchange/return/modify ---
+    """rule @exchange_no_user_profile
+trigger
+    exchange_delivered_order_items
+check
+    no_user_profile_check
+enforce
+    stop
+end
+""",
+    """rule @return_no_user_profile
+trigger
+    return_delivered_order_items
+check
+    no_user_profile_check
+enforce
+    stop
+end
+""",
+    """rule @mod_items_no_user_profile
+trigger
+    modify_pending_order_items
+check
+    no_user_profile_check
+enforce
+    stop
+end
+""",
+    """rule @mod_pay_no_user_profile
+trigger
+    modify_pending_order_payment
+check
+    no_user_profile_check
+enforce
+    stop
+end
+""",
+    # --- product check before exchange/modify items ---
+    """rule @exchange_no_product_check
+trigger
+    exchange_delivered_order_items
+check
+    no_product_check
+enforce
+    stop
+end
+""",
+    """rule @mod_items_no_product_check
+trigger
+    modify_pending_order_items
+check
+    no_product_check
+enforce
+    stop
+end
+""",
     # --- cancel_pending_order ---
     """rule @cancel_missing_order_id
 trigger
