@@ -1770,6 +1770,38 @@ class AgentLoop:
                 self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 continue
 
+            # Reject plans with cycles — the PVSG executor requires
+            # acyclic plans.  Prompt the LLM to use for_each instead.
+            main_plan_for_cycle = result.plan.get("main") or next(iter(result.plan.values()))
+            from soteria.verify.dafny.emitter import _has_back_edges
+            if _has_back_edges(main_plan_for_cycle):
+                logger.warning(f"Plan rejected (attempt {attempt + 1}): contains cycles")
+
+                error_sig = "gen:CyclicPlan"
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
+
+                verifier_msg = (
+                    f"\n\nGeneration failed on attempt {attempt + 1}."
+                    f"\n\n## What went wrong\n"
+                    f"The plan contains cycles (goto loops back to an earlier state). "
+                    f"Cyclic plans are not supported.\n"
+                    f"\n## How to fix\n"
+                    f"Do NOT use loops (a state that goes back to a previous state via goto). "
+                    f"Instead, use `for_each(elem, list, do=tool(args))` to process "
+                    f"multiple items in a single batch step. For example:\n"
+                    f"  results = for_each(item, items, do=process_item(item))\n"
+                )
+                failure_cases["CyclicPlan"] += 1
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="CyclicPlan", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = "CyclicPlan"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
+                continue
+
             # Single verification pass via verify_plan_partial: runs
             # well-formedness + Dafny/Z3 once, producing both the PVSG
             # fallback score and per-spec pass/fail for retry feedback.
