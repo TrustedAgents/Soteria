@@ -2,6 +2,34 @@
 
 These mistakes occur when handling tasks that have policy requirements.
 
+## CRITICAL: When modifying flights, always preserve the original origin and destination
+
+Policy: reservations can be modified **without changing origin, destination, or trip type**.  
+When searching for replacement flights before invoking `update_flights`, you MUST use
+`reservation.origin` and `reservation.destination` from `get_reservation_details` — **not**
+any origin/destination values from user messages or `llm_eval` output.
+
+```python
+# WRONG — using user-provided or llm_eval-derived destination
+@state
+def search_flights():
+    desired: ... = llm_eval(infer(user_message), hint='Extract requested flights', ...)
+    flights = call(search_direct_flight, desired.origin, desired.destination, desired.date)
+    goto(invoke_update)
+
+# RIGHT — use the reservation's existing origin/destination
+@state
+def search_flights():
+    flights = call(search_direct_flight,
+                   reservation.origin,       # from get_reservation_details output
+                   reservation.destination,  # from get_reservation_details output
+                   new_date)                 # only the date/count changes
+    goto(invoke_update)
+```
+
+If the user requests a route change (different origin or destination), that violates policy.
+Inform the user and do NOT invoke `update_flights` for that request.
+
 ## Read sub-plan docstrings for policy requirements
 
 Sub-plans may have preconditions derived from policy (e.g., "user must want to change/cancel"):
