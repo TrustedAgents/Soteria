@@ -37,7 +37,7 @@ COST_PER_MTOK: dict[str, dict[str, float]] = {
     "o4-mini":         {"input": 1.10,  "output": 4.40},
     "claude-sonnet-4": {"input": 3.00,  "output": 15.00},
     "gemini-3-flash":  {"input": 0.50,  "output": 3.00},
-    "default":         {"input": 1.00,  "output": 4.00},
+    "haiku-4.5":       {"input": 1.00,  "output": 5.00},
 }
 
 
@@ -46,7 +46,10 @@ def _get_cost_rates(model: str) -> dict[str, float]:
     for key in COST_PER_MTOK:
         if key in model_lower:
             return COST_PER_MTOK[key]
-    return COST_PER_MTOK["default"]
+    raise ValueError(
+        f"No pricing found for model '{model}'. "
+        f"Add it to COST_PER_MTOK. Known: {', '.join(COST_PER_MTOK.keys())}"
+    )
 
 
 # ---------------------------------------------------------------------------
