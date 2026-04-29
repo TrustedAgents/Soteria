@@ -356,6 +356,8 @@ def render_plan_and_context(
     plan: Plan,
     worklist: Worklist,
     execution_context: dict[str, Any] | None = None,
+    current_subgoal_index: int = 0,
+    subgoal_text: str = "",
 ) -> str:
     """Render the dynamic per-step content: plan worklist + execution context.
 
@@ -364,6 +366,9 @@ def render_plan_and_context(
     remaining steps.
     """
     lines: list[str] = []
+    if subgoal_text:
+        lines.append(f"CURRENT SUB-GOAL: {subgoal_text}")
+        lines.append("")
     lines.append(f"Plan: {plan.name}")
 
     done_steps = [s for s in worklist.steps if s.status == "DONE"]
@@ -417,12 +422,27 @@ def render_plan_and_context(
             lines.append(line)
 
     if execution_context:
-        # Build var→key mapping: plan variable names that correspond
-        # to worklist steps with update variables (result_var in description)
-        lines.append("")
-        lines.append("Execution context:")
-        for key, val in execution_context.items():
-            lines.append(f"  {key}: {val}")
+        current = {}
+        prior = {}
+        for key, (val, sg_idx) in execution_context.items():
+            if sg_idx == current_subgoal_index:
+                current[key] = val
+            else:
+                prior[key] = val
+
+        if current:
+            lines.append("")
+            lines.append("Execution context (CURRENT sub-goal):")
+            for key, val in current.items():
+                lines.append(f"  {key}: {val}")
+        if prior:
+            lines.append("")
+            lines.append(
+                "Execution context (PRIOR sub-goals — reuse ONLY if "
+                "arguments match the current plan, otherwise re-fetch):"
+            )
+            for key, val in prior.items():
+                lines.append(f"  {key}: {val}")
 
     return "\n".join(lines)
 

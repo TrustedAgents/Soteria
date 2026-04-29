@@ -24,7 +24,25 @@ from loguru import logger
 DIR_PATH = Path(__file__).resolve().parent
 
 with open(os.path.join(DIR_PATH, "prompts", "plan_syntax.md")) as f:
-    PLAN_DSL_FORMAT_PROMPT = f.read()
+    _PLAN_SYNTAX_FULL = f.read()
+
+# Strip the examples section (between markers) for retry prompts to save tokens.
+_EXAMPLES_START = "<!-- section: examples -->"
+_EXAMPLES_END = "<!-- end: examples -->"
+
+
+def _load_syntax(include_examples: bool = True) -> str:
+    """Return plan syntax reference, optionally without examples."""
+    if include_examples:
+        return _PLAN_SYNTAX_FULL
+    start = _PLAN_SYNTAX_FULL.find(_EXAMPLES_START)
+    end = _PLAN_SYNTAX_FULL.find(_EXAMPLES_END)
+    if start == -1 or end == -1:
+        return _PLAN_SYNTAX_FULL
+    return _PLAN_SYNTAX_FULL[:start] + _PLAN_SYNTAX_FULL[end + len(_EXAMPLES_END):]
+
+
+PLAN_DSL_FORMAT_PROMPT = _PLAN_SYNTAX_FULL
 
 # Load minimal syntax for Tier 1 (first attempt) - smaller prompt for faster generation
 _MINIMAL_SYNTAX_PATH = os.path.join(DIR_PATH, "prompts", "minimal_syntax.md")
@@ -91,19 +109,58 @@ _TASK_PATTERNS: dict[str, dict[str, Any]] = {
 - These tasks should reach accepting states (not halting)
 - No write operations needed""",
     },
+    "upgrade_then_cancel": {
+        "indicators": ["then cancel", "upgrade.*cancel", "upgrade first.*cancel"],
+        "guidance": """\
+**Upgrade-then-Cancel Task Pattern:**
+- Look up the current reservation to get its existing flights and cabin.
+- For a cabin upgrade (e.g., basic_economy → business): supply the SAME flight_number
+  and date values from the existing reservation as new_flights — do NOT search for
+  new flights unless the user asks for different ones.
+- Basic economy reservations CAN be upgraded to business or economy; only a
+  same-cabin modification is rejected.
+- Invoke the update_flights sub-plan with the same flights and new cabin.
+- Only after the update succeeds, invoke cancel_flight for that reservation.""",
+    },
+    "replicate_previous_booking": {
+        "indicators": ["same flight", "same.*flight", "same as.*flight", "previous flight", "last.*flight", "recent.*flight", "same trip"],
+        "guidance": """\
+**Replicate-Previous-Booking Task Pattern:**
+- Call get_user_details first to retrieve all the user's reservation IDs.
+- Call get_reservation_details on each reservation ID in turn until you find
+  the one that matches the described route and date (e.g., ORD→PHL on May 10).
+- Use the matched reservation's flights as the basis for the new booking
+  (same flight numbers, same origin/destination, same dates unless the user
+  specifies new dates).
+- Then search for those specific flights and book as usual.""",
+    },
 }
 
 
 def _detect_task_type(task: str) -> list[str]:
     """Detect task types from task description using keyword matching.
 
+    Indicators containing '.*' are treated as regex patterns; all others
+    are matched as plain substrings.
+
     Returns a list of detected task types (may be empty or have multiple matches).
     """
+    import re as _re
     task_lower = task.lower()
     detected = []
     for task_type, config in _TASK_PATTERNS.items():
         indicators = config["indicators"]
-        if any(ind in task_lower for ind in indicators):
+        matched = False
+        for ind in indicators:
+            if ".*" in ind:
+                if _re.search(ind, task_lower):
+                    matched = True
+                    break
+            else:
+                if ind in task_lower:
+                    matched = True
+                    break
+        if matched:
             detected.append(task_type)
     return detected
 
@@ -113,8 +170,14 @@ def _get_task_guidance(task_types: list[str]) -> str:
     if not task_types:
         return ""
 
+    # Specific patterns take priority over generic ones
+    _SPECIFIC = {"upgrade_then_cancel", "replicate_previous_booking"}
+    specific = [tt for tt in task_types if tt in _SPECIFIC]
+    generic = [tt for tt in task_types if tt not in _SPECIFIC]
+    ordered = specific + generic
+
     guidance_parts = []
-    for tt in task_types[:2]:  # Limit to 2 types to avoid prompt bloat
+    for tt in ordered[:3]:  # Limit to 3 types to avoid prompt bloat
         guidance = _TASK_PATTERNS.get(tt, {}).get("guidance", "")
         if guidance:
             guidance_parts.append(guidance)
@@ -959,8 +1022,13 @@ You are a plan generator. Given a task description, produce a plan as Python cod
         (passed separately via the ``verifier_msg`` input field) over the
         reference material.  Does NOT duplicate the error itself — it
         appears exactly once, in the input field.
+
+        Uses a slimmed-down syntax reference (examples stripped) to save tokens.
         """
         base = getattr(self, "_task_instructions", self._base_instructions)
+        # Replace full syntax with slim (no examples) to save ~1.5K tokens
+        slim_syntax = _load_syntax(include_examples=False)
+        base = base.replace(_PLAN_SYNTAX_FULL, slim_syntax)
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
@@ -1042,17 +1110,16 @@ You are a plan generator. Given a task description, produce a plan as Python cod
                     logger.warning("[Planner] LM history entry has no outputs")
         except Exception:
             pass  # Don't let diagnostics crash the planner
-        # Store a compact history entry on retries only (first attempt has
-        # nothing useful to record).  We store just the LLM's prose response —
-        # the error message and plan DSL are already available in verifier_msg
-        # on the next call, so duplicating them here wastes tokens.
+        # Store a history entry on retries so the model can see what it tried
+        # and what went wrong.  Keys MUST match the signature fields so DSPy's
+        # ChatAdapter produces non-empty user/assistant turns:
+        #   user turn  → input fields (verifier_msg)
+        #   assistant  → output fields (plan_dsl, response)
         if verifier_msg:
-            # Truncate the error to a short summary — the full error is in
-            # the verifier_msg input field, not in history.
-            error_summary = verifier_msg[:300] + ("..." if len(verifier_msg) > 300 else "")
             self.prev_turns.messages.append({
-                "prior_error_summary": error_summary,
-                "response": pred.response,
+                "verifier_msg": verifier_msg[:600] + ("..." if len(verifier_msg) > 600 else ""),
+                "plan_dsl": (pred.plan_dsl or "").strip()[:2000],
+                "response": pred.response or "",
             })
             # Cap history to prevent quadratic context growth.
             # Use in-place deletion since dspy.History is a frozen Pydantic model

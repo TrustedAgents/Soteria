@@ -83,7 +83,13 @@ Two CI jobs with different dependency requirements:
 - `test_time_travel.py` — Full suite including rewind safety and airline tools
 - `test_conversational.py` — End-to-end conversational eval
 
-**Pytest markers**: `@pytest.mark.slow` for expensive tests, `@pytest.mark.requires_api` for live LLM tests (skipped by default, enable with `--run-api-tests`).
+**Pytest markers**:
+- `@pytest.mark.slow` — expensive tests (LLM calls, large Z3 problems). Deselect with `-m 'not slow'`
+- `@pytest.mark.requires_api` — live LLM API needed. Skipped by default, enable with `--run-api-tests`
+- `@pytest.mark.requires_dafny` — needs Dafny 4+ installed. Only runs in Dafny CI job
+- `@pytest.mark.requires_tau2` — needs tau2-bench submodule + `TAU2_DATA_DIR`
+
+**Dependencies**: `z3-solver==4.16.0.0`, `pydantic==2.12.5`, `dspy==3.0.4`, `loguru==0.7.3`. Pinned in `pyproject.toml`.
 
 ## Architecture Overview
 

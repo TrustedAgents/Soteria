@@ -21,13 +21,26 @@ Example .soteria/settings.json::
                 "model": "snowflake/claude-opus-4-6",
                 "api_key": "<your-snowflake-programmatic-access-token>",
                 "base_url": "https://<your-account>.snowflakecomputing.com/api/v2/cortex/v1"
+            },
+            "openrouter": {
+                "api_key": "<your-openrouter-api-key>"
             }
         }
     }
 
 The ``default`` field selects which provider to use. Each provider entry
-must have a ``model`` string and an ``api_key``. Snowflake also requires
-``base_url`` for the Cortex endpoint.
+needs an ``api_key`` and optionally a ``model``. Snowflake also requires
+``base_url`` for the Cortex endpoint. OpenRouter needs only ``api_key``
+(the model is passed via ``--model openrouter/google/gemini-3-flash``).
+
+The optional ``max_completion_tokens`` top-level field overrides the
+default maximum output tokens for the Snowflake LM (default: 65536).
+Example::
+
+    {
+        "max_completion_tokens": 65536,
+        "providers": { ... }
+    }
 
 The optional ``verifier_backend`` field selects the verification backend
 (``"z3"`` or ``"dafny"``; default ``"dafny"``).  The ``dafny_config``
@@ -216,6 +229,15 @@ def get_settings_error_message(provider: str | None = None) -> str:
     }
   }
 }'''
+    elif provider == "openrouter":
+        example = '''{
+  "default": "openrouter",
+  "providers": {
+    "openrouter": {
+      "api_key": "<your-openrouter-api-key>"
+    }
+  }
+}'''
     else:
         example = '''{
   "default": "<provider>",
@@ -334,6 +356,11 @@ def setup_litellm_env(model: str | None = None) -> None:
             os.environ["AZURE_API_KEY"] = api_key
         if base_url:
             os.environ["AZURE_API_BASE"] = base_url
+
+    elif provider == "openrouter":
+        if api_key:
+            os.environ["OPENROUTER_API_KEY"] = api_key
+            os.environ["OPENAI_API_KEY"] = api_key
 
     else:
         # Generic fallback

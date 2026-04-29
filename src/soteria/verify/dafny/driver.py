@@ -10,6 +10,7 @@ The Dafny executable path and extra CLI arguments are read from
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -38,6 +39,7 @@ class DafnyResult:
     errors: list[VerificationError] = field(default_factory=list)
     raw_output: str = ""
     dfy_source: str = ""
+    duration_s: float = 0.0
 
 
 def run_dafny_verify(
@@ -67,6 +69,7 @@ def run_dafny_verify(
         Structured verification result.
     """
     from soteria.settings import load_dafny_config
+    from soteria.utils.telemetry import Timer
 
     cfg = load_dafny_config()
     dafny_bin = dafny_path or cfg.dafny_path
@@ -81,13 +84,30 @@ def run_dafny_verify(
     cmd = [dafny_bin, "verify", "--allow-warnings", *cli_args, str(dfy_file)]
     logger.debug(f"[Dafny] Running: {' '.join(cmd)}")
 
+    # Build a clean environment for the Dafny subprocess.
+    # Dafny is a .NET application that requires system glibc. When the parent
+    # Python process runs with a custom LD_LIBRARY_PATH (e.g. nix store libs
+    # for z3), the Dafny binary fails with glibc symbol lookup errors.
+    # Clear LD_LIBRARY_PATH so Dafny uses the system linker paths instead.
+    dafny_env = os.environ.copy()
+    dafny_env.pop("LD_LIBRARY_PATH", None)
+    # Ensure DOTNET_ROOT is set so the .NET runtime can be found.
+    if "DOTNET_ROOT" not in dafny_env:
+        home = dafny_env.get("HOME", os.path.expanduser("~"))
+        dotnet_root = os.path.join(home, ".dotnet")
+        if os.path.isdir(dotnet_root):
+            dafny_env["DOTNET_ROOT"] = dotnet_root
+
+    timer = Timer()
     try:
         proc = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
             timeout=timeout_sec,
+            env=dafny_env,
         )
+        timer.stop()
         raw_output = proc.stdout + proc.stderr
         errors = _parse_dafny_errors(dfy_content, raw_output)
         passed = proc.returncode == 0 and len(errors) == 0
@@ -97,9 +117,11 @@ def run_dafny_verify(
             errors=errors,
             raw_output=raw_output,
             dfy_source=dfy_content,
+            duration_s=timer.elapsed,
         )
 
     except FileNotFoundError:
+        timer.stop()
         return DafnyResult(
             passed=False,
             errors=[VerificationError(
@@ -117,9 +139,11 @@ def run_dafny_verify(
             )],
             raw_output="",
             dfy_source=dfy_content,
+            duration_s=timer.elapsed,
         )
 
     except subprocess.TimeoutExpired:
+        timer.stop()
         return DafnyResult(
             passed=False,
             errors=[VerificationError(
@@ -135,6 +159,7 @@ def run_dafny_verify(
             )],
             raw_output="",
             dfy_source=dfy_content,
+            duration_s=timer.elapsed,
         )
 
     finally:
@@ -227,11 +252,20 @@ def _parse_dafny_errors(dfy_source: str, dafny_output: str) -> list[Verification
                     ),
                     spec="IndexOutOfRange",
                     fix=(
-                        f"A list/sequence index in the plan may be out of "
-                        f"bounds. The expression '{src_snippet}' accesses "
-                        f"an element without a guard ensuring the list is "
-                        f"long enough. Fix: add a guard checking "
-                        f"len(list) >= N before accessing list[N-1]."
+                        f"A list/sequence index in the plan accesses an element "
+                        f"without proving the list is non-empty. "
+                        f"Expression: '{src_snippet}'\n"
+                        f"Fix: add a guard state BEFORE the index access that "
+                        f"checks the list length. For example, if accessing "
+                        f"user.reservations[len(user.reservations)-1], add:\n"
+                        f"  @state\n"
+                        f"  def check_has_reservations():\n"
+                        f"      if len(user.reservations) > 0:\n"
+                        f"          goto(lookup_reservation)\n"
+                        f"      else:\n"
+                        f"          goto(not_found)\n"
+                        f"Do NOT access list[len(list)-1] or list[-1] directly — "
+                        f"always guard with len(list) > 0 first in a preceding state."
                     ),
                     line=lineno + 1,
                 ))

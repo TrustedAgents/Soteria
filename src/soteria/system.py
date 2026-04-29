@@ -249,6 +249,20 @@ class PGAS:
     The spec carries the optional ``model`` field so the implementer can
     dispatch to different models per-eval site."""
 
+    llm_eval_tool_fn: Callable | None = None
+    """Optional tool-calling LLM callable for llm_eval transitions.
+
+    Signature::
+
+        (spec: LLMEvalSpec, arg_values: dict[str, Any],
+         last_error: str | None = None) -> dict[str, Any]
+
+    When set, takes priority over both ``llm_eval_fn`` and DSPy.  Returns
+    a parsed dict of output values directly (via LiteLLM tool calling),
+    bypassing prompt construction and JSON parsing entirely.  On retries,
+    ``last_error`` carries the ensures-check diagnostic from the previous
+    attempt so the LLM can adjust its output."""
+
     llm_eval_lm: Any = None
     """Optional ``dspy.LM`` instance for llm_eval transitions.
     If None, uses ``dspy.settings.lm``."""
@@ -481,6 +495,12 @@ class PGAS:
             # Append in-place instead of copying the full trace list on
             # every step.  The previous ``tr + [event]`` was O(n) per step,
             # leading to O(n²) total memory for an n-step execution.
+            #
+            # Shared-reference contract: the returned SystemConfig holds the
+            # *same* list object as the caller's ``tr``.  Callers MUST NOT
+            # mutate this list after handing off the config (e.g. via
+            # list.clear()).  To discard the trace, reassign a new empty list
+            # on the config instead (e.g. config._replace(trace=[])).
             tr.append(event)
             return SystemConfig(
                 agent=config.agent,
@@ -764,6 +784,12 @@ class PGAS:
 
             # Rule 2: Invoke — pick the first enabled transition
             tau, V_bar_resolved = enabled[0]
+            if len(enabled) > 1:
+                names = [t.action for t, _ in enabled]
+                logger.warning(
+                    f"[Rule 2] Multiple enabled transitions for action {f!r}: "
+                    f"{names}. Using first: {names[0]!r}."
+                )
             logger.info(f"[Rule 2] Invoke  {_fmt_call(f, V_bar_resolved)}  -> δ pending")
             return _next(
                 TraceEvent(
@@ -924,6 +950,10 @@ class PGAS:
             continue_prompt=child_continue,
             tool_registry=self.tool_registry,
             agent_output_hook=self.agent_output_hook,
+            llm_eval_tool_fn=self.llm_eval_tool_fn,
+            llm_eval_fn=self.llm_eval_fn,
+            llm_eval_lm=self.llm_eval_lm,
+            task_context=self.task_context,
         )
 
         child_config = child.initial_config(
@@ -1096,6 +1126,11 @@ class PGAS:
             tool_result, error = self.eval_action(fs.action, tuple(resolved_args))
             if error is not None:
                 logger.warning(f"[Foreach] Error calling {fs.action} for element {elem}: {error}")
+                tr.append(TraceEvent(
+                    rule=Rule.EXEC_FAIL, src_label=label,
+                    action=fs.action, args=tuple(resolved_args),
+                    result=None, error=error,
+                ))
                 return Halt(
                     action=fs.action,
                     args=tuple(resolved_args),
@@ -1219,8 +1254,11 @@ class PGAS:
         eval_history = None  # dspy.History for retry context
         for attempt in range(spec.retries + 1):
             try:
-                if self.llm_eval_fn is not None:
-                    # Custom callable path.
+                if self.llm_eval_tool_fn is not None:
+                    # Tool-calling path: returns parsed dict directly.
+                    parsed_values = self.llm_eval_tool_fn(spec, arg_values, last_error=last_error)
+                elif self.llm_eval_fn is not None:
+                    # Custom callable path (raw string).
                     prompt = _build_llm_eval_prompt(spec, arg_values,
                                                    task_context=self.task_context)
                     if last_error is not None:

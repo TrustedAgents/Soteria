@@ -539,6 +539,8 @@ The bare annotations (`item_ids: list[str]` without a value) declare the types; 
 
 ---
 
+<!-- section: examples -->
+
 ## Full Example
 
 ```python
@@ -660,6 +662,8 @@ def main():
 ---
 
 ## Verification-Friendly Patterns
+
+<!-- end: examples -->
 
 ### Avoid storing list comprehension results in variables
 

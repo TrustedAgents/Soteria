@@ -352,6 +352,10 @@ def _translate_list_constructor(
     if z3.is_app(elems_arg) and elems_arg.decl().kind() == z3.Z3_OP_STORE:
         return _translate_list_store(elems_arg, len_arg, ctx)
 
+    # Empty list: mk_list(ConstArray(...), 0) → []
+    if z3.is_int_value(len_arg) and len_arg.as_long() == 0:
+        return "[]"
+
     # Lambda pattern → concat, or general seq comprehension (map, reverse, etc.)
     if z3.is_quantifier(elems_arg) and elems_arg.num_vars() == 1:
         concat = _try_translate_concat(elems_arg, len_arg, ctx)

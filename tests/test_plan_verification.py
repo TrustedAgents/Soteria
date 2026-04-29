@@ -41,12 +41,13 @@ def env():
 
     plans_dir = _bench / "plans" / "airline"
     if plans_dir.exists():
+        import warnings
         for f in sorted(plans_dir.iterdir()):
             if f.suffix == ".plan" and f.stem not in ("modify_flight",):
                 try:
                     Plan.parse_from(f.read_text(), tr, pr, is_builtin=True)
-                except Exception:
-                    pass
+                except Exception as e:
+                    warnings.warn(f"Failed to load plan {f.name}: {e}")
 
     agent = AgentLoop(tool_registry=tr, plan_registry=pr, specs=[], verify=False, verification_backend="z3")
 
@@ -64,8 +65,13 @@ def env():
         @staticmethod
         def verify(plan: Plan, specs=None):
             from soteria.utils.exceptions import VerificationError
+            from soteria.verify.verifier import verify_plan
             try:
-                agent._verify_plan(plan, specs or [])
+                verify_plan(
+                    plan, specs=specs or [],
+                    backend=agent.verification_backend,
+                    tool_registry=agent.tool_registry,
+                )
                 return True, None
             except VerificationError as e:
                 return False, e
@@ -1399,6 +1405,9 @@ class TestDafnyTransferAfterSubgoals:
         from soteria.verify.dafny import emit_dafny
         from soteria.verify.dafny.emitter import ReplayStep, TrajectoryReplay
         from soteria.verify.dafny.driver import run_dafny_verify
+        from tau2.domains.airline.data_model import (
+            User, Reservation, ReservationFlight, Name, Address, Passenger,
+        )
 
         tr, pr, all_specs_fn = airline_env
         specs = all_specs_fn()
@@ -1417,19 +1426,48 @@ def main(summary: str):
         plan = plans["main"]
         plan.analyze()
 
+        resv_flight = ReservationFlight(
+            flight_number="HAT100", origin="MCO", destination="CLT",
+            date="2024-05-20", price=150,
+        )
+        user = User(
+            user_id="usr_1",
+            full_name=Name(first_name="A", last_name="B"),
+            address=Address(address1="1 St", address2="", city="X",
+                            country="US", state="FL", zip="00000"),
+            email="a@b.com", dob="1990-01-01",
+            payment_methods={}, saved_passengers=[],
+            membership="regular", reservations=["res_1"],
+        )
+        resv = Reservation(
+            reservation_id="res_1", user_id="usr_1",
+            origin="MCO", destination="CLT", flight_type="one_way",
+            cabin="economy", flights=[resv_flight],
+            passengers=[Passenger(first_name="A", last_name="B",
+                                  dob="1990-01-01")],
+            payment_history=[], created_at="2024-05-14T10:00:00",
+            total_baggages=0, nonfree_baggages=0, insurance="no",
+            status=None,
+        )
+
         # Simulate rich trajectory replay from prior subgoals
         replay = TrajectoryReplay(
             steps=[
                 ReplayStep(action="get_user_details",
                            arg_concrete=("usr_1",),
                            input_vars=(frozenset(),),
-                           result_concrete="user",
+                           result_concrete=user,
                            provenance={"$__result__": frozenset({"user_id"})}),
                 ReplayStep(action="get_reservation_details",
                            arg_concrete=("res_1",),
                            input_vars=(frozenset(),),
-                           result_concrete="resv",
+                           result_concrete=resv,
                            provenance={"$__result__": frozenset({"reservation_id"})}),
+                ReplayStep(action="check_no_flown",
+                           arg_concrete=([resv_flight],),
+                           input_vars=(frozenset(),),
+                           result_concrete=True,
+                           provenance={"$__result__": frozenset({"reservation"})}),
                 ReplayStep(action="cancel_reservation",
                            arg_concrete=("res_1",),
                            input_vars=(frozenset(),),
@@ -1442,10 +1480,6 @@ def main(summary: str):
         dfy = emit_dafny(plan, specs=specs,
                          tool_registry=tr,
                          trajectory_replay=replay)
-
-        # No replay method calls should be emitted
-        # (no spec overlaps with transfer_to_human_agents)
-        assert "r_replay_" not in dfy
 
         result = run_dafny_verify(dfy, timeout_sec=120)
         assert result.passed, (
@@ -1496,6 +1530,34 @@ class TestConversationalStateLifecycle:
         tr, pr, all_specs_fn = airline_env
         specs = all_specs_fn()
 
+        from tau2.domains.airline.data_model import (
+            User, Reservation, ReservationFlight, Name, Address, Passenger,
+        )
+
+        resv_flight = ReservationFlight(
+            flight_number="HAT100", origin="MCO", destination="CLT",
+            date="2024-05-20", price=150,
+        )
+        user_obj = User(
+            user_id="amelia_sanchez_4739",
+            full_name=Name(first_name="Amelia", last_name="Sanchez"),
+            address=Address(address1="1 St", address2="", city="Miami",
+                            country="USA", state="FL", zip="33101"),
+            email="a@test.com", dob="1990-01-01",
+            payment_methods={}, saved_passengers=[],
+            membership="regular", reservations=["3FRNFB"],
+        )
+        resv_obj = Reservation(
+            reservation_id="3FRNFB", user_id="amelia_sanchez_4739",
+            origin="MCO", destination="CLT", flight_type="one_way",
+            cabin="economy", flights=[resv_flight],
+            passengers=[Passenger(first_name="Amelia", last_name="Sanchez",
+                                  dob="1990-01-01")],
+            payment_history=[], created_at="2024-05-14T10:00:00",
+            total_baggages=0, nonfree_baggages=0, insurance="no",
+            status=None,
+        )
+
         # --- Build state as if 3 subgoals have executed ---
         state = SoteriaAgentState()
 
@@ -1505,7 +1567,7 @@ class TestConversationalStateLifecycle:
             rule=Rule.CALL, src_label="$lookup", dst_label="$lookup",
             action="get_user_details",
             args=("amelia_sanchez_4739",),
-            result={"user_id": "amelia_sanchez_4739", "reservations": ["3FRNFB"]},
+            result=user_obj,
             provenance=lookup_prov,
         ))
         state.provenance_graph.add_event(lookup_prov)
@@ -1527,7 +1589,7 @@ class TestConversationalStateLifecycle:
             rule=Rule.CALL, src_label="lookup", dst_label="check",
             action="get_reservation_details",
             args=("3FRNFB",),
-            result={"reservation_id": "3FRNFB", "origin": "MCO", "destination": "CLT"},
+            result=resv_obj,
             provenance=resv_prov,
         ))
         state.provenance_graph.add_event(resv_prov)
@@ -1542,7 +1604,7 @@ class TestConversationalStateLifecycle:
         state.accumulated_trace.append(TraceEvent(
             rule=Rule.CALL, src_label="check", dst_label="decide",
             action="check_no_flown",
-            args=({"reservation_id": "3FRNFB"},),
+            args=([resv_flight],),
             result=True,
             provenance=check_prov,
         ))

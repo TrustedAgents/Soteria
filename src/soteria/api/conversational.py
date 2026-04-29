@@ -23,6 +23,7 @@ from loguru import logger
 from soteria.api.agent import (
     AgentLoop,
     Telemetry,
+    Timer,
     _ExecutorAgent,
     _var_aware_parse_call,
 )
@@ -165,19 +166,23 @@ class ContextEntry:
     ----------
     value : Any
         The concrete Python value.
-    tag : ``"auto_lookup"`` | ``"execution"``
+    tag : ``"auto_lookup"`` | ``"execution"`` | ``"pvsg_result"``
         How this entry was produced — auto-lookup (read-only pre-planning
-        lookup) or execution (plan PGAS execution).
+        lookup), execution (plan PGAS execution), or pvsg_result (PVSG step).
     provenance : frozenset[str]
         Source variable names this entry derives from (matches the
         ``TraceEvent.provenance`` representation).
     action : str | None
         The tool/action name that last produced this value (if known).
+    subgoal_index : int
+        Which subgoal produced this entry (0-based). Used to scope
+        context visibility across subgoals.
     """
     value: Any
     tag: Literal["auto_lookup", "execution"]
     provenance: frozenset[str] = frozenset()
     action: str | None = None
+    subgoal_index: int = 0
 
 
 @dataclass
@@ -251,6 +256,9 @@ class SoteriaAgentState:
     # remaining sub-goals are queued here.
     pending_subgoals: list[_ConditionalSubgoal] = field(default_factory=list)
 
+    # Completed sub-goal descriptions — prevents re-identification.
+    completed_subgoals: list[str] = field(default_factory=list)
+
     # Active conditional sub-goal (has fallback if primary fails)
     active_conditional: _ConditionalSubgoal | None = None
 
@@ -263,6 +271,13 @@ class SoteriaAgentState:
     # live state don't affect snapshots.  Only populated when
     # ``SoteriaAgent.debug_snapshots`` is True.
     subgoal_snapshots: list[tuple[dict[str, ContextEntry], Any]] = field(default_factory=list)
+
+    # Per-turn wall-clock timer (started at subgoal planning, stopped at _clear_pgas)
+    _turn_timer: Timer | None = None
+
+    # Persistent spec guard for pre-execution checks (prefetch lookups).
+    # Lives across sub-goals; its trace mirrors accumulated_trace.
+    spec_guard: Any = None            # SpecGuard instance
 
     # -- PVSG mode fields (only used when execution_mode == "pvsg") --
     pvsg_spec_guard: Any = None       # SpecGuard instance
@@ -329,8 +344,13 @@ Given the conversation so far and the available tools:
 5. Extract any USER PREFERENCES mentioned (e.g., "use original payment method",
    "prefer the cheaper option", "expedited shipping"). Return these as a JSON dict
    in user_preferences_json.
-6. If there are ADDITIONAL sub-goals after the primary one (e.g., "first do X,
-   then do Y"), list them in additional_subgoals_json as a JSON array.
+6. If there are ADDITIONAL INDEPENDENT sub-goals (e.g., "cancel reservation A AND
+   cancel reservation B", "first do X, then do Y on a DIFFERENT reservation"),
+   list them in additional_subgoals_json as a JSON array.
+   - INDEPENDENT = each can be planned and executed separately
+   - NOT independent = sequential steps on the SAME object (e.g., "upgrade THEN
+     cancel the same reservation" → ONE sub-goal handled by a single plan)
+   - Multiple reservations → each reservation's operation = one sub-goal each
 
 IMPORTANT for follow_up: If is_ready is False, provide a natural, user-friendly
 clarifying question. NEVER mention internal tools, system capabilities, or
@@ -339,6 +359,11 @@ Bad: "The available tools do not include a balance lookup."
 Good: "Could you provide your reservation ID so I can look into that?"
 
 Include all relevant details provided so far in the sub-goal description.
+
+IMPORTANT:
+- Do NOT identify a sub-goal that is already in completed_subgoals.
+- Do NOT add to additional_subgoals_json any sub-goal already in
+  completed_subgoals or pending_subgoals.
 """
 
 _TEXT_REPLY_INSTRUCTIONS = """\
@@ -370,14 +395,15 @@ previous actions, and the available tools, decide which of these applies:
    - fallback_subgoal: the fallback action description (empty if no fallback)
    - fallback_condition: when to trigger fallback (empty if no fallback)
    - user_preferences_json: JSON dict of user preferences mentioned
-   - additional_subgoals_json: JSON array of additional INDEPENDENT requests
-     (NOT intermediate steps like "look up X" — those are part of the plan).
+   - additional_subgoals_json: JSON array of additional INDEPENDENT requests.
+     INDEPENDENT = operations on DIFFERENT objects that can be planned separately
+     (e.g., cancel reservation A AND cancel reservation B → two sub-goals).
+     NOT independent = sequential steps on the SAME object (e.g., upgrade then
+     cancel the SAME reservation → ONE sub-goal, one plan handles both steps).
      Check completed_actions before queuing — do not re-request actions
      whose effects are already visible.
 
-<policy>
-{policy}
-</policy>
+(The domain policy is provided in the system prompt above.)
 """
 
 _ARTICULATE_RESPONSE_INSTRUCTIONS = """\
@@ -458,6 +484,7 @@ class SoteriaAgent:
         debug_snapshots: bool = False,
         execution_mode: Literal["pgas", "pvsg"] = "pgas",
         pvsg_spec_retries: int = 3,
+        supplementary_executor_prompt: str = "",
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -509,14 +536,12 @@ class SoteriaAgent:
         # Execution mode
         self._execution_mode = execution_mode
         self._pvsg_spec_retries = pvsg_spec_retries
+        self._supplementary_executor_prompt = supplementary_executor_prompt
 
         # Executor for PGAS
         self._executor = Executor(lm=executor_lm)
-
-        # Executor for PVSG (created lazily only in pvsg mode)
+        # Executor for PVSG (created lazily in _init_pvsg)
         self._pvsg_executor: PVSGExecutor | None = None
-        if execution_mode == "pvsg":
-            self._pvsg_executor = PVSGExecutor(lm=executor_lm)
 
     # ------------------------------------------------------------------
     # Public API
@@ -524,7 +549,15 @@ class SoteriaAgent:
 
     def init_state(self) -> SoteriaAgentState:
         """Create a fresh agent state with the system prompt baked in."""
-        return SoteriaAgentState(system_prompt=self._system_prompt)
+        from soteria.verify.spec_guard import SpecGuard
+        state = SoteriaAgentState(system_prompt=self._system_prompt)
+        # Estimate system prompt tokens (~4 chars per token heuristic).
+        # Stored once so downstream analysis can dedup across turns.
+        state.telemetry.system_prompt_tokens = len(self._system_prompt) // 4
+        if self.specs:
+            tagged = [(s, False) for s in self.specs]
+            state.spec_guard = SpecGuard(tagged, self.tool_registry)
+        return state
 
     def handle_user_message(
         self,
@@ -614,8 +647,14 @@ class SoteriaAgent:
 
         # Ready to act — reset stall counter
         state.consecutive_stalls = 0
+        return self._plan_and_execute(subgoal, state)
 
-        # Handle conditional sub-goals (with fallback)
+    def _plan_and_execute(
+        self,
+        subgoal: str | _ConditionalSubgoal,
+        state: SoteriaAgentState,
+    ) -> tuple[AgentResponse, SoteriaAgentState]:
+        """Plan and begin execution for a known sub-goal (no extraction)."""
         if isinstance(subgoal, _ConditionalSubgoal):
             logger.info(
                 f"[SoteriaAgent] Conditional sub-goal: primary='{subgoal.primary[:60]}...'"
@@ -634,6 +673,7 @@ class SoteriaAgent:
         state.replan_count = 0
         state.error_counts.clear()
         state.write_cache.clear()
+        state._turn_timer = Timer()
 
         # Pre-fetch: predict which read-only lookups the plan will need
         # and execute them before planning, so the planner can reference
@@ -657,7 +697,15 @@ class SoteriaAgent:
         # cleared). Only reuse if execution context covers all declared
         # input variables — otherwise the plan would start with unbound
         # variables.
-        cache_key = self._plan_cache_key(planning_subgoal)
+        #
+        # PVSG mode: skip the cache entirely.  In PVSG mode each subgoal
+        # description may be superficially similar (both match "cancel") but
+        # require a different plan (e.g., "upgrade then cancel" vs. "cancel
+        # directly").  Reusing a stale cached plan here causes the agent to
+        # repeat the same wrong sequence across subgoals.  The planning LLM
+        # is fast enough that the cache offers little benefit in PVSG mode.
+        _use_cache = (self._execution_mode != "pvsg")
+        cache_key = self._plan_cache_key(planning_subgoal) if _use_cache else None
         cached_plan = self._plan_cache.get(cache_key) if cache_key else None
         if cached_plan is not None:
             ctx_keys = set(state.execution_context.keys())
@@ -693,26 +741,26 @@ class SoteriaAgent:
                         f"[SoteriaAgent] Cached plan template under key '{cache_key}'"
                     )
             except VerificationError as e:
-                # In PVSG mode, tolerate spec failures and proceed with
-                # the last compiled plan.  Well-formedness and adversarial
-                # failures still propagate.
+                # In PVSG mode, always try to recover: the runtime spec
+                # guard will enforce safety.  Use the best compiled plan
+                # if any attempt compiled, otherwise fall back to a
+                # natural language worklist from the raw plan text.
                 _pvsg_recovered = False
-                if (self._execution_mode == "pvsg"
-                        and e.spec not in ("Adversarial", "NoAcceptingState",
-                                           "Well-formedness")):
+                if self._execution_mode == "pvsg":
                     best = self._agent_loop._best_compiled_plan
                     fallback = best or self._agent_loop._last_compiled_plan
                     if fallback is not None:
                         plan = fallback.get("main") or next(iter(fallback.values()))
                         score = self._agent_loop._best_plan_score
                         logger.info(
-                            f"[SoteriaAgent/PVSG] Verification failed ({e.spec}), "
-                            f"using best plan ({score}/{len(self.specs)} specs verified)"
+                            f"[SoteriaAgent/PVSG] Plan error ({e.spec}), "
+                            f"using best compiled plan ({score}/{len(self.specs)} specs verified)"
                         )
                         _pvsg_recovered = True
                     else:
                         # No compiled plan — try natural language worklist
-                        # from the last raw plan string
+                        # from the last raw plan string (even failed attempts
+                        # have plan_str with the LLM's output).
                         last_result = self._agent_loop._last_plan_result
                         raw_str = last_result.plan_str if last_result and hasattr(last_result, 'plan_str') else None
                         if raw_str:
@@ -726,14 +774,7 @@ class SoteriaAgent:
                             plan = None  # signals NL-only mode
 
                 if _pvsg_recovered and plan is not None:
-                    from soteria.verify.verifier import verify_plan_partial
-                    try:
-                        state.pvsg_partial_result = verify_plan_partial(
-                            plan, self.specs,
-                            backend=self._agent_loop.verification_backend,
-                        )
-                    except (VerificationError, RuntimeError):
-                        state.pvsg_partial_result = None
+                    state.pvsg_partial_result = self._agent_loop._best_partial_result
                 elif _pvsg_recovered:
                     state.pvsg_partial_result = None
                 else:
@@ -773,8 +814,10 @@ class SoteriaAgent:
                         logger.info("[SoteriaAgent] Plan all-halting — falling back to text reply")
                         state.subgoal_count -= 1  # undo premature increment
                         state.consecutive_stalls += 1
+                        self._accumulate_failed_planning(state)
                         return self._generate_text_reply(state), state
                     logger.warning(f"[SoteriaAgent] Plan generation failed (non-recoverable): {e}")
+                    self._accumulate_failed_planning(state)
                     resp = AgentResponse(
                         kind=AgentResponseKind.TEXT,
                         text=(
@@ -785,6 +828,7 @@ class SoteriaAgent:
                     return resp, state
             except Exception as e:
                 logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
+                self._accumulate_failed_planning(state)
                 resp = AgentResponse(
                     kind=AgentResponseKind.TEXT,
                     text=(
@@ -841,11 +885,28 @@ class SoteriaAgent:
             f"sigma_types={sigma_types}"
         )
 
-        # Install eval_action that returns the cached result
+        # Install a one-shot eval_action that returns the cached result on the
+        # first call, then reverts to the original.  This prevents an
+        # auto-fire transition (llm_eval / foreach) that fires before the
+        # pending tool-call transition is consumed from inadvertently
+        # receiving the injected result.
+        original_eval = state.pgas.eval_action
+        _consumed = False
+
         if error:
-            state.pgas.eval_action = lambda _f, _a: (None, str(result))
+            _cached_return = (None, str(result))
         else:
-            state.pgas.eval_action = lambda _f, _a: (result, None)
+            _cached_return = (result, None)
+
+        def _one_shot_eval(action, args):
+            nonlocal _consumed
+            if not _consumed:
+                _consumed = True
+                return _cached_return
+            # Subsequent calls fall back to the original eval_action
+            return original_eval(action, args)
+
+        state.pgas.eval_action = _one_shot_eval
 
         # Clear pending
         state.pending_action = None
@@ -1416,12 +1477,11 @@ class SoteriaAgent:
                     event.result,
                 )
 
-        # Build execution context
-        initial_ctx: dict[str, Any] = {}
-        for k, entry in state.execution_context.items():
-            initial_ctx[k] = entry.value
-
-        # Build worklist — from compiled plan or NL fallback
+        # Build worklist — from compiled plan or NL fallback.
+        # Do NOT pass execution_context: _pre_mark_from_context marks
+        # steps DONE by action name alone, ignoring arguments and
+        # staleness.  Steps should only be marked done when the executor
+        # actually executes them via mark_done() during the PVSG loop.
         if plan is None:
             state.pvsg_worklist = None
         else:
@@ -1435,7 +1495,7 @@ class SoteriaAgent:
                 except Exception:
                     pass
             state.pvsg_worklist = Worklist(
-                plan, initial_ctx, state_descs, self.tool_registry,
+                plan, None, state_descs, self.tool_registry,
                 plan_registry=self.plan_registry,
             )
 
@@ -1444,6 +1504,10 @@ class SoteriaAgent:
         if self._pvsg_executor is None:
             self._pvsg_executor = PVSGExecutor(lm=self._executor_lm)
         state.pvsg_executor = self._pvsg_executor
+        # Clear trace from any previous PVSG session so stale history
+        # doesn't cause DSPy formatting issues.  Within a session
+        # (yield-to-user / resume), the trace is preserved.
+        state.pvsg_executor.trace.messages.clear()
 
         # Set static instructions once (objective + tools + policy + unverified specs)
         from soteria.api.pvsg import render_available_tools
@@ -1458,16 +1522,19 @@ class SoteriaAgent:
             available_tools=render_available_tools(self.tool_registry),
             domain_policy=self.policy_desc or "",
             unverified_specs=unverified_text,
+            supplementary_prompt=self._supplementary_executor_prompt,
         )
 
     def _step_until_yield_pvsg(
         self, state: SoteriaAgentState,
     ) -> tuple[AgentResponse, SoteriaAgentState]:
         """PVSG execution loop — propose, guard-check, execute or yield."""
+        from soteria.api.agent import _get_lm, _sum_usage
         from soteria.api.pvsg import render_plan_and_context
 
         max_steps = 50
         max_rejections = self._pvsg_spec_retries
+        _empty_text_only_streak = 0  # consecutive None-tool + empty-text steps
         guard = state.pvsg_spec_guard
         executor = state.pvsg_executor
         worklist = state.pvsg_worklist
@@ -1475,39 +1542,105 @@ class SoteriaAgent:
         feedback = state.pvsg_pending_feedback or ""
         state.pvsg_pending_feedback = ""
 
+        # NOTE: trace is cleared in _init_pvsg when a new session starts.
+        # Within a session (e.g. across yield-to-user / resume cycles),
+        # the trace is preserved so the LLM sees the full conversation.
+
+        # Track executor tokens via LM history
+        exec_lm = _get_lm(executor)
+
+        current_sg = state.subgoal_count
         ctx_values = {
             k: entry.value for k, entry in state.execution_context.items()
         }
+        ctx_scoped = {
+            k: (entry.value, getattr(entry, "subgoal_index", 0))
+            for k, entry in state.execution_context.items()
+        }
+        
 
         nl_worklist = getattr(state, '_pvsg_nl_worklist', None)
-
+        consecutive_text_steps = 0
         for step_num in range(max_steps):
             if plan is not None and worklist is not None:
-                plan_ctx = render_plan_and_context(plan, worklist, ctx_values)
+                plan_ctx = render_plan_and_context(
+                    plan, worklist, ctx_scoped,
+                    current_subgoal_index=current_sg,
+                    subgoal_text=state.current_subgoal or "",
+                )
             else:
                 # NL-only mode: no compiled plan
-                ctx_lines = [f"  {k}: {v}" for k, v in ctx_values.items()]
-                plan_ctx = (
-                    (nl_worklist or "(no plan available)")
-                    + "\n\nExecution context:\n" + "\n".join(ctx_lines)
-                    if ctx_lines else (nl_worklist or "(no plan available)")
-                )
+                current_lines = [
+                    f"  {k}: {v}" for k, (v, sg) in ctx_scoped.items()
+                    if sg == current_sg
+                ]
+                prior_lines = [
+                    f"  {k}: {v}" for k, (v, sg) in ctx_scoped.items()
+                    if sg != current_sg
+                ]
+                ctx_parts = []
+                if current_lines:
+                    ctx_parts.append("Execution context (CURRENT sub-goal):\n" + "\n".join(current_lines))
+                if prior_lines:
+                    ctx_parts.append(
+                        "Execution context (PRIOR sub-goals — reuse ONLY if "
+                        "arguments match, otherwise re-fetch):\n" + "\n".join(prior_lines)
+                    )
+                plan_ctx = (nl_worklist or "(no plan available)")
+                if ctx_parts:
+                    plan_ctx += "\n\n" + "\n\n".join(ctx_parts)
+            exec_hist_start = len(exec_lm.history) if exec_lm else 0
+            step_timer = Timer()
             pred = executor(
                 plan_and_context=plan_ctx,
                 system_msg=feedback,
             )
+            step_timer.stop()
+            self._agent_loop._telemetry.executor_step_times_s.append(step_timer.elapsed)
+            ei, eo = _sum_usage(exec_lm, exec_hist_start)
+            self._agent_loop._telemetry.executor_input_tokens += ei
+            self._agent_loop._telemetry.executor_output_tokens += eo
             feedback = ""
             raw_name = pred.tool_name
-            reasoning = pred.text or ""
+            text = pred.text or ""
 
             if raw_name == "__done__":
-                logger.info(f"[PVSG] Step {step_num}: __done__ — {reasoning}")
-                return self._handle_pvsg_completion(state)
+                logger.info(f"[PVSG] Step {step_num} [signal] __done__ — {text}")
+                return self._handle_pvsg_completion(state, done_text=text)
+
+            if raw_name == "__yield_to_user__":
+                if not text.strip():
+                    feedback = "You called __yield_to_user__ but provided no message. Provide a clear customer-facing question or confirmation prompt."
+                    continue
+                logger.info(f"[PVSG] Step {step_num} [signal] yield to user — {text}")
+                state.messages.append({"role": "assistant", "content": text})
+                resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
+                return resp, state
 
             if raw_name is None or raw_name == "__none__":
-                logger.info(f"[PVSG] Step {step_num}: text-only — {reasoning}")
+                consecutive_text_steps += 1
+                logger.info(f"[PVSG] Step {step_num} [text] "
+                            f"({consecutive_text_steps}/{_TEXT_STEP_THRESHOLD}) — {text}")
+                if consecutive_text_steps < _TEXT_STEP_THRESHOLD:
+                    worklist_open = worklist is not None and not worklist.is_complete()
+                    nl_mode = worklist is None and nl_worklist is not None
+                    if worklist_open or nl_mode:
+                        feedback = (
+                            "[ERROR] Text-only responses are not allowed. "
+                            "You MUST select a tool call NOW. "
+                            "If you need user confirmation, call __yield_to_user__. "
+                            "If the task is finished, call __done__. "
+                            "Otherwise call the next tool in the plan."
+                        )
+                        continue
+                    else:
+                        feedback = "All plan steps are complete. Call __done__ now with a brief closing message to the customer."
+                        continue
                 if pred.text:
+                    _empty_text_only_streak = 0
                     self._flush_pvsg_trace(state)
+                    if state.current_subgoal:
+                        state.completed_subgoals.append(state.current_subgoal)
                     state.pvsg_spec_guard = None
                     state.pvsg_executor = None
                     state.pvsg_worklist = None
@@ -1521,17 +1654,39 @@ class SoteriaAgent:
                             f"next sub-goal: '{next_sg.primary[:80]}...'"
                         )
                         state.current_subgoal = next_sg.primary
-                        return self.handle_user_message(next_sg.primary, state)
+                        return self._plan_and_execute(next_sg, state)
+                    return resp, state
+                # LLM returned no tool and no text — likely a DSPy extraction
+                # failure. After 3 consecutive empty steps, abort immediately
+                # with an explicit reason rather than falling through to the
+                # generic step-limit handling.
+                _empty_text_only_streak += 1
+                if _empty_text_only_streak >= 3:
+                    logger.warning(
+                        f"[PVSG] {_empty_text_only_streak} consecutive empty "
+                        "responses — aborting PVSG (DSPy extraction failure)"
+                    )
+                    self._flush_pvsg_trace(state)
+                    state.pvsg_spec_guard = None
+                    state.pvsg_executor = None
+                    state.pvsg_worklist = None
+                    state.mode = "conversation"
+                    resp = AgentResponse(
+                        kind=AgentResponseKind.TEXT,
+                        text="I'm sorry, I wasn't able to complete your request. Please try again or ask a different question.",
+                    )
+                    state.messages.append({"role": "assistant", "content": resp.text})
                     return resp, state
                 continue
 
+            consecutive_text_steps = 0
             action = raw_name
             named_args = executor.last_named_args or {}
             state.pvsg_named_args = named_args
 
             logger.info(
                 f"[PVSG] Step {step_num}: {action}({named_args})\n"
-                f"  Reasoning: {reasoning}"
+                f"  Reasoning: {text}"
             )
 
             tool_def = self.tool_registry.defs.get(action)
@@ -1551,8 +1706,15 @@ class SoteriaAgent:
                 action, positional_args, self.tool_registry
             )
 
-            # Spec guard pre-check
-            violation = guard.check_proposed_action(action, named_args)
+            # Spec guard pre-check: use coerced args so the trace evaluator
+            # receives properly-typed Pydantic objects instead of raw JSON
+            # dicts.  Without this, _to_z3_value cannot find the Z3 sort for
+            # dict-valued fields (e.g. payment_methods list elements) and the
+            # safety spec silently passes, allowing invalid payment IDs.
+            coerced_named_args = positional_to_named(
+                action, positional_args, self.tool_registry
+            )
+            violation = guard.check_proposed_action(action, coerced_named_args)
             if violation is not None:
                 state.pvsg_rejection_count += 1
                 logger.info(
@@ -1579,22 +1741,22 @@ class SoteriaAgent:
                 logger.info(f"[PVSG]   → yielding to orchestrator")
                 state.pending_action = action
                 state.pending_args = positional_args
+                # Store coerced named args so commit_action in the tool-result
+                # handler also receives properly-typed objects (not raw dicts).
+                state.pvsg_named_args = coerced_named_args
                 return self._yield_tool_call(state, action, positional_args)
 
             # Local tool — execute directly
             result, error = self.tool_registry.eval_action(action, positional_args)
             if error:
                 feedback = f"[ERROR] {action}: {error}"
-                executor.trace.messages.append({
-                    "tool_result": f"ERROR calling {action}: {error}",
-                })
                 logger.info(f"[PVSG]   → ERROR: {error}")
                 continue
 
-            logger.info(f"[PVSG]   → OK: {str(result)[:300]}")
+            logger.info(f"[PVSG]   → [exec] OK: {str(result)[:300]}")
 
-            # Commit to spec guard
-            guard.commit_action(action, named_args, result)
+            # Commit to spec guard (use coerced named args for same reason as pre-check)
+            guard.commit_action(action, coerced_named_args, result)
 
             # Update context with tagged result
             from soteria.api.pvsg import make_tagged_result
@@ -1603,12 +1765,11 @@ class SoteriaAgent:
             ctx_key = f"{action}_result" if n == 1 else f"{action}_result_{n}"
             tagged = make_tagged_result(result, action, named_args, ctx_values)
             ctx_values[ctx_key] = tagged
+            ctx_scoped[ctx_key] = (tagged, current_sg)
             state.execution_context[ctx_key] = ContextEntry(
                 value=tagged, tag="pvsg_result",
+                    subgoal_index=state.subgoal_count,
             )
-            executor.trace.messages.append({
-                "tool_result": f"[RESULT] {action} → {result}",
-            })
             if worklist is not None:
                 worklist.mark_done(action, named_args)
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
@@ -1634,18 +1795,12 @@ class SoteriaAgent:
         if not error and isinstance(result, (dict, list)):
             result = self._coerce_tool_result(action, result)
 
-
-
         guard = state.pvsg_spec_guard
         if error:
             logger.info(f"[PVSG]   → {action} ERROR: {result}")
-            # B1: record error in executor trace
-            state.pvsg_executor.trace.messages.append({
-                "tool_result": f"[ERROR] {action}: {result}",
-            })
             state.pvsg_pending_feedback = f"[ERROR] {action}: {result}"
         else:
-            logger.info(f"[PVSG]   → {action} OK: {str(result)[:300]}")
+            logger.info(f"[PVSG]   → {action} [exec] OK: {str(result)[:300]}")
             guard.commit_action(action, named_args, result)
             state.pvsg_action_call_counts[action] += 1
             n = state.pvsg_action_call_counts[action]
@@ -1655,18 +1810,26 @@ class SoteriaAgent:
             tagged = make_tagged_result(result, action, named_args, ctx_for_tagging)
             state.execution_context[ctx_key] = ContextEntry(
                 value=tagged, tag="pvsg_result",
+                    subgoal_index=state.subgoal_count,
             )
             if state.pvsg_worklist is not None:
                 state.pvsg_worklist.mark_done(action, named_args)
-            state.pvsg_executor.trace.messages.append({
-                "tool_result": f"[RESULT] {action} → {result}",
-            })
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
             state.pvsg_pending_feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"
 
         if in_recovery:
             state.pvsg_in_recovery = False
             return self._handle_pvsg_completion(state)
+
+        # Best-effort hint: if the worklist thinks all steps are done,
+        # nudge the executor to call __done__.  Not sound (skipped steps
+        # aren't tracked) but reduces wasteful text-only loops.
+        wl = state.pvsg_worklist
+        if not error and wl is not None and wl.is_complete():
+            state.pvsg_pending_feedback += (
+                "\n[ALL STEPS DONE] All plan steps are complete. "
+                "Call __done__ with a brief closing message to the customer."
+            )
 
         return self._step_until_yield_pvsg(state)
 
@@ -1690,7 +1853,7 @@ class SoteriaAgent:
             ))
 
     def _handle_pvsg_completion(
-        self, state: SoteriaAgentState,
+        self, state: SoteriaAgentState, done_text: str = "",
     ) -> tuple[AgentResponse, SoteriaAgentState]:
         """Handle PVSG __done__ signal — check liveness with recovery."""
         from soteria.api.pvsg import render_plan_and_context
@@ -1700,10 +1863,12 @@ class SoteriaAgent:
 
         # R3: liveness recovery — give executor additional steps
         if violations and state.pvsg_executor is not None:
+            from soteria.api.agent import _get_lm, _sum_usage
             logger.info(
                 f"[PVSG] {len(violations)} liveness violations, attempting recovery"
             )
             executor = state.pvsg_executor
+            exec_lm = _get_lm(executor)
             worklist = state.pvsg_worklist
             plan = state.plan
             ctx_values = {k: e.value for k, e in state.execution_context.items()}
@@ -1714,11 +1879,19 @@ class SoteriaAgent:
                 hints = "; ".join(
                     f"{v.spec_description}: {v.error}" for v in violations
                 )
-                plan_ctx = render_plan_and_context(plan, worklist, ctx_values)
+                plan_ctx = render_plan_and_context(
+                    plan, worklist, ctx_scoped,
+                    current_subgoal_index=current_sg,
+                    subgoal_text=state.current_subgoal or "",
+                )
+                _rh = len(exec_lm.history) if exec_lm else 0
                 pred = executor(
                     plan_and_context=plan_ctx,
                     system_msg=f"[BLOCKED] LIVENESS UNFULFILLED: {hints}",
                 )
+                _ri, _ro = _sum_usage(exec_lm, _rh)
+                self._agent_loop._telemetry.executor_input_tokens += _ri
+                self._agent_loop._telemetry.executor_output_tokens += _ro
                 if pred.tool_name in ("__done__", None, "__none__"):
                     break
                 action = pred.tool_name
@@ -1749,13 +1922,10 @@ class SoteriaAgent:
                 ctx_values[ctx_key] = tagged
                 state.execution_context[ctx_key] = ContextEntry(
                     value=tagged, tag="pvsg_result",
+                    subgoal_index=state.subgoal_count,
                 )
                 if worklist:
                     worklist.mark_done(action, na)
-                # F4: record in executor trace
-                executor.trace.messages.append({
-                    "tool_result": f"[RESULT] {action} → {result}",
-                })
 
             state.pvsg_recovery_iteration = 0
             violations = guard.check_liveness()
@@ -1766,17 +1936,33 @@ class SoteriaAgent:
 
         self._flush_pvsg_trace(state)
 
+        # Snapshot per-turn telemetry and accumulate (mirrors _clear_pgas).
+        wall_clock = 0.0
+        if state._turn_timer is not None:
+            state._turn_timer.stop()
+            wall_clock = state._turn_timer.elapsed
+            state._turn_timer = None
+        self._agent_loop.telemetry.snapshot_turn(
+            turn_index=state.subgoal_count,
+            subgoal=state.current_subgoal or "",
+            wall_clock_time_s=wall_clock,
+        )
+        state.telemetry.accumulate(self._agent_loop.telemetry)
+
+        if state.current_subgoal:
+            state.completed_subgoals.append(state.current_subgoal)
+
         state.mode = "conversation"
         state.pvsg_spec_guard = None
         state.pvsg_executor = None
         state.pvsg_worklist = None
         state.consecutive_stalls = 0
 
-        text = "Done."
+        text = done_text or "Done."
         if state.pending_subgoals:
             next_sg = state.pending_subgoals.pop(0)
             state.current_subgoal = next_sg.primary
-            return self.handle_user_message(next_sg.primary, state)
+            return self._plan_and_execute(next_sg, state)
 
         resp = AgentResponse(kind=AgentResponseKind.TEXT, text=text)
         state.messages.append({"role": "assistant", "content": text})
@@ -2068,7 +2254,7 @@ class SoteriaAgent:
                 f"next: '{next_sg.primary[:80]}...'"
             )
             state.current_subgoal = next_sg.primary
-            return self.handle_user_message(next_sg.primary, state)
+            return self._plan_and_execute(next_sg, state)
 
         resp = self._articulate_response(state, action_summary)
         return resp, state
@@ -2316,7 +2502,28 @@ class SoteriaAgent:
                 )
         return "\n".join(lines) or "(no actions recorded)"
 
+    def _accumulate_failed_planning(self, state: SoteriaAgentState) -> None:
+        """Snapshot and accumulate planner telemetry after a failed planning phase.
+
+        Called on exception paths where ``make_plan`` raises but no PGAS
+        execution happens — without this, planner token usage from failed
+        retries would be silently dropped.
+        """
+        wall_clock = 0.0
+        if state._turn_timer is not None:
+            state._turn_timer.stop()
+            wall_clock = state._turn_timer.elapsed
+            state._turn_timer = None
+        self._agent_loop.telemetry.snapshot_turn(
+            turn_index=state.subgoal_count,
+            subgoal=state.current_subgoal or "",
+            wall_clock_time_s=wall_clock,
+        )
+        state.telemetry.accumulate(self._agent_loop.telemetry)
+
     def _clear_pgas(self, state: SoteriaAgentState) -> None:
+        if state.current_subgoal:
+            state.completed_subgoals.append(state.current_subgoal)
         # Flush any unaccumulated trace events before clearing.
         if state.pgas_config is not None and state.pgas_config.trace:
             trace = state.pgas_config.trace
@@ -2375,7 +2582,25 @@ class SoteriaAgent:
                     )
                     del state.execution_context[key]
 
-            state.pgas_config.trace.clear()
+            # Reassign a new empty list rather than calling .clear() on the
+            # shared reference held by every SystemConfig in this execution
+            # chain (see _next() in system.py for the shared-reference
+            # contract).  Calling .clear() would retroactively erase trace
+            # events from already-processed configs.
+            state.pgas_config.trace = []
+
+        # Snapshot per-turn telemetry before accumulating into totals.
+        wall_clock = 0.0
+        if state._turn_timer is not None:
+            state._turn_timer.stop()
+            wall_clock = state._turn_timer.elapsed
+            state._turn_timer = None
+        self._agent_loop.telemetry.snapshot_turn(
+            turn_index=state.subgoal_count,
+            subgoal=state.current_subgoal or "",
+            wall_clock_time_s=wall_clock,
+        )
+
         # Accumulate per-subgoal telemetry into the state-level totals.
         state.telemetry.accumulate(self._agent_loop.telemetry)
 
@@ -2501,15 +2726,19 @@ class SoteriaAgent:
 
         tool_descriptions = self._format_tool_list()
         completed_actions = self._format_completed_actions(state)
+        completed_subgoals = [sg for sg in state.completed_subgoals] if state.completed_subgoals else []
+        pending_subgoals = [sg.primary for sg in state.pending_subgoals] if state.pending_subgoals else []
 
-        # Enhanced signature with conditional and preference fields
-        extract = dspy.Predict(
-            dspy.Signature(
-                "conversation: str, available_tools: str, completed_actions: str -> "
+        if not hasattr(self, '_sig_extract_subgoal'):
+            self._sig_extract_subgoal = dspy.Signature(
+                "conversation: str, available_tools: str, completed_actions: str, "
+                "completed_subgoals: list[str], pending_subgoals: list[str] -> "
                 "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
                 "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
                 "user_preferences_json: str, additional_subgoals_json: str",
-            ).with_instructions(
+            )
+        extract = dspy.Predict(
+            self._sig_extract_subgoal.with_instructions(
                 state.system_prompt + "\n\n" + _SUBGOAL_EXTRACTION_INSTRUCTIONS
             ),
         )
@@ -2518,6 +2747,8 @@ class SoteriaAgent:
             result = extract(
                 conversation=conversation,
                 available_tools=tool_descriptions,
+                completed_subgoals=completed_subgoals,
+                pending_subgoals=pending_subgoals,
                 completed_actions=completed_actions,
             )
             is_actionable = str(result.is_actionable).lower() in ("true", "yes", "1")
@@ -2577,8 +2808,15 @@ class SoteriaAgent:
                                 f"sub-goal: '{sg.strip()[:60]}...'"
                             )
                             continue
+                        sg_text = sg.strip()
+                        already_queued = any(
+                            p.primary.lower() == sg_text.lower()
+                            for p in state.pending_subgoals
+                        )
+                        if already_queued:
+                            continue
                         state.pending_subgoals.append(
-                            _ConditionalSubgoal(primary=sg.strip())
+                            _ConditionalSubgoal(primary=sg_text)
                         )
                         queued += 1
                     if queued:
@@ -2635,10 +2873,12 @@ class SoteriaAgent:
 
         conversation = self._format_conversation(state)
 
-        reply_gen = dspy.Predict(
-            dspy.Signature(
+        if not hasattr(self, '_sig_text_reply'):
+            self._sig_text_reply = dspy.Signature(
                 "conversation: str -> reply: str",
-            ).with_instructions(
+            )
+        reply_gen = dspy.Predict(
+            self._sig_text_reply.with_instructions(
                 state.system_prompt + "\n\n" + _TEXT_REPLY_INSTRUCTIONS
             ),
         )
@@ -2676,18 +2916,18 @@ class SoteriaAgent:
         known_context = self._format_context_with_provenance(state)
         tool_descriptions = self._format_tool_list()
 
-        predict = dspy.Predict(
-            dspy.Signature(
+        if not hasattr(self, '_sig_route_and_extract'):
+            self._sig_route_and_extract = dspy.Signature(
                 "conversation: str, known_context: str, available_tools: str -> "
                 "can_answer: bool, reply: str, "
                 "subgoal: str, is_actionable: bool, is_ready: bool, follow_up: str, "
                 "has_fallback: bool, fallback_subgoal: str, fallback_condition: str, "
                 "user_preferences_json: str, additional_subgoals_json: str",
-            ).with_instructions(
+            )
+        predict = dspy.Predict(
+            self._sig_route_and_extract.with_instructions(
                 state.system_prompt + "\n\n"
-                + _COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS.format(
-                    policy=self.policy_desc
-                )
+                + _COMBINED_ROUTE_AND_EXTRACT_INSTRUCTIONS
             ),
             lm=self._executor_lm,
         )
@@ -2875,14 +3115,16 @@ class SoteriaAgent:
 
         known_context = self._format_context_with_provenance(state)
 
-        predict = dspy.Predict(
-            dspy.Signature(
-                "conversation: str, action_summary: str, known_context: str -> reply: str",
-            ).with_instructions(
-                _ARTICULATE_RESPONSE_INSTRUCTIONS.format(policy=self.policy_desc)
-            ),
-            lm=self._executor_lm,
-        )
+        if not hasattr(self, '_predict_articulate_response'):
+            self._predict_articulate_response = dspy.Predict(
+                dspy.Signature(
+                    "conversation: str, action_summary: str, known_context: str -> reply: str",
+                ).with_instructions(
+                    _ARTICULATE_RESPONSE_INSTRUCTIONS.format(policy=self.policy_desc)
+                ),
+                lm=self._executor_lm,
+            )
+        predict = self._predict_articulate_response
 
         try:
             result = predict(
@@ -2947,11 +3189,17 @@ class SoteriaAgent:
     ) -> None:
         """Pre-fetch read-only lookups predicted from the sub-goal description.
 
+        Each candidate lookup is checked against ``state.spec_guard``
+        before execution.  Accepted lookups are committed so subsequent
+        spec checks see correct ordering.  Rejected lookups are silently
+        skipped (the executor will handle them during plan execution).
+
         Analyzes the sub-goal text and existing context to determine which
         lookups the plan will likely need, executes them synchronously, and
         stores the results in execution context.  This saves the planner
         from generating lookup states for data we can obtain in advance.
         """
+
         import json
 
         subgoal_lower = subgoal.lower()
@@ -3001,6 +3249,16 @@ class SoteriaAgent:
             if lookup_key in state.completed_lookups:
                 continue
 
+            # Check spec guard before executing
+            if state.spec_guard is not None:
+                violation = state.spec_guard.check_proposed_action(name, resolvable_args)
+                if violation is not None:
+                    logger.debug(
+                        f"[SoteriaAgent] Prefetch blocked by spec guard: "
+                        f"{name} — {violation.spec_description}"
+                    )
+                    continue
+
             # Execute the lookup
             try:
                 args = named_to_positional(
@@ -3020,6 +3278,10 @@ class SoteriaAgent:
 
             if tool_error is not None:
                 continue
+
+            # Commit to spec guard so subsequent checks see this action
+            if state.spec_guard is not None:
+                state.spec_guard.commit_action(name, resolvable_args, tool_result)
 
             state.completed_lookups.add(lookup_key)
 
@@ -3054,11 +3316,19 @@ class SoteriaAgent:
     ) -> AgentResponse | None:
         """Try to answer the user via read-only tool lookups.
 
+        In PVSG mode this always returns ``None`` so execution falls through
+        to planning.  PVSG plans execute all tool calls through the
+        spec-guarded executor; read-only lookups here would bypass the spec
+        guard and add unguarded events to accumulated_trace.
+
         Invokes up to ``_MAX_READ_ONLY_LOOKUPS`` read-only tools
         synchronously, accumulating results in the execution context.
         Returns a response if the question is answered, or ``None`` to
         fall through to planning.
         """
+        if self._execution_mode == "pvsg":
+            return None
+
         import json
         import dspy
 
@@ -3073,15 +3343,17 @@ class SoteriaAgent:
         for iteration in range(_MAX_READ_ONLY_LOOKUPS):
             known_context = self._format_context_with_provenance(state)
 
-            predict = dspy.Predict(
-                dspy.Signature(
-                    "conversation: str, known_context: str, available_tools: str "
-                    "-> needs_lookup: bool, tool_name: str, tool_args_json: str, reply: str",
-                ).with_instructions(
-                    _READ_ONLY_LOOKUP_INSTRUCTIONS.format(policy=self.policy_desc)
-                ),
-                lm=self._executor_lm,
-            )
+            if not hasattr(self, '_predict_read_only_lookup'):
+                self._predict_read_only_lookup = dspy.Predict(
+                    dspy.Signature(
+                        "conversation: str, known_context: str, available_tools: str "
+                        "-> needs_lookup: bool, tool_name: str, tool_args_json: str, reply: str",
+                    ).with_instructions(
+                        _READ_ONLY_LOOKUP_INSTRUCTIONS.format(policy=self.policy_desc)
+                    ),
+                    lm=self._executor_lm,
+                )
+            predict = self._predict_read_only_lookup
 
             try:
                 result = predict(

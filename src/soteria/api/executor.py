@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import dspy
-from loguru import logger
 
 from soteria.plan.transition import Val, Var
 
@@ -115,6 +114,21 @@ class _PlanStepSignature(dspy.Signature):
 
 _MAX_JSON_RETRIES = 2
 
+# Maximum number of trace entries passed to the LLM as history.
+# Older entries are dropped to limit prompt size.
+_MAX_TRACE_ENTRIES = 10
+
+
+def _windowed_trace(trace: dspy.History) -> dspy.History:
+    """Return a windowed view of the trace for prompt construction."""
+    msgs = trace.messages
+    if len(msgs) <= _MAX_TRACE_ENTRIES:
+        return trace
+    windowed = msgs[-_MAX_TRACE_ENTRIES:]
+    omitted = len(msgs) - _MAX_TRACE_ENTRIES
+    header = {"_note": f"[... {omitted} earlier steps omitted ...]"}
+    return dspy.History(messages=[header] + windowed)
+
 
 class Executor(dspy.Module):
     """
@@ -156,22 +170,18 @@ class Executor(dspy.Module):
         for attempt in range(_MAX_JSON_RETRIES + 1):
             pred = self._predict(
                 plan_context=plan_context,
-                history=self.trace,
+                history=_windowed_trace(self.trace),
                 system_msg=active_system_msg,
                 available_actions=actions_str,
             )
             last_pred = pred
-
-            # Handle None or empty tool_name (model didn't return expected fields)
             if pred.tool_name is None:
-                logger.warning("[Executor] Model returned None for tool_name, treating as text-only")
                 self.trace.messages.append({
                     "plan_context": plan_context,
                     "available_actions": actions_str,
                     **pred,
                 })
                 return ToolCallPrediction(tool_name=None, tool_args=None, text=pred.response or "")
-
             raw_name = pred.tool_name.strip()
 
             if raw_name == "__none__":
@@ -229,6 +239,7 @@ def build_pvsg_static_instructions(
     available_tools: str,
     domain_policy: str = "",
     unverified_specs: str = "",
+    supplementary_prompt: str = "",
 ) -> str:
     """Build the STABLE part of the system prompt (set once per plan)."""
     parts = [
@@ -240,12 +251,51 @@ def build_pvsg_static_instructions(
         "- You may call any available tool, not just those in the plan.",
         "- Use argument values from the execution context as indicated by the plan's argument bindings.",
         "- Follow the plan's ordering when possible.",
+        "",
+        "SEQUENTIAL EXECUTION:",
+        "- Execute steps in strict order. Do NOT pre-evaluate the feasibility of future steps",
+        "  based on the current state. If the user requests 'do X first, then Y', complete X",
+        "  first, then evaluate Y using the updated state after X.",
+        "- Never refuse a future step because the CURRENT state would fail it — the state",
+        "  may change after completing prerequisite steps.",
+        "",
+        "USER CONFIRMATION BEFORE WRITE ACTIONS:",
+        "- Before executing any state-changing action that charges or refunds money",
+        "  (book_reservation, cancel_reservation, update_reservation_flights, update_baggages",
+        "  when adding paid bags), you MUST first yield to the user (tool_name='__yield_to_user__')",
+        "  to present: (1) the exact action to be taken, (2) the specific flights/parameters,",
+        "  (3) the total cost or refund amount, (4) the payment method to be charged.",
+        "  Then wait for the user's explicit confirmation before executing the write action.",
+        "  EXCEPTION: skip this confirmation step if the user's MOST RECENT message explicitly",
+        "  approved the specific action AND all its parameters including cost.",
+        "",
+        "SPEC GUARD — BLOCKED ACTIONS:",
         "- A spec guard enforces POLICY RULES automatically. If it blocks an action:",
         '  * "no call to X found" → you must call X first (ordering requirement)',
         '  * "constraint failed" → a required condition is not met (check the policy)',
         "  Do NOT retry the blocked action. Read the violation, take the prerequisite",
         "  step, or transfer to a human agent.",
+        "",
+        "YIELDING TO USER:",
+        "- Use tool_name='__yield_to_user__' to ask the user a question, present cost details",
+        "  for confirmation, or inform them of a result.",
+        "- Fill user_message with ONLY a clean, direct customer-facing message.",
+        "  No internal reasoning, no policy analysis, no eligibility checklists.",
+        "  Write exactly what you would say to the customer.",
+        "",
+        "TRANSFER TO HUMAN AGENT:",
+        "- Transferring to a human agent is a LAST RESORT. Before transferring, check ALL",
+        "  policy paths that could satisfy the user's request.",
+        "- If the user's request involves multiple steps (e.g., upgrade then cancel),",
+        "  attempt each step in order before concluding the request cannot be fulfilled.",
+        "- Only transfer when no available policy path can satisfy the user's request.",
+        "",
+        "COMPLETION AND SKIPPING:",
         "- When the task is complete, set tool_name to '__done__'.",
+        "- If a plan step's result is already in the execution context",
+        "  WITH THE SAME ARGUMENTS you would pass, SKIP that step.",
+        "  But after any state-changing action (cancel, update, book, exchange,",
+        "  etc.), prior read results may be stale — re-fetch if needed.",
         "",
         "For tool_args_json, pass a JSON object with NAMED arguments using ACTUAL VALUES",
         "from the execution context — NOT variable names from the plan.",
@@ -265,29 +315,48 @@ def build_pvsg_static_instructions(
             unverified_specs,
         ])
     parts.extend(["", "═══ AVAILABLE TOOLS ═══", available_tools])
+    if supplementary_prompt:
+        parts.extend(["", "═══ ADDITIONAL INSTRUCTIONS ═══", supplementary_prompt])
     return "\n".join(parts)
 
 
 class _PVSGStepSignature(dspy.Signature):
     """One step of a spec-guarded executor using the plan as guidance."""
 
-    task: str = dspy.InputField(
-        desc="The task objective and available tools."
-    )
     plan_and_context: str = dspy.InputField(
         desc="Current plan worklist and execution context."
     )
     feedback: str = dspy.InputField(
-        desc="Result or error from the previous step. Empty on first step."
+        desc="[RESULT], [BLOCKED], or [ERROR] from the previous step. Empty on first step."
     )
-    reasoning: str = dspy.OutputField(
-        desc="Step-by-step reasoning about what to do next."
+    history: dspy.History = dspy.InputField(
+        desc="Interaction history so far."
     )
     tool_name: str = dspy.OutputField(
-        desc="Name of the tool to call, or '__done__' if task is complete."
+        desc=(
+            "Name of the tool to call next.  "
+            "Use '__done__' when the task is complete.  "
+            "Use '__yield_to_user__' to send a message to the user and wait for their reply.  "
+            "Use '__none__' for a text-only response."
+        )
     )
     tool_args_json: str = dspy.OutputField(
-        desc="JSON object of arguments for the tool, or '{}' if done."
+        desc=(
+            "JSON object of NAMED arguments for the tool.  "
+            "Example: {\"user_id\": \"usr_123\", \"amount\": 50}"
+        )
+    )
+    user_message: str = dspy.OutputField(
+        desc=(
+            "Customer-facing message shown to the user. Fill this field when:\n"
+            "- tool_name is '__yield_to_user__': the question or cost-confirmation message.\n"
+            "- tool_name is '__done__': a brief, friendly completion summary (e.g. 'Your "
+            "reservation has been updated.').\n"
+            "- tool_name is '__none__': an explanation of what happened or what you need "
+            "from the user.\n"
+            "Write exactly what you would say to the customer — no internal analysis, no "
+            "policy reasoning, no eligibility checklists. Leave EMPTY for all tool calls."
+        )
     )
 
 
@@ -304,8 +373,7 @@ class PVSGExecutor(dspy.Module):
         self._predict = dspy.Predict(_PVSGStepSignature)
         if lm is not None:
             self._predict.lm = lm
-        self.trace: list[dict] = []
-        self._task_instructions = ""
+        self.trace = dspy.History(messages=[])
 
     def set_static_instructions(
         self,
@@ -313,15 +381,15 @@ class PVSGExecutor(dspy.Module):
         available_tools: str,
         domain_policy: str = "",
         unverified_specs: str = "",
+        supplementary_prompt: str = "",
     ) -> None:
         instructions = build_pvsg_static_instructions(
             task_objective, available_tools, domain_policy,
-            unverified_specs,
+            unverified_specs, supplementary_prompt,
         )
         self._predict.signature = self._predict.signature.with_instructions(
             instructions
         )
-        self._task_instructions = instructions
 
     def forward(
         self,
@@ -330,56 +398,47 @@ class PVSGExecutor(dspy.Module):
         **_kwargs,
     ) -> ToolCallPrediction:
         active_feedback = system_msg
-        none_retries = 0
-        max_none_retries = 2  # Retry up to 2 times if tool_name is None
-
         for attempt in range(_MAX_JSON_RETRIES + 1):
             pred = self._predict(
-                task=self._task_instructions,
                 plan_and_context=plan_and_context,
                 feedback=active_feedback,
+                history=_windowed_trace(self.trace),
             )
 
-            # Handle None or empty tool_name (model didn't return expected fields)
-            if pred.tool_name is None:
-                none_retries += 1
-                if none_retries <= max_none_retries:
-                    logger.warning(f"[PVSGExecutor] Model returned None for tool_name (retry {none_retries}/{max_none_retries})")
-                    active_feedback = (
-                        "You must provide a tool_name. Either:\n"
-                        "1. Name a tool from the available tools list\n"
-                        "2. Use '__done__' if the task is complete\n"
-                        "Please try again with a valid tool_name."
-                    )
-                    continue
-                # After retries exhausted, treat as done
-                logger.warning("[PVSGExecutor] Model returned None for tool_name after retries, treating as done")
-                self.trace.append({"pred": str(pred)})
-                return ToolCallPrediction(
-                    tool_name="__done__",
-                    tool_args=None,
-                    text=getattr(pred, "reasoning", "") or "",
-                )
+            # DSPy's ChatAdapter formats each history message as a user/assistant
+            # pair: user turn = input fields, assistant turn = output fields.
+            # Include both input and output fields so the user turn is not empty.
+            def _trace_entry(p):
+                return {
+                    "plan_and_context": plan_and_context,
+                    "feedback": active_feedback,
+                    **dict(p),
+                }
 
+            if pred.tool_name is None:
+                self.trace.messages.append(_trace_entry(pred))
+                text = getattr(pred, 'user_message', None) or ""
+                return ToolCallPrediction(tool_name=None, tool_args=None, text=text)
             raw_name = pred.tool_name.strip()
 
-            if raw_name in ("__none__", "__done__"):
-                self.trace.append({"tool_name": raw_name, "reasoning": getattr(pred, "reasoning", "")})
+            if raw_name in ("__none__", "__done__", "__yield_to_user__"):
+                self.trace.messages.append(_trace_entry(pred))
+                text = getattr(pred, 'user_message', None) or ""
                 return ToolCallPrediction(
-                    tool_name=raw_name if raw_name == "__done__" else None,
+                    tool_name=raw_name if raw_name != "__none__" else None,
                     tool_args=None,
-                    text=getattr(pred, "reasoning", ""),
+                    text=text,
                 )
 
             try:
                 args_dict: dict[str, Any] = json.loads(pred.tool_args_json)
                 if not isinstance(args_dict, dict):
                     raise ValueError("Expected a JSON object (e.g. {\"key\": \"value\"})")
-                self.trace.append({"tool_name": raw_name, "args": args_dict, "reasoning": getattr(pred, "reasoning", "")})
+                self.trace.messages.append(_trace_entry(pred))
                 return ToolCallPrediction(
                     tool_name=raw_name,
                     tool_args=tuple(args_dict.values()),
-                    text=getattr(pred, "reasoning", ""),
+                    text=getattr(pred, 'user_message', None) or "",
                 )
             except (json.JSONDecodeError, ValueError) as exc:
                 if attempt < _MAX_JSON_RETRIES:
@@ -389,9 +448,9 @@ class PVSGExecutor(dspy.Module):
                         f'{{\"param_name\": \"value\"}}.'
                     )
                     continue
-                self.trace.append({"error": str(exc)})
+                self.trace.messages.append(_trace_entry(pred))
                 return ToolCallPrediction(
-                    tool_name=None, tool_args=None, text=getattr(pred, "reasoning", "")
+                    tool_name=None, tool_args=None, text=getattr(pred, 'user_message', None) or ""
                 )
 
         return ToolCallPrediction(tool_name=None, tool_args=None, text="")
@@ -399,7 +458,12 @@ class PVSGExecutor(dspy.Module):
     @property
     def last_named_args(self) -> dict[str, Any] | None:
         """Return the named args dict from the last prediction, if any."""
-        if not self.trace:
+        if not self.trace.messages:
             return None
-        last = self.trace[-1]
-        return last.get("args")
+        last = self.trace.messages[-1]
+        raw = last.get("tool_args_json", "")
+        try:
+            d = json.loads(raw)
+            return d if isinstance(d, dict) else None
+        except Exception:
+            return None

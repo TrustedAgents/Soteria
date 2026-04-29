@@ -179,15 +179,33 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
                     result=result_val, error=is_error, state=inner,
                 )
             else:
-                # User message during execution — this shouldn't happen
-                # in normal operation since _clear_pgas is called before
-                # surfacing text.  If it does, just acknowledge and
-                # continue stepping the current plan.
-                inner.messages.append({"role": "user", "content": _extract_user_text(message) or ""})
-                resp = AgentResponse(
-                    kind=AgentResponseKind.TEXT,
-                    text="I understand. Let me continue working on your request.",
-                )
+                # User message during execution — the agent yielded to
+                # ask the user a question.  Feed the reply as context
+                # and resume execution.
+                user_text = _extract_user_text(message) or ""
+                inner.messages.append({"role": "user", "content": user_text})
+                if inner.pvsg_spec_guard is not None:
+                    inner.pvsg_pending_feedback = f"[USER REPLY] {user_text}"
+                    # Persist the assistant→user exchange in execution_context
+                    # so it survives across sessions (trace is cleared per session).
+                    last_assistant = ""
+                    for m in reversed(inner.messages):
+                        if m.get("role") == "assistant":
+                            last_assistant = m.get("content", "")
+                            break
+                    from soteria.api.conversational import ContextEntry
+                    n = sum(1 for k in inner.execution_context if k.startswith("user_exchange"))
+                    inner.execution_context[f"user_exchange_{n + 1}"] = ContextEntry(
+                        value={"agent_asked": last_assistant, "user_replied": user_text},
+                        tag="user_reply",
+                        subgoal_index=inner.subgoal_count,
+                    )
+                    resp, inner = self._agent._step_until_yield_pvsg(inner)
+                else:
+                    resp = AgentResponse(
+                        kind=AgentResponseKind.TEXT,
+                        text="I understand. Let me continue working on your request.",
+                    )
         else:
             # Extract user text and forward to agent
             user_text = _extract_user_text(message)
@@ -246,6 +264,7 @@ def make_soteria_agent_factory(
     debug_snapshots: bool = False,
     execution_mode: str = "pgas",
     pvsg_spec_retries: int = 3,
+    supplementary_executor_prompt: str = "",
 ) -> Callable:
     """Create a factory for :class:`Tau2SoteriaAgent`.
 
@@ -280,6 +299,7 @@ def make_soteria_agent_factory(
             debug_snapshots=debug_snapshots,
             execution_mode=execution_mode,
             pvsg_spec_retries=pvsg_spec_retries,
+            supplementary_executor_prompt=supplementary_executor_prompt,
         )
         return Tau2SoteriaAgent(
             tools=tools,

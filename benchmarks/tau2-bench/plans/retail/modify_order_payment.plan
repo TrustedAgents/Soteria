@@ -1,5 +1,5 @@
 def modify_order_payment(email: str, first_name: str, last_name: str, zip: str, order_id: str) -> Outputs(modify_result=Order):
-    requires(order_id != '')
+    requires(order_id != '' and order_id.startswith('#'))
 
     @state
     def authenticate():
@@ -15,6 +15,14 @@ def modify_order_payment(email: str, first_name: str, last_name: str, zip: str, 
     @state
     def validate_auth():
         if user_id != '':
+            user = call(get_user_details, user_id)
+            goto(check_ownership)
+        else:
+            goto(not_allowed)
+
+    @state
+    def check_ownership():
+        if order_id in [oid for oid in user.orders]:
             goto(lookup_order)
         else:
             goto(not_allowed)
@@ -27,7 +35,6 @@ def modify_order_payment(email: str, first_name: str, last_name: str, zip: str, 
     @state
     def check_status():
         if order.status == 'pending' and order.user_id == user_id and order.status != 'cancelled' and order.status != 'exchange requested' and order.status != 'return requested':
-            user = call(get_user_details, user_id)
             goto(select_payment)
         else:
             goto(not_allowed)

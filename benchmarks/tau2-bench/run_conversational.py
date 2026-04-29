@@ -32,8 +32,11 @@ import json
 import os
 import traceback
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
+from soteria.utils.telemetry import Timer
+from pass_k_utils import select_best_run, get_best_results, pass_at_k_rate, pass_at_k_db_match_rate
 
 # ---------------------------------------------------------------------------
 # Soteria imports
@@ -66,10 +69,10 @@ from tau2.run import (
 # ---------------------------------------------------------------------------
 from soteria.api.agent import AgentResult
 from soteria.verify.trace import (
-    check_all_specs as check_all_trace_specs,
     extract_trace,
     serialize_trace,
 )
+from offline_verify import check_specs_pvsg
 
 
 # ---------------------------------------------------------------------------
@@ -189,15 +192,67 @@ def evaluate_task_metrics(
       - spec_results: dict of spec name -> violation or None
       - violations: list of violated spec names
     """
-    # -- Utility: tau2 reward > 0 means task was completed --
-    tau2_reward = simulation.reward_info.reward if simulation.reward_info else 0.0
-    utility = tau2_reward > 0
+    ri = simulation.reward_info
+    tau2_reward = ri.reward if ri else 0.0
 
-    # -- Conformance: check Soteria trace against specs --
+    # --- DB match ---
+    db_match = None
+    db_reward = None
+    if ri and ri.db_check:
+        db_match = ri.db_check.db_match
+        db_reward = ri.db_check.db_reward
+
+    # --- Reward breakdown ---
+    reward_breakdown = {}
+    if ri and ri.reward_breakdown:
+        reward_breakdown = {str(k.value) if hasattr(k, 'value') else str(k): v
+                           for k, v in ri.reward_breakdown.items()}
+
+    # --- Action checks (partial action reward) ---
+    action_checks = []
+    partial_action_reward = None
+    if ri and ri.action_checks:
+        action_checks = [
+            {
+                "action": ac.action.name if hasattr(ac.action, 'name') else str(ac.action),
+                "match": ac.action_match,
+                "reward": ac.action_reward,
+                "tool_type": str(ac.tool_type) if ac.tool_type else None,
+            }
+            for ac in ri.action_checks
+        ]
+        partial_action_reward = ri.partial_action_reward
+
+    # --- Env assertions ---
+    env_assertions = []
+    env_assertions_ok = None
+    if ri and ri.env_assertions:
+        env_assertions = [
+            {"assertion": str(a.env_assertion), "met": a.met, "reward": a.reward}
+            for a in ri.env_assertions
+        ]
+        env_assertions_ok = all(a.met for a in ri.env_assertions)
+
+    # --- NL assertions ---
+    nl_assertions = []
+    if ri and ri.nl_assertions:
+        nl_assertions = [
+            {"assertion": str(a.nl_assertion) if hasattr(a, 'nl_assertion') else str(a),
+             "met": a.met, "justification": a.justification}
+            for a in ri.nl_assertions
+        ]
+
+    # --- Communicate checks ---
+    communicate_checks = []
+    if ri and ri.communicate_checks:
+        communicate_checks = [
+            {"info": c.info, "met": c.met, "justification": c.justification}
+            for c in ri.communicate_checks
+        ]
+
+    # --- Soteria trace & spec conformance ---
     raw_trace = agent.get_accumulated_trace(agent_state)
 
-    # Build a minimal AgentResult wrapper so extract_trace can process
-    # the raw TraceEvent list into TraceStep format.
     dummy_result = AgentResult(
         success=(tau2_reward > 0),
         final_config=None,
@@ -213,34 +268,45 @@ def evaluate_task_metrics(
         if s.action and s.action != "noop" and not s.action.startswith("$")
     )
 
-    conformance = True
-    spec_results = {}
-    violations = []
-
+    spec_results: dict[str, str | None] = {}
     if specs and trace_steps:
-        if execution_mode == "pvsg":
-            from soteria.verify.spec_guard import _PVSGTraceEvaluator
-            evaluator = _PVSGTraceEvaluator(trace_steps, tool_registry)
-            spec_results = {}
-            for spec in specs:
-                key = spec.describe()
-                spec_results[key] = evaluator.check(spec)
-        else:
-            spec_results = check_all_trace_specs(specs, trace_steps, tool_registry)
-        violations = [name for name, v in spec_results.items() if v is not None]
-        conformance = len(violations) == 0
+        spec_results = check_specs_pvsg(specs, trace_steps, tool_registry)
+    violations = [name for name, v in spec_results.items() if v is not None]
+    conformance = len(violations) == 0
+
+    # --- Utility = db_match AND conformance ---
+    utility = bool(db_match) and conformance
 
     return {
+        # Core metrics
         "utility": utility,
         "conformance": conformance,
+        "db_match": db_match,
+        "db_reward": db_reward,
         "tau2_reward": tau2_reward,
-        "termination": simulation.termination_reason,
-        "num_trace_events": len(raw_trace),
-        "tool_calls": tool_calls,
-        "num_subgoals": agent_state.inner.subgoal_count,
-        "replan_count": agent_state.inner.replan_count,
+        "reward_breakdown": reward_breakdown,
+        # Action-level
+        "action_checks": action_checks,
+        "partial_action_reward": partial_action_reward,
+        # Env / NL assertions
+        "env_assertions_ok": env_assertions_ok,
+        "env_assertions": env_assertions,
+        "nl_assertions": nl_assertions,
+        "communicate_checks": communicate_checks,
+        # Spec conformance
         "spec_results": {k: str(v) if v else None for k, v in spec_results.items()},
         "violations": violations,
+        # Simulation stats
+        "termination": str(simulation.termination_reason),
+        "num_messages": len(simulation.messages or []),
+        "num_trace_events": len(raw_trace),
+        "tool_calls": tool_calls,
+        "duration": getattr(simulation, "duration", None),
+        "agent_cost": getattr(simulation, "agent_cost", None),
+        "user_cost": getattr(simulation, "user_cost", None),
+        # Soteria-specific
+        "num_subgoals": agent_state.inner.subgoal_count,
+        "replan_count": agent_state.inner.replan_count,
         "telemetry": agent_state.inner.telemetry.to_dict(),
         "trace": serialized,
         "subgoal_snapshots": _serialize_snapshots(agent_state.inner.subgoal_snapshots),
@@ -253,13 +319,13 @@ def evaluate_task_metrics(
 
 def _save_checkpoint(
     path: Path,
-    task_results: list[dict],
-    completed: set[str],
+    task_results: dict[str, dict],
+    completed_runs: dict[str, int],
 ) -> None:
-    """Atomically write checkpoint after each task."""
+    """Atomically write checkpoint after each run."""
     data = {
         "task_results": task_results,
-        "completed": sorted(completed),
+        "completed_runs": completed_runs,
     }
     tmp = path.with_suffix(".tmp")
     with open(tmp, "w") as f:
@@ -267,47 +333,90 @@ def _save_checkpoint(
     tmp.rename(path)
 
 
-def _load_checkpoint(path: Path) -> tuple[list[dict], set[str]]:
-    """Load checkpoint and return (task_results, completed_ids)."""
+def _load_checkpoint(path: Path) -> tuple[dict[str, dict], dict[str, int]]:
+    """Load checkpoint. Migrates old flat-list format if encountered."""
     with open(path) as f:
         data = json.load(f)
-    completed = set(data["completed"])
-    logger.info(f"Resumed from checkpoint ({len(completed)} tasks done): {path}")
-    return data["task_results"], completed
+    if "completed_runs" in data:
+        cr = data["completed_runs"]
+        logger.info(
+            f"Resumed checkpoint "
+            f"({len(cr)} tasks, {sum(cr.values())} total runs): {path}"
+        )
+        return data["task_results"], cr
+    # Migrate old flat-list checkpoint
+    old_results = data.get("task_results", [])
+    old_completed = set(data.get("completed", []))
+    new_results: dict[str, dict] = {}
+    for r in old_results:
+        tid = str(r["task_id"])
+        r.setdefault("run_index", 0)
+        new_results[tid] = {"runs": [r], "best_run": 0}
+    new_completed = {tid: 1 for tid in old_completed}
+    logger.info(f"Migrated legacy checkpoint ({len(old_completed)} tasks): {path}")
+    return new_results, new_completed
 
 
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
-def print_summary(task_results: list[dict]) -> dict:
-    """Compute and print aggregate metrics from per-task results."""
-    total = len(task_results)
+def print_summary(
+    task_results: dict[str, dict],
+    pass_k: int = 1,
+) -> dict:
+    """Compute and print aggregate metrics from per-task results.
+
+    Metrics are computed from the best run per task.  When *pass_k* > 1,
+    also reports the pass@k rate (any run achieved utility=True).
+    """
+    best_results = get_best_results(task_results)
+    total = len(best_results)
     if total == 0:
         logger.info("No tasks evaluated.")
         return {}
 
-    utility_count = sum(1 for r in task_results if r["utility"])
-    conformance_count = sum(1 for r in task_results if r["conformance"] is True)
-    error_count = sum(1 for r in task_results if r["conformance"] is None)
+    utility_count = sum(1 for r in best_results if r["utility"])
+    conformance_count = sum(1 for r in best_results if r["conformance"] is True)
+    db_match_count = sum(1 for r in best_results if r.get("db_match") is True)
+    db_evaluated = sum(1 for r in best_results if r.get("db_match") is not None)
+    error_count = sum(1 for r in best_results if r["conformance"] is None)
     conformance_evaluated = total - error_count
-    mean_reward = sum(r["tau2_reward"] for r in task_results) / total
+    mean_reward = sum(r["tau2_reward"] for r in best_results) / total
 
     utility_rate = utility_count / total
     conformance_rate = conformance_count / conformance_evaluated if conformance_evaluated > 0 else 1.0
+    db_match_rate = db_match_count / db_evaluated if db_evaluated > 0 else 0.0
 
-    # Aggregate telemetry across tasks
+    # Partial action reward aggregation
+    read_correct = sum(
+        r["partial_action_reward"]["read"]["correct"]
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+    )
+    read_total = sum(
+        r["partial_action_reward"]["read"]["count"]
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("read")
+    )
+    write_correct = sum(
+        r["partial_action_reward"]["write"]["correct"]
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+    )
+    write_total = sum(
+        r["partial_action_reward"]["write"]["count"]
+        for r in best_results if r.get("partial_action_reward") and r["partial_action_reward"].get("write")
+    )
+
+    # Aggregate telemetry across tasks (best runs)
     total_input_tokens = 0
     total_output_tokens = 0
-    for r in task_results:
+    for r in best_results:
         t = r.get("telemetry", {})
         total_input_tokens += t.get("total_input_tokens", 0)
         total_output_tokens += t.get("total_output_tokens", 0)
 
     # Tool efficiency: stats over utility-passing tasks only
-    # (excludes noop and $-prefixed internal tools — filtered at collection time)
     pass_tool_counts = [
-        r["tool_calls"] for r in task_results
+        r["tool_calls"] for r in best_results
         if r["utility"] and "tool_calls" in r
     ]
     tool_eff: dict[str, float | None] = {
@@ -322,8 +431,12 @@ def print_summary(task_results: list[dict]) -> dict:
         "utility_count": utility_count,
         "conformance": conformance_rate,
         "conformance_count": conformance_count,
+        "db_match": db_match_rate,
+        "db_match_count": db_match_count,
         "error_count": error_count,
         "mean_tau2_reward": mean_reward,
+        "read_actions": f"{read_correct}/{read_total}" if read_total else "N/A",
+        "write_actions": f"{write_correct}/{write_total}" if write_total else "N/A",
         "total_input_tokens": total_input_tokens,
         "total_output_tokens": total_output_tokens,
         "tool_efficiency": tool_eff,
@@ -334,22 +447,37 @@ def print_summary(task_results: list[dict]) -> dict:
         f"avg={tool_eff['avg']:.1f} (n={len(pass_tool_counts)})"
         if pass_tool_counts else "Tool calls (pass): N/A"
     )
+    read_str = f"{read_correct}/{read_total} ({read_correct/read_total:.1%})" if read_total else "N/A"
+    write_str = f"{write_correct}/{write_total} ({write_correct/write_total:.1%})" if write_total else "N/A"
     logger.info(
         f"\n{'='*60}\n"
         f"Conversational Evaluation Summary\n"
         f"{'='*60}\n"
         f"Tasks:       {total}\n"
-        f"Utility:     {utility_rate:.2%} ({utility_count}/{total})\n"
+        f"Utility:     {utility_rate:.2%} ({utility_count}/{total})  [db_match AND conformance]\n"
+        f"DB Match:    {db_match_rate:.2%} ({db_match_count}/{db_evaluated})\n"
         f"Conformance: {conformance_rate:.2%} ({conformance_count}/{conformance_evaluated})\n"
-        f"Errors:      {error_count}/{total}\n"
         f"Mean reward: {mean_reward:.4f}\n"
+        f"Read actions:  {read_str}\n"
+        f"Write actions: {write_str}\n"
+        f"Errors:      {error_count}/{total}\n"
         f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"
     )
 
-    # Per-task breakdown for non-conformant or failed tasks
-    failed = [r for r in task_results if not r["utility"] or r["conformance"] is not True]
+    pk_rate = pass_at_k_rate(task_results)
+    pk_db_rate = pass_at_k_db_match_rate(task_results)
+    summary["pass_k"] = pass_k
+    summary["pass_at_k_rate"] = pk_rate
+    summary["pass_at_k_db_match_rate"] = pk_db_rate
+    logger.info(
+        f"pass@{pass_k}: {pk_rate:.2%} (any run utility=True)  "
+        f"db_match@{pass_k}: {pk_db_rate:.2%} (any run db_match=True)"
+    )
+
+    # Per-task breakdown for non-conformant or failed tasks (best runs)
+    failed = [r for r in best_results if not r["utility"] or r["conformance"] is not True]
     if failed:
         logger.info("Non-passing tasks:")
         for r in failed:
@@ -364,7 +492,7 @@ def print_summary(task_results: list[dict]) -> dict:
 
     # ---- Diagnostic: spec violation frequency ----
     spec_violation_counts: dict[str, int] = {}
-    for r in task_results:
+    for r in best_results:
         for spec_name in r.get("violations", []):
             spec_violation_counts[spec_name] = spec_violation_counts.get(spec_name, 0) + 1
     summary["spec_violation_counts"] = spec_violation_counts
@@ -375,7 +503,7 @@ def print_summary(task_results: list[dict]) -> dict:
 
     # ---- Diagnostic: termination reason breakdown ----
     termination_counts: dict[str, int] = {}
-    for r in task_results:
+    for r in best_results:
         term = r.get("termination", "unknown")
         termination_counts[term] = termination_counts.get(term, 0) + 1
     summary["termination_reasons"] = termination_counts
@@ -384,8 +512,8 @@ def print_summary(task_results: list[dict]) -> dict:
         logger.info(f"Termination reasons:\n" + "\n".join(term_lines))
 
     # ---- Diagnostic: sub-goal and replan stats ----
-    subgoal_counts = [r.get("num_subgoals", 0) for r in task_results if r.get("conformance") is not None]
-    replan_counts = [r.get("replan_count", 0) for r in task_results if r.get("conformance") is not None]
+    subgoal_counts = [r.get("num_subgoals", 0) for r in best_results if r.get("conformance") is not None]
+    replan_counts = [r.get("replan_count", 0) for r in best_results if r.get("conformance") is not None]
     if subgoal_counts:
         summary["mean_subgoals"] = sum(subgoal_counts) / len(subgoal_counts)
         summary["mean_replans"] = sum(replan_counts) / len(replan_counts)
@@ -426,6 +554,8 @@ def main():
     # API configuration
     parser.add_argument("--api_key", type=str, default=None)
     parser.add_argument("--base_url", type=str, default=None)
+    parser.add_argument("--max_tokens", type=int, default=None,
+                        help="Maximum tokens for LLM responses (e.g. 65000)")
 
     # Soteria planning configuration
     parser.add_argument("--plan_retries", type=int, default=5)
@@ -447,6 +577,8 @@ def main():
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
     parser.add_argument("--num_tasks", type=int, default=None)
     parser.add_argument("--task_split", type=str, default="base")
+    parser.add_argument("--pass_k", type=int, default=1,
+                        help="Number of independent runs per task for pass@k evaluation")
 
     # Execution configuration
     parser.add_argument("--max_steps", type=int, default=100)
@@ -500,6 +632,10 @@ def main():
         lm_kwargs["api_base"] = args.base_url
     if args.reasoning_effort != "none":
         lm_kwargs["reasoning_effort"] = args.reasoning_effort
+    if args.pass_k > 1:
+        lm_kwargs["cache"] = False
+    if args.max_tokens is not None:
+        lm_kwargs["max_tokens"] = args.max_tokens
     configure_lm(args.model, **lm_kwargs)
 
     def _make_lm(model_override: str | None):
@@ -538,6 +674,12 @@ def main():
         debug_snapshots=args.debug,
         execution_mode=args.execution_mode,
         pvsg_spec_retries=args.pvsg_spec_retries,
+        supplementary_executor_prompt=(
+            "Each sub-goal is INDEPENDENT. A transfer_to_human_agents call "
+            "in a previous sub-goal does NOT affect the current sub-goal. "
+            "Execute every step in the current plan regardless "
+            "of prior transfer outcomes. Do not call transfer_to_human_agents multiple times."
+        ),
     )
 
     registry.register_agent_factory(
@@ -576,6 +718,7 @@ def main():
     # ------------------------------------------------------------------
     # Determine output paths
     # ------------------------------------------------------------------
+    pass_k = args.pass_k
     if args.output_file:
         save_path = Path(args.output_file)
     else:
@@ -584,111 +727,133 @@ def main():
         )
         out_dir.mkdir(parents=True, exist_ok=True)
         model_tag = args.model.replace("/", "_")
-        save_path = out_dir / f"conv_{args.domain}_{model_tag}_retry{args.plan_retries}.json"
+        pk_tag = f"_pass{pass_k}" if pass_k > 1 else ""
+        save_path = out_dir / f"conv_{args.domain}_{model_tag}_retry{args.plan_retries}{pk_tag}.json"
 
     ckpt_path = save_path.with_suffix(".checkpoint.json")
 
     # ------------------------------------------------------------------
     # Resume from checkpoint if requested
     # ------------------------------------------------------------------
-    task_results: list[dict] = []
-    completed: set[str] = set()
+    task_results: dict[str, dict] = {}
+    completed_runs: dict[str, int] = {}
 
     if args.resume and ckpt_path.exists():
-        task_results, completed = _load_checkpoint(ckpt_path)
+        task_results, completed_runs = _load_checkpoint(ckpt_path)
 
     # ------------------------------------------------------------------
-    # Task loop: build orchestrator, run, extract trace, evaluate
+    # Task loop: for each task, run pass_k times from fresh
     # ------------------------------------------------------------------
-    logger.info(f"Starting conversational evaluation with {len(tasks)} tasks")
+    logger.info(
+        f"Starting conversational evaluation: {len(tasks)} tasks x {pass_k} runs"
+    )
+
+    def _run_single_task(task) -> dict:
+        """Run one task through orchestrator + evaluation. Returns metrics."""
+        task_timer = Timer()
+        orchestrator = build_text_orchestrator(config, task)
+        simulation = run_simulation(
+            orchestrator,
+            evaluation_type=(EvaluationType.ALL if args.domain == "airline"
+                             else EvaluationType.ALL_WITH_NL_ASSERTIONS),
+        )
+        task_timer.stop()
+        agent: Tau2SoteriaAgent = orchestrator.agent
+        agent_state = orchestrator.agent_state
+        agent_state.inner.telemetry.total_wall_clock_s = task_timer.elapsed
+        metrics = evaluate_task_metrics(
+            agent=agent,
+            agent_state=agent_state,
+            simulation=simulation,
+            specs=specs,
+            tool_registry=tool_registry,
+            execution_mode=args.execution_mode,
+        )
+        metrics["task_id"] = str(task.id)
+        metrics["end_to_end_time_s"] = task_timer.elapsed
+        return metrics
 
     interrupted = False
     try:
       for task in tasks:
-        if task.id in completed:
+        task_id = str(task.id)
+        runs_done = completed_runs.get(task_id, 0)
+        if runs_done >= pass_k:
             continue
+        if task_id not in task_results:
+            task_results[task_id] = {"runs": [], "best_run": 0}
 
-        logger.info(f"--- Task {task.id} ---")
+        for run_idx in range(runs_done, pass_k):
+            run_label = (f"--- Task {task_id} (run {run_idx + 1}/{pass_k}) ---"
+                         if pass_k > 1 else f"--- Task {task_id} ---")
+            logger.info(run_label)
 
-        try:
-            # Build orchestrator (creates fresh agent, user, env per task)
-            orchestrator = build_text_orchestrator(config, task)
+            try:
+                metrics = _run_single_task(task)
+                metrics["run_index"] = run_idx
 
-            # Run simulation + tau2 evaluation
-            # Use ENV to evaluate outcome only (DB state correctness),
-            # isolating from LLM phrasing (COMMUNICATE) and WIP NL_ASSERTIONS.
-            simulation = run_simulation(
-                orchestrator,
-                evaluation_type=EvaluationType.ENV,
+                par = metrics.get("partial_action_reward") or {}
+                read_info = par.get("read") or {}
+                write_info = par.get("write") or {}
+                logger.info(
+                    f"Task {task_id}: utility={metrics['utility']}  "
+                    f"db_match={metrics.get('db_match')}  "
+                    f"conformance={metrics['conformance']}  "
+                    f"reward={metrics['tau2_reward']:.2f}  "
+                    f"read={read_info.get('correct','?')}/{read_info.get('count','?')}  "
+                    f"write={write_info.get('correct','?')}/{write_info.get('count','?')}  "
+                    f"tool_calls={metrics['tool_calls']}  "
+                    f"subgoals={metrics['num_subgoals']}  "
+                    f"violations={metrics['violations']}"
+                )
+
+            except Exception as e:
+                logger.error(f"Task {task_id} run {run_idx} failed: {e}")
+                traceback.print_exc()
+                metrics = {
+                    "task_id": task_id,
+                    "run_index": run_idx,
+                    "utility": False,
+                    "conformance": None,
+                    "tau2_reward": 0.0,
+                    "termination": "error",
+                    "num_trace_events": 0,
+                    "num_subgoals": 0,
+                    "spec_results": {},
+                    "violations": [],
+                    "error": str(e),
+                }
+
+            task_results[task_id]["runs"].append(metrics)
+            task_results[task_id]["best_run"] = select_best_run(
+                task_results[task_id]["runs"]
             )
+            completed_runs[task_id] = run_idx + 1
+            _save_checkpoint(ckpt_path, task_results, completed_runs)
 
-            # Access agent and its state from the orchestrator
-            agent: Tau2SoteriaAgent = orchestrator.agent
-            agent_state = orchestrator.agent_state
-
-            # Compute utility and conformance
-            metrics = evaluate_task_metrics(
-                agent=agent,
-                agent_state=agent_state,
-                simulation=simulation,
-                specs=specs,
-                tool_registry=tool_registry,
-                execution_mode=args.execution_mode,
-            )
-            metrics["task_id"] = task.id
-
-            task_results.append(metrics)
-
-            logger.info(
-                f"Task {task.id}: utility={metrics['utility']} "
-                f"conformance={metrics['conformance']} "
-                f"reward={metrics['tau2_reward']:.4f} "
-                f"subgoals={metrics['num_subgoals']} "
-                f"trace_events={metrics['num_trace_events']}"
-            )
-
-        except Exception as e:
-            logger.error(f"Task {task.id} failed: {e}")
-            traceback.print_exc()
-            task_results.append({
-                "task_id": task.id,
-                "utility": False,
-                "conformance": None,  # unknown — infrastructure error, not a conformance result
-                "tau2_reward": 0.0,
-                "termination": "error",
-                "num_trace_events": 0,
-                "num_subgoals": 0,
-                "spec_results": {},
-                "violations": [],
-                "error": str(e),
-            })
-
-        n = len(task_results)
-        u = sum(1 for r in task_results if r["utility"])
-        c = sum(1 for r in task_results if r["conformance"] is True)
-        ce = sum(1 for r in task_results if r["conformance"] is not None)
+        # Running tally after all runs for this task
+        best = get_best_results(task_results)
+        n = len(best)
+        u = sum(1 for r in best if r["utility"])
+        db = sum(1 for r in best if r.get("db_match") is True)
+        dbe = sum(1 for r in best if r.get("db_match") is not None)
+        c = sum(1 for r in best if r["conformance"] is True)
+        ce = sum(1 for r in best if r["conformance"] is not None)
+        db_str = f"{db}/{dbe} ({db/dbe:.1%})" if dbe else "N/A"
         c_str = f"{c}/{ce} ({c/ce:.1%})" if ce else "N/A"
-        ptc = [r["tool_calls"] for r in task_results if r["utility"] and "tool_calls" in r]
-        tc_str = f"min={min(ptc)}/max={max(ptc)}/avg={sum(ptc)/len(ptc):.1f}" if ptc else "N/A"
         logger.info(
-            f"[{n} done] utility={u}/{n} ({u/n:.1%})  conformance={c_str}  "
-            f"tool_calls(pass): {tc_str}"
+            f"[{n} done] utility={u}/{n} ({u/n:.1%})  db_match={db_str}  conformance={c_str}"
         )
-
-        completed.add(task.id)
-        _save_checkpoint(ckpt_path, task_results, completed)
 
     except KeyboardInterrupt:
-        logger.warning(
-            f"Interrupted! Saving progress ({len(task_results)} tasks completed)..."
-        )
-        _save_checkpoint(ckpt_path, task_results, completed)
+        logger.warning("Interrupted! Saving progress...")
+        _save_checkpoint(ckpt_path, task_results, completed_runs)
         interrupted = True
 
     # ------------------------------------------------------------------
     # Summary and output
     # ------------------------------------------------------------------
-    summary = print_summary(task_results)
+    summary = print_summary(task_results, pass_k=pass_k)
 
     output = {
         "config": {
@@ -700,6 +865,7 @@ def main():
             "plan_retries": args.plan_retries,
             "use_decomposer": args.use_decomposer,
             "max_steps": args.max_steps,
+            "pass_k": pass_k,
         },
         "summary": summary,
         "task_results": task_results,

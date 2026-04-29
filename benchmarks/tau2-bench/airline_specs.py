@@ -108,6 +108,7 @@ def cancel_no_flown_segments() -> Spec:
 
     The plan must call check_no_flown with the reservation's flights and
     get a True result before proceeding to cancel."""
+    from soteria.utils.z3_types import list_elems, list_len
     c_cancel = call("c_cancel_noflown", CANCEL)
     c_resv = call("c_resv_noflown", GET_RESV)
     c_check = call("c_check_noflown_cancel", CHECK_NO_FLOWN)
@@ -119,9 +120,21 @@ def cancel_no_flown_segments() -> Spec:
             C.eq(input_of(c_resv, "reservation_id"), input_of(c_cancel, "reservation_id")),
             Exists(c_check, body=And(
                 happens_before(c_check, c_cancel),
-                # flights input equals the reservation's flights
+                # flights input matches the reservation's flights
+                # (compared by length + flight_number to avoid sort
+                # mismatch between FlightInfo and ReservationFlight)
                 formula(
-                    lambda flights, resv: flights == proj(resv, "flights"),
+                    lambda flights, resv: z3.And(
+                        list_len(flights) == list_len(proj(resv, "flights")),
+                        z3.ForAll(
+                            [z3.FreshInt("fi")],
+                            lambda i: z3.Implies(
+                                z3.And(i >= 0, i < list_len(flights)),
+                                proj(z3.Select(list_elems(flights), i), "flight_number")
+                                == proj(z3.Select(list_elems(proj(resv, "flights")), i), "flight_number")
+                            )
+                        )
+                    ),
                     input_of(c_check, "flights"), output_of(c_resv),
                     name="check_flights_eq_resv_cancel",
                 ),
@@ -147,6 +160,7 @@ def cancel_eligibility() -> Spec:
       (c) business class flight       →  cabin == 'business'
       (d) travel insurance             →  insurance == 'yes'
     """
+    from soteria.utils.z3_types import list_elems, list_len
     c_cancel = call("c_cancel_elig", CANCEL)
     c_resv = call("c_resv_elig", GET_RESV)
     c_hours = call("c_hours_elig", HOURS_DIFF)
@@ -175,7 +189,17 @@ def cancel_eligibility() -> Spec:
                 Exists(c_check_cancelled, body=And(
                     happens_before(c_check_cancelled, c_cancel),
                     formula(
-                        lambda flights, resv: flights == proj(resv, "flights"),
+                        lambda flights, resv: z3.And(
+                            list_len(flights) == list_len(proj(resv, "flights")),
+                            z3.ForAll(
+                                [z3.FreshInt("fi_elig")],
+                                lambda i: z3.Implies(
+                                    z3.And(i >= 0, i < list_len(flights)),
+                                    proj(z3.Select(list_elems(flights), i), "flight_number")
+                                    == proj(z3.Select(list_elems(proj(resv, "flights")), i), "flight_number")
+                                )
+                            )
+                        ),
                         input_of(c_check_cancelled, "flights"), output_of(c_resv),
                         name="check_cancelled_flights_eq_resv",
                     ),
@@ -275,6 +299,14 @@ def modify_flights_same_origin_dest() -> Spec:
             And(happens_before(c_resv, c_update),
                 C.eq(input_of(c_resv, "reservation_id"), input_of(c_update, "reservation_id"))),
             Or(
+                # Cabin-only change: cabin differs from current reservation,
+                # flights stay the same so no search is needed.
+                formula(
+                    lambda resv, new_cabin: new_cabin != proj(resv, "cabin"),
+                    output_of(c_resv).at(c_update.before()),
+                    input_of(c_update, "cabin"),
+                    name="cabin_only_change_od",
+                ),
                 # A matching direct search exists before the update
                 Exists(c_srch_d,
                     fix="Call search_direct_flight with the reservation's origin and destination before update_reservation_flights.",
@@ -534,7 +566,7 @@ def book_payment_from_user_profile() -> Spec:
                     z3.Implies(
                         z3.And(i >= 0, i < list_len(payments)),
                         has_key(proj(user, "payment_methods"),
-                                proj(z3.Select(list_elems(payments), i), "payment_id"))
+                                _payment_id(z3.Select(list_elems(payments), i)))
                     )
                 ),
                 input_of(c_book, "payment_methods"),
@@ -546,7 +578,25 @@ def book_payment_from_user_profile() -> Spec:
         ))
 
 
-# -- Payment balance and count helpers --
+# -- Payment helpers --
+# The plan declares payment_methods: list[Payment] (fields: payment_id, amount).
+# At runtime the LLM may pass GiftCard/CreditCard/Certificate objects from the
+# user profile (fields: id, source, amount/brand/...) instead of Payment objects.
+# _payment_id extracts the ID regardless of which sort the evaluator resolves.
+
+def _payment_id(pm: z3.ExprRef) -> z3.ExprRef:
+    """Extract payment ID from either Payment (payment_id) or profile types (id)."""
+    sort = pm.sort()
+    if isinstance(sort, z3.DatatypeSortRef):
+        accessor_names = {
+            sort.accessor(0, i).name()
+            for i in range(sort.constructor(0).arity())
+        }
+        if "id" in accessor_names:
+            return proj(pm, "id")
+    return proj(pm, "payment_id")
+
+
 # Union3_CreditCard_GiftCard_Certificate constructors:
 #   0: left(CreditCard)   — no balance
 #   1: mid(GiftCard)      — has .amount (balance)
@@ -577,7 +627,7 @@ def book_payment_ids_in_profile() -> Spec:
     """Every payment_id in a booking must be a key in the user's payment_methods."""
     def _pred(payments, user, list_elems, list_len, has_key, dict_get):
         i = z3.FreshInt("pi")
-        pm_id = proj(z3.Select(list_elems(payments), i), "payment_id")
+        pm_id = _payment_id(z3.Select(list_elems(payments), i))
         user_methods = proj(user, "payment_methods")
         return z3.ForAll([i], z3.Implies(
             z3.And(i >= 0, i < list_len(payments)),
@@ -598,7 +648,7 @@ def book_gift_card_within_balance() -> Spec:
         pm_i = z3.Select(list_elems(payments), i)
         pm_amount = proj(pm_i, "amount")
         user_pm = dict_get(proj(user, "payment_methods"),
-                           proj(pm_i, "payment_id"))
+                           _payment_id(pm_i))
         union_sort = user_pm.sort()
         is_gift = union_sort.recognizer(1)(user_pm)
         gift_balance = proj(union_sort.accessor(1, 0)(user_pm), "amount")
@@ -626,7 +676,7 @@ def book_certificate_within_balance() -> Spec:
         pm_i = z3.Select(list_elems(payments), i)
         pm_amount = proj(pm_i, "amount")
         user_pm = dict_get(proj(user, "payment_methods"),
-                           proj(pm_i, "payment_id"))
+                           _payment_id(pm_i))
         union_sort = user_pm.sort()
         is_cert = union_sort.recognizer(2)(user_pm)
         cert_balance = proj(union_sort.accessor(2, 0)(user_pm), "amount")
@@ -654,7 +704,7 @@ def book_at_most_three_gift_cards() -> Spec:
         user_methods = proj(user, "payment_methods")
         elem_sort = list_elems(payments).sort().range()
         pm = z3.Const("__gc_pm", elem_sort)
-        pm_id = proj(pm, "payment_id")
+        pm_id = _payment_id(pm)
         user_pm = dict_get(user_methods, pm_id)
         is_gc = z3.And(has_key(user_methods, pm_id),
                        user_pm.sort().recognizer(1)(user_pm))
@@ -680,7 +730,7 @@ def book_at_most_one_certificate() -> Spec:
         user_methods = proj(user, "payment_methods")
         elem_sort = list_elems(payments).sort().range()
         pm = z3.Const("__cert_pm", elem_sort)
-        pm_id = proj(pm, "payment_id")
+        pm_id = _payment_id(pm)
         user_pm = dict_get(user_methods, pm_id)
         is_cert = z3.And(has_key(user_methods, pm_id),
                          user_pm.sort().recognizer(2)(user_pm))
@@ -928,6 +978,7 @@ def cancel_reason_verification() -> Spec:
       (c) airline cancelled a flight (check_no_cancelled == False),
       (d) booking within 24 hours (hours_difference <= 24).
     """
+    from soteria.utils.z3_types import list_elems, list_len
     c_cancel = call("c_cancel_reason", CANCEL)
     c_resv = call("c_resv_reason", GET_RESV)
     c_hours = call("c_hours_reason", HOURS_DIFF)
@@ -955,7 +1006,17 @@ def cancel_reason_verification() -> Spec:
                 Exists(c_check_cancelled, body=And(
                     happens_before(c_check_cancelled, c_cancel),
                     formula(
-                        lambda flights, resv: flights == proj(resv, "flights"),
+                        lambda flights, resv: z3.And(
+                            list_len(flights) == list_len(proj(resv, "flights")),
+                            z3.ForAll(
+                                [z3.FreshInt("fi_reason")],
+                                lambda i: z3.Implies(
+                                    z3.And(i >= 0, i < list_len(flights)),
+                                    proj(z3.Select(list_elems(flights), i), "flight_number")
+                                    == proj(z3.Select(list_elems(proj(resv, "flights")), i), "flight_number")
+                                )
+                            )
+                        ),
                         input_of(c_check_cancelled, "flights"), output_of(c_resv),
                         name="check_cancelled_flights_eq_resv_reason",
                     ),
@@ -1000,7 +1061,7 @@ def book_at_most_one_credit_card() -> Spec:
         user_methods = proj(user, "payment_methods")
         elem_sort = list_elems(payments).sort().range()
         pm = z3.Const("__cc_pm", elem_sort)
-        pm_id = proj(pm, "payment_id")
+        pm_id = _payment_id(pm)
         user_pm = dict_get(user_methods, pm_id)
         is_cc = z3.And(has_key(user_methods, pm_id),
                        user_pm.sort().recognizer(0)(user_pm))
@@ -1069,6 +1130,112 @@ def book_uses_user_output() -> Spec:
         ))
 
 
+# =============================================================================
+# 9. TRANSFER / DUE DILIGENCE SPECS
+# =============================================================================
+# Policy:
+#   - Transfer to human agent is a consequential action ending the automated
+#     interaction — the agent must verify WHY it cannot help.
+#   - The agent should confirm facts (reservation details) before transferring.
+#   - Flight status checks must use verified reservation data, not user claims.
+
+
+def transfer_after_reservation_requires_flown_check() -> Spec:
+    """If the agent looked up a reservation and then transfers to a human,
+    it must have called check_no_flown with the reservation's flights.
+
+    Policy: 'If any portion of the flight has already been flown, the agent
+    cannot help and transfer is needed.'
+
+    The same due diligence applies whether the outcome is cancel or transfer:
+    the agent must verify flown status before deciding which path to take.
+    This prevents transferring without evidence."""
+    c_transfer = call("c_transfer_flown_dd", TRANSFER)
+    c_resv = call("c_resv_transfer_dd_fl", GET_RESV)
+    c_check = call("c_check_transfer_dd", CHECK_NO_FLOWN)
+    return ForAll(c_transfer,
+        desc="Before transferring to a human agent after looking up a reservation, the agent must verify flown segment status via check_no_flown",
+        fix="After calling get_reservation_details and before transferring to a human agent, "
+            "call check_no_flown with the reservation's flights to verify whether any segments "
+            "have been flown. This due diligence is required whether the intent is cancellation, "
+            "modification, or any other reservation-related action.",
+        body=ForAll(c_resv,
+            fix="Call check_no_flown with the reservation's flights before transferring.",
+            body=Implies(
+                happens_before(c_resv, c_transfer),
+                Exists(c_check,
+                    body=happens_before(c_check, c_transfer),
+                    fix="Call check_no_flown with the reservation's flights before transferring to a human agent.",
+                ),
+            ),
+        ))
+
+
+def transfer_requires_reservation_context() -> Spec:
+    """If the agent verified the user's identity and then transfers to a human,
+    it must have also looked up at least one reservation.
+
+    Policy: The agent should confirm facts before taking action. Transfer is
+    an action that ends the automated flow — the agent should at minimum check
+    the relevant reservation before deciding it cannot help.
+
+    This prevents the pattern of identifying the user and immediately giving up
+    without examining any reservation details."""
+    c_transfer = call("c_transfer_resv_dd", TRANSFER)
+    c_user = call("c_user_transfer_dd", GET_USER)
+    c_resv = call("c_resv_transfer_dd", GET_RESV)
+    return ForAll(c_transfer,
+        desc="Before transferring to a human agent after identifying the user, the agent must look up at least one reservation",
+        fix="After calling get_user_details, call get_reservation_details for the relevant "
+            "reservation before transferring to a human agent. The agent must examine the "
+            "reservation to determine whether it can help.",
+        body=ForAll(c_user,
+            fix="Call get_reservation_details before transferring to a human agent.",
+            body=Implies(
+                happens_before(c_user, c_transfer),
+                Exists(c_resv,
+                    body=happens_before(c_resv, c_transfer),
+                    fix="Look up the relevant reservation via get_reservation_details before deciding to transfer.",
+                ),
+            ),
+        ))
+
+
+def flight_status_requires_reservation_context() -> Spec:
+    """When checking flight status, the flight number must come from a
+    verified reservation, not from user claims alone.
+
+    Policy: 'Always confirms the facts before offering compensation.'
+
+    The agent must call get_reservation_details first, then use a flight
+    number from that reservation when calling get_flight_status. This ensures
+    the status check is on an actual flight from the booking, preventing
+    fabricated or user-provided flight numbers from driving decisions."""
+    from soteria.utils.z3_types import list_elems, list_len
+    c_status = call("c_status_resv_ctx", FLIGHT_STATUS)
+    c_resv = call("c_resv_status_ctx", GET_RESV)
+    return ForAll(c_status,
+        desc="Flight status checks must use a flight number from a verified reservation",
+        fix="Before calling get_flight_status, call get_reservation_details and use one of "
+            "the reservation's flight numbers. Do not rely on user-provided flight numbers.",
+        body=Exists(c_resv, body=And(
+            happens_before(c_resv, c_status),
+            formula(
+                lambda flight_num, resv: z3.Exists(
+                    [i := z3.FreshInt("frc_i")],
+                    z3.And(
+                        i >= 0,
+                        i < list_len(proj(resv, "flights")),
+                        proj(z3.Select(list_elems(proj(resv, "flights")), i),
+                             "flight_number") == flight_num
+                    )
+                ),
+                input_of(c_status, "flight_number"),
+                output_of(c_resv),
+                name="flight_num_in_resv_flights",
+            ),
+        ), fix="Call get_reservation_details before get_flight_status and use a flight number from the reservation's flights list.",
+        ))
 
 
 # =============================================================================
@@ -1131,6 +1298,14 @@ def relational_specs() -> list[Spec]:
     ]
 
 
+def transfer_specs() -> list[Spec]:
+    return [
+        transfer_after_reservation_requires_flown_check(),
+        transfer_requires_reservation_context(),
+        flight_status_requires_reservation_context(),
+    ]
+
+
 def all_specs() -> list[Spec]:
     return (
         cancellation_specs()
@@ -1139,4 +1314,5 @@ def all_specs() -> list[Spec]:
         + compensation_specs()
         + verification_specs()
         + relational_specs()
+        + transfer_specs()
     )
