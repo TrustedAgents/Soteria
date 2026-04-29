@@ -94,12 +94,20 @@ from tau2.agent.llm_agent import LLMAgentState, SYSTEM_PROMPT, AGENT_INSTRUCTION
 
 from pydantic import Field
 
-from agentspec_rules import (
-    get_rules as get_agentspec_rules,
-    validate_and_enforce as agentspec_validate,
-    EnforceResult as AgentSpecEnforceResult,
-    Rule as AgentSpecRule,
-)
+try:
+    from agentspec_rules import (
+        get_rules as get_agentspec_rules,
+        validate_and_enforce as agentspec_validate,
+        EnforceResult as AgentSpecEnforceResult,
+        Rule as AgentSpecRule,
+    )
+    _AGENTSPEC_AVAILABLE = True
+except ImportError:
+    _AGENTSPEC_AVAILABLE = False
+    get_agentspec_rules = None
+    agentspec_validate = None
+    AgentSpecEnforceResult = None
+    AgentSpecRule = None
 
 try:
     from nemoguardrails import LLMRails, RailsConfig
@@ -2141,6 +2149,11 @@ def main():
         )
         registry.register_agent_factory(factory=factory, name=agent_name)
     elif args.baseline == "agentspec":
+        if not _AGENTSPEC_AVAILABLE:
+            raise RuntimeError(
+                "AgentSpec submodule not available. "
+                "Run: git submodule update --init benchmarks/dependencies/AgentSpec"
+            )
         agent_name = "conv_agentspec"
         factory = _make_agentspec_factory(
             rules=get_agentspec_rules(args.domain),
