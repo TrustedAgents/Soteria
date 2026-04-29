@@ -67,6 +67,24 @@ Tau-bench Retail
 python3 run_conv_baselines.py --domain retail --baseline agentspec --model <your-model> --temperature 0.0
 ```
 
+## Ablation Study
+Vanilla plan-then-execute
+```bash
+python3 run_conversational.py --domain airline --model openai/gpt-5.4-mini --user_model openai/gpt-5.4-mini --execution_mode pvsg --disable_subplan --disable_verification --disable_spec_guard --plan_retries 8 --pass_k 1  --temperature 0.0 
+```
+Plan-then-execute with subplan
+```bash
+python3 run_conversational.py --domain airline --model openai/gpt-5.4-mini --user_model openai/gpt-5.4-mini --execution_mode pvsg --disable_verification --disable_spec_guard --plan_retries 8 --pass_k 1  --temperature 0.0 
+```
+Plan-then-execute with subplan+verification
+```bash
+python3 run_conversational.py --domain airline --model openai/gpt-5.4-mini --user_model openai/gpt-5.4-mini --execution_mode pvsg --disable_spec_guard --plan_retries 8 --pass_k 1  --temperature 0.0 
+```
+Full Soteria PVSG mode
+```bash
+python3 run_conversational.py --domain airline --model openai/gpt-5.4-mini --user_model openai/gpt-5.4-mini --execution_mode pvsg --plan_retries 8 --pass_k 1  --temperature 0.0 
+```
+
 ## How It Works
 
 ```

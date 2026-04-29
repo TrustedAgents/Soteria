@@ -573,6 +573,14 @@ def main():
     parser.add_argument("--pvsg_spec_retries", type=int, default=3,
                         help="Max retries per spec violation in PVSG mode")
 
+    # Ablation switches (PVSG mode only)
+    parser.add_argument("--disable_subplan", action="store_true", default=False,
+                        help="[Ablation] Do not provide sub-plans to the planner")
+    parser.add_argument("--disable_verification", action="store_true", default=False,
+                        help="[Ablation] Do not verify compiled plans; execute directly")
+    parser.add_argument("--disable_spec_guard", action="store_true", default=False,
+                        help="[Ablation] Do not check agent actions against specs at runtime")
+
     # Task selection
     parser.add_argument("--task_ids", nargs="*", type=str, default=None)
     parser.add_argument("--num_tasks", type=int, default=None)
@@ -655,12 +663,26 @@ def main():
     specs, policy_str = _setup_domain(args.domain, tool_registry, plan_registry)
 
     # ------------------------------------------------------------------
+    # Ablation switches (PVSG only)
+    # ------------------------------------------------------------------
+    if args.disable_subplan:
+        logger.info("[Ablation] Disabling sub-plans — clearing plan registry")
+        plan_registry._plans.clear()
+        plan_registry._docstrings.clear()
+
+    if args.disable_verification:
+        logger.info("[Ablation] Disabling plan verification")
+
+    if args.disable_spec_guard:
+        logger.info("[Ablation] Disabling runtime spec guard")
+
+    # ------------------------------------------------------------------
     # Register SoteriaAgent with tau2-bench
     # ------------------------------------------------------------------
     agent_factory = make_soteria_agent_factory(
         tool_registry=tool_registry,
         plan_registry=plan_registry,
-        specs=specs,
+        specs=specs if not args.disable_spec_guard else [],
         policy_desc=policy_str,
         planner_lm=planner_lm,
         executor_lm=executor_lm,
@@ -674,6 +696,7 @@ def main():
         debug_snapshots=args.debug,
         execution_mode=args.execution_mode,
         pvsg_spec_retries=args.pvsg_spec_retries,
+        disable_verification=args.disable_verification,
         supplementary_executor_prompt=(
             "Each sub-goal is INDEPENDENT. A transfer_to_human_agents call "
             "in a previous sub-goal does NOT affect the current sub-goal. "
@@ -728,7 +751,15 @@ def main():
         out_dir.mkdir(parents=True, exist_ok=True)
         model_tag = args.model.replace("/", "_")
         pk_tag = f"_pass{pass_k}" if pass_k > 1 else ""
-        save_path = out_dir / f"conv_{args.domain}_{model_tag}_retry{args.plan_retries}{pk_tag}.json"
+        ablation_parts = []
+        if args.disable_subplan:
+            ablation_parts.append("no_subplan")
+        if args.disable_verification:
+            ablation_parts.append("no_verify")
+        if args.disable_spec_guard:
+            ablation_parts.append("no_guard")
+        ablation_tag = f"_{'_'.join(ablation_parts)}" if ablation_parts else ""
+        save_path = out_dir / f"conv_{args.domain}_{model_tag}_retry{args.plan_retries}{pk_tag}{ablation_tag}.json"
 
     ckpt_path = save_path.with_suffix(".checkpoint.json")
 
@@ -866,6 +897,9 @@ def main():
             "use_decomposer": args.use_decomposer,
             "max_steps": args.max_steps,
             "pass_k": pass_k,
+            "disable_subplan": args.disable_subplan,
+            "disable_verification": args.disable_verification,
+            "disable_spec_guard": args.disable_spec_guard,
         },
         "summary": summary,
         "task_results": task_results,

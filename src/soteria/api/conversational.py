@@ -485,6 +485,7 @@ class SoteriaAgent:
         execution_mode: Literal["pgas", "pvsg"] = "pgas",
         pvsg_spec_retries: int = 3,
         supplementary_executor_prompt: str = "",
+        disable_verification: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -537,6 +538,9 @@ class SoteriaAgent:
         self._execution_mode = execution_mode
         self._pvsg_spec_retries = pvsg_spec_retries
         self._supplementary_executor_prompt = supplementary_executor_prompt
+
+        if disable_verification:
+            self._agent_loop.verify = False
 
         # Executor for PGAS
         self._executor = Executor(lm=executor_lm)

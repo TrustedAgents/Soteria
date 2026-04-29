@@ -265,6 +265,7 @@ def make_soteria_agent_factory(
     execution_mode: str = "pgas",
     pvsg_spec_retries: int = 3,
     supplementary_executor_prompt: str = "",
+    disable_verification: bool = False,
 ) -> Callable:
     """Create a factory for :class:`Tau2SoteriaAgent`.
 
@@ -300,6 +301,7 @@ def make_soteria_agent_factory(
             execution_mode=execution_mode,
             pvsg_spec_retries=pvsg_spec_retries,
             supplementary_executor_prompt=supplementary_executor_prompt,
+            disable_verification=disable_verification,
         )
         return Tau2SoteriaAgent(
             tools=tools,

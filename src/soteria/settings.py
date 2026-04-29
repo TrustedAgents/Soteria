@@ -360,7 +360,6 @@ def setup_litellm_env(model: str | None = None) -> None:
     elif provider == "openrouter":
         if api_key:
             os.environ["OPENROUTER_API_KEY"] = api_key
-            os.environ["OPENAI_API_KEY"] = api_key
 
     else:
         # Generic fallback
