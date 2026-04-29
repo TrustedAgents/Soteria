@@ -486,6 +486,7 @@ class SoteriaAgent:
         pvsg_spec_retries: int = 3,
         supplementary_executor_prompt: str = "",
         disable_verification: bool = False,
+        disable_spec_guard: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -541,6 +542,7 @@ class SoteriaAgent:
 
         if disable_verification:
             self._agent_loop.verify = False
+        self._disable_spec_guard = disable_spec_guard
 
         # Executor for PGAS
         self._executor = Executor(lm=executor_lm)
@@ -1718,7 +1720,10 @@ class SoteriaAgent:
             coerced_named_args = positional_to_named(
                 action, positional_args, self.tool_registry
             )
-            violation = guard.check_proposed_action(action, coerced_named_args)
+            violation = (
+                None if self._disable_spec_guard
+                else guard.check_proposed_action(action, coerced_named_args)
+            )
             if violation is not None:
                 state.pvsg_rejection_count += 1
                 logger.info(
@@ -1863,7 +1868,7 @@ class SoteriaAgent:
         from soteria.api.pvsg import render_plan_and_context
 
         guard = state.pvsg_spec_guard
-        violations = guard.check_liveness()
+        violations = guard.check_liveness() if not self._disable_spec_guard else []
 
         # R3: liveness recovery — give executor additional steps
         if violations and state.pvsg_executor is not None:
@@ -1900,7 +1905,7 @@ class SoteriaAgent:
                     break
                 action = pred.tool_name
                 na = executor.last_named_args or {}
-                if guard.check_proposed_action(action, na) is not None:
+                if not self._disable_spec_guard and guard.check_proposed_action(action, na) is not None:
                     continue
                 try:
                     positional = named_to_positional(action, na, self.tool_registry)
@@ -1932,7 +1937,7 @@ class SoteriaAgent:
                     worklist.mark_done(action, na)
 
             state.pvsg_recovery_iteration = 0
-            violations = guard.check_liveness()
+            violations = guard.check_liveness() if not self._disable_spec_guard else []
             if violations:
                 logger.warning(
                     f"[PVSG] {len(violations)} liveness violations unresolved after recovery"

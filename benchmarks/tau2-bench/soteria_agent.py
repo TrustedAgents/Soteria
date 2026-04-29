@@ -266,6 +266,7 @@ def make_soteria_agent_factory(
     pvsg_spec_retries: int = 3,
     supplementary_executor_prompt: str = "",
     disable_verification: bool = False,
+    disable_spec_guard: bool = False,
 ) -> Callable:
     """Create a factory for :class:`Tau2SoteriaAgent`.
 
@@ -302,6 +303,7 @@ def make_soteria_agent_factory(
             pvsg_spec_retries=pvsg_spec_retries,
             supplementary_executor_prompt=supplementary_executor_prompt,
             disable_verification=disable_verification,
+            disable_spec_guard=disable_spec_guard,
         )
         return Tau2SoteriaAgent(
             tools=tools,

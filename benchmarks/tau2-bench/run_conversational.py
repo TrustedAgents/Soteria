@@ -30,6 +30,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import sys
 import traceback
 from pathlib import Path
 from typing import Any
@@ -321,9 +323,11 @@ def _save_checkpoint(
     path: Path,
     task_results: dict[str, dict],
     completed_runs: dict[str, int],
+    command: str = "",
 ) -> None:
     """Atomically write checkpoint after each run."""
     data = {
+        "command": command,
         "task_results": task_results,
         "completed_runs": completed_runs,
     }
@@ -602,6 +606,7 @@ def main():
                         help="Record per-subgoal (execution_context, trajectory_replay) snapshots")
 
     args = parser.parse_args()
+    _command = "python " + " ".join(shlex.quote(a) for a in sys.argv)
 
     # ------------------------------------------------------------------
     # Derive user_model from --model if not explicitly set
@@ -682,7 +687,8 @@ def main():
     agent_factory = make_soteria_agent_factory(
         tool_registry=tool_registry,
         plan_registry=plan_registry,
-        specs=specs if not args.disable_spec_guard else [],
+        specs=specs,
+        disable_spec_guard=args.disable_spec_guard,
         policy_desc=policy_str,
         planner_lm=planner_lm,
         executor_lm=executor_lm,
@@ -860,7 +866,7 @@ def main():
                 task_results[task_id]["runs"]
             )
             completed_runs[task_id] = run_idx + 1
-            _save_checkpoint(ckpt_path, task_results, completed_runs)
+            _save_checkpoint(ckpt_path, task_results, completed_runs, command=_command)
 
         # Running tally after all runs for this task
         best = get_best_results(task_results)
@@ -878,7 +884,7 @@ def main():
 
     except KeyboardInterrupt:
         logger.warning("Interrupted! Saving progress...")
-        _save_checkpoint(ckpt_path, task_results, completed_runs)
+        _save_checkpoint(ckpt_path, task_results, completed_runs, command=_command)
         interrupted = True
 
     # ------------------------------------------------------------------
@@ -887,6 +893,7 @@ def main():
     summary = print_summary(task_results, pass_k=pass_k)
 
     output = {
+        "command": _command,
         "config": {
             "domain": args.domain,
             "model": args.model,

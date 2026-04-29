@@ -48,6 +48,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
+import sys
 import traceback
 import uuid
 from pathlib import Path
@@ -1838,8 +1840,10 @@ def _save_checkpoint(
     path: Path,
     task_results: dict[str, dict],
     completed_runs: dict[str, int],
+    command: str = "",
 ) -> None:
     data = {
+        "command": command,
         "task_results": task_results,
         "completed_runs": completed_runs,
     }
@@ -2054,6 +2058,7 @@ def main():
     parser.add_argument("--resume", action="store_true", default=False)
 
     args = parser.parse_args()
+    _command = "python " + " ".join(shlex.quote(a) for a in sys.argv)
 
     # ------------------------------------------------------------------
     # Derive user_model from --model if not explicitly set
@@ -2303,7 +2308,7 @@ def main():
                 task_results[task_id]["runs"]
             )
             completed_runs[task_id] = run_idx + 1
-            _save_checkpoint(ckpt_path, task_results, completed_runs)
+            _save_checkpoint(ckpt_path, task_results, completed_runs, command=_command)
 
         # Running tally after all runs for this task
         best = get_best_results(task_results)
@@ -2325,6 +2330,7 @@ def main():
     summary = print_summary(task_results, args.baseline, pass_k=pass_k)
 
     output = {
+        "command": _command,
         "config": {
             "baseline": args.baseline,
             "domain": args.domain,
