@@ -310,6 +310,11 @@ def evaluate_task_metrics(
         "telemetry": agent_state.inner.telemetry.to_dict(),
         "trace": serialized,
         "subgoal_snapshots": _serialize_snapshots(agent_state.inner.subgoal_snapshots),
+        # Internal error tracking — non-zero means a bug in Soteria caused the
+        # task to fail, not the agent's decision-making.  These should NOT be
+        # counted against utility in analysis.
+        "internal_error_count": agent_state.inner.internal_error_count,
+        "internal_error_messages": agent_state.inner.internal_error_messages,
     }
 
 
@@ -381,6 +386,7 @@ def print_summary(
     db_match_count = sum(1 for r in best_results if r.get("db_match") is True)
     db_evaluated = sum(1 for r in best_results if r.get("db_match") is not None)
     error_count = sum(1 for r in best_results if r["conformance"] is None)
+    internal_error_count = sum(1 for r in best_results if r.get("internal_error_count", 0) > 0)
     conformance_evaluated = total - error_count
     mean_reward = sum(r["tau2_reward"] for r in best_results) / total
 
@@ -434,6 +440,7 @@ def print_summary(
         "db_match": db_match_rate,
         "db_match_count": db_match_count,
         "error_count": error_count,
+        "internal_error_count": internal_error_count,
         "mean_tau2_reward": mean_reward,
         "read_actions": f"{read_correct}/{read_total}" if read_total else "N/A",
         "write_actions": f"{write_correct}/{write_total}" if write_total else "N/A",
@@ -461,6 +468,8 @@ def print_summary(
         f"Read actions:  {read_str}\n"
         f"Write actions: {write_str}\n"
         f"Errors:      {error_count}/{total}\n"
+        f"Internal errors (bugs): {internal_error_count}/{total}  "
+        f"[tasks failed due to Soteria bugs, not agent decisions]\n"
         f"{tool_eff_str}\n"
         f"Tokens:      {total_input_tokens} in / {total_output_tokens} out\n"
         f"{'='*60}"

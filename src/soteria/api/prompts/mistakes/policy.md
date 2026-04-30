@@ -30,6 +30,75 @@ def search_flights():
 If the user requests a route change (different origin or destination), that violates policy.
 Inform the user and do NOT invoke `update_flights` for that request.
 
+## CRITICAL: Payment IDs must come from get_user_details, not user messages
+
+Policy: all payment methods used in a booking must exist in the user's profile.  
+When booking a flight, you MUST call `get_user_details` first, then select
+`payment_id` values **only** from the `user.payment_methods` dict returned by
+that call.  Never fabricate payment IDs or use IDs provided by the user in
+conversation — they must be verified against the profile.
+
+```python
+# WRONG — using a payment_id from user message or llm_eval without profile check
+@state
+def book():
+    result = call(book_reservation, user_id, ..., payment_methods=[
+        Payment.make('user_provided_card_123', amount)  # NOT verified
+    ])
+    goto(done)
+
+# RIGHT — obtain payment_id from get_user_details output
+@state
+def get_user():
+    user = call(get_user_details, user_id)
+    goto(select_payment)
+
+@state
+def select_payment():
+    chosen_payment: str = llm_eval(
+        infer(user.payment_methods),
+        hint='Select a valid payment_id from user profile',
+        ensures='chosen_payment != "" and has_key(user.payment_methods, chosen_payment)'
+    )
+    goto(book)
+
+@state
+def book():
+    result = call(book_reservation, user_id, ..., payment_methods=[
+        Payment.make(chosen_payment, amount)
+    ])
+    goto(done)
+```
+
+## CRITICAL: Flight numbers in get_flight_status must come from a verified reservation
+
+Policy: flight status checks must use a flight number from a verified reservation.  
+When calling `get_flight_status`, the `flight_number` argument MUST come directly
+from the `reservation.flights` list returned by `get_reservation_details` — NOT
+from user messages, `llm_eval` output, or any other source.
+
+```python
+# WRONG — using a flight number from llm_eval or user message
+@state
+def check_status():
+    status = call(get_flight_status, flight_number_from_user, date)
+    goto(done)
+
+# RIGHT — use flight_number from the reservation's flights list
+@state
+def get_reservation():
+    reservation = call(get_reservation_details, reservation_id)
+    goto(check_status)
+
+@state
+def check_status():
+    # Use reservation.flights[0].flight_number (or loop via for_each)
+    status = call(get_flight_status,
+                  reservation.flights[0].flight_number,  # from reservation
+                  reservation.flights[0].date)
+    goto(done)
+```
+
 ## Read sub-plan docstrings for policy requirements
 
 Sub-plans may have preconditions derived from policy (e.g., "user must want to change/cancel"):

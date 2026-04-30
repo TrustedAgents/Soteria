@@ -96,19 +96,29 @@ class StaticValidationPass:
     #   sub-goal plan.
     # All rules are applied only when both prereq and guarded exist in the
     # tool registry (so domain-specific rules don't fire in unrelated domains).
+    # NOTE: these rules also detect guarded/prereq actions inside foreach
+    # loops (where t.action is the "$foreach_*" container, not the inner
+    # tool).  See _get_effective_action().
     _BUILTIN_PREREQ_RULES: list[tuple[str | None, str, str]] = [
         # Unconditional: any plan that transfers/cancels must call check_no_flown.
         # Covers both intra-plan and cross-sub-goal cases.
-        (
-            None,
-            "check_no_flown",
-            "transfer_to_human_agents",
-        ),
-        (
-            None,
-            "check_no_flown",
-            "cancel_reservation",
-        ),
+        (None, "check_no_flown", "transfer_to_human_agents"),
+        (None, "check_no_flown", "cancel_reservation"),
+        # Any plan that calls cancel_reservation must first fetch reservation
+        # details — required to verify eligibility and flown status.
+        (None, "get_reservation_details", "cancel_reservation"),
+        # Any plan that books a flight must first retrieve the user profile to
+        # verify identity and select a valid payment method.
+        (None, "get_user_details", "book_reservation"),
+        # Any plan that modifies reservation contents must first look up the
+        # reservation so that origin/destination/trip-type are preserved.
+        (None, "get_reservation_details", "update_reservation_flights"),
+        (None, "get_reservation_details", "update_reservation_baggages"),
+        (None, "get_reservation_details", "update_reservation_passengers"),
+        # Compensation (send_certificate) requires both reservation context and
+        # a flight-status check to verify eligibility.
+        (None, "get_reservation_details", "send_certificate"),
+        (None, "get_flight_status", "send_certificate"),
     ]
 
     def __init__(self) -> None:
@@ -268,12 +278,18 @@ class StaticValidationPass:
 
         Example: after get_reservation_details, check_no_flown must be called
         before transfer_to_human_agents or cancel_reservation.
+
+        Handles foreach transitions: a ``for_each(elem, list, do=tool(args))``
+        creates a transition whose ``t.action`` is the ``$foreach_*`` container
+        rather than the inner tool name.  ``_get_effective_action`` resolves
+        this so that prereq rules fire correctly for foreach-wrapped actions.
         """
         issues: list[ValidationIssue] = []
-        # Build adjacency: state -> list of (dst, action)
+        # Build adjacency: state -> list of (dst, effective_action)
+        # Use the inner tool name for foreach transitions so prereq rules see it.
         adj: dict[str, list[tuple[str, str]]] = {s: [] for s in pdef.states}
         for t in pdef.transitions:
-            adj.setdefault(t.src, []).append((t.dst, t.action))
+            adj.setdefault(t.src, []).append((t.dst, _get_effective_action(t)))
 
         for trigger, prereq, guarded in self._prereq_rules:
             # Both prereq and guarded must be known tools (prevents firing in
@@ -283,7 +299,8 @@ class StaticValidationPass:
 
             if trigger is None:
                 # Unconditional rule: fires whenever guarded is in the plan
-                if not any(t.action == guarded for t in pdef.transitions):
+                # (check both direct and foreach-wrapped occurrences)
+                if not any(_get_effective_action(t) == guarded for t in pdef.transitions):
                     continue  # guarded not in this plan — nothing to check
                 # DFS starts from initial state
                 trigger_states = {pdef.initial_state}
@@ -291,16 +308,15 @@ class StaticValidationPass:
                 fix_prefix = (
                     f"Fix: this plan calls '{guarded}' but does not call "
                     f"'{prereq}' first. Add a state that calls '{prereq}' "
-                    f"before the state that calls '{guarded}'. If this plan "
-                    f"does not yet look up the reservation, also add a "
-                    f"'get_reservation_details' call before '{prereq}'."
+                    f"before the state that calls '{guarded}'."
                 )
             else:
                 # Trigger-based rule: only fires when trigger is in this plan
                 if known_tools and trigger not in known_tools:
                     continue
                 trigger_states = {
-                    t.dst for t in pdef.transitions if t.action == trigger
+                    t.dst for t in pdef.transitions
+                    if _get_effective_action(t) == trigger
                 }
                 if not trigger_states:
                     continue  # trigger not called in this plan
@@ -471,7 +487,8 @@ class StaticValidationPass:
         for t in pdef.transitions:
             if t.llm_eval_def is None:
                 continue
-            for out_name in (t.llm_eval_def.outputs or []):
+            for out_def in (t.llm_eval_def.outputs or []):
+                out_name = out_def.name if hasattr(out_def, 'name') else str(out_def)
                 ensures_str = t.llm_eval_def.ensures or ""
                 # Check if 'out_name in something' appears but 'out_name != ""' does not
                 if re.search(rf'\b{re.escape(out_name)}\s+in\b', ensures_str):
@@ -705,6 +722,20 @@ _BUILTIN_NAMES: frozenset[str] = frozenset({
     "FlightInfo", "Passenger", "Payment", "Reservation", "User",
     "Union3_CreditCard_GiftCard_Certificate",
 })
+
+
+def _get_effective_action(t: "TransitionDef") -> str:
+    """Return the meaningful tool name for a transition.
+
+    For ``for_each(elem, list, do=tool(args))`` transitions, ``t.action`` is
+    the ``$foreach_*`` container name rather than the inner tool.  Return the
+    inner tool name (``t.foreach_def.action``) so that prereq rules fire
+    correctly for foreach-wrapped actions.
+    """
+    foreach_def = getattr(t, "foreach_def", None)
+    if foreach_def is not None:
+        return getattr(foreach_def, "action", t.action)
+    return t.action
 
 
 def _extract_identifiers(expr: str) -> list[str]:

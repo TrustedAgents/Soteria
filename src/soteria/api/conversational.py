@@ -275,6 +275,12 @@ class SoteriaAgentState:
     # Per-turn wall-clock timer (started at subgoal planning, stopped at _clear_pgas)
     _turn_timer: Timer | None = None
 
+    # Internal error tracking — counts unexpected exceptions caught by the
+    # broad except clause in _plan_and_execute.  Surfaced in telemetry so
+    # evaluation scripts can distinguish internal crashes from agent failures.
+    internal_error_count: int = 0
+    internal_error_messages: list[str] = field(default_factory=list)
+
     # Persistent spec guard for pre-execution checks (prefetch lookups).
     # Lives across sub-goals; its trace mirrors accumulated_trace.
     spec_guard: Any = None            # SpecGuard instance
@@ -827,7 +833,16 @@ class SoteriaAgent:
                     state.messages.append({"role": "assistant", "content": resp.text})
                     return resp, state
             except Exception as e:
-                logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
+                import traceback as _tb
+                tb_str = _tb.format_exc()
+                logger.error(
+                    f"[SoteriaAgent] INTERNAL ERROR (not an agent failure — "
+                    f"please report this bug): {e}\n{tb_str}"
+                )
+                state.internal_error_count += 1
+                state.internal_error_messages.append(
+                    f"{type(e).__name__}: {e}"
+                )
                 self._accumulate_failed_planning(state)
                 resp = AgentResponse(
                     kind=AgentResponseKind.TEXT,
@@ -3170,6 +3185,12 @@ class SoteriaAgent:
                 continue
             if read_only and name in write_actions:
                 continue
+            # Terminal actions (e.g. transfer_to_human_agents) must only be
+            # called through the plan FSM where static validation applies.
+            # Exclude them from read-only lookup so they cannot bypass
+            # the check_no_flown prerequisite.
+            if read_only and name in self._terminal_actions:
+                continue
             params = ", ".join(
                 f"{p.name}: {p.type}" for p in td.parameters
             )
@@ -3384,6 +3405,11 @@ class SoteriaAgent:
             if tool_name in write_actions:
                 logger.warning(
                     f"[SoteriaAgent] Read-only lookup blocked write tool: {tool_name}"
+                )
+                return None
+            if tool_name in self._terminal_actions:
+                logger.warning(
+                    f"[SoteriaAgent] Read-only lookup blocked terminal action: {tool_name}"
                 )
                 return None
 
