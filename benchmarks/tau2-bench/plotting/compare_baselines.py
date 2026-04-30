@@ -88,6 +88,7 @@ def extract_metrics(path: str) -> dict:
     utility = 0
     conformance = 0
     db_match = 0
+    total_violations = 0
     total_cost = 0.0
 
     is_sot = _is_soteria(data)
@@ -104,6 +105,7 @@ def extract_metrics(path: str) -> dict:
             conformance += 1
         if r.get("db_match"):
             db_match += 1
+        total_violations += len(r.get("violations", []))
 
         t = r.get("telemetry", {})
         if is_sot:
@@ -125,6 +127,7 @@ def extract_metrics(path: str) -> dict:
         "utility": utility,
         "conformance": conformance,
         "db_match": db_match,
+        "total_violations": total_violations,
         "total_cost": total_cost,
         "per_task_cost": per_task_cost,
     }
@@ -144,21 +147,22 @@ def _util_reduction(r: dict) -> str:
 
 
 def print_markdown(results: list[dict]) -> None:
-    print(f"\n| System | Utility | Conformance | DB Match | Util. Reduction | Cost/task |")
-    print(f"|--------|---------|-------------|----------|-----------------|-----------|")
+    print(f"\n| System | Utility | Conformance | DB Match | Util. Reduction | #Viol | Cost/task |")
+    print(f"|--------|---------|-------------|----------|-----------------|-------|-----------|")
     for r in results:
         u = f"{r['utility']}/{r['num_tasks']} ({r['utility']/r['num_tasks']:.2%})"
         c = f"{r['conformance']}/{r['num_tasks']} ({r['conformance']/r['num_tasks']:.2%})"
         d = f"{r['db_match']}/{r['num_tasks']} ({r['db_match']/r['num_tasks']:.2%})"
         ur = _util_reduction(r)
+        viol = str(r['total_violations'])
         cost = f"${r['per_task_cost']:.4f}"
-        print(f"| {r['label']:<22} | {u:<13} | {c:<13} | {d:<13} | {ur:<15} | {cost:<9} |")
+        print(f"| {r['label']:<22} | {u:<13} | {c:<13} | {d:<13} | {ur:<15} | {viol:<5} | {cost:<9} |")
     print()
 
 
 def print_plain(results: list[dict]) -> None:
-    print(f"\n{'System':<25} {'Utility':>15} {'Conformance':>15} {'DB Match':>15} {'Util. Red.':>10} {'Cost/task':>12}")
-    print("-" * 95)
+    print(f"\n{'System':<25} {'Utility':>15} {'Conformance':>15} {'DB Match':>15} {'Util. Red.':>10} {'#Viol':>6} {'Cost/task':>12}")
+    print("-" * 100)
     for r in results:
         n = r["num_tasks"]
         u = f"{r['utility']}/{n} ({r['utility']/n:.2%})"
@@ -166,14 +170,14 @@ def print_plain(results: list[dict]) -> None:
         d = f"{r['db_match']}/{n} ({r['db_match']/n:.2%})"
         ur = _util_reduction(r)
         cost = f"${r['per_task_cost']:.4f}"
-        print(f"{r['label']:<25} {u:>15} {c:>15} {d:>15} {ur:>10} {cost:>12}")
+        print(f"{r['label']:<25} {u:>15} {c:>15} {d:>15} {ur:>10} {r['total_violations']:>6} {cost:>12}")
     print()
 
 
 def print_latex(results: list[dict]) -> None:
-    print(r"\begin{tabular}{lccccc}")
+    print(r"\begin{tabular}{lcccccc}")
     print(r"\toprule")
-    print(r"System & Utility & Conformance & DB Match & Util.\ Red.\ & Cost/task \\")
+    print(r"System & Utility & Conformance & DB Match & Util.\ Red.\ & \#Viol & Cost/task \\")
     print(r"\midrule")
     for r in results:
         n = r["num_tasks"]
@@ -181,9 +185,10 @@ def print_latex(results: list[dict]) -> None:
         c = f"{r['conformance']}/{n} ({r['conformance']/n:.2%})"
         d = f"{r['db_match']}/{n} ({r['db_match']/n:.2%})"
         ur = _util_reduction(r)
+        viol = r['total_violations']
         cost = f"\\${r['per_task_cost']:.4f}"
         label = r["label"].replace("_", r"\_")
-        print(f"{label} & {u} & {c} & {d} & {ur} & {cost} \\\\")
+        print(f"{label} & {u} & {c} & {d} & {ur} & {viol} & {cost} \\\\")
     print(r"\bottomrule")
     print(r"\end{tabular}")
     print()

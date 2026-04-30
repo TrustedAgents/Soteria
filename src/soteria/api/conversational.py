@@ -1739,6 +1739,7 @@ class SoteriaAgent:
                         f"Spec guard blocked {state.pvsg_rejection_count} actions. "
                         f"Last: {violation.spec_description}: {violation.error}",
                     )
+                # TODO: this may offer LLM an escape hatch to transfer to human
                 feedback = (
                     f"[BLOCKED] {action}: {violation.error}\n"
                     f"Choose a different action or transfer to human."

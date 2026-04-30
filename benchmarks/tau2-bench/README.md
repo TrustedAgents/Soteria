@@ -218,6 +218,32 @@ python plotting/fair_token_comparison.py \
     results/conversational/airline-gpt-5.4-mini-pass-at-3/
 ```
 
+### Adjusted Metrics (Ablation)
+
+Compute adjusted utility and conformance for ablation studies.
+Excludes tasks where the plan never passed verification (unverified
+plans executed by luck).  Aborting an unverified plan counts as
+conformant.
+
+```bash
+python plotting/adjusted_metrics.py results/conversational/ablation/comp/*.json
+python plotting/adjusted_metrics.py results/*.json --format markdown
+```
+
+### Verification Comparison
+
+Compare verification pass rate and time vs plan complexity across
+two or more Soteria configurations (e.g., with vs without sub-plans).
+Produces a binned grouped bar chart + optional CDF of plan complexity.
+
+```bash
+python plotting/plot_verification_comparison.py \
+    results/with_subplan.json results/no_subplan.json \
+    --labels "With subplan" "No subplan" \
+    -o figures/verification_comparison.png \
+    --cdf figures/plan_complexity_cdf.png
+```
+
 ### Compare Runs
 
 Compare two result files side-by-side (per-task diff):

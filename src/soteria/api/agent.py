@@ -1784,6 +1784,13 @@ class AgentLoop:
                 self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 continue
 
+            # Skip verification entirely when disabled.
+            if not self.verify:
+                _attempt_metrics.compiled = True
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
+                self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
+                return result.plan
+
             # Single verification pass via verify_plan_partial: runs
             # well-formedness + Dafny/Z3 once, producing both the PVSG
             # fallback score and per-spec pass/fail for retry feedback.
@@ -1827,12 +1834,6 @@ class AgentLoop:
                     logger.debug(
                         f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
                     )
-
-                if not self.verify:
-                    _attempt_metrics.compiled = True
-                    self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
-                    self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
-                    return result.plan
 
                 if not partial.unverified_specs:
                     if not _first_verified:
