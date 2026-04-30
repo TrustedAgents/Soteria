@@ -39,9 +39,8 @@ Usage::
 
 from __future__ import annotations
 
-import ast
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -123,7 +122,7 @@ class StaticValidationPass:
 
     def __init__(self) -> None:
         # Mutable copy so instances can be extended independently
-        self._prereq_rules: list[tuple[str, str, str]] = list(self._BUILTIN_PREREQ_RULES)
+        self._prereq_rules: list[tuple[str | None, str, str]] = list(self._BUILTIN_PREREQ_RULES)
         # Extra check callables: (PlanDef, known_tools: set[str]) -> list[str]
         self._extra_checks: list = []
 
@@ -231,36 +230,73 @@ class StaticValidationPass:
         return issues
 
     def _build_scope(self, pdef: "PlanDef") -> dict[str, set[str]]:
-        """Forward dataflow: map state → set of variable names available there."""
-        # Seed: every state starts with the plan inputs + initial context keys
-        base: set[str] = set(pdef.input_names) | set(pdef.initial_ctx.keys())
-        available: dict[str, set[str]] = {s: set(base) for s in pdef.states}
+        """Forward must-analysis: map state → vars provably available on ALL paths.
 
-        # Fixed-point propagation along the transition graph
+        Uses intersection across incoming edges so that a variable is only
+        considered in-scope at a state if every path reaching that state has
+        defined it.  This prevents false negatives where a variable is only
+        assigned on *some* paths but a guard assumes it always exists.
+        """
+        base: set[str] = set(pdef.input_names) | set(pdef.initial_ctx.keys())
+
+        # Universe of variables that any transition can produce
+        produced_vars: set[str] = {
+            k
+            for t in pdef.transitions
+            for k in t.update.keys()
+            if not k.startswith("$")
+        }
+        # Include foreach result vars
+        for t in pdef.transitions:
+            foreach_def = getattr(t, "foreach_def", None)
+            if foreach_def is not None:
+                result_var = getattr(foreach_def, "result_var", None)
+                if result_var:
+                    produced_vars.add(result_var)
+        universe: set[str] = set(base) | produced_vars
+
+        # Precompute incoming transitions per state
+        incoming: dict[str, list] = {s: [] for s in pdef.states}
+        for t in pdef.transitions:
+            if t.dst in incoming:
+                incoming[t.dst].append(t)
+
+        # Must-analysis: initialise non-initial states optimistically to the
+        # full universe so the fixed-point iteration converges downward via
+        # intersection.
+        available: dict[str, set[str]] = {
+            s: (set(base) if s == pdef.initial_state else set(universe))
+            for s in pdef.states
+        }
+
         changed = True
         while changed:
             changed = False
-            for t in pdef.transitions:
-                if t.src not in available:
+            for state in pdef.states:
+                if state == pdef.initial_state:
                     continue
-                # Variables produced by the transition's updates go to dst
-                new_vars: set[str] = set(available[t.src]) | set(t.update.keys())
-                # $__result__ aliased vars: strip the prefix to get plain names
-                new_vars |= {
-                    k for k in t.update.keys()
-                    if not k.startswith("$")
-                }
-                # foreach transitions: output variable is in foreach_def.result_var
-                foreach_def = getattr(t, "foreach_def", None)
-                if foreach_def is not None:
-                    result_var = getattr(foreach_def, "result_var", None)
-                    if result_var:
-                        new_vars.add(result_var)
-                    # elem_var is local to the foreach body, not a plan-level variable
-                before = len(available.get(t.dst, set()))
-                available.setdefault(t.dst, set(base))
-                available[t.dst] |= new_vars
-                if len(available[t.dst]) > before:
+                preds = incoming.get(state, [])
+                if not preds:
+                    new_scope: set[str] = set()
+                else:
+                    path_scopes: list[set[str]] = []
+                    for t in preds:
+                        src_scope = set(available.get(t.src, set()))
+                        # Variables produced by this transition are available at dst
+                        src_scope |= {k for k in t.update.keys() if not k.startswith("$")}
+                        foreach_def = getattr(t, "foreach_def", None)
+                        if foreach_def is not None:
+                            result_var = getattr(foreach_def, "result_var", None)
+                            if result_var:
+                                src_scope.add(result_var)
+                        path_scopes.append(src_scope)
+                    # Intersection: only variables available on ALL incoming paths
+                    new_scope = set(path_scopes[0])
+                    for ps in path_scopes[1:]:
+                        new_scope &= ps
+
+                if new_scope != available[state]:
+                    available[state] = new_scope
                     changed = True
 
         return available
@@ -284,6 +320,12 @@ class StaticValidationPass:
         rather than the inner tool name.  ``_get_effective_action`` resolves
         this so that prereq rules fire correctly for foreach-wrapped actions.
         """
+        # Skip entirely when no tool_registry is available — without a registry,
+        # known_tools is empty and rules would fire purely on action names, causing
+        # false positives in unrelated domains.
+        if not known_tools:
+            return []
+
         issues: list[ValidationIssue] = []
         # Build adjacency: state -> list of (dst, effective_action)
         # Use the inner tool name for foreach transitions so prereq rules see it.
@@ -294,7 +336,7 @@ class StaticValidationPass:
         for trigger, prereq, guarded in self._prereq_rules:
             # Both prereq and guarded must be known tools (prevents firing in
             # unrelated domains where these tools don't exist).
-            if known_tools and not (prereq in known_tools and guarded in known_tools):
+            if not (prereq in known_tools and guarded in known_tools):
                 continue
 
             if trigger is None:
@@ -388,8 +430,9 @@ class StaticValidationPass:
                             f"Sub-plan '{name}' is invoked in transition "
                             f"{t.src}->{t.dst} but is not listed in the plan's "
                             f"'uses' section.\n"
-                            f"Fix: add 'uses([{name}])' (or add '{name}' to the "
-                            f"existing uses list) at the top of the plan definition."
+                            f"Fix: add 'uses({name})' at the top of the plan "
+                            f"definition. If multiple sub-plans are needed, use "
+                            f"'uses(plan1, plan2, ...)' and include '{name}'."
                         ),
                     ))
         return issues
@@ -493,7 +536,7 @@ class StaticValidationPass:
                 # Check if 'out_name in something' appears but 'out_name != ""' does not
                 if re.search(rf'\b{re.escape(out_name)}\s+in\b', ensures_str):
                     has_nonempty = re.search(
-                        rf'\b{re.escape(out_name)}\s*!=\s*["\']{{0}}["\']', ensures_str
+                        rf'\b{re.escape(out_name)}\s*!=\s*(?:\'\'|"")', ensures_str
                     ) or re.search(
                         rf'len\s*\(\s*{re.escape(out_name)}\s*\)\s*>', ensures_str
                     )
@@ -640,7 +683,7 @@ def auto_fix_source(source: str) -> tuple[str, list[str]]:
     fixed = _replace_outside_strings(source, r'\s*&&\s*', ' and ', "C-style '&&' → 'and'", fixes)
     fixed = _replace_outside_strings(fixed,  r'\s*\|\|\s*', ' or ', "C-style '||' → 'or'", fixes)
     # '!' as negation: '!x' → 'not x', but not '!=' which is valid Python.
-    fixed = _replace_outside_strings(fixed, r'(?<!=)!(?!=)(\s*)(\w)', r'not \2',
+    fixed = _replace_outside_strings(fixed, r'(?<!=)!(?!=)(\s*)([A-Za-z_][A-Za-z0-9_]*)', r'not \1\2',
                                      "C-style '!x' negation → 'not x'", fixes)
 
     # Fix 2: Double-quoted string literals → single-quoted (expressions.md)
@@ -651,7 +694,10 @@ def auto_fix_source(source: str) -> tuple[str, list[str]]:
             return f"'{inner}'"
         return m.group(0)  # leave alone if it contains single quotes
 
-    new_fixed = re.sub(r'"([^"\\]*)"', _dquote_to_squote, fixed)
+    # Use negative lookahead/lookbehind to avoid matching inside triple-quoted
+    # strings ("""...""") — a leading or trailing '"' adjacent to our match
+    # indicates we're inside a triple-quoted literal.
+    new_fixed = re.sub(r'(?<!")(?<!\\)"([^"\\]*)"(?!")', _dquote_to_squote, fixed)
     if new_fixed != fixed:
         fixes.append("double-quoted strings → single-quoted")
     fixed = new_fixed
@@ -683,8 +729,10 @@ def _replace_outside_strings(
     source: str, pattern: str, replacement: str, desc: str, fixes: list[str]
 ) -> str:
     """Replace *pattern* with *replacement* only outside string literals."""
-    # Split on single-quoted strings to avoid replacing inside them
-    parts = re.split(r"('(?:[^'\\]|\\.)*')", source)
+    # Split on both single- and double-quoted string literals to avoid replacing
+    # inside hint="...", ensures="...", or any other quoted value.
+    string_literal_pattern = r"""((?:'(?:[^'\\]|\\.)*')|(?:"(?:[^"\\]|\\.)*"))"""
+    parts = re.split(string_literal_pattern, source)
     new_parts = []
     changed = False
     for i, part in enumerate(parts):
