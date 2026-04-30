@@ -556,86 +556,6 @@ class StaticValidationPass:
         return issues
 
     # ------------------------------------------------------------------
-    # Check 9: Search for flights must use reservation's origin/destination
-    # (policy.md — "modify without changing origin/destination/trip type")
-    # ------------------------------------------------------------------
-
-    def _check_flight_search_needs_reservation_first(
-        self, pdef: "PlanDef", known_tools: set[str]
-    ) -> list[ValidationIssue]:
-        """In plans that invoke update_flights, search calls must be preceded by
-        get_reservation_details so the reservation's origin/destination is available.
-
-        Without get_reservation_details, the planner has no source of truth for the
-        reservation's origin and destination, making it impossible to comply with the
-        policy that flight modifications must not change origin/destination.
-        """
-        _UPDATE_FLIGHTS = "update_flights"
-        _SEARCH_TOOLS = {"search_direct_flight", "search_onestop_flight"}
-
-        # Only applies when both search tools and update_flights are in the registry
-        if known_tools and not (
-            _UPDATE_FLIGHTS in known_tools
-            and _SEARCH_TOOLS & known_tools
-        ):
-            return []
-
-        # Check if this plan invokes update_flights
-        invokes_update = any(
-            t.sub_plan_call is not None
-            and (t.sub_plan_call.plan_name or "").endswith(_UPDATE_FLIGHTS)
-            for t in pdef.transitions
-        )
-        if not invokes_update:
-            return []
-
-        # Check if any search is called before get_reservation_details
-        # Build adjacency and do forward analysis: has get_reservation_details been seen?
-        adj: dict[str, list[tuple[str, str]]] = {}
-        for t in pdef.transitions:
-            adj.setdefault(t.src, []).append((t.dst, t.action))
-
-        _GET_RESV = "get_reservation_details"
-        # Find paths where a search is called but get_reservation_details was not seen yet
-        bad_paths: list[str] = []
-        # Stack: (state, resv_seen)
-        stack: list[tuple[str, bool]] = [(pdef.initial_state, False)]
-        visited: set[tuple[str, bool]] = set()
-        while stack:
-            state, resv_seen = stack.pop()
-            key = (state, resv_seen)
-            if key in visited:
-                continue
-            visited.add(key)
-            for dst, action in adj.get(state, []):
-                new_resv_seen = resv_seen or (action == _GET_RESV)
-                if action in _SEARCH_TOOLS and not new_resv_seen:
-                    bad_paths.append(f"{action} at {state}->{dst}")
-                    if len(bad_paths) >= 3:
-                        break
-                else:
-                    stack.append((dst, new_resv_seen))
-            if len(bad_paths) >= 3:
-                break
-
-        if not bad_paths:
-            return []
-
-        return [ValidationIssue(
-            check="flight_search_needs_reservation",
-            message=(
-                f"Plan invokes 'update_flights' but calls a flight search before "
-                f"'get_reservation_details': {'; '.join(bad_paths)}.\n"
-                f"Fix: call 'get_reservation_details' FIRST to obtain the reservation's "
-                f"existing origin and destination. Then pass 'reservation.origin' and "
-                f"'reservation.destination' directly to the search call — do NOT use "
-                f"origin/destination values from the user request or llm_eval output. "
-                f"Policy: flight modifications must not change origin, destination, or "
-                f"trip type."
-            ),
-        )]
-
-    # ------------------------------------------------------------------
     # Run all checks (internal — update when adding new checks)
     # ------------------------------------------------------------------
 
@@ -651,7 +571,6 @@ class StaticValidationPass:
         issues.extend(self._check_dead_end_states(pdef))
         issues.extend(self._check_invoke_missing_halted_branch(pdef))
         issues.extend(self._check_llm_eval_ensures_in_without_nonempty(pdef))
-        issues.extend(self._check_flight_search_needs_reservation_first(pdef, known_tools))
         for fn in self._extra_checks:
             for msg in fn(pdef, known_tools):
                 issues.append(ValidationIssue(check="custom", message=msg))
