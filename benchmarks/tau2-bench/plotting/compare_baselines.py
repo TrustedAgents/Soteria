@@ -29,6 +29,8 @@ COST_PER_MTOK: dict[str, dict[str, float]] = {
     "claude-sonnet-4": {"input": 3.00,  "output": 15.00},
     "gemini-3-flash":  {"input": 0.50,  "output": 3.00},
     "haiku-4.5":       {"input": 1.00,  "output": 5.00},
+    "haiku-4-5":       {"input": 1.00,  "output": 5.00},
+    "opus-4-6":        {"input": 5.00,  "output": 25.00},
 }
 
 
