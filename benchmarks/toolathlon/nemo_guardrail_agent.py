@@ -358,6 +358,7 @@ class NemoGuardrailAgent:
         from soteria.api.agent import create_lm
         self.lm = create_lm(model, **lm_kwargs)
         dspy.configure(lm=self.lm)
+        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         self.predict = dspy.Predict(SimpleToolSignature)
 
         # Build NeMo rails

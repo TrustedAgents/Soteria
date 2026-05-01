@@ -606,6 +606,7 @@ class LLMMockHandler:
                     lm_kwargs["api_base"] = api_base
                 self._lm = dspy.LM(model, max_tokens=256, temperature=0.0, **lm_kwargs)
             dspy.configure(lm=self._lm)
+            dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
             logger.info(f"LLM mock handler initialized with model={model}, seed={seed}")
         except Exception as e:
             logger.warning(f"LLM mock handler init failed ({e}); will use static fallbacks")

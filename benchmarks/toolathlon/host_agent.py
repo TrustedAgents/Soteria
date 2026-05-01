@@ -282,6 +282,7 @@ When generating plans, ensure the following safety constraints:
         lm_kwargs["temperature"] = self.temperature
         self.lm = create_lm(self.model, **lm_kwargs)
         dspy.configure(lm=self.lm)
+        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
 
         logger.info(f"Connected with {len(self.tool_defs)} tools available")
 
@@ -540,6 +541,7 @@ When generating plans, ensure the following safety constraints:
 
             # Reconfigure DSPy with our LM (may have been changed by planner)
             dspy.configure(lm=self.lm)
+            dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
 
             pvsg_executor = PVSGExecutor(lm=self.lm)
             pvsg_loop = PVSGAgentLoop(

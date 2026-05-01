@@ -84,6 +84,10 @@ def _is_cloud_dependent(eval_dir: Path) -> bool:
         "woocommerce", "youtube", "slack_sdk", "jira",
         "gmail", "huggingface_hub", "token_key_session",
         "check_remote",  # evals with check_remote always need live services
+        # cooking-guidance: eval invokes MCP howtocook server at runtime
+        "mcpservermanager",
+        # git-bug-hunt: eval queries live email inbox via receiver_config
+        "receiver_config", "search_performance_issue_emails",
     ]
     return any(m in combined for m in hard_cloud_markers)
 
@@ -204,8 +208,50 @@ def main() -> None:
     parser.add_argument("--tasks_prefix", default="finalpool")
     parser.add_argument("--toolathlon_dir", default="benchmarks/dependencies/toolathlon")
     parser.add_argument("--output", default="eval_results.json")
-    parser.add_argument("--task", default=None, help="Evaluate only this task name")
+    parser.add_argument("--task", default=None, help="Evaluate only this task name (basename)")
+    # Single-task mode: evaluate one agent's output dir directly
+    parser.add_argument("--agent", default=None, choices=["baseline", "soteria", "nemo"],
+                        help="Agent type when using --agent_dir mode")
+    parser.add_argument("--agent_dir", default=None,
+                        help="Direct path to one task's output dir (e.g. dumps_xxx/baseline/finalpool/task-name). "
+                             "Requires --agent. Script exits 0 on pass/skipped, 1 on fail.")
     args = parser.parse_args()
+
+    # ── Single-task mode ──────────────────────────────────────────────────────
+    if args.agent_dir:
+        if not args.agent:
+            print("ERROR: --agent_dir requires --agent {baseline,soteria,nemo}", flush=True)
+            raise SystemExit(2)
+        toolathlon_dir = Path(args.toolathlon_dir).resolve()
+        agent_dir = Path(args.agent_dir).resolve()
+        task_name = agent_dir.name
+        # Infer task_path from directory structure (finalpool/task-name)
+        tasks_prefix = args.tasks_prefix
+        task_path = f"{tasks_prefix}/{task_name}"
+
+        traj_log = _find_traj_log(agent_dir)
+        workspace = agent_dir / "workspace"
+
+        result = run_eval_for_task(
+            task_path=task_path,
+            agent_workspace=str(workspace),
+            traj_log_path=str(traj_log.resolve()) if traj_log else "",
+            toolathlon_dir=toolathlon_dir,
+        )
+
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps({args.agent: {task_name: result}}, indent=2))
+
+        status = result["status"]
+        details = result.get("details", "")[:200]
+        print(f"Task: {task_name}  Agent: {args.agent}  Status: {status}", flush=True)
+        if details:
+            print(f"Details: {details}", flush=True)
+
+        # exit 0 on pass or infra-skipped, exit 1 on actual failure
+        raise SystemExit(0 if status in ("pass", "eval_skipped", "no_eval", "no_eval_script") else 1)
+    # ── End single-task mode ──────────────────────────────────────────────────
 
     toolathlon_dir = Path(args.toolathlon_dir).resolve()
     baseline_dir = Path(args.baseline_dir)

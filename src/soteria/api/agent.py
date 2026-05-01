@@ -251,6 +251,7 @@ def configure_lm(
     """
     lm = create_lm(model=model, api_base=api_base, api_key=api_key, **kwargs)
     dspy.configure(lm=lm)
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     return lm
 
 

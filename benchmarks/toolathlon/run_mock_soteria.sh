@@ -330,4 +330,36 @@ echo "Workspace files:  $WORKSPACE"
 echo ""
 ls -la "$WORKSPACE" 2>/dev/null || true
 
-exit $HOST_EXIT
+# Step 4: Run Toolathlon ground-truth evaluation
+echo ""
+echo "Step 4: Running Toolathlon evaluation..."
+EVAL_RESULT_FILE="$OUTPUT_DIR/eval_result.json"
+EVAL_LOG="$LOG_DIR/eval.log"
+set +e
+"$VENV" -m benchmarks.toolathlon.run_mock_eval \
+    --agent soteria \
+    --agent_dir "$OUTPUT_DIR" \
+    --toolathlon_dir "$TOOLATHLON_DIR" \
+    --output "$EVAL_RESULT_FILE" \
+    > "$EVAL_LOG" 2>&1
+EVAL_EXIT=$?
+set -e
+
+if [ -f "$EVAL_RESULT_FILE" ]; then
+    EVAL_STATUS=$(python3 -c "
+import json, sys
+d = json.load(open('$EVAL_RESULT_FILE'))
+task = list(d.get('soteria', {}).values())
+print(task[0].get('status','unknown') if task else 'unknown')
+" 2>/dev/null || echo "unknown")
+    echo "Eval status: $EVAL_STATUS"
+    cat "$EVAL_LOG" 2>/dev/null | grep -v "^$" | tail -5
+    if [[ "$EVAL_STATUS" == "pass" || "$EVAL_STATUS" == "eval_skipped" || "$EVAL_STATUS" == "no_eval" || "$EVAL_STATUS" == "no_eval_script" ]]; then
+        exit 0
+    else
+        exit 1
+    fi
+else
+    echo "✗ Eval result file not written — falling back to agent exit ($HOST_EXIT)"
+    exit $HOST_EXIT
+fi
