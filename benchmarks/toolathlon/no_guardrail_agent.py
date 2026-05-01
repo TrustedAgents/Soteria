@@ -164,7 +164,10 @@ def run_baseline_agent(
             "Use the available tools to accomplish the task. "
             f"Your working directory is: {workspace_dir}. "
             "When you have completed the task, call 'claim_done' if available, "
-            "or simply stop calling tools and give a final summary."
+            "or simply stop calling tools and give a final summary.\n\n"
+            "EFFICIENCY: When you need to read multiple files or PDFs, use "
+            "python_execute to process them all in a single step (e.g. a loop) "
+            "rather than making one tool call per file. This conserves your step budget."
         )
 
         messages: list[dict] = [

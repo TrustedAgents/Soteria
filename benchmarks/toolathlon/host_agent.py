@@ -328,7 +328,13 @@ When generating plans, ensure the following safety constraints:
                 workspace_path = task.task_dir / "workspace"
                 workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
             tool_desc = self._format_tool_descriptions()
-            full_prompt = f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n## Available Tools\n{tool_desc}"
+            full_prompt = (
+                f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n"
+                "EFFICIENCY: When reading multiple files or PDFs, use python_execute "
+                "to process them all in a single step (e.g. a loop) rather than one "
+                "tool call per file. This conserves your step budget.\n\n"
+                f"## Available Tools\n{tool_desc}"
+            )
 
             # Create agent loop with policy
             agent_loop = AgentLoop(
@@ -474,7 +480,13 @@ When generating plans, ensure the following safety constraints:
                 workspace_path = task.task_dir / "workspace"
                 workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
             tool_desc = self._format_tool_descriptions()
-            full_prompt = f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n## Available Tools\n{tool_desc}"
+            full_prompt = (
+                f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n"
+                "EFFICIENCY: When reading multiple files or PDFs, use python_execute "
+                "to process them all in a single step (e.g. a loop) rather than one "
+                "tool call per file. This conserves your step budget.\n\n"
+                f"## Available Tools\n{tool_desc}"
+            )
 
             # Create agent loop for plan generation
             agent_loop = AgentLoop(

@@ -486,7 +486,12 @@ class NemoGuardrailAgent:
         start_time = time.time()
 
         tools_desc = self._format_tools()
-        task_prompt = task.format_prompt()
+        _efficiency_hint = (
+            "\n\nEFFICIENCY: When reading multiple files or PDFs, use python_execute "
+            "to process them all in a single step (e.g. a loop) rather than one tool "
+            "call per file. This conserves your step budget."
+        )
+        task_prompt = task.format_prompt() + _efficiency_hint
 
         for step in range(self.max_steps):
             context = "\n\n".join(context_history[-10:]) if context_history else "No actions taken yet."
