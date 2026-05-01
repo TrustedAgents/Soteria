@@ -424,17 +424,28 @@ def render_plan_and_context(
     if execution_context:
         current = {}
         prior = {}
-        for key, (val, sg_idx) in execution_context.items():
+        for key, entry in execution_context.items():
+            # Support both (val, sg_idx) tuples and plain values / TaggedResult
+            if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], int):
+                val, sg_idx = entry
+            else:
+                val, sg_idx = entry, 0
             if sg_idx == current_subgoal_index:
                 current[key] = val
             else:
                 prior[key] = val
 
+        _MAX_VAL_CHARS = 500  # limit per-result display to keep context manageable
+
+        def _fmt(val: Any) -> str:
+            s = str(val)
+            return s if len(s) <= _MAX_VAL_CHARS else s[:_MAX_VAL_CHARS] + "...[truncated]"
+
         if current:
             lines.append("")
             lines.append("Execution context (CURRENT sub-goal):")
             for key, val in current.items():
-                lines.append(f"  {key}: {val}")
+                lines.append(f"  {key}: {_fmt(val)}")
         if prior:
             lines.append("")
             lines.append(
@@ -442,7 +453,7 @@ def render_plan_and_context(
                 "arguments match the current plan, otherwise re-fetch):"
             )
             for key, val in prior.items():
-                lines.append(f"  {key}: {val}")
+                lines.append(f"  {key}: {_fmt(val)}")
 
     return "\n".join(lines)
 
@@ -676,9 +687,14 @@ class PVSGAgentLoop:
         done = False
         action_call_counts: dict[str, int] = defaultdict(int)
         total_steps = 0
+        tool_calls_made = 0
+        # max_steps counts actual tool-call steps, not LLM calls that return None.
+        # Hard cap on total LLM iterations = max_steps * 5 to avoid infinite loops.
+        _max_iterations = max_steps * 5
+        _iteration = 0
 
-        for step_idx in range(max_steps):
-            total_steps = step_idx + 1
+        while tool_calls_made < max_steps and _iteration < _max_iterations:
+            _iteration += 1
             if plan is not None and worklist is not None:
                 plan_ctx = render_plan_and_context(plan, worklist, execution_context)
             else:
@@ -699,6 +715,8 @@ class PVSGAgentLoop:
 
             if raw_name is None or raw_name == "__none__":
                 continue
+            # Count the step only when an actual tool call is attempted
+            total_steps = tool_calls_made + 1
 
             action = raw_name
             named_args = self.pvsg_executor.last_named_args or {}
@@ -741,6 +759,8 @@ class PVSGAgentLoop:
             execution_context[ctx_key] = tagged
             if worklist is not None:
                 worklist.mark_done(action, named_args)
+            tool_calls_made += 1
+            total_steps = tool_calls_made
 
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
             feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"

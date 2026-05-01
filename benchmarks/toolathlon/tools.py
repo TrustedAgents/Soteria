@@ -31,7 +31,8 @@ _KNOWN_MUTATING_TOOLS: set[str] = {
     "filesystem-create_directory",
     "filesystem-move_file",
     "filesystem-delete_file",
-    # Terminal mutations
+    # Terminal mutations (gateway registers run_command; also keep execute_command for other setups)
+    "terminal-run_command",
     "terminal-execute_command",
     "terminal-run_script",
     # Email mutations
@@ -72,6 +73,15 @@ _KNOWN_MUTATING_TOOLS: set[str] = {
     "slack-send_message",
     "slack-delete_message",
     "slack-update_message",
+    # Word document mutations
+    "word-create_document",
+    "word-edit_document",
+    # Excel spreadsheet mutations
+    "excel-write_sheet",
+    "excel-create_workbook",
+    # PowerPoint mutations
+    "pptx-create_presentation",
+    "pptx-add_slide",
     # Git mutations
     "git-commit",
     "git-push",

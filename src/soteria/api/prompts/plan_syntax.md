@@ -205,6 +205,34 @@ def compute_b():
     goto(next)
 ```
 
+**Common pitfall — chaining string variables in the same state:**
+
+```python
+# WRONG — output_content reads url which is assigned in the same parallel block
+@state
+def prepare():
+    url = 'https://example.com/' + item_id
+    output_content = 'link: ' + url + '\nother: ' + other   # ERROR: url not yet committed
+    goto(write)
+
+# RIGHT option A — inline the sub-expression directly (no intermediate variable)
+@state
+def prepare():
+    output_content = 'link: https://example.com/' + item_id + '\nother: ' + other
+    goto(write)
+
+# RIGHT option B — two sequential states
+@state
+def prepare():
+    url = 'https://example.com/' + item_id
+    goto(build_content)
+
+@state
+def build_content():
+    output_content = 'link: ' + url + '\nother: ' + other   # url is now available
+    goto(write)
+```
+
 Reading a call result's field IS safe (the parser rewrites `res.field` so each update reads from the call's return value, not from `res`):
 
 ```python

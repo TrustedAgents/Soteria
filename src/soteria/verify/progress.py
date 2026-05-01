@@ -428,7 +428,17 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     break
                 param = contract.params[i]
                 if isinstance(arg, Var):
-                    subs.append((param, arg.to_z3(plan.get_type(s, arg))))
+                    try:
+                        subs.append((param, arg.to_z3(plan.get_type(s, arg))))
+                    except KeyError:
+                        return False, (
+                            f"Variable '{arg.name}' used in transition "
+                            f"({t.src} → {t.dst}, action={t.action!r}) "
+                            f"is not in scope at state '{s}'. "
+                            f"Ensure the variable is declared in the plan's vars block "
+                            f"and assigned before this state. "
+                            f"Do NOT use '$' prefixes on user-defined variables."
+                        )
                 else:
                     subs.append((param, to_z3(arg, param.sort())))
             try:
@@ -465,14 +475,21 @@ def precondition_feasible(plan: Plan) -> tuple[bool, str]:
                     contract = plan.contracts.get(t.action)
                     if contract is not None:
                         subs = []
+                        type_error = None
                         for i, arg in enumerate(t.args):
                             if i >= len(contract.params):
                                 break
                             param = contract.params[i]
                             if isinstance(arg, Var):
-                                subs.append((param, arg.to_z3(plan.get_type(s, arg))))
+                                try:
+                                    subs.append((param, arg.to_z3(plan.get_type(s, arg))))
+                                except KeyError:
+                                    type_error = arg.name
+                                    break
                             else:
                                 subs.append((param, to_z3(arg, param.sort())))
+                        if type_error:
+                            continue  # skip transition — outer loop already caught this
                         try:
                             pre_subst = z3.substitute(contract.pre, *subs) if subs else contract.pre
                         except z3.Z3Exception:

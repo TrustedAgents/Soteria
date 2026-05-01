@@ -563,6 +563,17 @@ def _run_dafny_backend(
             ) from exc
         raise
     if not dafny_result.passed:
+        # If the Dafny binary itself couldn't start (GLIBC mismatch, missing lib, etc.),
+        # automatically fall back to the Z3 backend.
+        startup_errors = [e for e in dafny_result.errors if e.spec == "DafnyStartupError"]
+        if startup_errors:
+            logger.warning(
+                f"[Dafny] Binary startup failure: {startup_errors[0].msg}. "
+                "Falling back to Z3 backend."
+            )
+            _run_z3_backend(plan, specs, prefix, tool_registry)
+            return
+
         # Surface translation errors (emitter bugs) before verification errors
         translation_errors = [e for e in dafny_result.errors
                               if e.spec == "DafnyTranslationError"]

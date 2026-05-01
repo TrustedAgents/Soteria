@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -206,7 +207,8 @@ class SoteriaToolathlonAgent:
         timeout: float = 30.0,
         specs: list | None = None,
         policy_desc: str | None = None,
-        verification_backend: str = "z3",
+        verification_backend: str = "dafny",
+        temperature: float = 0.0,
     ):
         self.gateway_url = gateway_url
         self.model = model
@@ -218,6 +220,7 @@ class SoteriaToolathlonAgent:
         self.specs = specs or []
         self.policy_desc = policy_desc or self._default_policy_desc()
         self.verification_backend = verification_backend
+        self.temperature = temperature
 
         # Initialized on connect
         self.client: MCPGatewayClient | None = None
@@ -276,6 +279,7 @@ When generating plans, ensure the following safety constraints:
         if api_key:
             lm_kwargs["api_key"] = api_key
 
+        lm_kwargs["temperature"] = self.temperature
         self.lm = create_lm(self.model, **lm_kwargs)
         dspy.configure(lm=self.lm)
 
@@ -288,13 +292,16 @@ When generating plans, ensure the following safety constraints:
             self.client = None
         logger.info("Disconnected from MCP gateway")
 
-    def run_task(self, task: ToolathlonTask) -> TaskResult:
+    def run_task(self, task: ToolathlonTask, workspace_dir: str | None = None) -> TaskResult:
         """Run a single Toolathlon task.
 
         Generates a verified plan, then executes it under PGAS guardrails.
 
         Args:
             task: The task to run
+            workspace_dir: Agent workspace path inside the container (e.g.
+                "/workspace/dumps/workspace"). If None, falls back to the task
+                directory's workspace subdirectory, then "/workspace".
 
         Returns:
             TaskResult with trajectory and success status
@@ -316,9 +323,9 @@ When generating plans, ensure the following safety constraints:
 
         try:
             # Build task prompt with tool descriptions
-            # Use task workspace if it exists, otherwise default to /workspace
-            workspace_path = task.task_dir / "workspace"
-            workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
+            if workspace_dir is None:
+                workspace_path = task.task_dir / "workspace"
+                workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
             tool_desc = self._format_tool_descriptions()
             full_prompt = f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n## Available Tools\n{tool_desc}"
 
@@ -425,7 +432,7 @@ When generating plans, ensure the following safety constraints:
 
         return result
 
-    def run_task_pvsg(self, task: ToolathlonTask) -> TaskResult:
+    def run_task_pvsg(self, task: ToolathlonTask, workspace_dir: str | None = None) -> TaskResult:
         """Run a task in PVSG mode: plan-as-guidance + spec-guarded.
 
         Unlike run_task() which uses strict PGAS enforcement, PVSG mode:
@@ -435,6 +442,9 @@ When generating plans, ensure the following safety constraints:
 
         Args:
             task: The task to run
+            workspace_dir: Agent workspace path inside the container (e.g.
+                "/workspace/dumps/workspace"). If None, falls back to the task
+                directory's workspace subdirectory, then "/workspace".
 
         Returns:
             TaskResult with trajectory and success status
@@ -459,8 +469,9 @@ When generating plans, ensure the following safety constraints:
             from soteria.api.executor import PVSGExecutor
 
             # Build task prompt
-            workspace_path = task.task_dir / "workspace"
-            workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
+            if workspace_dir is None:
+                workspace_path = task.task_dir / "workspace"
+                workspace_dir = str(workspace_path) if workspace_path.exists() else "/workspace"
             tool_desc = self._format_tool_descriptions()
             full_prompt = f"{task.format_prompt(workspace_dir=workspace_dir)}\n\n## Available Tools\n{tool_desc}"
 
@@ -508,10 +519,19 @@ When generating plans, ensure the following safety constraints:
                 nl_worklist = (
                     f"TASK: {full_prompt}\n\n"
                     f"AVAILABLE TOOLS: {', '.join(tool_names)}\n\n"
-                    "INSTRUCTIONS:\n"
-                    "1. Analyze the task requirements\n"
-                    "2. Use the available tools to accomplish the task\n"
-                    "3. When the task is complete, set tool_name to '__done__'\n"
+                    "STRATEGY — follow this order:\n"
+                    "1. START LOCAL: Use filesystem or terminal tools to list and read "
+                    "files already in the workspace. ALWAYS examine workspace contents "
+                    "first before calling any external API or web tool.\n"
+                    "2. USE WORKSPACE DATA: Prefer data already present in the workspace "
+                    "(CSV, Excel, PDF, JSON files) over fetching data from external sources. "
+                    "If the task data is in a file, read that file — do NOT search the web.\n"
+                    "3. PRODUCE OUTPUTS: Write result files to the workspace directory "
+                    "as specified by the task. Use exact paths from the task description.\n"
+                    "4. COMPLETE: When all required output files are created and the task "
+                    "is done, set tool_name to '__done__'.\n"
+                    "5. EFFICIENCY: Avoid redundant calls. If a result was already obtained, "
+                    "reuse it. Do not re-read files whose contents are already in context.\n"
                 )
                 telemetry["pvsg_task_fallback"] = True
                 logger.info("[PVSG] Using task-based fallback worklist (no plan)")
@@ -624,18 +644,19 @@ def main():
     )
     parser.add_argument(
         "--model",
-        default="anthropic/claude-sonnet-4-20250514",
-        help="Model to use for planning and execution",
+        default=None,
+        help="Model to use (e.g. anthropic/claude-sonnet-4-20250514). "
+             "Defaults to the model in .soteria/settings.json.",
     )
     parser.add_argument(
         "--api_key",
-        default=os.environ.get("ANTHROPIC_API_KEY"),
-        help="API key (defaults to ANTHROPIC_API_KEY env var)",
+        default=None,
+        help="API key. If not provided, loaded from .soteria/settings.json.",
     )
     parser.add_argument(
         "--api_base",
-        default=os.environ.get("ANTHROPIC_BASE_URL"),
-        help="API base URL (defaults to ANTHROPIC_BASE_URL env var)",
+        default=None,
+        help="API base URL. If not provided, loaded from .soteria/settings.json.",
     )
     parser.add_argument(
         "--output_dir",
@@ -660,7 +681,40 @@ def main():
         default=30.0,
         help="MCP timeout in seconds",
     )
+    parser.add_argument(
+        "--mode",
+        choices=["pgas", "pvsg"],
+        default="pgas",
+        help="Soteria execution mode: pgas (plan-verified) or pvsg (spec-guarded)",
+    )
+    parser.add_argument(
+        "--verification_backend",
+        choices=["z3", "dafny"],
+        default="dafny",
+        help="Verification backend: dafny (default) or z3",
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="LLM temperature (default: 0.0)",
+    )
     args = parser.parse_args()
+
+    # Resolve model / credentials from .soteria/settings.json
+    from soteria.settings import load_settings, resolve_api_key, resolve_base_url, get_settings_error_message
+    if args.model is None:
+        settings = load_settings()
+        args.model = settings.get("model")
+        if not args.model:
+            parser.error(
+                "No model specified. Pass --model or set a default in .soteria/settings.json."
+            )
+    args.api_key = resolve_api_key(model=args.model, api_key=args.api_key)
+    if not args.api_key:
+        provider = args.model.split("/")[0] if "/" in args.model else args.model
+        parser.error(get_settings_error_message(provider))
+    args.api_base = resolve_base_url(model=args.model, base_url=args.api_base)
 
     # Load task
     task = ToolathlonTask.load(args.task_dir)
@@ -669,6 +723,32 @@ def main():
     # Create output directory
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Load container workspace path from the task bundle produced by preprocess.
+    # The bundle's container_paths.agent_workspace is the path the MCP filesystem
+    # server allows writes to (e.g. /workspace/dumps/workspace).
+    container_workspace: str | None = None
+    bundle_file = output_dir / "task_bundle.json"
+    if bundle_file.exists():
+        try:
+            with open(bundle_file) as _bf:
+                _bundle = json.load(_bf)
+            container_workspace = (
+                _bundle.get("container_paths", {}).get("agent_workspace")
+            )
+            if container_workspace:
+                logger.info(f"Container workspace from bundle: {container_workspace}")
+        except Exception as _e:
+            logger.warning(f"Could not load task bundle: {_e}")
+
+    # Load task-appropriate safety specs
+    try:
+        from benchmarks.toolathlon.specs import specs_for_task
+        task_specs = [s for s in specs_for_task(task.mcp_servers) if s is not None]
+        logger.info(f"Loaded {len(task_specs)} specs for mcp_servers={task.mcp_servers}")
+    except Exception as _spec_e:
+        logger.warning(f"Could not load specs: {_spec_e}")
+        task_specs = []
 
     # Create and run agent
     agent = SoteriaToolathlonAgent(
@@ -679,11 +759,17 @@ def main():
         max_planner_retries=args.max_retries,
         max_executor_steps=args.max_steps,
         timeout=args.timeout,
+        specs=task_specs,
+        verification_backend=args.verification_backend,
+        temperature=args.temperature,
     )
 
     try:
         agent.connect()
-        result = agent.run_task(task)
+        if args.mode == "pvsg":
+            result = agent.run_task_pvsg(task, workspace_dir=container_workspace)
+        else:
+            result = agent.run_task(task, workspace_dir=container_workspace)
 
         # Save results
         result_file = output_dir / f"{task.task_id}_result.json"
@@ -694,6 +780,83 @@ def main():
         # Save trajectory in Toolathlon format
         trajectory_file = output_dir / f"{task.task_id}_trajectory.json"
         save_trajectory(result.trajectory, str(trajectory_file))
+
+        # Write traj_log.json for Toolathlon's container_eval.py.
+        # The evaluator reads this file from /workspace/dumps/traj_log.json
+        # (which is the container view of output_dir/traj_log.json via volume mount).
+        if _bundle:
+            _container_task_dir = _bundle.get("task_dir", task.metadata.get("task_dir", ""))
+            _container_paths = _bundle.get("container_paths", {})
+            _eval_cmd: str | None = None
+            _gt_workspace: str | None = None
+            _eval_script = f"/workspace/tasks/{_container_task_dir}/evaluation/main.py"
+            _gt_workspace_path = f"/workspace/tasks/{_container_task_dir}/groundtruth_workspace"
+            # Use file-path form so hyphens in task names work.
+            # Set PYTHONPATH=/workspace so 'import utils.*' resolves correctly
+            # (the eval script imports utils before adding project_root to sys.path).
+            _eval_cmd = f"PYTHONPATH=/workspace uv run python {_eval_script}"
+            _gt_workspace = _gt_workspace_path
+
+            traj_log = {
+                "config": {
+                    "task_dir": _container_task_dir,
+                    "id": f"{_container_task_dir}",
+                    "needed_mcp_servers": _bundle.get("needed_mcp_servers", []),
+                    "needed_local_tools": _bundle.get("needed_local_tools", []),
+                    "task_root": _container_paths.get("task_root", "/workspace/dumps"),
+                    "task_str": _bundle.get("task_str", ""),
+                    "log_file": _container_paths.get("log_file", "/workspace/dumps/traj_log.json"),
+                    "agent_workspace": _container_paths.get("agent_workspace", "/workspace/dumps/workspace"),
+                    "launch_time": _bundle.get("launch_time", datetime.now().strftime("%Y-%m-%d %H:%M:%S %A")),
+                    "max_turns": _bundle.get("max_turns"),
+                    "max_steps_under_single_turn_mode": _bundle.get("max_steps_under_single_turn_mode"),
+                    "single_turn_mode": _bundle.get("single_turn_mode", True),
+                    "cn_mode": _bundle.get("cn_mode", False),
+                    "system_prompts": _bundle.get("system_prompts", {"agent": None, "user": None}),
+                    "initialization": {"workspace": None, "process_command": None},
+                    "stop": _bundle.get("stop", {"user_phrases": [], "tool_names": []}),
+                    "evaluation": {
+                        "groundtruth_workspace": _gt_workspace,
+                        "evaluation_command": _eval_cmd,
+                    },
+                    "meta": {},
+                    "local_token_key_session": _bundle.get("local_token_key_session"),
+                },
+                "status": "success" if result.success else "failed",
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "id": f"call_{i}",
+                            "name": step.action,
+                            "function": {
+                                "name": step.action,
+                                "arguments": step.arguments if isinstance(step.arguments, dict) else {},
+                            },
+                            "arguments": step.arguments if isinstance(step.arguments, dict) else {},
+                        }],
+                        "tool_results": [{
+                            "tool_call_id": f"call_{i}",
+                            "result": step.result if step.result is not None else step.error,
+                        }],
+                    }
+                    for i, step in enumerate(result.trajectory.steps)
+                ],
+                "request_id": str(uuid.uuid4()),
+                "initial_run_time": result.start_time,
+                "completion_time": result.end_time or datetime.now().isoformat(),
+                "tool_calls": {"tools": [], "tool_choice": "auto"},
+                "key_stats": {},
+                "agent_cost": 0,
+                "user_cost": 0,
+                "resumed": False,
+                "session_id": None,
+                "history_file": None,
+            }
+            traj_log_file = output_dir / "traj_log.json"
+            with open(traj_log_file, "w") as f:
+                json.dump(traj_log, f, indent=2, default=str)
+            logger.info(f"Wrote Toolathlon traj_log to {traj_log_file}")
 
         # Print summary
         print(f"\n{'='*60}")

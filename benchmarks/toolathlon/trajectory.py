@@ -130,8 +130,8 @@ def soteria_trace_to_trajectory(
     for event in trace:
         event_type = event.get("type") or event.get("rule")
 
-        # Handle Soteria trace events (from system.py)
-        if event_type == "CALL" or event_type == "Rule.CALL":
+        # Handle Soteria trace events (from system.py or PVSG executor)
+        if event_type in ("CALL", "Rule.CALL", "PVSG"):
             action = event.get("action", "")
             args = event.get("args", {})
             result = event.get("result")

@@ -64,9 +64,11 @@ else:
 from soteria.api.error_handlers import format_error_feedback  # noqa: F401
 
 # Maximum number of prior exchanges kept in planner history.
-# Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth
-# while still giving the LLM its most recent attempt for context.
-_MAX_HISTORY_ENTRIES = 1
+# Set to 0 to disable history entirely — keeping history was causing
+# Snowflake Cortex to return empty responses (prompt_tokens=1) due to
+# the total prompt size exceeding the model's context window when combined
+# with the retry instructions and tool list.
+_MAX_HISTORY_ENTRIES = 0
 
 
 # ---------------------------------------------------------------------------
@@ -1025,10 +1027,11 @@ You are a plan generator. Given a task description, produce a plan as Python cod
 
         Uses a slimmed-down syntax reference (examples stripped) to save tokens.
         """
-        base = getattr(self, "_task_instructions", self._base_instructions)
-        # Replace full syntax with slim (no examples) to save ~1.5K tokens
-        slim_syntax = _load_syntax(include_examples=False)
-        base = base.replace(_PLAN_SYNTAX_FULL, slim_syntax)
+        # Use tier-1 (minimal) instructions as the base for retries to keep
+        # the prompt small enough for models with limited context windows
+        # (e.g. Snowflake Cortex), while still providing the task and policy.
+        base = getattr(self, "_tier1_task_instructions",
+                       getattr(self, "_task_instructions", self._base_instructions))
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
@@ -1050,6 +1053,33 @@ You are a plan generator. Given a task description, produce a plan as Python cod
             "- Return an empty plan — always output a complete plan\n"
             "---\n\n"
         ) + base
+
+    def _call_lm_directly(self, predict, verifier_msg: str) -> str | None:
+        """Call the LM directly (bypassing DSPy adapter) to recover plan text.
+
+        Used as a fallback when DSPy's JSONAdapter fails to parse the model
+        response (e.g. model returns bare `{}` or plain text without field headers).
+        """
+        try:
+            lm = predict.lm or dspy.settings.lm
+            # Build a minimal messages list from the predict signature
+            system_msg = predict.signature.instructions or ""
+            task_field = predict.signature.fields.get("task") or ""
+            user_content = (
+                f"{system_msg}\n\n"
+                f"Generate a Soteria plan as a Python def main(): function.\n"
+                f"Return ONLY the Python code, no JSON wrapper.\n"
+            )
+            if verifier_msg:
+                user_content += f"\n\nPrevious error to fix:\n{verifier_msg}"
+            messages = [{"role": "user", "content": user_content}]
+            result = lm(messages=messages)
+            if result and isinstance(result, list):
+                return result[0] or None
+            return None
+        except Exception as e:
+            logger.warning(f"[Planner] Direct LM fallback also failed: {e}")
+            return None
 
     def forward(
         self,
@@ -1091,10 +1121,49 @@ You are a plan generator. Given a task description, produce a plan as Python cod
         else:
             predict = self._predict
 
-        pred = predict(
-            verifier_msg=verifier_msg,
-            history=self.prev_turns,
-        )
+        try:
+            pred = predict(
+                verifier_msg=verifier_msg,
+                history=self.prev_turns,
+            )
+        except Exception as _adapter_exc:
+            # DSPy's JSONAdapter raises AdapterParseError when the model returns
+            # something it can't parse (e.g. `{}`, `{namespace}`, plain text).
+            # Fall back: call the LM directly and treat the raw response as plan_dsl.
+            _exc_type = type(_adapter_exc).__name__
+            if "AdapterParseError" in _exc_type or "JSONAdapter" in str(_adapter_exc) or "Adapter" in _exc_type:
+                logger.warning(f"[Planner] DSPy adapter parse failed ({_adapter_exc}); attempting direct LM fallback")
+                _raw_plan = self._call_lm_directly(predict, verifier_msg)
+                if _raw_plan:
+                    # Wrap as a minimal prediction object so _process_dsl_output can handle it
+                    class _FakePred:
+                        plan_dsl = _raw_plan
+                        response = _raw_plan
+                    pred = _FakePred()
+                else:
+                    raise
+            else:
+                raise
+
+        # If DSPy's adapter failed to populate plan_dsl/response (e.g. model returned
+        # bare {} or a plain-text plan without DSPy field headers), try to recover by
+        # reading the raw LM response from SnowflakeLM-style history ("response" key).
+        if not (pred.plan_dsl or "").strip() and not (pred.response or "").strip():
+            try:
+                lm = predict.lm or dspy.settings.lm
+                if hasattr(lm, 'history') and lm.history:
+                    raw = lm.history[-1].get("response", "")
+                    if raw and raw.strip() not in ("{}", ""):
+                        # Inject into pred so _process_dsl_output's extraction handles it
+                        try:
+                            pred.response = raw
+                        except Exception:
+                            class _FakePred:  # noqa: F811
+                                plan_dsl = ""
+                                response = raw
+                            pred = _FakePred()
+            except Exception:
+                pass
 
         # Log raw LM output for diagnostics — helps identify DSPy field
         # extraction failures vs model genuinely returning nothing.
@@ -1102,10 +1171,14 @@ You are a plan generator. Given a task description, produce a plan as Python cod
             lm = predict.lm or dspy.settings.lm
             if hasattr(lm, 'history') and lm.history:
                 last_entry = lm.history[-1]
+                # SnowflakeLM stores "response" key; dspy.LM stores "outputs"
                 raw_outputs = last_entry.get("outputs", [])
+                raw_response = last_entry.get("response", "")
                 if raw_outputs:
                     raw_text = raw_outputs[-1] if isinstance(raw_outputs[-1], str) else raw_outputs[-1].get("text", "")
                     logger.debug(f"[Planner] Raw LM output ({len(raw_text)} chars): {raw_text[:500]}")
+                elif raw_response:
+                    logger.debug(f"[Planner] Raw LM response ({len(raw_response)} chars): {raw_response[:500]}")
                 else:
                     logger.warning("[Planner] LM history entry has no outputs")
         except Exception:
@@ -1116,10 +1189,20 @@ You are a plan generator. Given a task description, produce a plan as Python cod
         #   user turn  → input fields (verifier_msg)
         #   assistant  → output fields (plan_dsl, response)
         if verifier_msg:
+            # Truncate the error to a short summary — the full error is in
+            # the verifier_msg input field, not in history.
+            error_summary = verifier_msg[:300] + ("..." if len(verifier_msg) > 300 else "")
+            # Cap the response too — storing a 10K+ plan in history pushes
+            # the total prompt over the context limit for models like Snowflake
+            # Cortex.  A short excerpt is enough context for the next attempt.
+            _MAX_RESPONSE_HISTORY = 500
+            response_excerpt = (pred.response or "")[:_MAX_RESPONSE_HISTORY]
+            if len(pred.response or "") > _MAX_RESPONSE_HISTORY:
+                response_excerpt += "...(truncated)"
             self.prev_turns.messages.append({
-                "verifier_msg": verifier_msg[:600] + ("..." if len(verifier_msg) > 600 else ""),
-                "plan_dsl": (pred.plan_dsl or "").strip()[:2000],
-                "response": pred.response or "",
+                "verifier_msg": error_summary,   # match input field name
+                "plan_dsl": (pred.plan_dsl or "").strip()[:500],  # match output field
+                "response": response_excerpt,
             })
             # Cap history to prevent quadratic context growth.
             # Use in-place deletion since dspy.History is a frozen Pydantic model

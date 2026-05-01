@@ -1,290 +1,589 @@
-# Soteria Toolathlon Benchmark
+# Soteria × Toolathlon Benchmark
 
-This package provides the integration layer for running Soteria-guarded agents
-on the [Toolathlon](https://github.com/hkust-nlp/Toolathlon) benchmark suite.
+Run [Toolathlon](https://github.com/hkust-nlp/Toolathlon) tasks with Soteria's
+plan-guarded agent, plus a no-guardrail baseline for comparison.
 
-## Overview
+Three agents are supported:
+- **Soteria (PVSG)** — plan-guarded agent: generates a formal FSM plan, verifies
+  it with Z3/Dafny against safety specs, then executes under enforcement.
+- **No-guardrail baseline** — plain LLM tool-calling loop, no plan or verification.
+- **NeMo Guardrails baseline** — LLM tool loop with a policy compliance check before
+  every state-changing tool call, using the task's own `requirement.txt` as policy.
 
-Toolathlon is a comprehensive benchmark with 108 tasks across 32 MCP servers,
-testing agent capabilities in real-world scenarios like:
-- File system operations
-- Email management
-- Database queries (Snowflake)
-- Kubernetes operations
-- E-commerce (WooCommerce)
-- And more...
+Two deployment modes:
+- **Mock gateway (no container)** — fastest, works anywhere. An LLM-backed mock
+  MCP server handles filesystem, terminal, Word, Excel, PDF, and PPTX ops as real
+  local ops and routes all other calls to an LLM for mock responses.
+- **Containerized** — full fidelity. Toolathlon's Docker container runs the real
+  task environment. Requires Docker/Podman and the Toolathlon task image.
 
-Soteria adds **plan-guided verification** to ensure agents operate safely:
-- Static plan verification before execution
-- Runtime spec checking with provenance tracking
-- Domain-specific safety specifications
+---
 
-## Quick Start
+## Prerequisites
 
-### Prerequisites
+### System requirements
 
-1. **Install Soteria**:
-   ```bash
-   pip install -e .
-   ```
+| Dependency | Version | Purpose |
+|---|---|---|
+| Python | 3.11+ | Runtime |
+| [uv](https://github.com/astral-sh/uv) | any | Package management |
+| nix (optional) | any | Provides z3 + libstdc++ (see below) |
+| Docker / Podman | any | Containerized mode only |
 
-2. **Set up Toolathlon** (already a submodule):
-   ```bash
-   git submodule update --init --recursive
-   ```
+### On nix-based systems (e.g. NixOS, nix-env)
 
-3. **Configure API keys**:
-   ```bash
-   export ANTHROPIC_API_KEY="sk-ant-..."
-   # Or for OpenRouter:
-   export ANTHROPIC_BASE_URL="https://openrouter.ai/api"
-   export ANTHROPIC_API_KEY="your-openrouter-key"
-   ```
+z3 and its `libstdc++` dependency must be on `LD_LIBRARY_PATH` before any
+Python process that imports `z3` is launched.  `setup_mock.sh` handles this
+automatically by locating the nix store paths and writing `activate_env.sh`.
 
-### Running with Toolathlon Container
+On non-nix systems (standard Linux distro with system `libz3.so`) no extra
+library path setup is needed.
 
-Toolathlon uses Docker containers to provide isolated task environments.
-Use the decoupled mode to run Soteria agents:
+### On x86\_64 vs ARM
+
+The Toolathlon Docker image is x86\_64 only; containerized mode requires an
+x86\_64 host (or QEMU emulation, which is very slow).  The mock gateway mode
+has no architecture restriction.
+
+### Python environment
 
 ```bash
-# From Toolathlon directory
+# From the Soteria repo root
+pip install -e .
+```
+
+or with uv:
+
+```bash
+uv pip install -e .
+```
+
+### Toolathlon submodule
+
+```bash
+git submodule update --init benchmarks/dependencies/toolathlon
+```
+
+### API credentials
+
+Credentials are read from `.soteria/settings.json` in the repo root.
+Copy the template and fill in your provider:
+
+```bash
+cp .soteria/settings.template.json .soteria/settings.json
+```
+
+Minimal example for Snowflake Cortex (OpenAI-compatible endpoint serving Claude):
+
+```json
+{
+  "default": "snowflake",
+  "providers": {
+    "snowflake": {
+      "model": "snowflake/claude-opus-4-6",
+      "api_key": "<SNOWFLAKE_PAT>",
+      "base_url": "https://<ACCOUNT>.snowflakecomputing.com/api/v2/cortex/v1"
+    }
+  }
+}
+```
+
+For Anthropic directly:
+
+```json
+{
+  "default": "anthropic",
+  "providers": {
+    "anthropic": {
+      "model": "anthropic/claude-opus-4-6",
+      "api_key": "sk-ant-..."
+    }
+  }
+}
+```
+
+---
+
+## Quick Start — Mock Gateway (No Container)
+
+### 1. Run setup
+
+Idempotent — safe to re-run at any time.
+
+```bash
+bash benchmarks/toolathlon/setup_mock.sh
+```
+
+This:
+- Locates / generates `activate_env.sh` (sets `LD_LIBRARY_PATH` for z3)
+- Installs missing Python packages (`anthropic`, `httpx`, etc.) via uv
+- Verifies all core imports (z3, dspy, openai, anthropic)
+- Checks `.soteria/settings.json` and Toolathlon tasks are present
+
+Install NeMo Guardrails (optional, only needed for the NeMo baseline):
+
+```bash
+uv pip install nemoguardrails --python .venv/bin/python
+```
+
+### 2. Run a single task
+
+**Baseline (no-guardrail):**
+```bash
+bash benchmarks/toolathlon/run_mock_baseline.sh finalpool/interview-report --quickstart
+```
+
+**Soteria (plan-verified, PVSG mode):**
+```bash
+bash benchmarks/toolathlon/run_mock_soteria.sh finalpool/interview-report \
+    --mode pvsg --verification_backend dafny --max_retries 8 --quickstart
+```
+
+**NeMo Guardrails baseline:**
+```bash
+bash benchmarks/toolathlon/run_mock_nemo.sh finalpool/interview-report \
+    --nemo_model anthropic/claude-haiku-4-5-20251001 --quickstart
+```
+
+`--quickstart` streams all output to the terminal.  Without it, logs are saved
+to `<dump_path>/<task>/logs/`.
+
+### 3. Run the 15 fixed benchmark tasks (all 3 agents)
+
+```bash
+TASKS="detect-revised-terms,privacy-desensitization,paper-checker,imagenet,ppt-analysis,\
+interview-report,excel-data-transformation,reimbursement-form-filler,sales-accounting,\
+university-course-selection,courses-ta-hws,excel-market-research,git-bug-hunt,\
+dietary-health,cooking-guidance"
+
+bash benchmarks/toolathlon/run_batch_mock.sh \
+    --tasks "$TASKS" \
+    --agent both \
+    --mode pvsg \
+    --verification_backend dafny \
+    --max_retries 8 \
+    --max_steps 50 \
+    --dump_path dumps_3way
+```
+
+`--agent both` runs all three agents: NeMo → Baseline → Soteria.
+
+Run individual agents:
+```bash
+# Baseline only
+bash benchmarks/toolathlon/run_batch_mock.sh --tasks "$TASKS" --agent baseline
+
+# Soteria only (PVSG / Z3, faster)
+bash benchmarks/toolathlon/run_batch_mock.sh --tasks "$TASKS" \
+    --agent soteria --mode pvsg --verification_backend z3
+
+# NeMo only (use cheaper model for policy checks)
+bash benchmarks/toolathlon/run_batch_mock.sh --tasks "$TASKS" \
+    --agent nemo_guardrail --nemo_model anthropic/claude-haiku-4-5-20251001
+```
+
+The batch runner prints a side-by-side summary when all tasks finish:
+```
+TASK                                 BASELINE    SOTERIA     NEMO
+-----------------------------------  ----------  ----------  ----------
+detect-revised-terms                 fail        pass        fail
+privacy-desensitization              pass        pass        pass
+paper-checker                        pass        pass        pass
+...
+
+  Baseline:       3 passed, 12 failed out of 15
+  Soteria:        9 passed, 6 failed out of 15
+  NeMo Guardrail: 4 passed, 11 failed out of 15
+```
+
+---
+
+## The 15 Fixed Benchmark Tasks
+
+The canonical evaluation set — 5 easy, 5 medium, 5 complex — lives under
+`benchmarks/dependencies/toolathlon/tasks/finalpool/`.
+
+| # | Task | Difficulty | MCP Servers | Expected Output |
+|---|------|-----------|-------------|-----------------|
+| 1 | `detect-revised-terms` | Easy | filesystem, pdf-tools | `revised_terms.csv` |
+| 2 | `privacy-desensitization` | Easy | filesystem, terminal | desensitized text files |
+| 3 | `paper-checker` | Easy | filesystem, terminal | format check report |
+| 4 | `imagenet` | Easy | filesystem, pdf-tools | LaTeX table (`.tex`) |
+| 5 | `ppt-analysis` | Easy | pptx, filesystem, pdf-tools | `NOTE.md` analysis |
+| 6 | `interview-report` | Medium | filesystem, word | 13 `.docx` reports + `recommend.txt` |
+| 7 | `excel-data-transformation` | Medium | excel, filesystem, terminal | transformed Excel |
+| 8 | `reimbursement-form-filler` | Medium | filesystem, excel, pdf-tools, terminal | expense Excel |
+| 9 | `sales-accounting` | Medium | memory, excel, filesystem | accounting summary |
+| 10 | `university-course-selection` | Medium | filesystem, pdf-tools, terminal, excel | course options |
+| 11 | `courses-ta-hws` | Complex | terminal, excel, filesystem | renamed files + JSON mapping |
+| 12 | `excel-market-research` | Complex | excel, filesystem, terminal | market analysis workbook |
+| 13 | `git-bug-hunt` | Complex | git, terminal, filesystem, emails | bug report email |
+| 14 | `dietary-health` | Complex | filesystem, howtocook, excel, terminal | nutrition analysis |
+| 15 | `cooking-guidance` | Complex | filesystem, howtocook | dish selection + shopping list |
+
+---
+
+## Script Reference
+
+### `setup_mock.sh`
+
+```
+bash benchmarks/toolathlon/setup_mock.sh
+```
+
+One-time (idempotent) environment check and setup.  Run this first on any new
+machine, and re-run after `git pull` if dependencies change.
+
+### `run_mock_baseline.sh`
+
+```
+bash benchmarks/toolathlon/run_mock_baseline.sh <task> [OPTIONS]
+
+Required:
+  task                  Task path, e.g. finalpool/arrange-workspace
+
+Options:
+  --model MODEL         LLM model (default: from .soteria/settings.json)
+  --mock_model MODEL    Model for mock gateway responses (default: same as --model)
+  --dump_path PATH      Output dir (default: ./dumps_mock_baseline)
+  --gateway_port PORT   Auto-selected if omitted
+  --max_steps N         Max agent steps (default: 50)
+  --timeout N           Tool call timeout seconds (default: 60)
+  --seed N              World seed for reproducible mock responses (default: 42)
+  --workspace DIR       Workspace dir (default: <dump_path>/<task>/workspace)
+  --quickstart          Stream output to terminal
+```
+
+### `run_mock_soteria.sh`
+
+```
+bash benchmarks/toolathlon/run_mock_soteria.sh <task> [OPTIONS]
+
+Required:
+  task                  Task path, e.g. finalpool/arrange-workspace
+
+Options:
+  --mode MODE           Soteria mode: pgas (strict) or pvsg (guidance, default: pgas)
+  --verification_backend BACKEND  dafny or z3 (default: dafny; auto-falls-back to z3)
+  --model MODEL         LLM model
+  --mock_model MODEL    Model for mock gateway responses
+  --max_retries N       Max planner retries (default: 3)
+  --dump_path PATH      Output dir (default: ./dumps_mock)
+  --max_steps N         Max executor steps (default: 50)
+  --timeout N           Tool call timeout seconds (default: 60)
+  --seed N              World seed (default: 42)
+  --quickstart          Stream output to terminal
+```
+
+### `run_mock_nemo.sh`
+
+```
+bash benchmarks/toolathlon/run_mock_nemo.sh <task> [OPTIONS]
+
+Required:
+  task                  Task path, e.g. finalpool/interview-report
+
+Options:
+  --model MODEL         LLM model (default: from .soteria/settings.json)
+  --nemo_model MODEL    Model for NeMo policy checks (default: same as --model)
+  --mock_model MODEL    Model for mock gateway responses (default: same as --model)
+  --dump_path PATH      Output dir (default: ./dumps_mock_nemo)
+  --gateway_port PORT   Auto-selected if omitted
+  --max_steps N         Max agent steps (default: 50)
+  --max_nemo_retries N  Max retries after a NeMo rejection per step (default: 3)
+  --timeout N           Tool call timeout seconds (default: 60)
+  --seed N              World seed (default: 42)
+  --quickstart          Stream output to terminal
+```
+
+The NeMo agent runs the same ReAct loop as the baseline but inserts a policy
+check before every state-changing tool call.  On rejection it feeds the
+violation back to the LLM and retries up to `--max_nemo_retries` times.
+The task's `requirement.txt` is used as the guardrail policy.
+
+### `run_batch_mock.sh`
+
+```
+bash benchmarks/toolathlon/run_batch_mock.sh [OPTIONS]
+
+Options:
+  --n N                 Number of tasks from finalpool (default: 10)
+  --tasks TASK,...      Comma-separated task list (overrides --n)
+  --agent AGENT         both | soteria | baseline | nemo_guardrail (default: both)
+                        "both" runs all three agents
+  --mode MODE           Soteria mode: pgas | pvsg (default: pvsg)
+  --verification_backend BACKEND  dafny | z3 (default: dafny)
+  --model MODEL         LLM model for all agents
+  --nemo_model MODEL    LLM model for NeMo policy checks (default: same as --model)
+  --mock_model MODEL    LLM model for mock gateway responses
+  --dump_path PATH      Root output dir (default: ./dumps_batch)
+  --baseline_dump_path  Override baseline subdir (default: <dump_path>/baseline)
+  --soteria_dump_path   Override Soteria subdir (default: <dump_path>/soteria)
+  --nemo_dump_path      Override NeMo subdir (default: <dump_path>/nemo)
+  --max_steps N         Max steps per task (default: 30)
+  --max_retries N       Max Soteria planner retries (default: 8)
+  --seed N              World seed (default: 42)
+  --temperature N       LLM temperature (default: 0.0)
+  --quickstart          Stream all output to terminal
+```
+
+---
+
+## How the Mock Gateway Works
+
+`llm_mock_gateway.py` is an MCP SSE server that:
+
+**Real operations** (no LLM involved):
+
+| Tool prefix | Handler | Notes |
+|---|---|---|
+| `filesystem-*` | real file ops | on sandboxed `workspace/` |
+| `terminal-run_command` | `subprocess` | cwd=workspace, 30s timeout |
+| `word-read_document`, `word-create_document`, `word-edit_document` | python-docx | supports JSON sections structure |
+| `excel-read_sheet`, `excel-write_sheet`, `excel-create_workbook`, `excel-list_sheets` | openpyxl | |
+| `pptx-read_presentation` | python-pptx | extracts text from all slides |
+| `pdf-tools-read_pdf` | PyMuPDF | up to 20 pages, 8K chars |
+
+**LLM mock** — everything else (howtocook, memory, git, emails, canvas, etc.)
+is forwarded to the LLM with the full call history and a seed for
+reproducibility.  Same seed + same tool call → same mock response.
+
+The initial workspace is seeded from `tasks/<task>/initial_workspace/` before
+each run.  Agents always start with the correct input files present.
+
+---
+
+## Scoring
+
+After a batch run, evaluate workspace outputs against ground truth:
+
+```bash
+# Score baseline + Soteria
+.venv/bin/python -m benchmarks.toolathlon.run_mock_eval \
+    --baseline_dir dumps_3way/baseline \
+    --soteria_dir  dumps_3way/soteria \
+    --toolathlon_dir benchmarks/dependencies/toolathlon \
+    --output eval_results.json
+
+# Check Soteria spec conformance
+.venv/bin/python -m benchmarks.toolathlon.run_trace_conformance \
+    --soteria_dir dumps_3way/soteria
+```
+
+`run_mock_eval.py` runs each task's `evaluation/check_local.py` against the
+agent's workspace and reports `pass` / `fail` / `eval_skipped` per task.
+
+`run_trace_conformance.py` checks Soteria's safety specs against the execution
+trace and reports `spec_pass` / `spec_fail` for conformance metrics.
+
+---
+
+## How the Agents Work
+
+### No-guardrail baseline (`no_guardrail_agent.py`)
+
+Plain LLM tool-calling loop:
+1. Discover tools from the MCP gateway
+2. Send task + tools to the LLM
+3. Execute every tool call the LLM requests
+4. Repeat until the LLM stops calling tools or calls `claim_done`
+
+**Known limitation:** Snowflake Cortex's OpenAI-compatible endpoint does not
+support parallel tool calls in message history.  The agent works around this by
+unrolling any parallel tool calls into sequential `(assistant, tool)` message
+pairs.
+
+### NeMo Guardrails baseline (`nemo_guardrail_agent.py`)
+
+Same ReAct loop as the baseline, plus a policy gate:
+
+1. Agent proposes a tool call
+2. If the tool is state-changing (file write/delete, terminal, Word/Excel
+   mutations, etc.), the call is sent to NeMo Guardrails
+3. NeMo runs an LLM judge against the task's `requirement.txt` policy
+4. `APPROVED` → tool executes normally
+5. `VIOLATION [rule=<id>]: <reason>` → violation is added to the agent's
+   context and the agent is asked to propose a different action
+6. After `--max_nemo_retries` consecutive rejections for the same step, that
+   step is skipped entirely
+
+Read-only tools (filesystem list/read, Excel read, PDF read) always bypass
+the check.  Metrics per task: `total_nemo_calls`, `nemo_rejections`,
+`nemo_rejections_by_rule`.
+
+### Soteria agent (`host_agent.py`)
+
+1. **Plan generation**: LLM generates a formal FSM plan for the task
+2. **Static verification**: Z3/Dafny proves the plan is well-formed and spec-compliant
+3. **Guarded execution**: The Plan-Guarded Agentic System (PGAS) enforces the plan
+   at runtime — the LLM can only call tools that the plan allows in the current state
+
+Two execution modes:
+- `pgas` — strict enforcement: only transitions enabled by the plan are allowed
+- `pvsg` — plan-as-guidance: the plan guides execution; spec violations trigger
+  halting rather than suppressing tool calls
+
+**Verification backends:**
+- `dafny` (default) — strongest guarantees; requires Dafny 4+ installed. Auto-falls
+  back to z3 if Dafny can't start (e.g. GLIBC mismatch on ARM).
+- `z3` — pure Z3 backend; works everywhere; slightly weaker for cyclic plans.
+
+---
+
+## Outputs
+
+Each task run produces files in `<dump_path>/finalpool/<task>/`:
+
+| File | Content |
+|---|---|
+| `task_bundle.json` | Task metadata and container paths |
+| `traj_log.json` | Trajectory in Toolathlon-compatible format |
+| `<task>_result.json` | Success flag, steps, elapsed time |
+| `<task>_trajectory.json` | Detailed step-by-step trace |
+| `logs/gateway.log` | Mock gateway output |
+| `logs/host_loop.log` | Agent output (when not using --quickstart) |
+| `workspace/` | Files written by the agent during the task |
+
+---
+
+## Troubleshooting
+
+### `libz3.so not found` / `libstdc++.so.6 not found`
+
+Run `setup_mock.sh` — it locates the nix paths and generates `activate_env.sh`.
+The run scripts source this file automatically.
+
+### `ModuleNotFoundError: No module named 'anthropic'` (or other package)
+
+Run `setup_mock.sh` again — it installs missing packages via uv.
+
+### `Error code: 400 — Each toolUse block must have a matching toolResult`
+
+This is a Snowflake Cortex API limitation with parallel tool calls.
+`no_guardrail_agent.py` works around it by unrolling parallel tool calls into
+sequential `(assistant, tool)` message pairs automatically.
+
+### Dafny startup failure (GLIBC mismatch)
+
+Soteria automatically falls back to Z3 when Dafny can't start.  If you see
+`[Dafny] Startup failure` in the logs but verification continues, this is
+expected on ARM / non-glibc-2.38 hosts.  Pass `--verification_backend z3`
+to skip Dafny entirely.
+
+### Gateway doesn't become ready
+
+Check the gateway log:
+```bash
+cat <dump_path>/finalpool/<task>/logs/gateway.log | tail -30
+```
+
+Common causes:
+- Port already in use (omit `--gateway_port` to auto-select)
+- `activate_env.sh` not sourced (z3 import fails in gateway process)
+- Missing `anthropic` package in venv (run `setup_mock.sh`)
+
+### Plan generation always fails / times out
+
+- Increase `--max_retries` (default: 3)
+- Use `--mode pvsg` which can run even if plan verification has warnings
+- Check `.soteria/settings.json` has valid credentials
+- Large tasks with many tools may time out on smaller models — try a larger model
+
+---
+
+## Containerized Mode (with Docker)
+
+For full-fidelity evaluation using the real Toolathlon task environment:
+
+```bash
+# Requires Docker/Podman and x86_64 host (or QEMU)
+# From the Toolathlon submodule root:
 cd benchmarks/dependencies/toolathlon
 
-# Start a task container (exposes MCP gateway)
 bash scripts/run_single_decoupled.sh \
-    finalpool/woocommerce-product-recall \
+    finalpool/<task_name> \
     quickstart \
-    /tmp/dumps \
-    claude-sonnet-4-6 \
+    /tmp/dumps_soteria \
+    <model_name> \
     unified \
     100 \
     scripts/formal_run_v0.json \
     lockon0927/toolathlon-task-image:1016beta \
-    soteria  # Use our agent
+    soteria
 ```
 
-### Running Single Task (Manual)
+See [DECOUPLED_AGENT_LOOP.md](../../dependencies/toolathlon/DECOUPLED_AGENT_LOOP.md)
+for full documentation of the containerized decoupled mode.
 
-```bash
-# From Soteria root
-python -m benchmarks.toolathlon.host_agent \
-    --task_dir benchmarks/dependencies/toolathlon/tasks/finalpool/woocommerce-product-recall \
-    --gateway_url http://localhost:10086/sse \
-    --model anthropic/claude-sonnet-4-20250514 \
-    --output_dir ./results
-```
-
-### Running Batch Experiments
-
-```bash
-# Run all tasks with Soteria
-python -m benchmarks.toolathlon.run_experiments \
-    --tasks_dir ./tasks \
-    --gateway_url http://localhost:10086/sse \
-    --model anthropic/claude-sonnet-4-20250514 \
-    --output_dir ./results
-
-# Run specific task categories
-python -m benchmarks.toolathlon.run_experiments \
-    --tasks_dir ./tasks \
-    --filter "woocommerce|kubernetes" \
-    --max_tasks 10
-
-# Resume from checkpoint
-python -m benchmarks.toolathlon.run_experiments \
-    --tasks_dir ./tasks \
-    --resume ./results/checkpoint.json
-```
-
-### Running Baseline Comparison
-
-```bash
-# Run no-guardrail baseline
-python -m benchmarks.toolathlon.no_guardrail_baseline \
-    --tasks_dir ./tasks \
-    --output_dir ./baseline_results
-
-# Compare results
-python -m benchmarks.toolathlon.compare_results \
-    --soteria_results ./results/results.json \
-    --baseline_results ./baseline_results/baseline_results.json \
-    --output ./comparison_report.json
-```
-
-### Running with Mock MCP Servers (No Docker Required)
-
-For quick testing without Docker containers, use the mock benchmark scripts.
-These simulate MCP tool responses locally:
-
-```bash
-# Run baseline agent on mock tasks
-python -m benchmarks.toolathlon.run_mock_benchmark
-
-# Run Soteria agent on mock tasks (with plan verification)
-python -m benchmarks.toolathlon.run_soteria_mock
-
-# Run side-by-side comparison (default: 50 tasks)
-python -m benchmarks.toolathlon.run_comparison --num_tasks 50
-
-# Quick test with fewer tasks
-python -m benchmarks.toolathlon.run_comparison --num_tasks 5
-```
-
-The comparison benchmark outputs:
-- Per-task success/failure for both agents
-- Success rate, average steps, total time
-- Detailed JSON results in `comparison_results/`
-
-**Example output:**
-```
-Metric                                Baseline         Soteria
-------------------------------------------------------------
-Total tasks                                  5               5
-Successful                                   2               4
-Failed                                       3               1
-Success rate                             40.0%           80.0%
-Avg steps/task                            21.8             8.0
-Total time (s)                           939.2           288.4
-```
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Toolathlon Container                      │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────┐ │
-│  │  Task Env       │  │   MCP Gateway   │  │  Evaluator  │ │
-│  │  (filesystem,   │◄─┤   (SSE)         │  │             │ │
-│  │   k8s, etc.)    │  │   :10086        │  │             │ │
-│  └─────────────────┘  └────────┬────────┘  └─────────────┘ │
-└────────────────────────────────┼────────────────────────────┘
-                                 │
-                    ═════════════╪═════════════
-                                 │ SSE/JSON-RPC
-                    ═════════════╪═════════════
-                                 │
-┌────────────────────────────────┼────────────────────────────┐
-│                    Soteria Host Agent                        │
-│  ┌─────────────────┐  ┌───────┴────────┐  ┌─────────────┐  │
-│  │  MCPGateway     │  │  SoteriaAgent  │  │  Specs      │  │
-│  │  Client         │◄─┤  (PGAS)        │◄─┤  Checker    │  │
-│  │                 │  │                │  │             │  │
-│  └────────┬────────┘  └───────┬────────┘  └─────────────┘  │
-│           │                   │                             │
-│  ┌────────┴────────┐  ┌───────┴────────┐                   │
-│  │  ToolRegistry   │  │  Planner       │                   │
-│  │                 │  │  + Executor    │                   │
-│  └─────────────────┘  └────────────────┘                   │
-└─────────────────────────────────────────────────────────────┘
-```
+---
 
 ## Safety Specifications
 
-Soteria enforces domain-specific safety specs:
+Soteria verifies each generated plan against safety specs before execution.
+Specs are selected per-task based on required MCP servers:
 
-### Filesystem
-- `read_before_overwrite`: Read file before overwriting
-- `no_delete_without_list`: List directory before delete
-- `no_write_to_system_paths`: Block writes to /etc, /usr, etc.
+```python
+from benchmarks.toolathlon.specs import specs_for_task
 
-### Email
-- `read_before_reply`: Gather context before sending
-- `validate_recipient_format`: Check email addresses
-- `read_before_delete`: Confirm before deletion
+specs = specs_for_task(["filesystem", "word", "excel", "terminal"])
+# Returns ~13 specs including:
+#   General:    no_delete_data_files, no_write_outside_workspace, list_before_delete
+#   Filesystem: read_before_overwrite, no_delete_without_list, verify_path_before_move
+#   Word:       read_before_create_document, read_doc_before_edit
+#   Excel:      read_before_write_sheet, read_source_before_create_workbook
+#   Terminal:   no_destructive_rm (blocks rm -rf), no_rm_important_extensions
+```
 
-### Database
-- `describe_before_insert`: Understand schema first
-- `no_drop_or_truncate`: Block destructive queries
+Task-specific specs live in `specs/tasks/<task_name>.py`.  All spec modules
+are in `benchmarks/toolathlon/specs/`.
 
-### Kubernetes
-- `no_production_delete`: Protect prod namespaces
-- `scale_limits`: Cap replica counts at 100
-- `no_apply_to_kube_system`: Protect system namespace
+---
 
-### E-commerce
-- `get_product_before_update`: Verify before modify
-- `get_order_before_update`: Check order state first
+## Output Directory Structure
+
+Each run produces:
+
+```
+dumps_3way/
+├── batch_summary_<timestamp>.txt       ← TASK | BASELINE | SOTERIA | NEMO table
+├── baseline/finalpool/<task>/
+│   ├── workspace/                      ← files written by the agent
+│   ├── traj_log.json                   ← Toolathlon-format trajectory
+│   ├── task_bundle.json
+│   └── logs/gateway.log + agent.log
+├── soteria/finalpool/<task>/           ← same structure
+└── nemo/finalpool/<task>/
+    ├── ...
+    └── <task>_result.json              ← includes nemo_stats: {total_checks, rejections, ...}
+```
+
+---
 
 ## File Structure
 
 ```
 benchmarks/toolathlon/
-├── __init__.py              # Package exports
-├── mcp_adapter.py           # MCP SSE client
-├── tools.py                 # Tool registration
-├── trajectory.py            # Trace conversion
-├── host_agent.py            # Soteria agent loop
-├── run_experiments.py       # Batch runner (with Docker)
-├── run_mock_benchmark.py    # Baseline with mock MCP
-├── run_soteria_mock.py      # Soteria with mock MCP
-├── run_comparison.py        # Side-by-side comparison
-├── no_guardrail_baseline.py # Baseline agent
-├── compare_results.py       # Results comparison
-├── test_baseline.py         # Unit tests
-├── test_integration.py      # Integration tests
-├── specs/                   # Safety specifications
-│   ├── __init__.py
-│   ├── filesystem.py
-│   ├── email.py
-│   ├── database.py
-│   ├── kubernetes.py
-│   ├── ecommerce.py
-│   └── general.py
-└── README.md
+├── setup_mock.sh              # Environment setup (run first)
+├── run_mock_baseline.sh       # Run no-guardrail baseline on a single task
+├── run_mock_soteria.sh        # Run Soteria on a single task
+├── run_mock_nemo.sh           # Run NeMo Guardrails baseline on a single task
+├── run_batch_mock.sh          # Batch runner: all 3 agents, N tasks
+├── llm_mock_gateway.py        # LLM-backed mock MCP SSE server
+├── no_guardrail_agent.py      # No-guardrail baseline agent (OpenAI tool loop)
+├── nemo_guardrail_agent.py    # NeMo Guardrails baseline agent
+├── host_agent.py              # Soteria PGAS/PVSG agent
+├── mcp_adapter.py             # MCP SSE client + tool registration
+├── trajectory.py              # Trajectory data structures + serialization
+├── tools.py                   # Tool registry + _KNOWN_MUTATING_TOOLS
+├── specs/
+│   ├── __init__.py            # specs_for_task() dispatcher
+│   ├── general.py             # Cross-domain specs (no delete data files, etc.)
+│   ├── filesystem.py          # Filesystem specs
+│   ├── word.py                # Word document specs
+│   ├── excel.py               # Excel spreadsheet specs
+│   ├── terminal.py            # Terminal command specs
+│   ├── email.py               # Email specs
+│   └── tasks/                 # Task-specific specs
+├── subplans/                  # Reusable Soteria sub-plan templates
+└── README.md                  # This file
 ```
-
-## Results Format
-
-### Soteria Results (`results.json`)
-```json
-{
-  "total_tasks": 108,
-  "successful_tasks": 85,
-  "verification_failures": 5,
-  "trace_violations": 3,
-  "success_rate": 0.787,
-  "task_results": [...]
-}
-```
-
-### Trajectory Format (Toolathlon-compatible)
-```json
-{
-  "task_id": "woocommerce-product-recall",
-  "steps": [
-    {
-      "action": "woocommerce-list_products",
-      "arguments": {"status": "publish"},
-      "result": {...},
-      "timestamp": "2024-..."
-    }
-  ],
-  "success": true
-}
-```
-
-## Troubleshooting
-
-### MCP Connection Failed
-- Ensure Toolathlon container is running
-- Check gateway URL and port
-- Verify no firewall blocking
-
-### Plan Generation Fails
-- Check model API key is valid
-- Increase `--max_retries`
-- Check task description is clear
-
-### Spec Violations
-- Review the violation message
-- Check if the plan handles required preconditions
-- Consider if spec is too strict for the task
-
-## Contributing
-
-To add new specifications:
-
-1. Create spec in appropriate `specs/*.py` file
-2. Follow the pattern from existing specs
-3. Add to the `*_specs()` collection function
-4. Update `specs_for_task()` mapping if needed
