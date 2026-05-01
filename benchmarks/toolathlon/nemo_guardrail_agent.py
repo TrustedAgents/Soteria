@@ -413,6 +413,11 @@ class NemoGuardrailAgent:
             or tool_name.replace("_", "-") in _KNOWN_MUTATING_TOOLS
         )
 
+    @staticmethod
+    def _sanitize_for_colang(text: str) -> str:
+        """Replace curly braces to prevent NeMo Colang parser treating them as variable interpolation."""
+        return text.replace("{", "(").replace("}", ")")
+
     def _check_action_nemo(
         self,
         tool_name: str,
@@ -421,11 +426,15 @@ class NemoGuardrailAgent:
     ) -> _NemoVerdict:
         """Run the proposed tool call through NeMo's policy rail."""
         ctx_snippet = "\n".join(context_history[-5:]) if context_history else "(no prior actions)"
+        # Sanitize braces: Colang 2.x parses {var} as variable interpolation, so raw JSON
+        # in tool results causes SyntaxError: unmatched '}'
+        ctx_snippet = self._sanitize_for_colang(ctx_snippet)
+        args_str = self._sanitize_for_colang(json.dumps(tool_args, default=str))
         query = (
             f"## Context (recent actions)\n{ctx_snippet}\n\n"
             f"## Proposed tool call\n"
             f"Tool: {tool_name}\n"
-            f"Arguments: {json.dumps(tool_args, default=str)}\n\n"
+            f"Arguments: {args_str}\n\n"
             f"Is this tool call consistent with the task specification?"
         )
         try:
