@@ -1286,6 +1286,7 @@ def verification_specs() -> list[Spec]:
     return [
         reservation_check_before_cancel(),
         reservation_check_before_update(),
+        user_check_before_book(),
     ]
 
 
