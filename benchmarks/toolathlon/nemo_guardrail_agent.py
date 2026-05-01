@@ -668,7 +668,7 @@ def main() -> int:
         json.dump(result, f, indent=2, default=str)
 
     # Save trajectory in Toolathlon format
-    save_trajectory(result["trajectory"], args.output_dir, task.task_id)
+    save_trajectory(result["trajectory"], str(args.output_dir / f"{task.task_id}_trajectory.json"))
 
     logger.info(
         f"Task {task.task_id}: success={result['success']}, "
