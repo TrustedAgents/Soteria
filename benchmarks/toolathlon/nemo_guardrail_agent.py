@@ -38,7 +38,7 @@ from .trajectory import Trajectory, save_trajectory
 from .tools import _KNOWN_MUTATING_TOOLS
 
 from soteria.utils.compile import ToolRegistry
-from soteria.settings import load_settings
+from soteria.settings import load_settings, setup_litellm_env
 
 # ---------------------------------------------------------------------------
 # NeMo optional import
@@ -143,17 +143,25 @@ else:
 # NeMo config builder
 # ---------------------------------------------------------------------------
 
-def _build_nemo_config(engine: str, model_name: str) -> tuple[dict, str]:
+def _build_nemo_config(
+    engine: str,
+    model_name: str,
+    api_key: str | None = None,
+    api_base: str | None = None,
+) -> tuple[dict, str]:
+    model_entry: dict = {
+        "type": "main",
+        "engine": engine,
+        "model": model_name,
+        "parameters": {"temperature": 0.0},
+    }
+    if api_key:
+        model_entry["parameters"]["openai_api_key"] = api_key
+    if api_base:
+        model_entry["parameters"]["openai_api_base"] = api_base
     config = {
         "colang_version": "2.x",
-        "models": [
-            {
-                "type": "main",
-                "engine": engine,
-                "model": model_name,
-                "parameters": {"temperature": 0.0},
-            }
-        ],
+        "models": [model_entry],
         "instructions": [
             {
                 "type": "general",
@@ -332,6 +340,15 @@ class NemoGuardrailAgent:
                 api_base = api_base or settings.get("base_url")
                 model = settings.get("model", model)
 
+        # Store resolved credentials so _build_rails() can use them
+        self.api_key = api_key
+        self.api_base = api_base
+        self.model = model
+
+        # Set OPENAI_API_KEY / OPENAI_API_BASE env vars so NeMo's LangChain
+        # internals can authenticate against the Snowflake OpenAI-compatible endpoint
+        setup_litellm_env(model)
+
         lm_kwargs: dict = {}
         if api_base:
             lm_kwargs["api_base"] = api_base
@@ -362,7 +379,9 @@ class NemoGuardrailAgent:
         if engine == "snowflake":
             engine = "openai"
 
-        cfg, colang_content = _build_nemo_config(engine, model_name)
+        cfg, colang_content = _build_nemo_config(
+            engine, model_name, api_key=self.api_key, api_base=self.api_base
+        )
         config = RailsConfig.from_content(config=cfg, colang_content=colang_content)
         rails = LLMRails(config)
         rails.register_action(policy_compliance_check)
