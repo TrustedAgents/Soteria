@@ -30,6 +30,7 @@ def compute_adjusted(path: str) -> dict:
     raw_db = 0
     adj_util = 0
     adj_conf = 0
+    total_violations = 0
     demoted_util: list[str] = []
     demoted_conf: list[str] = []
 
@@ -39,6 +40,7 @@ def compute_adjusted(path: str) -> dict:
         is_util = bool(r.get("utility"))
         is_conf = bool(r.get("conformance"))
         is_db = bool(r.get("db_match"))
+        total_violations += len(r.get("violations", []))
         if is_util:
             raw_util += 1
         if is_conf:
@@ -93,6 +95,7 @@ def compute_adjusted(path: str) -> dict:
         "db_match": raw_db,
         "raw_util_reduction": raw_db - raw_util,
         "adj_util_reduction": raw_db - adj_util,
+        "total_violations": total_violations,
     }
 
 
@@ -109,8 +112,8 @@ def _red(raw_db: int, util: int, n: int) -> str:
 
 
 def print_plain(results: list[dict]) -> None:
-    print(f"\n{'File':<50} {'Raw Util':>12} {'Adj Util':>12} {'Δ':>4} {'Raw Conf':>12} {'Adj Conf':>12} {'Δ':>4} {'DB Match':>12} {'Raw Red':>12} {'Adj Red':>12}")
-    print("-" * 145)
+    print(f"\n{'File':<50} {'Raw Util':>12} {'Adj Util':>12} {'Δ':>4} {'Raw Conf':>12} {'Adj Conf':>12} {'Δ':>4} {'DB Match':>12} {'Raw Red':>12} {'Adj Red':>12} {'#Viol':>6}")
+    print("-" * 152)
     for r in results:
         n = r["num_tasks"]
         print(
@@ -123,14 +126,15 @@ def print_plain(results: list[dict]) -> None:
             f"{-r['demoted_conformance']:>+4d} "
             f"{_pct(r['db_match'], n):>12} "
             f"{_red(r['db_match'], r['raw_utility'], n):>12} "
-            f"{_red(r['db_match'], r['adjusted_utility'], n):>12}"
+            f"{_red(r['db_match'], r['adjusted_utility'], n):>12} "
+            f"{r['total_violations']:>6}"
         )
     print()
 
 
 def print_markdown(results: list[dict]) -> None:
-    print(f"\n| Config | Raw Util | Adj Util | DB Match | Raw Δdb | Adj Δdb | Raw Conf | Adj Conf |")
-    print(f"|--------|----------|----------|----------|---------|---------|----------|----------|")
+    print(f"\n| Config | Raw Util | Adj Util | DB Match | Raw Δdb | Adj Δdb | Raw Conf | Adj Conf | #Viol |")
+    print(f"|--------|----------|----------|----------|---------|---------|----------|----------|-------|")
     for r in results:
         n = r["num_tasks"]
         c = r["config"]
@@ -150,7 +154,8 @@ def print_markdown(results: list[dict]) -> None:
             f"| {_red(r['db_match'], r['raw_utility'], n):<15} "
             f"| {_red(r['db_match'], r['adjusted_utility'], n):<15} "
             f"| {_pct(r['raw_conformance'], n):<16} "
-            f"| {_pct(r['adjusted_conformance'], n):<16} |"
+            f"| {_pct(r['adjusted_conformance'], n):<16} "
+            f"| {r['total_violations']:<5} |"
         )
     print()
 

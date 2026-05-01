@@ -238,13 +238,13 @@ def plot_failure_breakdown(attempts: list[dict], ax: plt.Axes) -> None:
     cat_order = ["Verified", "Compiled (unverified)", "Spec failure",
                  "Parse error", "Compile error", "Gen failure", "MissingMain"]
     cat_colors = {
-        "Verified": "#2ecc71",
+        "Verified": "#69a94e",
         "Compiled (unverified)": "#95a5a6",
-        "Spec failure": "#e74c3c",
-        "Parse error": "#f39c12",
-        "Compile error": "#e67e22",
-        "Gen failure": "#d35400",
-        "MissingMain": "#8e44ad",
+        "Spec failure": "#c4a24e",
+        "Parse error": "#d5c7ac",
+        "Compile error": "#355d73",
+        "Gen failure": "#355d73",
+        "MissingMain": "#355d73",
     }
 
     all_cats = set(_categorize(a) for a in attempts)
@@ -296,13 +296,15 @@ def plot_failure_breakdown(attempts: list[dict], ax: plt.Axes) -> None:
     colors = [cat_colors.get(cat, "#bdc3c7") for cat in cat_order]
     ax.stackplot(xs, ys, labels=cat_order, colors=colors, alpha=0.85)
 
-    ax.set_xlabel("Planner retry cap (k)")
-    ax.set_ylabel(f"% of all turns (n={total_turns})")
+    ax.set_xlabel("Planner retries", fontsize=13)
+    ax.set_ylabel(f"% of all turns (n={total_turns})", fontsize=13)
+    ax.tick_params(labelsize=11)
     ax.set_xticks(xs)
     ax.set_xlim(1, max_attempt)
     ax.set_ylim(0, 100)
-    ax.set_title("")
-    ax.legend(loc="center right", fontsize=7, ncol=1)
+    handles, labels = ax.get_legend_handles_labels()
+    leg = ax.legend(handles[::-1], labels[::-1], loc="lower right", fontsize=11, ncol=1)
+    leg.get_frame().set_alpha(0.75)
     ax.grid(axis="y", alpha=0.3)
 
 
@@ -318,6 +320,19 @@ def main():
                         help="Output directory for PNGs (default: show interactively)")
     parser.add_argument("--model", default=None,
                         help="Override model name for cost calculation")
+    parser.add_argument("--title", default=None,
+                        help="Override figure title (default: auto from config)")
+    parser.add_argument("--format", default="png", choices=["png", "pdf"],
+                        help="Output format (default: png)")
+    parser.add_argument("--no-title", action="store_true", default=False,
+                        help="Omit figure titles (for use with LaTeX subcaptions)")
+    parser.add_argument("--merge-outcome", nargs=2, metavar=("FILE_TOP", "FILE_BOT"),
+                        help="Merge two outcome breakdowns (top/bottom) into one figure")
+    parser.add_argument("--merge-labels", nargs=2, metavar=("TOP", "BOT"),
+                        default=["Without subplans", "With subplans"],
+                        help="Labels for merged outcome panels")
+    parser.add_argument("--merge-output", default=None,
+                        help="Output path for merged outcome figure")
     args = parser.parse_args()
 
     data = load_data(args.result_file)
@@ -336,7 +351,8 @@ def main():
 
     model_short = model.split("/")[-1] if "/" in model else model
     tag = f"{domain}_{model_short}_retry{retries}"
-    title_suffix = f"{domain} / {model_short} / retry={retries}"
+    title_suffix = args.title or f"{domain} / {model_short} / retry={retries}"
+    ext = args.format
 
     out_dir = Path(args.output) if args.output else None
     if out_dir:
@@ -345,35 +361,61 @@ def main():
     # --- Figure 1: Verification time vs plan complexity ---
     fig1, ax1 = plt.subplots(figsize=(7, 5))
     plot_verification_time(verification_points, ax1)
-    fig1.suptitle(f"Verification time vs. plan complexity — {title_suffix}", fontsize=12)
+    if not args.no_title:
+        fig1.suptitle(f"Verification time vs. plan complexity — {title_suffix}", fontsize=12)
     fig1.tight_layout()
     if out_dir:
-        p = out_dir / f"verification_time_{tag}.png"
+        p = out_dir / f"verification_time_{tag}.{ext}"
         fig1.savefig(p, dpi=150, bbox_inches="tight")
         print(f"Saved to {p}")
 
     # --- Figure 2: Cost growth w.r.t. retries ---
     fig2, ax2 = plt.subplots(figsize=(7, 5))
     plot_cost_growth(per_attempt, model, ax2)
-    fig2.suptitle(f"Planning cost per retry — {title_suffix}", fontsize=12)
+    if not args.no_title:
+        fig2.suptitle(f"Planning cost per retry — {title_suffix}", fontsize=12)
     fig2.tight_layout()
     if out_dir:
-        p = out_dir / f"cost_growth_{tag}.png"
+        p = out_dir / f"cost_growth_{tag}.{ext}"
         fig2.savefig(p, dpi=150, bbox_inches="tight")
         print(f"Saved to {p}")
 
     # --- Figure 3: Failure mode / success breakdown ---
-    fig3, ax3 = plt.subplots(figsize=(7, 5))
+    fig3, ax3 = plt.subplots(figsize=(7, 3.2))
     plot_failure_breakdown(per_attempt, ax3)
-    fig3.suptitle(f"Cumulative outcome breakdown — {title_suffix}", fontsize=12)
+    if not args.no_title:
+        fig3.suptitle(f"Cumulative outcome breakdown — {title_suffix}", fontsize=12)
     fig3.tight_layout()
     if out_dir:
-        p = out_dir / f"outcome_breakdown_{tag}.png"
+        p = out_dir / f"outcome_breakdown_{tag}.{ext}"
         fig3.savefig(p, dpi=150, bbox_inches="tight")
         print(f"Saved to {p}")
 
-    if not out_dir:
+    if not out_dir and not args.merge_outcome:
         plt.show()
+
+    # --- Merged outcome breakdown (two files stacked) ---
+    if args.merge_outcome:
+        data_top = load_data(args.merge_outcome[0])
+        data_bot = load_data(args.merge_outcome[1])
+        pa_top = extract_per_attempt(data_top)
+        pa_bot = extract_per_attempt(data_bot)
+
+        fig, (ax_top, ax_bot) = plt.subplots(2, 1, figsize=(7, 5.5))
+        plot_failure_breakdown(pa_top, ax_top)
+        ax_top.set_title(args.merge_labels[0], fontsize=13)
+        ax_top.set_xlabel("")
+
+        plot_failure_breakdown(pa_bot, ax_bot)
+        ax_bot.set_title(args.merge_labels[1], fontsize=13)
+
+        fig.tight_layout()
+        if args.merge_output:
+            Path(args.merge_output).parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(args.merge_output, dpi=150, bbox_inches="tight")
+            print(f"Saved to {args.merge_output}")
+        else:
+            plt.show()
 
 
 if __name__ == "__main__":

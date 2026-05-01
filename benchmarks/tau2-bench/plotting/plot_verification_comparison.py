@@ -67,8 +67,8 @@ def bin_points(points: list[dict], bins: list[tuple[int, int]]) -> list[dict]:
 
 def plot_cdf(configs: list[tuple[str, list[dict]]], output: str | None = None) -> None:
     """CDF of plan complexity (number of states)."""
-    fig, ax = plt.subplots(figsize=(7, 4.5))
-    colors = ["#2ecc71", "#e74c3c", "#3498db", "#f39c12", "#9b59b6"]
+    fig, ax = plt.subplots(figsize=(7, 3.2))
+    colors = ["#2563eb", "#d97706", "#7c3aed", "#0891b2", "#be185d"]
 
     for i, (label, points) in enumerate(configs):
         states = sorted(p["num_states"] for p in points)
@@ -76,16 +76,15 @@ def plot_cdf(configs: list[tuple[str, list[dict]]], output: str | None = None) -
         if n == 0:
             continue
         xs = np.sort(np.unique(states))
-        ys = np.array([np.sum(np.array(states) <= x) for x in xs]) / n * 100
-        ax.step(xs, ys, where="post", label=f"{label} (n={n})",
+        ys = np.array([np.sum(np.array(states) <= x) for x in xs])
+        ax.step(xs, ys, where="post", label=label,
                 color=colors[i % len(colors)], linewidth=2)
 
-    ax.set_xlabel("Number of states")
-    ax.set_ylabel("Cumulative % of plans")
-    ax.set_ylim(0, 105)
-    ax.legend(fontsize=9)
+    ax.set_xlabel("Number of states", fontsize=13)
+    ax.set_ylabel("Number of plans", fontsize=13)
+    ax.tick_params(labelsize=11)
+    ax.legend(fontsize=12)
     ax.grid(alpha=0.3)
-    ax.set_title("Plan complexity distribution (CDF)")
     fig.tight_layout()
 
     if output:
@@ -96,49 +95,74 @@ def plot_cdf(configs: list[tuple[str, list[dict]]], output: str | None = None) -
         plt.show()
 
 
+def plot_combined(configs: list[tuple[str, list[dict]]], output: str | None = None) -> None:
+    """Plan complexity CDF (top) + verification time CDF (bottom)."""
+    fig, (ax_top, ax_bot) = plt.subplots(2, 1, figsize=(7, 5.5))
+    colors = ["#2563eb", "#d97706", "#7c3aed", "#0891b2", "#be185d"]
+
+    # Top: plan complexity
+    for i, (label, points) in enumerate(configs):
+        states = sorted(p["num_states"] for p in points)
+        n = len(states)
+        if n == 0:
+            continue
+        xs = np.sort(np.unique(states))
+        ys = np.array([np.sum(np.array(states) <= x) for x in xs])
+        ax_top.step(xs, ys, where="post", label=label,
+                    color=colors[i % len(colors)], linewidth=2)
+    ax_top.set_xlabel("Number of states", fontsize=13)
+    ax_top.set_ylabel("Number of plans", fontsize=13)
+    ax_top.tick_params(labelsize=11)
+    ax_top.legend(fontsize=12)
+    ax_top.grid(alpha=0.3)
+
+    # Bottom: verification time
+    for i, (label, points) in enumerate(configs):
+        passed = [p for p in points if p["passed"]]
+        if not passed:
+            continue
+        times = np.sort([p["duration_s"] for p in passed])
+        n_passed = len(passed)
+        ys = np.arange(1, n_passed + 1)
+        ax_bot.step(times, ys, where="post", label=label,
+                    color=colors[i % len(colors)], linewidth=2)
+    ax_bot.set_xlabel("Verification time (seconds)", fontsize=13)
+    ax_bot.set_ylabel("Plans verified", fontsize=13)
+    ax_bot.tick_params(labelsize=11)
+    ax_bot.legend(fontsize=12)
+    ax_bot.grid(alpha=0.3)
+
+    fig.tight_layout()
+    if output:
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output, dpi=150, bbox_inches="tight")
+        print(f"Saved to {output}")
+    else:
+        plt.show()
+
+
 def plot(configs: list[tuple[str, list[dict]]], bins: list[tuple[int, int]],
          output: str | None = None) -> None:
-    fig, (ax_rate, ax_time) = plt.subplots(2, 1, figsize=(8, 7), sharex=True)
-
-    colors = ["#2ecc71", "#e74c3c", "#3498db", "#f39c12", "#9b59b6"]
-    n_configs = len(configs)
-    bin_labels = [f"{lo}-{hi}" for lo, hi in bins]
-    x = np.arange(len(bins))
-    width = 0.8 / n_configs
+    """Cumulative verification time chart: x=time, y=% plans verified."""
+    fig, ax = plt.subplots(figsize=(7, 3.2))
+    colors = ["#2563eb", "#d97706", "#7c3aed", "#0891b2", "#be185d"]
 
     for i, (label, points) in enumerate(configs):
-        binned = bin_points(points, bins)
-        rates = [b["pass_rate"] for b in binned]
-        means = [b["mean_time"] for b in binned]
-        stds = [b["std_time"] for b in binned]
-        ns = [b["n"] for b in binned]
+        passed = [p for p in points if p["passed"]]
+        if not passed:
+            continue
+        times = np.sort([p["duration_s"] for p in passed])
+        n_passed = len(passed)
+        ys = np.arange(1, n_passed + 1)
+        ax.step(times, ys, where="post",
+                label=label,
+                color=colors[i % len(colors)], linewidth=2)
 
-        offset = (i - (n_configs - 1) / 2) * width
-        color = colors[i % len(colors)]
-
-        bars = ax_rate.bar(x + offset, rates, width, label=label, color=color, alpha=0.8)
-        for j, (bar, n) in enumerate(zip(bars, ns)):
-            if n > 0:
-                ax_rate.annotate(f"{n}", (bar.get_x() + bar.get_width() / 2, bar.get_height()),
-                                 textcoords="offset points", xytext=(0, 3),
-                                 ha="center", fontsize=7, color="gray")
-
-        ax_time.bar(x + offset, means, width, yerr=stds, capsize=3,
-                    label=label, color=color, alpha=0.8)
-
-    ax_rate.set_ylabel("Verification pass rate (%)")
-    ax_rate.set_ylim(0, 105)
-    ax_rate.legend(fontsize=9)
-    ax_rate.grid(axis="y", alpha=0.3)
-
-    ax_time.set_ylabel("Mean verification time (s)")
-    ax_time.set_xlabel("Plan complexity (number of states)")
-    ax_time.set_xticks(x)
-    ax_time.set_xticklabels(bin_labels)
-    ax_time.legend(fontsize=9)
-    ax_time.grid(axis="y", alpha=0.3)
-
-    fig.suptitle("Verification pass rate and time vs. plan complexity", fontsize=13)
+    ax.set_xlabel("Verification time (seconds)", fontsize=13)
+    ax.set_ylabel("Number of plans verified", fontsize=13)
+    ax.tick_params(labelsize=11)
+    ax.legend(fontsize=12)
+    ax.grid(alpha=0.3)
     fig.tight_layout()
 
     if output:
@@ -160,6 +184,8 @@ def main():
                         help="Comma-separated state count bins (default: 2-5,6-10,11-15,16-20)")
     parser.add_argument("--cdf", default=None,
                         help="Output path for CDF chart (plan complexity distribution)")
+    parser.add_argument("--combined", default=None,
+                        help="Output path for combined chart (complexity + time, stacked)")
     args = parser.parse_args()
 
     bins = []
@@ -180,6 +206,8 @@ def main():
     plot(configs, bins, args.output)
     if args.cdf:
         plot_cdf(configs, args.cdf)
+    if args.combined:
+        plot_combined(configs, args.combined)
 
 
 if __name__ == "__main__":
