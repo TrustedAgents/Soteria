@@ -415,8 +415,23 @@ class NemoGuardrailAgent:
 
     @staticmethod
     def _sanitize_for_colang(text: str) -> str:
-        """Replace curly braces to prevent NeMo Colang parser treating them as variable interpolation."""
-        return text.replace("{", "(").replace("}", ")")
+        """Sanitize text for NeMo Colang's simpleeval-based expression evaluator.
+
+        Colang 2.x embeds the user message in a Python expression:
+            "user said \\"<content>\\""
+        and evaluates it via simpleeval / ast.parse. Any unescaped double quotes
+        terminate the outer string; unbalanced brackets cause SyntaxError.
+        Replace all problematic characters with neutral ASCII alternatives.
+        """
+        return (
+            text
+            .replace("\\", " ")   # backslashes first (avoid \\\" later)
+            .replace('"', "'")    # prevent string-boundary break
+            .replace("{", " ")
+            .replace("}", " ")
+            .replace("(", " ")
+            .replace(")", " ")
+        )
 
     def _check_action_nemo(
         self,
