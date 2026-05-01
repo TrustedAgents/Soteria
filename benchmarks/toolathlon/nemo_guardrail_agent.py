@@ -34,7 +34,7 @@ from loguru import logger
 
 from .host_agent import ToolathlonTask
 from .mcp_adapter import MCPGatewayClient, register_mcp_tools
-from .trajectory import Trajectory, save_trajectory
+from .trajectory import Trajectory
 from .tools import _KNOWN_MUTATING_TOOLS
 
 from soteria.utils.compile import ToolRegistry
@@ -668,7 +668,9 @@ def main() -> int:
         json.dump(result, f, indent=2, default=str)
 
     # Save trajectory in Toolathlon format
-    save_trajectory(result["trajectory"], str(args.output_dir / f"{task.task_id}_trajectory.json"))
+    traj_file = args.output_dir / f"{task.task_id}_trajectory.json"
+    with open(traj_file, "w") as f:
+        json.dump(result["trajectory"], f, indent=2, default=str)
 
     logger.info(
         f"Task {task.task_id}: success={result['success']}, "
