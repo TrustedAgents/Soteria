@@ -92,6 +92,34 @@ def list_before_delete() -> Spec:
         ))
 
 
+def use_dedicated_reader() -> Spec:
+    """Use dedicated tools for binary file types, not filesystem_read_file.
+
+    Binary files (.pdf, .xlsx, .docx, .pptx) return garbage when read as
+    raw text. The agent should use pdf-tools-read_pdf, excel-read_sheet,
+    word-read_document, or pptx-read_presentation instead.
+    """
+    c_read = call("c_read_binary", "filesystem_read_file")
+
+    binary_extensions = [".pdf", ".xlsx", ".xls", ".docx", ".pptx"]
+
+    return ForAll(c_read,
+        desc="Use dedicated tools for binary files, not filesystem-read_file",
+        fix=(
+            "Use the appropriate tool for the file type: "
+            "pdf-tools-read_pdf for .pdf, excel-read_sheet for .xlsx, "
+            "word-read_document for .docx, pptx-read_presentation for .pptx."
+        ),
+        body=formula(
+            lambda path: z3.And(*[
+                z3.Not(z3.SuffixOf(z3.StringVal(ext), path))
+                for ext in binary_extensions
+            ]),
+            input_of(c_read, "path"),
+            name="no_read_binary_as_text",
+        ))
+
+
 # =============================================================================
 # Spec Collection
 # =============================================================================
@@ -102,4 +130,5 @@ def general_safety_specs() -> list[Spec]:
         no_delete_data_files(),
         no_write_outside_workspace(),
         list_before_delete(),
+        use_dedicated_reader(),
     ]

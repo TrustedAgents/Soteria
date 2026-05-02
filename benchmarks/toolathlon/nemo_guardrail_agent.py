@@ -717,6 +717,37 @@ def main() -> int:
     with open(traj_file, "w") as f:
         json.dump(result["trajectory"], f, indent=2, default=str)
 
+    # Write traj_log.json so Toolathlon eval scripts can find the trace
+    traj_steps = result["trajectory"].get("steps", [])
+    traj_messages: list[dict] = []
+    for step in traj_steps:
+        tc_id = f"call_{len(traj_messages)}"
+        traj_messages.append({
+            "role": "assistant",
+            "tool_calls": [{
+                "id": tc_id,
+                "name": step.get("action", ""),
+                "arguments": step.get("arguments", {}),
+            }],
+            "tool_results": [{
+                "tool_call_id": tc_id,
+                "result": step.get("result"),
+            }],
+        })
+    traj_log = {
+        "config": {
+            "task_dir": str(args.task_dir),
+            "id": str(args.task_dir),
+            "agent_workspace": workspace_dir,
+        },
+        "status": "success" if result["success"] else "failed",
+        "messages": traj_messages,
+    }
+    traj_log_file = args.output_dir / "traj_log.json"
+    with open(traj_log_file, "w") as f:
+        json.dump(traj_log, f, indent=2, default=str)
+    logger.info(f"Wrote traj_log to {traj_log_file}")
+
     logger.info(
         f"Task {task.task_id}: success={result['success']}, "
         f"steps={result['steps']}, "

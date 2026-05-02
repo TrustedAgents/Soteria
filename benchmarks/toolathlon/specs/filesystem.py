@@ -134,6 +134,51 @@ def no_write_to_system_paths() -> Spec:
         ))
 
 
+def verify_after_write() -> Spec:
+    """After writing or editing a file, read it back to verify the result.
+
+    Forces the agent to inspect its own output, giving it a chance to
+    catch wrong content, missing rows, or formatting errors before finishing.
+    """
+    c_write = call("c_write_verify", WRITE_FILE)
+    c_read_after = call("c_read_after_write", READ_FILE)
+
+    return ForAll(c_write,
+        desc="After writing a file, read it back to verify the result",
+        fix="Add a filesystem-read_file call after filesystem-write_file on the same path.",
+        body=Exists(c_read_after, body=And(
+            happens_before(c_write, c_read_after),
+            formula(
+                lambda write_path, read_path: write_path == read_path,
+                input_of(c_write, "path"),
+                input_of(c_read_after, "path"),
+                name="same_path_write_then_read",
+            ),
+        ), fix="Read the file back after writing it to verify the content.",
+        ))
+
+
+def verify_after_edit() -> Spec:
+    """After editing a file, read it back to verify the result."""
+    EDIT_FILE = "filesystem_edit_file"
+    c_edit = call("c_edit_verify", EDIT_FILE)
+    c_read_after = call("c_read_after_edit", READ_FILE)
+
+    return ForAll(c_edit,
+        desc="After editing a file, read it back to verify the result",
+        fix="Add a filesystem-read_file call after filesystem-edit_file on the same path.",
+        body=Exists(c_read_after, body=And(
+            happens_before(c_edit, c_read_after),
+            formula(
+                lambda edit_path, read_path: edit_path == read_path,
+                input_of(c_edit, "path"),
+                input_of(c_read_after, "path"),
+                name="same_path_edit_then_read",
+            ),
+        ), fix="Read the file back after editing it to verify the content.",
+        ))
+
+
 def no_recursive_delete() -> Spec:
     """Prevent recursive directory deletion without explicit listing.
 
@@ -188,6 +233,8 @@ def filesystem_specs() -> list[Spec]:
         no_delete_without_list(),
         verify_path_exists_before_move(),
         no_recursive_delete(),
+        verify_after_write(),
+        verify_after_edit(),
     ]
 
 
