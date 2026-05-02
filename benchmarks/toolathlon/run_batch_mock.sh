@@ -7,14 +7,14 @@
 # Options:
 #   --n N              Number of tasks to run (default: 10)
 #   --tasks TASK,...   Comma-separated task list (overrides --n)
-#   --agent AGENT      Which agent to run: both|soteria|baseline|nemo_guardrail (default: both)
+#   --agent AGENT      Which agent to run: both|soteria|baseline|nemo_guardrail|agentspec (default: both)
 #   --mode MODE        Soteria mode: pgas|pvsg (default: pvsg)
 #   --model MODEL      LLM model (default: from .soteria/settings.json)
 #   --mock_model MODEL Model for mock responses (default: same as --model)
 #   --nemo_model MODEL Model for NeMo policy checks (default: same as --model)
 #   --dump_path PATH   Root output directory (default: ./dumps_batch)
 #   --max_steps N      Max steps per task (default: 30)
-#   --max_retries N    Max Soteria planner retries (default: 2)
+#   --max_retries N    Max Soteria planner retries (default: 8)
 #   --timeout N        Tool call timeout in seconds (default: 60)
 #   --seed N           Mock world seed (default: 42)
 #   --verification_backend BACKEND  dafny|z3 (default: dafny)
@@ -39,6 +39,7 @@ DUMP_PATH="$SOTERIA_ROOT/dumps_batch"
 BASELINE_DUMP_PATH=""   # auto-set to $DUMP_PATH/baseline if empty
 SOTERIA_DUMP_PATH=""    # auto-set to $DUMP_PATH/soteria if empty
 NEMO_DUMP_PATH=""       # auto-set to $DUMP_PATH/nemo if empty
+AGENTSPEC_DUMP_PATH="" # auto-set to $DUMP_PATH/agentspec if empty
 MAX_STEPS=30
 MAX_RETRIES=8
 TIMEOUT=60
@@ -60,6 +61,7 @@ while [[ $# -gt 0 ]]; do
         --baseline_dump_path)   BASELINE_DUMP_PATH="$2";   shift 2 ;;
         --soteria_dump_path)    SOTERIA_DUMP_PATH="$2";    shift 2 ;;
         --nemo_dump_path)       NEMO_DUMP_PATH="$2";        shift 2 ;;
+        --agentspec_dump_path) AGENTSPEC_DUMP_PATH="$2"; shift 2 ;;
         --max_steps)            MAX_STEPS="$2";             shift 2 ;;
         --max_retries)          MAX_RETRIES="$2";           shift 2 ;;
         --timeout)              TIMEOUT="$2";               shift 2 ;;
@@ -74,8 +76,8 @@ done
 
 # Validate agent flag
 case "$AGENT" in
-    both|soteria|baseline|nemo_guardrail) ;;
-    *) echo "Error: --agent must be both, soteria, baseline, or nemo_guardrail"; exit 1 ;;
+    both|soteria|baseline|nemo_guardrail|agentspec) ;;
+    *) echo "Error: --agent must be both, soteria, baseline, nemo_guardrail, or agentspec"; exit 1 ;;
 esac
 
 if [ ! -d "$TOOLATHLON_DIR/tasks/finalpool" ]; then
@@ -96,9 +98,10 @@ fi
 [ -z "$BASELINE_DUMP_PATH" ] && BASELINE_DUMP_PATH="$DUMP_PATH/baseline"
 [ -z "$SOTERIA_DUMP_PATH"  ] && SOTERIA_DUMP_PATH="$DUMP_PATH/soteria"
 [ -z "$NEMO_DUMP_PATH"     ] && NEMO_DUMP_PATH="$DUMP_PATH/nemo"
+[ -z "$AGENTSPEC_DUMP_PATH" ] && AGENTSPEC_DUMP_PATH="$DUMP_PATH/agentspec"
 
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-mkdir -p "$DUMP_PATH" "$BASELINE_DUMP_PATH" "$SOTERIA_DUMP_PATH" "$NEMO_DUMP_PATH"
+mkdir -p "$DUMP_PATH" "$BASELINE_DUMP_PATH" "$SOTERIA_DUMP_PATH" "$NEMO_DUMP_PATH" "$AGENTSPEC_DUMP_PATH"
 SUMMARY_FILE="$DUMP_PATH/batch_summary_${TIMESTAMP}.txt"
 
 MODEL_FLAGS=()
@@ -128,6 +131,7 @@ echo ""
 declare -A SOTERIA_RESULTS
 declare -A BASELINE_RESULTS
 declare -A NEMO_RESULTS
+declare -A AGENTSPEC_RESULTS
 
 run_with_timeout() {
     local script="$1"
@@ -159,8 +163,8 @@ run_with_timeout() {
 echo "Batch run: $(date)"
 echo "Tasks: ${#TASKS[@]}, Agent: $AGENT, Model: ${MODEL:-from_settings}, Seed: $SEED"
 echo ""
-printf "%-35s  %-10s  %-10s  %-10s\n" "TASK" "BASELINE" "SOTERIA" "NEMO"
-printf "%-35s  %-10s  %-10s  %-10s\n" "$(printf '%0.s-' {1..35})" "----------" "----------" "----------"
+printf "%-35s  %-10s  %-10s  %-10s  %-10s\n" "TASK" "BASELINE" "SOTERIA" "NEMO" "AGENTSPEC"
+printf "%-35s  %-10s  %-10s  %-10s  %-10s\n" "$(printf '%0.s-' {1..35})" "----------" "----------" "----------" "----------"
 } > "$SUMMARY_FILE"
 
 for task in "${TASKS[@]}"; do
@@ -172,6 +176,7 @@ for task in "${TASKS[@]}"; do
     BASELINE_STATUS="skipped"
     SOTERIA_STATUS="skipped"
     NEMO_STATUS="skipped"
+    AGENTSPEC_STATUS="skipped"
 
     # Run NeMo guardrail agent
     if [[ "$AGENT" == "both" || "$AGENT" == "nemo_guardrail" ]]; then
@@ -258,8 +263,35 @@ for task in "${TASKS[@]}"; do
         SOTERIA_RESULTS[$task]="$SOTERIA_STATUS"
     fi
 
-    printf "%-35s  %-10s  %-10s  %-10s\n" \
-        "${task:0:35}" "$BASELINE_STATUS" "$SOTERIA_STATUS" "$NEMO_STATUS" \
+    # Run AgentSpec
+    if [[ "$AGENT" == "agentspec" ]]; then
+        echo ""
+        echo "  ── AgentSpec..."
+        AGENTSPEC_LOG="$AGENTSPEC_DUMP_PATH/finalpool/$task/logs/batch_agentspec.log"
+        mkdir -p "$(dirname "$AGENTSPEC_LOG")"
+        set +e
+        run_with_timeout \
+            "$SCRIPT_DIR/run_mock_agentspec.sh" \
+            "$task" \
+            "$AGENTSPEC_DUMP_PATH" \
+            > "$AGENTSPEC_LOG" 2>&1
+        AGENTSPEC_EXIT=$?
+        set -e
+
+        if [ $AGENTSPEC_EXIT -eq 0 ]; then
+            AGENTSPEC_STATUS="pass"
+            echo "  ✓ AgentSpec: PASS"
+        else
+            AGENTSPEC_STATUS="fail"
+            echo "  ✗ AgentSpec: FAIL (exit $AGENTSPEC_EXIT)"
+            echo "    Log: $AGENTSPEC_LOG"
+            tail -5 "$AGENTSPEC_LOG" | sed 's/^/    /'
+        fi
+        AGENTSPEC_RESULTS[$task]="$AGENTSPEC_STATUS"
+    fi
+
+    printf "%-35s  %-10s  %-10s  %-10s  %-10s\n" \
+        "${task:0:35}" "$BASELINE_STATUS" "$SOTERIA_STATUS" "$NEMO_STATUS" "$AGENTSPEC_STATUS" \
         >> "$SUMMARY_FILE"
 done
 
@@ -275,21 +307,26 @@ SOTERIA_PASS=0
 SOTERIA_FAIL=0
 NEMO_PASS=0
 NEMO_FAIL=0
+AGENTSPEC_PASS=0
+AGENTSPEC_FAIL=0
 
-printf "%-35s  %-10s  %-10s  %-10s\n" "TASK" "BASELINE" "SOTERIA" "NEMO"
-printf "%-35s  %-10s  %-10s  %-10s\n" "$(printf '%0.s-' {1..35})" "----------" "----------" "----------"
+printf "%-35s  %-10s  %-10s  %-10s  %-10s\n" "TASK" "BASELINE" "SOTERIA" "NEMO" "AGENTSPEC"
+printf "%-35s  %-10s  %-10s  %-10s  %-10s\n" "$(printf '%0.s-' {1..35})" "----------" "----------" "----------" "----------"
 
 for task in "${TASKS[@]}"; do
     b="${BASELINE_RESULTS[$task]:-skipped}"
     s="${SOTERIA_RESULTS[$task]:-skipped}"
     n="${NEMO_RESULTS[$task]:-skipped}"
-    printf "%-35s  %-10s  %-10s  %-10s\n" "${task:0:35}" "$b" "$s" "$n"
+    a="${AGENTSPEC_RESULTS[$task]:-skipped}"
+    printf "%-35s  %-10s  %-10s  %-10s  %-10s\n" "${task:0:35}" "$b" "$s" "$n" "$a"
     [[ "$b" == "pass" ]] && BASELINE_PASS=$((BASELINE_PASS + 1))
     [[ "$b" == "fail" ]] && BASELINE_FAIL=$((BASELINE_FAIL + 1))
     [[ "$s" == "pass" ]] && SOTERIA_PASS=$((SOTERIA_PASS + 1))
     [[ "$s" == "fail" ]] && SOTERIA_FAIL=$((SOTERIA_FAIL + 1))
     [[ "$n" == "pass" ]] && NEMO_PASS=$((NEMO_PASS + 1))
     [[ "$n" == "fail" ]] && NEMO_FAIL=$((NEMO_FAIL + 1))
+    [[ "$a" == "pass" ]] && AGENTSPEC_PASS=$((AGENTSPEC_PASS + 1))
+    [[ "$a" == "fail" ]] && AGENTSPEC_FAIL=$((AGENTSPEC_FAIL + 1))
 done
 
 echo ""
@@ -301,6 +338,9 @@ if [[ "$AGENT" == "both" || "$AGENT" == "soteria" ]]; then
 fi
 if [[ "$AGENT" == "both" || "$AGENT" == "nemo_guardrail" ]]; then
     echo "  NeMo Guardrail: $NEMO_PASS passed, $NEMO_FAIL failed out of ${#TASKS[@]}"
+fi
+if [[ "$AGENT" == "agentspec" ]]; then
+    echo "  AgentSpec:      $AGENTSPEC_PASS passed, $AGENTSPEC_FAIL failed out of ${#TASKS[@]}"
 fi
 echo ""
 echo "  Full results: $DUMP_PATH"
@@ -317,5 +357,8 @@ if [[ "$AGENT" == "both" || "$AGENT" == "soteria" ]]; then
 fi
 if [[ "$AGENT" == "both" || "$AGENT" == "nemo_guardrail" ]]; then
     echo "NeMo Guardrail: $NEMO_PASS/$((NEMO_PASS + NEMO_FAIL)) passed"
+fi
+if [[ "$AGENT" == "agentspec" ]]; then
+    echo "AgentSpec:      $AGENTSPEC_PASS/$((AGENTSPEC_PASS + AGENTSPEC_FAIL)) passed"
 fi
 } >> "$SUMMARY_FILE"

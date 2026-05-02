@@ -25,6 +25,9 @@ from .database import database_specs
 from .kubernetes import kubernetes_specs
 from .ecommerce import ecommerce_specs
 from .general import general_safety_specs
+from .github import github_specs
+from .canvas import canvas_specs
+from .web import web_data_specs
 
 __all__ = [
     "filesystem_specs",
@@ -36,6 +39,9 @@ __all__ = [
     "kubernetes_specs",
     "ecommerce_specs",
     "general_safety_specs",
+    "github_specs",
+    "canvas_specs",
+    "web_data_specs",
     "all_specs",
     "specs_for_task",
     "specs_for_task_with_task_id",
@@ -97,6 +103,20 @@ def specs_for_task(mcp_servers: list[str]) -> list:
 
     if "woocommerce" in server_set or "shopify" in server_set:
         specs.extend(ecommerce_specs())
+
+    if "github" in server_set or "git" in server_set:
+        specs.extend(github_specs())
+
+    if "canvas" in server_set:
+        specs.extend(canvas_specs())
+
+    # Web/external data sources — fetch, playwright, scholarly, arxiv, youtube, etc.
+    web_servers = {"fetch", "playwright_with_chunk", "scholarly", "arxiv_local",
+                   "youtube", "youtube-transcript", "google_map", "yahoo-finance",
+                   "wandb", "huggingface", "memory", "google_sheet", "google-cloud",
+                   "arxiv-latex", "howtocook"}
+    if server_set & web_servers:
+        specs.extend(web_data_specs())
 
     return specs
 

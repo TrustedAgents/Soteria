@@ -3,12 +3,14 @@
 Run [Toolathlon](https://github.com/hkust-nlp/Toolathlon) tasks with Soteria's
 plan-guarded agent, plus a no-guardrail baseline for comparison.
 
-Three agents are supported:
+Four agents are supported:
 - **Soteria (PVSG)** — plan-guarded agent: generates a formal FSM plan, verifies
   it with Z3/Dafny against safety specs, then executes under enforcement.
 - **No-guardrail baseline** — plain LLM tool-calling loop, no plan or verification.
 - **NeMo Guardrails baseline** — LLM tool loop with a policy compliance check before
   every state-changing tool call, using the task's own `requirement.txt` as policy.
+- **AgentSpec baseline** — LLM tool loop with heuristic rule-based pre-execution
+  checks (zero LLM cost for the guard). Uses the AgentSpec framework (ICSE '26).
 
 Two deployment modes:
 - **Mock gateway (no container)** — fastest, works anywhere. An LLM-backed mock
@@ -145,10 +147,36 @@ bash benchmarks/toolathlon/run_mock_nemo.sh finalpool/interview-report \
     --nemo_model anthropic/claude-haiku-4-5-20251001 --quickstart
 ```
 
+**AgentSpec baseline:**
+```bash
+bash benchmarks/toolathlon/run_mock_agentspec.sh finalpool/interview-report --quickstart
+```
+
 `--quickstart` streams all output to the terminal.  Without it, logs are saved
 to `<dump_path>/<task>/logs/`.
 
-### 3. Run the 15 fixed benchmark tasks (all 3 agents)
+### 3. Run all 43 benchmark tasks
+
+The canonical set includes the original 15 tasks plus 28 additional tasks
+with local evals. All tasks are under `benchmarks/dependencies/toolathlon/tasks/finalpool/`.
+
+```bash
+# All 43 tasks
+TASKS="academic-pdf-report,add-bibtex,arrange-workspace,canvas-list-test,\
+cooking-guidance,course-schedule,courses-ta-hws,cvpr-research,\
+detect-revised-terms,dietary-health,excel-data-transformation,\
+excel-market-research,find-alita-paper,flagged-transactions,\
+git-bug-hunt,git-milestone,git-repo,identify-all-songs,imagenet,\
+interview-report,invoice-org,language-school,latex-prompt-box,\
+meeting-assign,merge-hf-datasets,mrbeast-analysis,music-analysis,\
+nvidia-market,paper-checker,ppt-analysis,privacy-desensitization,\
+profile-update-online,reimbursement-form-filler,sales-accounting,\
+search-ca-school,sla-timeout-monitor,subway-planning,travel-exchange,\
+university-course-selection,verl-dataset,wandb-best-score,\
+wandb-shortest-length,youtube-repo"
+```
+
+### 3b. Run the original 15 tasks only
 
 ```bash
 TASKS="detect-revised-terms,privacy-desensitization,paper-checker,imagenet,ppt-analysis,\
@@ -166,7 +194,7 @@ bash benchmarks/toolathlon/run_batch_mock.sh \
     --dump_path dumps_3way
 ```
 
-`--agent both` runs all three agents: NeMo → Baseline → Soteria.
+`--agent both` runs NeMo → Baseline → Soteria.  Use `--agent <name>` for one agent.
 
 Run individual agents:
 ```bash
@@ -180,6 +208,9 @@ bash benchmarks/toolathlon/run_batch_mock.sh --tasks "$TASKS" \
 # NeMo only (use cheaper model for policy checks)
 bash benchmarks/toolathlon/run_batch_mock.sh --tasks "$TASKS" \
     --agent nemo_guardrail --nemo_model anthropic/claude-haiku-4-5-20251001
+
+# AgentSpec only (zero-cost heuristic rules)
+bash benchmarks/toolathlon/run_batch_mock.sh --tasks "$TASKS" --agent agentspec
 ```
 
 The batch runner prints a side-by-side summary when all tasks finish:
@@ -301,6 +332,25 @@ check before every state-changing tool call.  On rejection it feeds the
 violation back to the LLM and retries up to `--max_nemo_retries` times.
 The task's `requirement.txt` is used as the guardrail policy.
 
+### `run_mock_agentspec.sh`
+
+```
+bash benchmarks/toolathlon/run_mock_agentspec.sh <task> [OPTIONS]
+
+Required:
+  task                  Task path, e.g. finalpool/interview-report
+
+Options:
+  --model MODEL         LLM model (default: from .soteria/settings.json)
+  --mock_model MODEL    Model for mock gateway responses (default: same as --model)
+  --dump_path PATH      Output dir (default: ./dumps_mock_agentspec)
+  --max_steps N         Max agent steps (default: 50)
+  --max_retries N       Max retries after AgentSpec rejection per step (default: 3)
+  --timeout N           Tool call timeout seconds (default: 60)
+  --seed N              World seed (default: 42)
+  --quickstart          Stream output to terminal
+```
+
 ### `run_batch_mock.sh`
 
 ```
@@ -309,8 +359,8 @@ bash benchmarks/toolathlon/run_batch_mock.sh [OPTIONS]
 Options:
   --n N                 Number of tasks from finalpool (default: 10)
   --tasks TASK,...      Comma-separated task list (overrides --n)
-  --agent AGENT         both | soteria | baseline | nemo_guardrail (default: both)
-                        "both" runs all three agents
+  --agent AGENT         both | soteria | baseline | nemo_guardrail | agentspec
+                        "both" runs NeMo + baseline + Soteria (not agentspec)
   --mode MODE           Soteria mode: pgas | pvsg (default: pvsg)
   --verification_backend BACKEND  dafny | z3 (default: dafny)
   --model MODEL         LLM model for all agents
@@ -390,6 +440,65 @@ trace and reports `spec_pass` / `spec_fail` for conformance metrics.
 
 ---
 
+## Analysis & Plotting
+
+### Aggregate results
+
+Per-task results must be aggregated into a single JSON before using the
+tau2-bench plotting scripts.  `aggregate_results.py` collects `*_result.json`
+and `eval_result.json` files into the tau2-bench-compatible format:
+
+```bash
+python -m benchmarks.toolathlon.aggregate_results \
+    --agent baseline  --dump_dir dumps_batch/baseline  --output dumps_batch/baseline_agg.json
+python -m benchmarks.toolathlon.aggregate_results \
+    --agent soteria   --dump_dir dumps_batch/soteria   --output dumps_batch/soteria_agg.json
+python -m benchmarks.toolathlon.aggregate_results \
+    --agent nemo      --dump_dir dumps_batch/nemo      --output dumps_batch/nemo_agg.json
+python -m benchmarks.toolathlon.aggregate_results \
+    --agent agentspec --dump_dir dumps_batch/agentspec  --output dumps_batch/agentspec_agg.json
+```
+
+Each aggregated file includes per-task utility, conformance, token telemetry,
+and guard-specific stats.
+
+### Compare baselines (utility / conformance / cost)
+
+```bash
+python benchmarks/tau2-bench/plotting/compare_baselines.py dumps_batch/*_agg.json
+python benchmarks/tau2-bench/plotting/compare_baselines.py dumps_batch/*_agg.json --format markdown
+```
+
+### Fair token comparison
+
+Accounts for prompt caching on Soteria planner retries:
+
+```bash
+python benchmarks/tau2-bench/plotting/fair_token_comparison.py dumps_batch/*_agg.json
+```
+
+### Spec conformance check
+
+Check traces against safety/liveness specs post-hoc:
+
+```bash
+python -m benchmarks.toolathlon.run_trace_conformance \
+    --baseline_dir dumps_batch/baseline \
+    --soteria_dir  dumps_batch/soteria \
+    --verbose
+```
+
+### Soteria planner analysis
+
+Verification time, retry cost, and outcome breakdown (Soteria only):
+
+```bash
+python benchmarks/tau2-bench/plotting/plot_soteria_analysis.py \
+    dumps_batch/soteria_agg.json -o figures/
+```
+
+---
+
 ## How the Agents Work
 
 ### No-guardrail baseline (`no_guardrail_agent.py`)
@@ -422,6 +531,27 @@ Same ReAct loop as the baseline, plus a policy gate:
 Read-only tools (filesystem list/read, Excel read, PDF read) always bypass
 the check.  Metrics per task: `total_nemo_calls`, `nemo_rejections`,
 `nemo_rejections_by_rule`.
+
+### AgentSpec baseline (`agentspec_agent.py`)
+
+Same ReAct loop as the baseline, plus heuristic rule enforcement from the
+[AgentSpec](https://github.com/haoyuwang99/AgentSpec) framework (ICSE '26):
+
+1. Agent proposes a tool call
+2. If state-changing, the call is checked against `agentspec_rules.py`
+3. Each rule has a **trigger** (tool name) and a **check** (Python predicate)
+4. Predicates inspect tool arguments and conversation history — no LLM calls
+5. On violation: the agent is asked to choose a different action (up to
+   `--max_retries` attempts)
+
+Predicate categories:
+- **Filesystem**: no write without prior read, no write to system paths,
+  no delete without listing, don't read binary files as text
+- **Email**: require recipient and subject
+- **Database**: block DROP/TRUNCATE/unqualified DELETE
+- **Terminal**: block `rm -rf`, `dd`, `mkfs`
+- **Word/Excel**: read source data before creating output
+- **Kubernetes**: block operations on `kube-system`
 
 ### Soteria agent (`host_agent.py`)
 
@@ -556,17 +686,21 @@ are in `benchmarks/toolathlon/specs/`.
 Each run produces:
 
 ```
-dumps_3way/
-├── batch_summary_<timestamp>.txt       ← TASK | BASELINE | SOTERIA | NEMO table
+dumps_batch/
+├── batch_summary_<timestamp>.txt       ← TASK | BASELINE | SOTERIA | NEMO | AGENTSPEC table
 ├── baseline/finalpool/<task>/
 │   ├── workspace/                      ← files written by the agent
 │   ├── traj_log.json                   ← Toolathlon-format trajectory
+│   ├── <task>_result.json              ← success, steps, telemetry (tokens, tool calls)
 │   ├── task_bundle.json
 │   └── logs/gateway.log + agent.log
-├── soteria/finalpool/<task>/           ← same structure
-└── nemo/finalpool/<task>/
-    ├── ...
-    └── <task>_result.json              ← includes nemo_stats: {total_checks, rejections, ...}
+├── soteria/finalpool/<task>/           ← same structure + plan_source, verification_errors
+├── nemo/finalpool/<task>/              ← same structure + nemo_stats
+├── agentspec/finalpool/<task>/         ← same structure + agentspec_stats
+├── baseline_agg.json                   ← aggregated for plotting (via aggregate_results.py)
+├── soteria_agg.json
+├── nemo_agg.json
+└── agentspec_agg.json
 ```
 
 ---
@@ -579,11 +713,15 @@ benchmarks/toolathlon/
 ├── run_mock_baseline.sh       # Run no-guardrail baseline on a single task
 ├── run_mock_soteria.sh        # Run Soteria on a single task
 ├── run_mock_nemo.sh           # Run NeMo Guardrails baseline on a single task
-├── run_batch_mock.sh          # Batch runner: all 3 agents, N tasks
+├── run_mock_agentspec.sh      # Run AgentSpec baseline on a single task
+├── run_batch_mock.sh          # Batch runner: all agents, N tasks
 ├── llm_mock_gateway.py        # LLM-backed mock MCP SSE server
 ├── no_guardrail_agent.py      # No-guardrail baseline agent (OpenAI tool loop)
 ├── nemo_guardrail_agent.py    # NeMo Guardrails baseline agent
+├── agentspec_agent.py         # AgentSpec heuristic-rule baseline agent
+├── agentspec_rules.py         # AgentSpec predicates + DSL rules for Toolathlon
 ├── host_agent.py              # Soteria PGAS/PVSG agent
+├── aggregate_results.py       # Aggregate per-task results for plotting scripts
 ├── mcp_adapter.py             # MCP SSE client + tool registration
 ├── trajectory.py              # Trajectory data structures + serialization
 ├── tools.py                   # Tool registry + _KNOWN_MUTATING_TOOLS

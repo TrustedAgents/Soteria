@@ -481,9 +481,13 @@ class NemoGuardrailAgent:
 
         logger.info(f"Running task (nemo_guardrail): {task.task_id}, workspace={workspace_dir}")
 
+        from soteria.api.agent import _sum_usage
+
         trajectory = Trajectory(task_id=task.task_id)
         context_history: list[str] = []
         start_time = time.time()
+        num_tool_calls = 0
+        lm_history_start = len(self.lm.history) if self.lm else 0
 
         tools_desc = self._format_tools()
         _efficiency_hint = (
@@ -590,6 +594,7 @@ class NemoGuardrailAgent:
                 # Execute the tool
                 try:
                     tool_result = self.client.call_tool(mcp_name, tool_args)
+                    num_tool_calls += 1
                     trajectory.add_step(
                         action=mcp_name,
                         arguments=tool_args,
@@ -614,6 +619,7 @@ class NemoGuardrailAgent:
 
         elapsed = time.time() - start_time
 
+        inp, out = _sum_usage(self.lm, lm_history_start)
         return {
             "task_id": task.task_id,
             "success": trajectory.success,
@@ -624,6 +630,12 @@ class NemoGuardrailAgent:
                 "total_checks": self.total_nemo_calls,
                 "rejections": self.nemo_rejections,
                 "rejections_by_rule": self.nemo_rejections_by_rule,
+            },
+            "telemetry": {
+                "total_input_tokens": inp,
+                "total_output_tokens": out,
+                "num_llm_calls": len(self.lm.history[lm_history_start:]) if self.lm else 0,
+                "num_tool_calls": num_tool_calls,
             },
         }
 

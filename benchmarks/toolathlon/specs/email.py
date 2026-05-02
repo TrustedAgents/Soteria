@@ -103,7 +103,7 @@ def no_empty_body() -> Spec:
 
     return ForAll(c_send,
         desc="Emails must have a non-empty body",
-        fix="Always provide email body content.",
+        fix="Before calling emails-send_email, compose the body in a prior state (e.g. read a template file or use llm_eval to generate the message), store it in a variable, and pass that variable as the body argument. Add a guard `if len(body) > 0` before the send state to ensure the body is non-empty.",
         body=formula(
             lambda body: z3.Length(body) > 0,
             input_of(c_send, "body"),

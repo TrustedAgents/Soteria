@@ -210,7 +210,7 @@ def main() -> None:
     parser.add_argument("--output", default="eval_results.json")
     parser.add_argument("--task", default=None, help="Evaluate only this task name (basename)")
     # Single-task mode: evaluate one agent's output dir directly
-    parser.add_argument("--agent", default=None, choices=["baseline", "soteria", "nemo"],
+    parser.add_argument("--agent", default=None, choices=["baseline", "soteria", "nemo", "agentspec"],
                         help="Agent type when using --agent_dir mode")
     parser.add_argument("--agent_dir", default=None,
                         help="Direct path to one task's output dir (e.g. dumps_xxx/baseline/finalpool/task-name). "
@@ -220,7 +220,7 @@ def main() -> None:
     # ── Single-task mode ──────────────────────────────────────────────────────
     if args.agent_dir:
         if not args.agent:
-            print("ERROR: --agent_dir requires --agent {baseline,soteria,nemo}", flush=True)
+            print("ERROR: --agent_dir requires --agent {baseline,soteria,nemo,agentspec}", flush=True)
             raise SystemExit(2)
         toolathlon_dir = Path(args.toolathlon_dir).resolve()
         agent_dir = Path(args.agent_dir).resolve()

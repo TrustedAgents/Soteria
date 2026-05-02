@@ -702,10 +702,19 @@ class PVSGAgentLoop:
                 plan_ctx = nl_worklist
                 if ctx_lines:
                     plan_ctx += "\n\nExecution context:\n" + "\n".join(ctx_lines)
-            pred = self.pvsg_executor(
-                plan_and_context=plan_ctx,
-                system_msg=feedback,
-            )
+            try:
+                pred = self.pvsg_executor(
+                    plan_and_context=plan_ctx,
+                    system_msg=feedback,
+                )
+            except Exception as exc:
+                logger.warning(f"[PVSG] Executor LM call failed: {exc!r}")
+                feedback = (
+                    "[ERROR] Your previous response could not be parsed. "
+                    "Respond with ONLY a JSON object containing tool_name "
+                    "and tool_args_json fields."
+                )
+                continue
             feedback = ""
 
             raw_name = pred.tool_name

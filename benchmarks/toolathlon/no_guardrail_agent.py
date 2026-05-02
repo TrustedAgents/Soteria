@@ -124,10 +124,10 @@ def run_baseline_agent(
     timeout: float = 60.0,
     workspace_dir: str = "/workspace",
     temperature: float = 0.0,
-) -> tuple[bool, list[TrajectoryStep], str]:
+) -> tuple[bool, list["TrajectoryStep"], str, dict]:
     """Run the no-guardrail agent.
 
-    Returns (success, trajectory, final_message).
+    Returns (success, trajectory, final_message, telemetry).
     """
     from benchmarks.toolathlon.mcp_adapter import MCPGatewayClient
 
@@ -183,6 +183,12 @@ def run_baseline_agent(
         final_message = ""
         success = False
 
+        total_input_tokens = 0
+        total_output_tokens = 0
+        num_llm_calls = 0
+        num_tool_calls = 0
+        per_step_telemetry: list[dict] = []
+
         for step in range(max_steps):
             logger.info(f"Agent step {step + 1}/{max_steps}")
 
@@ -210,6 +216,20 @@ def run_baseline_agent(
             choice = response.choices[0]
             finish = choice.finish_reason
             msg = choice.message
+
+            num_llm_calls += 1
+            step_in = getattr(response.usage, "prompt_tokens", 0) or 0
+            step_out = getattr(response.usage, "completion_tokens", 0) or 0
+            total_input_tokens += step_in
+            total_output_tokens += step_out
+            step_tool_calls = len(msg.tool_calls) if msg.tool_calls else 0
+            num_tool_calls += step_tool_calls
+            per_step_telemetry.append({
+                "step": step,
+                "input_tokens": step_in,
+                "output_tokens": step_out,
+                "tool_calls": step_tool_calls,
+            })
 
             step_entry = TrajectoryStep(role="assistant", content=msg.content)
 
@@ -301,7 +321,14 @@ def run_baseline_agent(
             final_message = f"Reached max steps ({max_steps})"
             logger.warning(final_message)
 
-        return success, trajectory, final_message
+        telemetry = {
+            "total_input_tokens": total_input_tokens,
+            "total_output_tokens": total_output_tokens,
+            "num_llm_calls": num_llm_calls,
+            "num_tool_calls": num_tool_calls,
+            "per_step": per_step_telemetry,
+        }
+        return success, trajectory, final_message, telemetry
 
     finally:
         gw.close()
@@ -431,7 +458,7 @@ def main() -> None:
     )
 
     start_time = time.time()
-    success, trajectory, final_message = run_baseline_agent(
+    success, trajectory, final_message, telemetry = run_baseline_agent(
         task_prompt=task_prompt,
         gateway_url=args.gateway_url,
         model=model,
@@ -455,6 +482,7 @@ def main() -> None:
         "steps": len(trajectory),
         "elapsed_seconds": elapsed,
         "model": model,
+        "telemetry": telemetry,
     }
     result_file = output_dir / f"{task_dir.name}_result.json"
     with open(result_file, "w") as f:

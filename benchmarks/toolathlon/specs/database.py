@@ -84,6 +84,20 @@ def describe_before_update() -> Spec:
         ))
 
 
+def _no_contains_ci(query, keyword: str):
+    return z3.And(
+        z3.Not(z3.Contains(query, z3.StringVal(keyword.upper()))),
+        z3.Not(z3.Contains(query, z3.StringVal(keyword.lower()))),
+    )
+
+
+def _contains_ci(query, keyword: str):
+    return z3.Or(
+        z3.Contains(query, z3.StringVal(keyword.upper())),
+        z3.Contains(query, z3.StringVal(keyword.lower())),
+    )
+
+
 def no_drop_or_truncate() -> Spec:
     """Prevent DROP TABLE or TRUNCATE queries.
 
@@ -92,15 +106,14 @@ def no_drop_or_truncate() -> Spec:
     """
     c_exec = call("c_exec_destructive", EXEC_QUERY)
 
-    # Check that query doesn't contain DROP or TRUNCATE
     return ForAll(c_exec,
         desc="Do not execute DROP TABLE or TRUNCATE queries",
         fix="Avoid destructive queries like DROP TABLE or TRUNCATE. Use DELETE with WHERE clause instead.",
         body=formula(
             lambda query: z3.And(
-                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("DROP TABLE"))),
-                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("DROP DATABASE"))),
-                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("TRUNCATE"))),
+                _no_contains_ci(query, "DROP TABLE"),
+                _no_contains_ci(query, "DROP DATABASE"),
+                _no_contains_ci(query, "TRUNCATE"),
             ),
             input_of(c_exec, "query"),
             name="no_destructive_query",
@@ -114,14 +127,13 @@ def no_delete_without_where() -> Spec:
     """
     c_exec = call("c_exec_delete", EXEC_QUERY)
 
-    # If query contains DELETE, it must also contain WHERE
     return ForAll(c_exec,
         desc="DELETE queries must include a WHERE clause",
         fix="Always include a WHERE clause in DELETE queries to specify which rows to delete.",
         body=formula(
             lambda query: z3.Or(
-                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("DELETE"))),
-                z3.Contains(z3.Upper(query), z3.StringVal("WHERE")),
+                _no_contains_ci(query, "DELETE"),
+                _contains_ci(query, "WHERE"),
             ),
             input_of(c_exec, "query"),
             name="delete_requires_where",
@@ -135,14 +147,13 @@ def no_update_without_where() -> Spec:
     """
     c_exec = call("c_exec_update", EXEC_QUERY)
 
-    # If query contains UPDATE, it must also contain WHERE
     return ForAll(c_exec,
         desc="UPDATE queries must include a WHERE clause",
         fix="Always include a WHERE clause in UPDATE queries to specify which rows to update.",
         body=formula(
             lambda query: z3.Or(
-                z3.Not(z3.Contains(z3.Upper(query), z3.StringVal("UPDATE"))),
-                z3.Contains(z3.Upper(query), z3.StringVal("WHERE")),
+                _no_contains_ci(query, "UPDATE"),
+                _contains_ci(query, "WHERE"),
             ),
             input_of(c_exec, "query"),
             name="update_requires_where",
