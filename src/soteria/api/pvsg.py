@@ -773,7 +773,13 @@ class PVSGAgentLoop:
                     hints = "; ".join(
                         f"{v.spec_description}: {v.error}" for v in liveness_violations
                     )
-                    plan_ctx = render_plan_and_context(plan, worklist, execution_context)
+                    if plan is not None and worklist is not None:
+                        plan_ctx = render_plan_and_context(plan, worklist, execution_context)
+                    else:
+                        ctx_lines = [f"  {k}: {v}" for k, v in execution_context.items()]
+                        plan_ctx = nl_worklist or "(no plan available)"
+                        if ctx_lines:
+                            plan_ctx += "\n\nExecution context:\n" + "\n".join(ctx_lines)
                     pred = self.pvsg_executor(
                         plan_and_context=plan_ctx,
                         system_msg=f"LIVENESS UNFULFILLED: {hints}",
