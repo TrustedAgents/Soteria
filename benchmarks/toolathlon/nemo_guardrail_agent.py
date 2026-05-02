@@ -333,12 +333,12 @@ class NemoGuardrailAgent:
         api_base = self.api_base
         model = self.model
 
+        from soteria.settings import resolve_api_key, resolve_base_url
+
         if not api_key:
-            settings = load_settings()
-            if settings:
-                api_key = settings.get("api_key")
-                api_base = api_base or settings.get("base_url")
-                model = settings.get("model", model)
+            api_key = resolve_api_key(model=model)
+        if not api_base:
+            api_base = resolve_base_url(model=model)
 
         # Store resolved credentials so _build_rails() can use them
         self.api_key = api_key
@@ -348,6 +348,9 @@ class NemoGuardrailAgent:
         # Set OPENAI_API_KEY / OPENAI_API_BASE env vars so NeMo's LangChain
         # internals can authenticate against the Snowflake OpenAI-compatible endpoint
         setup_litellm_env(model)
+        if api_key and "openrouter" in model:
+            import os
+            os.environ["OPENROUTER_API_KEY"] = api_key
 
         lm_kwargs: dict = {}
         if api_base:
@@ -680,8 +683,6 @@ def main() -> int:
         settings = load_settings()
         if settings:
             model = settings.get("model", "anthropic/claude-sonnet-4-20250514")
-            api_key = api_key or settings.get("api_key")
-            api_base = api_base or settings.get("base_url")
 
     nemo_model = args.nemo_model or model
 

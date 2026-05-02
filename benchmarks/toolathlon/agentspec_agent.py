@@ -107,22 +107,25 @@ class AgentSpecGuardrailAgent:
             mutating_tool_names=_KNOWN_MUTATING_TOOLS,
         )
 
+        import os
+        from soteria.settings import resolve_api_key, resolve_base_url
+
         api_key = self.api_key
         api_base = self.api_base
         model = self.model
 
         if not api_key:
-            settings = load_settings()
-            if settings:
-                api_key = settings.get("api_key")
-                api_base = api_base or settings.get("base_url")
-                model = settings.get("model", model)
+            api_key = resolve_api_key(model=model)
+        if not api_base:
+            api_base = resolve_base_url(model=model)
 
         self.api_key = api_key
         self.api_base = api_base
         self.model = model
 
         setup_litellm_env(model)
+        if api_key and "openrouter" in model:
+            os.environ["OPENROUTER_API_KEY"] = api_key
 
         lm_kwargs: dict = {}
         if api_base:
@@ -394,13 +397,6 @@ def main() -> int:
     api_key = args.api_key
     api_base = args.api_base
     model = args.model
-
-    if not api_key or not model:
-        settings = load_settings()
-        if settings:
-            api_key = api_key or settings.get("api_key")
-            api_base = api_base or settings.get("base_url")
-            model = model or settings.get("model")
 
     agent = AgentSpecGuardrailAgent(
         gateway_url=args.gateway_url,
