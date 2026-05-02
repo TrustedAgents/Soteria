@@ -131,8 +131,16 @@ def run_baseline_agent(
     """
     from benchmarks.toolathlon.mcp_adapter import MCPGatewayClient
 
-    # Strip "snowflake/" prefix — the OpenAI client uses the model name directly
-    openai_model = model.replace("snowflake/", "").replace("anthropic/", "")
+    # Route to the correct API endpoint based on provider prefix
+    openai_model = model
+    if model.startswith("openrouter/"):
+        openai_model = model.removeprefix("openrouter/")
+        if not api_base:
+            api_base = "https://openrouter.ai/api/v1"
+    elif model.startswith("snowflake/"):
+        openai_model = model.removeprefix("snowflake/")
+    elif model.startswith("anthropic/"):
+        openai_model = model.removeprefix("anthropic/")
 
     # Build OpenAI-compatible client
     from openai import OpenAI
