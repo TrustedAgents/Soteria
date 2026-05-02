@@ -1876,6 +1876,11 @@ class SoteriaAgent:
             worklist = state.pvsg_worklist
             plan = state.plan
             ctx_values = {k: e.value for k, e in state.execution_context.items()}
+            current_sg = state.subgoal_count
+            ctx_scoped = {
+                k: (entry.value, getattr(entry, "subgoal_index", 0))
+                for k, entry in state.execution_context.items()
+            }
 
             max_recovery = 5
             for _recovery in range(state.pvsg_recovery_iteration, max_recovery):
