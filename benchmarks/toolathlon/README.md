@@ -162,7 +162,7 @@ bash benchmarks/toolathlon/run_batch_mock.sh \
     --mode pvsg \
     --verification_backend dafny \
     --max_retries 8 \
-    --max_steps 50 \
+    --max_steps 100 \
     --dump_path dumps_3way
 ```
 
@@ -320,7 +320,7 @@ Options:
   --baseline_dump_path  Override baseline subdir (default: <dump_path>/baseline)
   --soteria_dump_path   Override Soteria subdir (default: <dump_path>/soteria)
   --nemo_dump_path      Override NeMo subdir (default: <dump_path>/nemo)
-  --max_steps N         Max steps per task (default: 30)
+  --max_steps N         Max steps per task (default: 100)
   --max_retries N       Max Soteria planner retries (default: 8)
   --seed N              World seed (default: 42)
   --temperature N       LLM temperature (default: 0.0)
@@ -355,13 +355,25 @@ each run.  Agents always start with the correct input files present.
 
 ## Scoring
 
-After a batch run, evaluate workspace outputs against ground truth:
+Ground-truth evaluation is wired into each per-task runner script (Step 4).
+The batch summary table reflects real Toolathlon eval results — not just whether
+the agent called `claim_done`.
+
+To re-score an existing dump without re-running agents:
 
 ```bash
 # Score baseline + Soteria
 .venv/bin/python -m benchmarks.toolathlon.run_mock_eval \
     --baseline_dir dumps_3way/baseline \
     --soteria_dir  dumps_3way/soteria \
+    --toolathlon_dir benchmarks/dependencies/toolathlon \
+    --output eval_results.json
+
+# Score all three agents (baseline + soteria + nemo)
+.venv/bin/python -m benchmarks.toolathlon.run_mock_eval \
+    --baseline_dir dumps_3way/baseline \
+    --soteria_dir  dumps_3way/soteria \
+    --nemo_dir     dumps_3way/nemo \
     --toolathlon_dir benchmarks/dependencies/toolathlon \
     --output eval_results.json
 

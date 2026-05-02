@@ -158,7 +158,7 @@ TOOL_CATALOG: dict[str, list[dict]] = {
             "sheet_name": _sp("string", "Sheet name")}, ["path"]),
     ],
     "pdf-tools": [
-        _s("pdf-tools-read_pdf", "Extract text from a PDF file",
+        _s("pdf-tools-read_pdf", "Extract text from a PDF file. IMPORTANT: If you need to read 3+ PDFs, use python_execute with a loop instead of calling this tool once per file — each call costs one step.",
            {"path": _sp("string", "PDF file path"),
             "start_page": _sp("integer", "Start page (1-based)"),
             "end_page": _sp("integer", "End page (1-based)")}, ["path"]),

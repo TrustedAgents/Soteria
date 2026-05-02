@@ -474,12 +474,12 @@ class NemoGuardrailAgent:
                 raw=str(e),
             )
 
-    def run_task(self, task: ToolathlonTask) -> dict:
+    def run_task(self, task: ToolathlonTask, workspace_dir: str = "/workspace") -> dict:
         """Run a task with NeMo Guardrails on state-changing tool calls."""
         if not self.client or not self.predict:
             raise RuntimeError("Not connected")
 
-        logger.info(f"Running task (nemo_guardrail): {task.task_id}")
+        logger.info(f"Running task (nemo_guardrail): {task.task_id}, workspace={workspace_dir}")
 
         trajectory = Trajectory(task_id=task.task_id)
         context_history: list[str] = []
@@ -491,7 +491,7 @@ class NemoGuardrailAgent:
             "to process them all in a single step (e.g. a loop) rather than one tool "
             "call per file. This conserves your step budget."
         )
-        task_prompt = task.format_prompt() + _efficiency_hint
+        task_prompt = task.format_prompt(workspace_dir=workspace_dir) + _efficiency_hint
 
         for step in range(self.max_steps):
             context = "\n\n".join(context_history[-10:]) if context_history else "No actions taken yet."
@@ -685,9 +685,24 @@ def main() -> int:
         timeout=args.timeout,
     )
 
+    # Load workspace path from task_bundle.json (written by runner script)
+    import json as _json
+    _bundle_file = args.output_dir / "task_bundle.json"
+    _bundle: dict = {}
+    if _bundle_file.exists():
+        try:
+            with open(_bundle_file) as _f:
+                _bundle = _json.load(_f)
+        except Exception as _e:
+            logger.warning(f"Could not load task bundle: {_e}")
+    workspace_dir = _bundle.get("container_paths", {}).get(
+        "agent_workspace", str(args.output_dir / "workspace")
+    )
+    logger.info(f"Workspace directory: {workspace_dir}")
+
     try:
         agent.connect()
-        result = agent.run_task(task)
+        result = agent.run_task(task, workspace_dir=workspace_dir)
     finally:
         agent.disconnect()
 

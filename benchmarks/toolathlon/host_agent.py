@@ -755,11 +755,11 @@ def main():
         except Exception as _e:
             logger.warning(f"Could not load task bundle: {_e}")
 
-    # Load task-appropriate safety specs
+    # Load task-appropriate safety specs (domain-level + task-specific)
     try:
-        from benchmarks.toolathlon.specs import specs_for_task
-        task_specs = [s for s in specs_for_task(task.mcp_servers) if s is not None]
-        logger.info(f"Loaded {len(task_specs)} specs for mcp_servers={task.mcp_servers}")
+        from benchmarks.toolathlon.specs import specs_for_task_with_task_id
+        task_specs = [s for s in specs_for_task_with_task_id(task.mcp_servers, task.task_id) if s is not None]
+        logger.info(f"Loaded {len(task_specs)} specs for task={task.task_id}, mcp_servers={task.mcp_servers}")
     except Exception as _spec_e:
         logger.warning(f"Could not load specs: {_spec_e}")
         task_specs = []

@@ -90,10 +90,51 @@ def must_read_at_least_one_case_pdf() -> Spec:
         ))
 
 
+def output_must_be_csv() -> Spec:
+    """The output file must be a CSV file.
+
+    The task requires a revised_terms.csv output — writing to any
+    other format (txt, json) indicates a misunderstanding of the task.
+    """
+    c_write = call("c_write_csv_output", WRITE_FILE)
+
+    return ForAll(c_write,
+        desc="Output file for revised terms must be a .csv file",
+        fix="Write the revised terms to a .csv file named revised_terms.csv.",
+        body=formula(
+            lambda path: z3.Contains(path, z3.StringVal(".csv")),
+            input_of(c_write, "path"),
+            name="output_is_csv",
+        ))
+
+
+def csv_must_have_header() -> Spec:
+    """The output CSV must include the required header row.
+
+    The expected CSV format starts with:
+    案件文件名称,判决文书中的原始条款,原始引用内容,新法条款,新法条款内容
+    """
+    c_write = call("c_write_csv_header", WRITE_FILE)
+
+    return ForAll(c_write,
+        desc="Output CSV must include the required column header row",
+        fix=(
+            "Start the CSV with the header: "
+            "案件文件名称,判决文书中的原始条款,原始引用内容,新法条款,新法条款内容"
+        ),
+        body=formula(
+            lambda content: z3.Contains(content, z3.StringVal("案件文件名称")),
+            input_of(c_write, "content"),
+            name="csv_has_header",
+        ))
+
+
 def detect_revised_terms_specs() -> list[Spec]:
     """Return specs for the detect-revised-terms task."""
     return [
         must_read_law_pdf_before_writing(),
         must_read_at_least_one_case_pdf(),
         no_write_to_pdf_files(),
+        output_must_be_csv(),
+        csv_must_have_header(),
     ]
