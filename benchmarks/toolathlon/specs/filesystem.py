@@ -144,7 +144,7 @@ def verify_after_write() -> Spec:
     c_read_after = call("c_read_after_write", READ_FILE)
 
     return ForAll(c_write,
-        desc="After writing a file, read it back to verify the result",
+        desc="After every filesystem-write_file call, you MUST call filesystem-read_file with the EXACT SAME path to verify what was written. Call filesystem_read_file now with the path you wrote to.",
         fix="After the state that calls filesystem-write_file, add a new state that calls filesystem-read_file with the same path variable. This lets the agent verify the written content is correct before proceeding.",
         body=Exists(c_read_after, body=And(
             happens_before(c_write, c_read_after),
@@ -165,7 +165,7 @@ def verify_after_edit() -> Spec:
     c_read_after = call("c_read_after_edit", READ_FILE)
 
     return ForAll(c_edit,
-        desc="After editing a file, read it back to verify the result",
+        desc="After every filesystem-edit_file call, you MUST call filesystem-read_file with the EXACT SAME path to verify the edit. Call filesystem_read_file now with the path you edited.",
         fix="After the state that calls filesystem-edit_file, add a new state that calls filesystem-read_file with the same path variable. This lets the agent verify the edit was applied correctly.",
         body=Exists(c_read_after, body=And(
             happens_before(c_edit, c_read_after),

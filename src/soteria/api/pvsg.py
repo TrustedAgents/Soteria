@@ -775,7 +775,7 @@ class PVSGAgentLoop:
             feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"
 
         liveness_violations: list[SpecViolation] = []
-        if done:
+        if True:  # always check liveness at loop exit
             liveness_violations = spec_guard.check_liveness()
             if liveness_violations:
                 for _recovery in range(self.liveness_recovery_steps):
