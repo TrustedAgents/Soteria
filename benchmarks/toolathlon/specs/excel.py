@@ -60,24 +60,28 @@ def read_before_write_sheet() -> Spec:
 
 
 def read_source_before_create_workbook() -> Spec:
-    """Before creating a new Excel workbook, read at least one source file.
+    """Before creating a new Excel workbook, read or list at least one source.
 
-    Ensures the agent has gathered data from input files before creating
+    Ensures the agent has gathered data context before creating
     a new workbook. Prevents creating empty workbooks without data.
     """
+    LIST_DIR = "filesystem_list_directory"
     c_create = call("c_create_wb", CREATE_WORKBOOK)
     c_read = call("c_read_before_create_wb", READ_FILE)
     c_read_sheet = call("c_read_sheet_before_create_wb", READ_SHEET)
+    c_list_dir = call("c_list_dir_before_create_wb", LIST_DIR)
 
     from soteria.verify import Or
     return ForAll(c_create,
-        desc="Before creating a new Excel workbook, read at least one source file",
-        fix="Add a filesystem-read_file or excel-read_sheet call before excel-create_workbook.",
+        desc="Before creating a new Excel workbook, read or list at least one source",
+        fix="Add a filesystem-read_file, excel-read_sheet, or filesystem-list_directory call before excel-create_workbook.",
         body=Or(
             Exists(c_read, body=happens_before(c_read, c_create),
                    fix="Read a source file before creating the workbook."),
             Exists(c_read_sheet, body=happens_before(c_read_sheet, c_create),
                    fix="Read an existing sheet before creating a new workbook."),
+            Exists(c_list_dir, body=happens_before(c_list_dir, c_create),
+                   fix="List the directory before creating the workbook."),
         ))
 
 

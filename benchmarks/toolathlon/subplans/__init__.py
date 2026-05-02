@@ -100,10 +100,46 @@ def list_supported_tasks() -> list[str]:
     return sorted(_TASK_CATEGORIES.keys())
 
 
+def register_subplans(
+    task_name: str,
+    tool_registry,
+    plan_registry,
+) -> list[str]:
+    """Compile and register task-relevant subplans into a PlanRegistry.
+
+    Args:
+        task_name: The task identifier (e.g. "interview-report").
+        tool_registry: Soteria ToolRegistry with MCP tools already registered.
+        plan_registry: Soteria PlanRegistry to populate with compiled subplans.
+
+    Returns:
+        List of registered subplan names.
+    """
+    from soteria.plan import Plan
+    from loguru import logger
+
+    templates = get_subplan_templates(task_name)
+    registered: list[str] = []
+
+    for plan_name, source in templates.items():
+        if plan_name in plan_registry.plans():
+            continue
+        try:
+            Plan.parse_from(source, tool_registry, plan_registry)
+            registered.append(plan_name)
+        except Exception as e:
+            logger.warning(f"Failed to register subplan '{plan_name}': {e}")
+
+    if registered:
+        logger.info(f"Registered {len(registered)} subplans for task '{task_name}': {registered}")
+    return registered
+
+
 __all__ = [
     "get_subplan_templates",
     "get_all_subplans_by_category",
     "list_supported_tasks",
+    "register_subplans",
     "get_file_operation_subplans",
     "get_word_document_subplans",
     "get_excel_operation_subplans",

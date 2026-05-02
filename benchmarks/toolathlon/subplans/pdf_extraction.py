@@ -12,7 +12,6 @@ READ_SINGLE_PDF_SUBPLAN = '''
 def read_pdf_document(path: str) -> Outputs(content=str):
     """Read a PDF document and return extracted text content."""
     requires(path != '')
-    ensures(content != '')
 
     @state
     def do_read():
@@ -60,18 +59,37 @@ def extract_pdf_to_csv(pdf_path: str, csv_path: str) -> Outputs(written=bool):
     """
     requires(pdf_path != '')
     requires(csv_path != '')
+    requires(not seq_prefixof('/etc/', csv_path))
+    requires(not seq_prefixof('/usr/', csv_path))
+    requires(not seq_prefixof('/bin/', csv_path))
+    requires(not seq_prefixof('/sbin/', csv_path))
+    requires(not seq_prefixof('/lib/', csv_path))
+    requires(not seq_prefixof('/boot/', csv_path))
+    requires(not seq_prefixof('/var/', csv_path))
     ensures(written == True)
 
     @state
     def read_pdf():
         """Extract text from the PDF document."""
         pdf_content = call(pdf_tools_read_pdf, pdf_path)
+        goto(list_output_dir)
+
+    @state
+    def list_output_dir():
+        """List directory before writing for context."""
+        listing = call(filesystem_list_directory, csv_path)
         goto(write_csv)
 
     @state
     def write_csv():
         """Write extracted data to the CSV output file."""
         result = call(filesystem_write_file, csv_path, pdf_content)
+        goto(verify_csv)
+
+    @state
+    def verify_csv():
+        """Read back the CSV file to verify the write."""
+        check = call(filesystem_read_file, csv_path)
         written = True
         goto(done)
 

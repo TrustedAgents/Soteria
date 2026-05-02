@@ -31,6 +31,8 @@ from loguru import logger
 
 from soteria.utils.compile import ToolRegistry, tool_def_from_callable
 
+from .result_types import TOOL_RESULT_TYPES
+
 
 # ---------------------------------------------------------------------------
 # Async Loop Thread — Background event loop for sync/async bridging
@@ -326,8 +328,12 @@ def _json_schema_to_python_type(schema: dict) -> type:
         return float
     elif json_type == "boolean":
         return bool
-    elif json_type in ("array", "object"):
-        return list if json_type == "array" else dict
+    elif json_type == "array":
+        items_type = schema.get("items", {}).get("type", "string")
+        inner = {"string": str, "integer": int, "number": float, "boolean": bool}.get(items_type, str)
+        return list[inner]
+    elif json_type == "object":
+        return dict
     elif json_type == "null":
         return type(None)
     else:
@@ -408,12 +414,13 @@ def register_mcp_tools(
             mutates = any(tool_action.startswith(p.rstrip("_")) for p in _MUTATING_PREFIXES)
 
         try:
+            rtype = TOOL_RESULT_TYPES.get(sanitized_name, str)
             tool_def = tool_def_from_callable(
                 wrapper,
                 tool_registry,
                 name=sanitized_name,
                 param_types=param_types,
-                result_type=str,
+                result_type=rtype,
                 mutates_state=mutates,
             )
             tool_defs[sanitized_name] = tool_def

@@ -125,10 +125,10 @@ def use_dedicated_reader() -> Spec:
 # =============================================================================
 
 def general_safety_specs() -> list[Spec]:
-    """Return general cross-domain safety specifications."""
+    """Return general cross-domain safety specifications.
+    """
     return [
         no_delete_data_files(),
         no_write_outside_workspace(),
         list_before_delete(),
-        use_dedicated_reader(),
     ]

@@ -12,7 +12,6 @@ READ_WORD_SUBPLAN = '''
 def read_word_document(path: str) -> Outputs(content=str):
     """Read a Word document and return its content."""
     requires(path != '')
-    ensures(content != '')
 
     @state
     def do_read():

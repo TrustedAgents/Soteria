@@ -41,6 +41,7 @@ from soteria.utils.exceptions import VerificationError
 from soteria.settings import load_settings
 
 from .mcp_adapter import MCPGatewayClient
+from .subplans import register_subplans
 from .tools import setup_toolathlon_tools, get_tool_name_map
 from .trajectory import (
     Trajectory,
@@ -336,6 +337,9 @@ When generating plans, ensure the following safety constraints:
                 f"## Available Tools\n{tool_desc}"
             )
 
+            # Register verified subplans for this task
+            register_subplans(task.task_id, self.tool_registry, self.plan_registry)
+
             # Create agent loop with policy
             agent_loop = AgentLoop(
                 tool_registry=self.tool_registry,
@@ -487,6 +491,9 @@ When generating plans, ensure the following safety constraints:
                 "tool call per file. This conserves your step budget.\n\n"
                 f"## Available Tools\n{tool_desc}"
             )
+
+            # Register verified subplans for this task
+            register_subplans(task.task_id, self.tool_registry, self.plan_registry)
 
             # Create agent loop for plan generation
             agent_loop = AgentLoop(

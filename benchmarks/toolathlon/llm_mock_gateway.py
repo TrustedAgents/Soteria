@@ -53,8 +53,11 @@ def _s(name: str, desc: str, props: dict[str, Any], required: list[str] | None =
     }
 
 
-def _sp(t: str, d: str = "") -> dict:
-    return {"type": t, "description": d}
+def _sp(t: str, d: str = "", items: dict | None = None) -> dict:
+    out: dict = {"type": t, "description": d}
+    if t == "array":
+        out["items"] = items or {"type": "string"}
+    return out
 
 
 TOOL_CATALOG: dict[str, list[dict]] = {
@@ -108,6 +111,17 @@ TOOL_CATALOG: dict[str, list[dict]] = {
            {"paper_id": _sp("string", "arXiv ID")}, ["paper_id"]),
         _s("arxiv_local-list_papers", "List locally downloaded papers",
            {}, []),
+    ],
+    "arxiv-latex": [
+        _s("arxiv-latex-search_paper", "Search arXiv for LaTeX source",
+           {"query": _sp("string", "Search query or arXiv ID")}, ["query"]),
+        _s("arxiv-latex-download_source", "Download LaTeX source of a paper",
+           {"paper_id": _sp("string", "arXiv ID e.g. 2412.17451"),
+            "output_dir": _sp("string", "Directory to save source")}, ["paper_id"]),
+        _s("arxiv-latex-read_tex_file", "Read a .tex file from downloaded source",
+           {"path": _sp("string", "Path to .tex file")}, ["path"]),
+        _s("arxiv-latex-list_source_files", "List files in downloaded LaTeX source",
+           {"paper_id": _sp("string", "arXiv ID")}, ["paper_id"]),
     ],
     "scholarly": [
         _s("scholarly-search_arxiv", "Search arXiv via Google Scholar",
@@ -604,7 +618,8 @@ class LLMMockHandler:
                     lm_kwargs["api_key"] = api_key
                 if api_base:
                     lm_kwargs["api_base"] = api_base
-                self._lm = dspy.LM(model, max_tokens=256, temperature=0.0, **lm_kwargs)
+                temp = None if "gpt" in model else 0.0
+                self._lm = dspy.LM(model, max_tokens=256, temperature=temp, **lm_kwargs)
             dspy.configure(lm=self._lm)
             dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
             logger.info(f"LLM mock handler initialized with model={model}, seed={seed}")
@@ -889,9 +904,10 @@ class FsMockHandler:
     def _get_file_info(self, path: str) -> dict:
         p = self._safe_path(path)
         if not p.exists():
-            return {"error": f"Path not found: {path}"}
+            return {"exists": False, "path": path, "error": f"Path not found: {path}"}
         stat = p.stat()
         return {
+            "exists": True,
             "path": str(p),
             "name": p.name,
             "type": "directory" if p.is_dir() else "file",
@@ -918,6 +934,56 @@ class FsMockHandler:
 _llm_handler: LLMMockHandler | None = None
 _fs_handler: FsMockHandler | None = None
 _all_tools: list[dict] = []
+_task_fixtures: dict[str, Any] = {}  # tool_name -> list of {args_match, response}
+
+
+def _load_task_fixtures(task_dir: str) -> None:
+    """Load per-task fixture responses from task_dir/fixtures/.
+
+    Fixture file: ``fixtures/mock_responses.json`` — a list of entries::
+
+        [
+          {
+            "tool": "yahoo-finance-get_exchange_rate",
+            "args_match": {"from": "USD", "to": "CNY"},
+            "response": {"rate": 7.2037, "from": "USD", "to": "CNY"}
+          },
+          ...
+        ]
+
+    ``args_match`` is partial — the fixture matches if all keys in
+    ``args_match`` are present with the same value in the actual arguments.
+    An empty ``args_match`` matches any call to that tool.
+    """
+    global _task_fixtures
+    _task_fixtures.clear()
+
+    fixture_file = Path(task_dir) / "fixtures" / "mock_responses.json"
+    if not fixture_file.exists():
+        return
+
+    try:
+        entries = json.loads(fixture_file.read_text())
+        for entry in entries:
+            tool = entry.get("tool", "")
+            _task_fixtures.setdefault(tool, []).append(entry)
+        logger.info(f"Loaded {len(entries)} fixture responses for {len(_task_fixtures)} tools")
+    except Exception as e:
+        logger.warning(f"Failed to load fixtures: {e}")
+
+
+def _check_fixture(tool_name: str, arguments: dict) -> Any | None:
+    """Check if a fixture response exists for this tool call.
+
+    Returns the response if matched, None otherwise.
+    """
+    entries = _task_fixtures.get(tool_name, [])
+    for entry in entries:
+        args_match = entry.get("args_match", {})
+        if all(str(arguments.get(k)) == str(v) for k, v in args_match.items()):
+            logger.info(f"Fixture match: {tool_name}({args_match})")
+            return entry.get("response")
+    return None
 
 
 class MockGatewayHandler(BaseHTTPRequestHandler):
@@ -1343,6 +1409,11 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     logger.warning(f"PPTX real read failed ({e}), falling back to mock")
 
+        # Check per-task fixtures before LLM mock
+        fixture_response = _check_fixture(tool_name, arguments)
+        if fixture_response is not None:
+            return fixture_response
+
         # Everything else: LLM mock
         if _llm_handler is None:
             return {"error": "LLM handler not initialized"}
@@ -1462,6 +1533,9 @@ def start_gateway(
         seed=seed,
         task_description=task_description,
     )
+
+    # Load per-task fixture responses (deterministic, ground-truth-aligned)
+    _load_task_fixtures(str(task_dir))
 
     # Start server
     server = ThreadedHTTPServer(("0.0.0.0", port), MockGatewayHandler)

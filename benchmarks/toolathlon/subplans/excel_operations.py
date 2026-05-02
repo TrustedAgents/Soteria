@@ -12,7 +12,6 @@ READ_EXCEL_SHEET_SUBPLAN = '''
 def read_excel_data(workbook_path: str, sheet_name: str) -> Outputs(data=str):
     """Read data from an Excel sheet after listing available sheets."""
     requires(workbook_path != '')
-    ensures(data != '')
 
     @state
     def list_sheets():

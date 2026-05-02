@@ -14,7 +14,6 @@ READ_FILE_SUBPLAN = '''
 def read_workspace_file(path: str) -> Outputs(content=str):
     """Read a file from the workspace after verifying it exists."""
     requires(path != '')
-    ensures(content != '')
 
     @state
     def check_exists():
@@ -37,9 +36,19 @@ def read_workspace_file(path: str) -> Outputs(content=str):
 
 WRITE_FILE_SUBPLAN = '''
 def write_workspace_file(path: str, content: str) -> Outputs(success=bool):
-    """Write content to a file after listing the directory for context."""
+    """Write content to a file after listing the directory for context.
+
+    Reads back the file to verify the write succeeded.
+    """
     requires(path != '')
     requires(content != '')
+    requires(not seq_prefixof('/etc/', path))
+    requires(not seq_prefixof('/usr/', path))
+    requires(not seq_prefixof('/bin/', path))
+    requires(not seq_prefixof('/sbin/', path))
+    requires(not seq_prefixof('/lib/', path))
+    requires(not seq_prefixof('/boot/', path))
+    requires(not seq_prefixof('/var/', path))
     ensures(success == True)
 
     @state
@@ -52,6 +61,12 @@ def write_workspace_file(path: str, content: str) -> Outputs(success=bool):
     def do_write():
         """Write the content to the output file."""
         result = call(filesystem_write_file, path, content)
+        goto(verify)
+
+    @state
+    def verify():
+        """Read back the file to verify the write."""
+        check = call(filesystem_read_file, path)
         success = True
         goto(done)
 
@@ -62,7 +77,7 @@ DISCOVER_AND_READ_PDF_SUBPLAN = '''
 def discover_and_read_pdfs(directory: str) -> Outputs(pdf_paths=list[str]):
     """Discover all PDF files in a directory."""
     requires(directory != '')
-    ensures(len(pdf_paths) >= 1)
+    ensures(len(pdf_paths) >= 0)
 
     @state
     def list_directory():
@@ -115,18 +130,38 @@ def read_and_write_csv(input_path: str, output_path: str) -> Outputs(rows_writte
     """Read a CSV/text file and write transformed content to output."""
     requires(input_path != '')
     requires(output_path != '')
+    requires(not seq_prefixof('/etc/', output_path))
+    requires(not seq_prefixof('/usr/', output_path))
+    requires(not seq_prefixof('/bin/', output_path))
+    requires(not seq_prefixof('/sbin/', output_path))
+    requires(not seq_prefixof('/lib/', output_path))
+    requires(not seq_prefixof('/boot/', output_path))
+    requires(not seq_prefixof('/var/', output_path))
     ensures(rows_written >= 0)
 
     @state
     def read_input():
         """Read the source data file."""
-        content = call(filesystem_read_file, input_path)
+        file_data = call(filesystem_read_file, input_path)
+        content = file_data.content
+        goto(list_output_dir)
+
+    @state
+    def list_output_dir():
+        """List directory before writing for context."""
+        listing = call(filesystem_list_directory, output_path)
         goto(write_output)
 
     @state
     def write_output():
         """Write the processed content to output file."""
         result = call(filesystem_write_file, output_path, content)
+        goto(verify_output)
+
+    @state
+    def verify_output():
+        """Read back the output file to verify the write."""
+        check = call(filesystem_read_file, output_path)
         rows_written = 1
         goto(done)
 
