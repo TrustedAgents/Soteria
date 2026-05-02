@@ -958,7 +958,10 @@ def _load_task_fixtures(task_dir: str) -> None:
     global _task_fixtures
     _task_fixtures.clear()
 
-    fixture_file = Path(task_dir) / "fixtures" / "mock_responses.json"
+    task_name = Path(task_dir).name
+    soteria_fixtures = Path(__file__).resolve().parent / "fixtures" / task_name / "mock_responses.json"
+    task_fixtures = Path(task_dir) / "fixtures" / "mock_responses.json"
+    fixture_file = soteria_fixtures if soteria_fixtures.exists() else task_fixtures
     if not fixture_file.exists():
         return
 
