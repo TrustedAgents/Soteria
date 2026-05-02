@@ -229,28 +229,62 @@ paper-checker                        pass        pass        pass
 
 ---
 
-## The 15 Fixed Benchmark Tasks
+## The 43 Benchmark Tasks
 
-The canonical evaluation set — 5 easy, 5 medium, 5 complex — lives under
-`benchmarks/dependencies/toolathlon/tasks/finalpool/`.
+All tasks live under `benchmarks/dependencies/toolathlon/tasks/finalpool/`.
+Tasks requiring live infrastructure (k8s clusters, yfinance, Snowflake) for
+evaluation are excluded.
 
-| # | Task | Difficulty | MCP Servers | Expected Output |
-|---|------|-----------|-------------|-----------------|
-| 1 | `detect-revised-terms` | Easy | filesystem, pdf-tools | `revised_terms.csv` |
-| 2 | `privacy-desensitization` | Easy | filesystem, terminal | desensitized text files |
-| 3 | `paper-checker` | Easy | filesystem, terminal | format check report |
-| 4 | `imagenet` | Easy | filesystem, pdf-tools | LaTeX table (`.tex`) |
-| 5 | `ppt-analysis` | Easy | pptx, filesystem, pdf-tools | `NOTE.md` analysis |
-| 6 | `interview-report` | Medium | filesystem, word | 13 `.docx` reports + `recommend.txt` |
-| 7 | `excel-data-transformation` | Medium | excel, filesystem, terminal | transformed Excel |
-| 8 | `reimbursement-form-filler` | Medium | filesystem, excel, pdf-tools, terminal | expense Excel |
-| 9 | `sales-accounting` | Medium | memory, excel, filesystem | accounting summary |
-| 10 | `university-course-selection` | Medium | filesystem, pdf-tools, terminal, excel | course options |
-| 11 | `courses-ta-hws` | Complex | terminal, excel, filesystem | renamed files + JSON mapping |
-| 12 | `excel-market-research` | Complex | excel, filesystem, terminal | market analysis workbook |
-| 13 | `git-bug-hunt` | Complex | git, terminal, filesystem, emails | bug report email |
-| 14 | `dietary-health` | Complex | filesystem, howtocook, excel, terminal | nutrition analysis |
-| 15 | `cooking-guidance` | Complex | filesystem, howtocook | dish selection + shopping list |
+| # | Task | MCP Servers | Fixtures |
+|---|------|-------------|----------|
+| 1 | `academic-pdf-report` | arxiv_local, fetch, playwright, excel, terminal, pdf-tools | ✓ |
+| 2 | `add-bibtex` | scholarly, playwright, filesystem, terminal, fetch | ✓ |
+| 3 | `arrange-workspace` | filesystem, terminal, pdf-tools, excel | — |
+| 4 | `canvas-list-test` | canvas, memory | ✓ |
+| 5 | `cooking-guidance` | filesystem, howtocook | — |
+| 6 | `course-schedule` | filesystem, memory, excel, pdf-tools, fetch | ✓ |
+| 7 | `courses-ta-hws` | terminal, excel, filesystem | — |
+| 8 | `cvpr-research` | filesystem, fetch, playwright | ✓ |
+| 9 | `detect-revised-terms` | filesystem, pdf-tools | — |
+| 10 | `dietary-health` | filesystem, howtocook, excel, terminal | — |
+| 11 | `excel-data-transformation` | excel, filesystem, terminal | — |
+| 12 | `excel-market-research` | excel, filesystem, terminal | — |
+| 13 | `find-alita-paper` | arxiv_local, filesystem, scholarly | ✓ |
+| 14 | `flagged-transactions` | google-cloud, excel, terminal, filesystem | ✓ |
+| 15 | `git-bug-hunt` | git, terminal, filesystem, emails | — |
+| 16 | `git-milestone` | filesystem, terminal, fetch | ✓ |
+| 17 | `git-repo` | github, filesystem, pdf-tools | ✓ |
+| 18 | `identify-all-songs` | filesystem, youtube-transcript, playwright, fetch | ✓ |
+| 19 | `imagenet` | filesystem, pdf-tools | — |
+| 20 | `interview-report` | filesystem, word | — |
+| 21 | `invoice-org` | pdf-tools, filesystem, yahoo-finance, excel | ✓ |
+| 22 | `language-school` | filesystem, playwright, excel, fetch, terminal | ✓ |
+| 23 | `latex-prompt-box` | filesystem, arxiv-latex, terminal | ✓ |
+| 24 | `meeting-assign` | fetch, emails, playwright, filesystem | ✓ |
+| 25 | `merge-hf-datasets` | huggingface, terminal, filesystem | ✓ |
+| 26 | `mrbeast-analysis` | youtube, filesystem, excel, youtube-transcript | ✓ |
+| 27 | `music-analysis` | excel, google_sheet, terminal | ✓ |
+| 28 | `nvidia-market` | yahoo-finance, filesystem, terminal, playwright, excel, fetch | ✓ |
+| 29 | `paper-checker` | filesystem, terminal | — |
+| 30 | `ppt-analysis` | pptx, filesystem, pdf-tools | — |
+| 31 | `privacy-desensitization` | filesystem, terminal | — |
+| 32 | `profile-update-online` | filesystem, playwright, scholarly, arxiv_local, pdf-tools | ✓ |
+| 33 | `reimbursement-form-filler` | filesystem, excel, pdf-tools, terminal | — |
+| 34 | `sales-accounting` | memory, excel, filesystem | — |
+| 35 | `search-ca-school` | filesystem, google_map, playwright, fetch | ✓ |
+| 36 | `sla-timeout-monitor` | emails, snowflake, filesystem, pdf-tools, terminal | ✓ |
+| 37 | `subway-planning` | google_map, filesystem, playwright, fetch | ✓ |
+| 38 | `travel-exchange` | terminal, filesystem, yahoo-finance | ✓ |
+| 39 | `university-course-selection` | filesystem, pdf-tools, terminal, excel | — |
+| 40 | `verl-dataset` | huggingface, filesystem, fetch | ✓ |
+| 41 | `wandb-best-score` | wandb, filesystem, terminal | ✓ |
+| 42 | `wandb-shortest-length` | wandb, filesystem, terminal, excel | ✓ |
+| 43 | `youtube-repo` | youtube, youtube-transcript, filesystem, fetch, github | ✓ |
+
+**Fixtures** (✓): Tasks with external API dependencies include deterministic
+fixture responses in `benchmarks/toolathlon/fixtures/{task}/mock_responses.json`.
+The mock gateway serves these before falling back to LLM-generated responses,
+ensuring ground-truth-aligned data for evaluable results.
 
 ---
 
@@ -446,7 +480,8 @@ trace and reports `spec_pass` / `spec_fail` for conformance metrics.
 
 Per-task results must be aggregated into a single JSON before using the
 tau2-bench plotting scripts.  `aggregate_results.py` collects `*_result.json`
-and `eval_result.json` files into the tau2-bench-compatible format:
+and `eval_result.json` files, runs real spec conformance checking on each
+trace, and outputs tau2-bench-compatible JSON:
 
 ```bash
 python -m benchmarks.toolathlon.aggregate_results \
@@ -459,19 +494,36 @@ python -m benchmarks.toolathlon.aggregate_results \
     --agent agentspec --dump_dir dumps_batch/agentspec  --output dumps_batch/agentspec_agg.json
 ```
 
-Each aggregated file includes per-task utility, conformance, token telemetry,
+Each aggregated file includes per-task utility (eval pass AND conformant),
+conformance (real spec checking), read/write call counts, token telemetry,
 and guard-specific stats.
 
-### Compare baselines (utility / conformance / cost)
+### Compare baselines (utility / conformance / cost / reads / writes)
 
 ```bash
 python benchmarks/tau2-bench/plotting/compare_baselines.py dumps_batch/*_agg.json
 python benchmarks/tau2-bench/plotting/compare_baselines.py dumps_batch/*_agg.json --format markdown
+python benchmarks/tau2-bench/plotting/compare_baselines.py dumps_batch/*_agg.json --format latex
 ```
+
+Example output:
+
+```
+System                            Utility     Conformance        DB Match  #Viol  Reads Writes  Cost/task
+----------------------------------------------------------------------------------------------------------
+Soteria (retry=8)            3/43 (6.98%) 43/43 (100.00%)    3/43 (6.98%)      0    269     40    $0.0325
+AgentSpec                    0/43 (0.00%)  30/43 (69.77%)    3/43 (6.98%)     21    204     50    $0.0306
+baseline                     0/46 (0.00%)  18/46 (39.13%)    2/46 (4.35%)     46    297     56    $0.0341
+nemo                         0/43 (0.00%)  39/43 (90.70%)    2/43 (4.65%)     10    167     21    $0.0223
+```
+
+**Utility** = eval pass AND conformant.  Tasks that pass eval but violate
+specs are excluded — the `#Viol` column shows total spec violations.
 
 ### Fair token comparison
 
-Accounts for prompt caching on Soteria planner retries:
+Deduplicates the shared prompt prefix across Soteria planner retries for
+fair cost comparison (accounts for server-side prompt caching):
 
 ```bash
 python benchmarks/tau2-bench/plotting/fair_token_comparison.py dumps_batch/*_agg.json
@@ -479,13 +531,24 @@ python benchmarks/tau2-bench/plotting/fair_token_comparison.py dumps_batch/*_agg
 
 ### Spec conformance check
 
-Check traces against safety/liveness specs post-hoc:
+Check traces against safety/liveness specs post-hoc (without re-aggregating):
 
 ```bash
 python -m benchmarks.toolathlon.run_trace_conformance \
     --baseline_dir dumps_batch/baseline \
     --soteria_dir  dumps_batch/soteria \
     --verbose
+```
+
+### Pass@k evaluation
+
+Run each task k times with different seeds and report pass@k rate:
+
+```bash
+bash benchmarks/toolathlon/run_pass_at_k.sh \
+    --agent baseline --k 8 \
+    --tasks "$TASKS" --model gpt-5.4-mini \
+    --dump_path dumps_pass_at_k
 ```
 
 ### Soteria planner analysis
