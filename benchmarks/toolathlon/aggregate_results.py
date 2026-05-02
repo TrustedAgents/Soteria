@@ -110,12 +110,32 @@ def aggregate(dump_dir: Path, agent: str, tasks_prefix: str = "finalpool",
             except Exception:
                 pass
 
-        # --- Conformance ---
-        conformance_pass = not bool(result.get("trace_violations"))
+        # --- Conformance (run real spec check on trace) ---
+        conformance_pass = True
+        violations = []
+        traj_log_file = task_dir / "traj_log.json"
+        if traj_log_file.exists():
+            try:
+                from benchmarks.toolathlon.run_trace_conformance import (
+                    extract_trace_from_traj_log, check_conformance,
+                )
+                tlog = json.loads(traj_log_file.read_text())
+                trace_dicts = extract_trace_from_traj_log(tlog)
+                if trace_dicts:
+                    bundle_file = task_dir / "task_bundle.json"
+                    mcp_servers = []
+                    if bundle_file.exists():
+                        bundle = json.loads(bundle_file.read_text())
+                        mcp_servers = bundle.get("needed_mcp_servers", [])
+                    conf_result = check_conformance(trace_dicts, mcp_servers)
+                    conformance_pass = conf_result.get("conformant", True)
+                    violations = conf_result.get("violations", [])
+            except Exception:
+                pass
 
-        # --- Utility = agent success AND eval pass ---
+        # --- Utility = agent success AND eval pass AND conformant ---
         agent_success = result.get("success", False)
-        utility = agent_success and eval_pass
+        utility = agent_success and eval_pass and conformance_pass
 
         if utility:
             utility_count += 1
@@ -142,9 +162,7 @@ def aggregate(dump_dir: Path, agent: str, tasks_prefix: str = "finalpool",
                 pass
 
         # --- Build run dict (tau2-bench compatible) ---
-        violations = []
-        for v in (result.get("trace_violations") or []):
-            violations.append(v if isinstance(v, str) else str(v))
+        # violations already set by conformance check above
 
         spec_results = {}
         if "spec_results" in telemetry:
