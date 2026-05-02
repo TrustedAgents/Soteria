@@ -124,6 +124,23 @@ def aggregate(dump_dir: Path, agent: str, tasks_prefix: str = "finalpool",
         if conformance_pass:
             conformance_count += 1
 
+        # --- Count reads/writes from traj_log ---
+        reads = 0
+        writes = 0
+        traj_log_file = task_dir / "traj_log.json"
+        if traj_log_file.exists():
+            try:
+                tl = json.loads(traj_log_file.read_text())
+                for m in tl.get("messages", []):
+                    for tc in m.get("tool_calls", []):
+                        name = tc.get("name", "")
+                        if any(k in name for k in ("read", "list", "get", "search")):
+                            reads += 1
+                        if any(k in name for k in ("write", "create", "edit", "send")):
+                            writes += 1
+            except Exception:
+                pass
+
         # --- Build run dict (tau2-bench compatible) ---
         violations = []
         for v in (result.get("trace_violations") or []):
@@ -143,6 +160,8 @@ def aggregate(dump_dir: Path, agent: str, tasks_prefix: str = "finalpool",
             "violations": violations,
             "tool_calls": flat_telemetry.get("num_tool_calls",
                           result.get("steps", 0)),
+            "read_calls": reads,
+            "write_calls": writes,
             "duration": result.get("elapsed_seconds", 0),
             "end_to_end_time_s": result.get("elapsed_seconds", 0),
             "telemetry": flat_telemetry,
