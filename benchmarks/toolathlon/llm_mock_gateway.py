@@ -297,6 +297,8 @@ TOOL_CATALOG: dict[str, list[dict]] = {
            {"course_id": _sp("integer", "Course ID")}, ["course_id"]),
         _s("canvas-list_assignments", "List assignments for a course",
            {"course_id": _sp("integer", "Course ID")}, ["course_id"]),
+        _s("canvas-list_quizzes", "List quizzes for a course",
+           {"course_id": _sp("integer", "Canvas course ID")}, ["course_id"]),
         _s("canvas-get_assignment", "Get assignment details",
            {"course_id": _sp("integer", "Course ID"),
             "assignment_id": _sp("integer", "Assignment ID")}, ["course_id", "assignment_id"]),
