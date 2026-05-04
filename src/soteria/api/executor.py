@@ -116,7 +116,7 @@ _MAX_JSON_RETRIES = 2
 
 # Maximum number of trace entries passed to the LLM as history.
 # Older entries are dropped to limit prompt size.
-_MAX_TRACE_ENTRIES = 10
+_MAX_TRACE_ENTRIES = 5
 
 
 def _windowed_trace(trace: dspy.History) -> dspy.History:

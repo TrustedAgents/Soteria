@@ -1896,12 +1896,14 @@ class AgentLoop:
                     )
                     escalation = _escalation_guidance(exc.message, consecutive_same_error)
 
-                # Use structured error feedback with category-specific guidance
+                # Use structured error feedback with category-specific guidance.
+                # Only include the full plan text on the first retry — on subsequent
+                # retries it's already in history and resending it wastes ~2K tokens.
                 verifier_msg = format_error_feedback(
                     spec=exc.spec,
                     message=exc.message,
                     fix=exc.fix,
-                    plan_str=result.plan_str if result else None,
+                    plan_str=result.plan_str if (result and attempt == 0) else None,
                     attempt=attempt + 1,
                 )
                 if escalation:
