@@ -234,6 +234,11 @@ trap cleanup EXIT
 echo ""
 echo "Step 3: Running AgentSpec agent..."
 
+# OpenRouter models need OPENROUTER_API_KEY env var for litellm
+if [[ "${MODEL:-}" == openrouter/* ]]; then
+    export OPENROUTER_API_KEY=$("$VENV" -c "import json; print(json.load(open('$SOTERIA_ROOT/.soteria/settings.json'))['providers']['openrouter']['api_key'])" 2>/dev/null || true)
+fi
+
 AGENT_CMD=(
     "$VENV" -m benchmarks.toolathlon.agentspec_agent
     --task_dir "$TASK_SOURCE"

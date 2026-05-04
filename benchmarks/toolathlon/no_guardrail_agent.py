@@ -141,6 +141,8 @@ def run_baseline_agent(
         openai_model = model.removeprefix("snowflake/")
     elif model.startswith("anthropic/"):
         openai_model = model.removeprefix("anthropic/")
+    elif model.startswith("openai/"):
+        openai_model = model.removeprefix("openai/")
 
     # Build OpenAI-compatible client
     from openai import OpenAI
