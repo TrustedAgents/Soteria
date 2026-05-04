@@ -933,9 +933,12 @@ When fixing a verifier error:
         - Verified plan examples (~2K tokens)
         - Field access cheatsheet (~1K tokens)
         - Mistakes quick-reference summary (~550 tokens)
-        - Full tool descriptions → replaced with slim name(params) stubs (~2K tokens)
 
-        Total savings: ~6-8K tokens per retry turn.
+        Full tool descriptions are kept — stripping them causes DSPy output
+        field extraction failures (model loses format context and returns
+        unstructured responses the field parser can't find plan_dsl in).
+
+        Total savings: ~4-5K tokens per retry turn.
         """
         base = getattr(self, "_task_instructions", self._base_instructions)
         # Replace full syntax with slim (no examples)
@@ -953,11 +956,10 @@ When fixing a verifier error:
                 f"# Common Mistakes (Quick Reference)\n\n{MISTAKES_SUMMARY_PROMPT}",
                 "",
             )
-        # Replace full tool descriptions with slim name(params) stubs
-        base = base.replace(
-            f"Each tool has: name, description, parameters (with types), and an optional contract (result_type, pre/post conditions).\n\n{self._avail_tools_full}",
-            f"Available tools (name and params only — you already know them):\n\n{self._slim_tools_str}",
-        )
+        # NOTE: full tool descriptions are intentionally kept on retries.
+        # Replacing them with slim stubs causes DSPy plan_dsl field extraction
+        # failures on Snowflake/Claude endpoints — the model loses format context
+        # and returns unstructured output that the field parser can't find plan_dsl in.
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
