@@ -882,6 +882,15 @@ When fixing a verifier error:
         self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])
 
+    def get_subplan_catalog(self) -> str:
+        """Return a compact catalog of available sub-plans for retry hint injection."""
+        lines = []
+        for plan_name in self.plan_registry.plans():
+            doc = self.plan_registry.get_docstring(plan_name)
+            if doc:
+                lines.append(f"  - {plan_name}: {doc}")
+        return "\n".join(lines)
+
     def set_task(self, task: str) -> None:
         """Set the task description in the system prompt.
 
