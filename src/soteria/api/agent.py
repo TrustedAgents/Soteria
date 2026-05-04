@@ -1863,6 +1863,13 @@ class AgentLoop:
                     msgs.append(msg)
                     if fix:
                         fixes.append(fix)
+                    # Extract real spec label from "FAIL [unattributed Dafny error, spec=X]"
+                    # or fall back to the spec class name if message has no annotation.
+                    if first_spec_label == "Safety":
+                        import re as _re
+                        _m = _re.search(r"spec=([A-Za-z][A-Za-z0-9_]*)", msg)
+                        if _m:
+                            first_spec_label = _m.group(1)
                 exc = VerificationError(
                     "\n".join(msgs),
                     spec=first_spec_label,
@@ -1889,16 +1896,26 @@ class AgentLoop:
                     )
                     escalation = _escalation_guidance(exc.message, consecutive_same_error)
 
-                # Use structured error feedback with category-specific guidance
+                # Use structured error feedback with category-specific guidance.
+                # Only include the full plan text on the first retry — on subsequent
+                # retries it's already in history and resending it wastes ~2K tokens.
                 verifier_msg = format_error_feedback(
                     spec=exc.spec,
                     message=exc.message,
                     fix=exc.fix,
-                    plan_str=result.plan_str if result else None,
+                    plan_str=result.plan_str if (result and attempt == 0) else None,
                     attempt=attempt + 1,
                 )
                 if escalation:
                     verifier_msg += f"\n\n{escalation}"
+                # For policy/invoke errors, remind the planner of available sub-plans.
+                if exc.spec in ("Safety", "InvokeOutcome", "Adversarial") and self.planner is not None:
+                    _catalog = self.planner.get_subplan_catalog()
+                    if _catalog:
+                        verifier_msg += (
+                            "\n\n**Available Sub-plans (invoke these instead of re-implementing):**\n"
+                            + _catalog
+                        )
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
@@ -1907,6 +1924,12 @@ class AgentLoop:
                 self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 if exc.spec == "Adversarial" and consecutive_same_error >= 2:
                     logger.error("Plan has no success path after repeated retries.")
+                    break
+                if consecutive_same_error >= 3:
+                    logger.warning(
+                        f"[Retry loop] Aborting — same {exc.spec} error repeated "
+                        f"{consecutive_same_error}x with no progress."
+                    )
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")

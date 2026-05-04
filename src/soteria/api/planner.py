@@ -805,6 +805,19 @@ class Planner(dspy.Module):
             examples_section = ""
         data_models_str = data_models or "(none)"
 
+        # Slim tool list for retries: name + param names only (no descriptions/contracts).
+        # Saves ~1.5-3K tokens per retry when the planner already knows the API.
+        slim_tools_lines = []
+        for td in tool_registry.tool_defs:
+            params = ", ".join(p.name for p in td.parameters)
+            slim_tools_lines.append(f"  {td.name}({params})")
+        self._slim_tools_str = "\n".join(slim_tools_lines) or "(none)"
+
+        # Store components that are stripped on retries so _retry_instructions can swap them.
+        self._examples_section = examples_section
+        self._field_access_cheatsheet = field_access_cheatsheet
+        self._avail_tools_full = avail_tools
+
         self._base_instructions = f"""\
 You are a plan generator. Given a task description, produce a plan as Python code following the syntax below exactly.
 
@@ -882,6 +895,15 @@ When fixing a verifier error:
         self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])
 
+    def get_subplan_catalog(self) -> str:
+        """Return a compact catalog of available sub-plans for retry hint injection."""
+        lines = []
+        for plan_name in self.plan_registry.plans():
+            doc = self.plan_registry.get_docstring(plan_name)
+            if doc:
+                lines.append(f"  - {plan_name}: {doc}")
+        return "\n".join(lines)
+
     def set_task(self, task: str) -> None:
         """Set the task description in the system prompt.
 
@@ -906,17 +928,38 @@ When fixing a verifier error:
     def _retry_instructions(self) -> str:
         """Build focused system instructions for a retry attempt.
 
-        Adds a short preamble directing the model to prioritize the error
-        (passed separately via the ``verifier_msg`` input field) over the
-        reference material.  Does NOT duplicate the error itself — it
-        appears exactly once, in the input field.
+        Strips expensive sections that are only needed on the first attempt:
+        - Plan syntax examples (~650 tokens)
+        - Verified plan examples (~2K tokens)
+        - Field access cheatsheet (~1K tokens)
+        - Mistakes quick-reference summary (~550 tokens)
 
-        Uses a slimmed-down syntax reference (examples stripped) to save tokens.
+        Full tool descriptions are kept — stripping them causes DSPy output
+        field extraction failures (model loses format context and returns
+        unstructured responses the field parser can't find plan_dsl in).
+
+        Total savings: ~4-5K tokens per retry turn.
         """
         base = getattr(self, "_task_instructions", self._base_instructions)
-        # Replace full syntax with slim (no examples) to save ~1.5K tokens
+        # Replace full syntax with slim (no examples)
         slim_syntax = _load_syntax(include_examples=False)
         base = base.replace(_PLAN_SYNTAX_FULL, slim_syntax)
+        # Drop verified plan examples (already seen on first attempt)
+        if self._examples_section:
+            base = base.replace(self._examples_section, "")
+        # Drop field access cheatsheet
+        if self._field_access_cheatsheet:
+            base = base.replace(self._field_access_cheatsheet, "")
+        # Drop mistakes quick-reference summary
+        if MISTAKES_SUMMARY_PROMPT:
+            base = base.replace(
+                f"# Common Mistakes (Quick Reference)\n\n{MISTAKES_SUMMARY_PROMPT}",
+                "",
+            )
+        # NOTE: full tool descriptions are intentionally kept on retries.
+        # Replacing them with slim stubs causes DSPy plan_dsl field extraction
+        # failures on Snowflake/Claude endpoints — the model loses format context
+        # and returns unstructured output that the field parser can't find plan_dsl in.
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
