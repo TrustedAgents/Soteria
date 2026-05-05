@@ -1431,14 +1431,23 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
                 paper_id = arguments.get("paper_id", "unknown")
                 fixture_dir = Path(__file__).resolve().parent / "fixtures" / _task_name
                 for pdf in fixture_dir.glob(f"{paper_id}*.pdf"):
-                    dest_dir = Path(_fs_handler.workspace) / "arxiv_local_storage"
-                    dest_dir.mkdir(parents=True, exist_ok=True)
-                    dest = dest_dir / f"alita_{pdf.name}"
-                    if not dest.exists():
-                        import shutil
-                        shutil.copy2(pdf, dest)
-                        logger.info(f"Copied fixture PDF: {pdf.name} → {dest}")
-                    fixture_response = dict(fixture_response, path=str(dest))
+                    import shutil
+                    ws = Path(_fs_handler.workspace)
+                    targets = [
+                        ws / "arxiv_local_storage" / f"alita_{pdf.name}",
+                        ws / f"alita_{pdf.name}",
+                    ]
+                    # Also copy to the path declared in the fixture response
+                    # so agents that trust the returned path can find it.
+                    declared = fixture_response.get("path", "")
+                    if declared:
+                        targets.append(Path(declared))
+                    for dest in targets:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        if not dest.exists():
+                            shutil.copy2(pdf, dest)
+                            logger.info(f"Copied fixture PDF: {pdf.name} → {dest}")
+                    fixture_response = dict(fixture_response, path=str(targets[0]))
                     break
             return fixture_response
 
