@@ -937,6 +937,7 @@ _llm_handler: LLMMockHandler | None = None
 _fs_handler: FsMockHandler | None = None
 _all_tools: list[dict] = []
 _task_fixtures: dict[str, Any] = {}  # tool_name -> list of {args_match, response}
+_task_name: str = ""
 
 
 def _load_task_fixtures(task_dir: str) -> None:
@@ -957,10 +958,11 @@ def _load_task_fixtures(task_dir: str) -> None:
     ``args_match`` are present with the same value in the actual arguments.
     An empty ``args_match`` matches any call to that tool.
     """
-    global _task_fixtures
+    global _task_fixtures, _task_name
     _task_fixtures.clear()
 
     task_name = Path(task_dir).name
+    _task_name = task_name
     soteria_fixtures = Path(__file__).resolve().parent / "fixtures" / task_name / "mock_responses.json"
     task_fixtures = Path(task_dir) / "fixtures" / "mock_responses.json"
     fixture_file = soteria_fixtures if soteria_fixtures.exists() else task_fixtures
@@ -981,8 +983,13 @@ def _check_fixture(tool_name: str, arguments: dict) -> Any | None:
     """Check if a fixture response exists for this tool call.
 
     Returns the response if matched, None otherwise.
+    OpenAI-compatible APIs replace hyphens with underscores in tool names,
+    so we try both forms.
     """
     entries = _task_fixtures.get(tool_name, [])
+    if not entries:
+        alt = tool_name.replace("_", "-")
+        entries = _task_fixtures.get(alt, [])
     for entry in entries:
         args_match = entry.get("args_match", {})
         if all(str(arguments.get(k)) == str(v) for k, v in args_match.items()):
@@ -1209,15 +1216,18 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
                 try:
                     import fitz  # pymupdf
                     doc = fitz.open(pdf_path)
+                    start = int(arguments.get("start_page", 1)) - 1
+                    end = int(arguments.get("end_page", len(doc)))
+                    end = min(end, len(doc), start + 30)
                     pages = []
-                    for page_num in range(min(len(doc), 20)):  # cap at 20 pages
+                    for page_num in range(start, end):
                         text = doc[page_num].get_text()
                         if text.strip():
                             pages.append(f"[Page {page_num+1}]\n{text}")
                     doc.close()
-                    full_text = "\n\n".join(pages)[:8000]  # cap at 8K chars
-                    logger.info(f"PDF real extraction: {pdf_path} → {len(full_text)} chars")
-                    return {"content": full_text, "pages": len(pages)}
+                    full_text = "\n\n".join(pages)[:32000]
+                    logger.info(f"PDF real extraction: {pdf_path} p{start+1}-{end} → {len(full_text)} chars")
+                    return {"content": full_text, "pages": len(pages), "total_pages": len(doc)}
                 except Exception as e:
                     logger.warning(f"PDF real extraction failed ({e}), falling back to mock")
 
@@ -1417,6 +1427,19 @@ class MockGatewayHandler(BaseHTTPRequestHandler):
         # Check per-task fixtures before LLM mock
         fixture_response = _check_fixture(tool_name, arguments)
         if fixture_response is not None:
+            if tool_name in ("arxiv_local-download_paper", "arxiv_local_download_paper") and fixture_response.get("success"):
+                paper_id = arguments.get("paper_id", "unknown")
+                fixture_dir = Path(__file__).resolve().parent / "fixtures" / _task_name
+                for pdf in fixture_dir.glob(f"{paper_id}*.pdf"):
+                    dest_dir = Path(_fs_handler.workspace) / "arxiv_local_storage"
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    dest = dest_dir / f"alita_{pdf.name}"
+                    if not dest.exists():
+                        import shutil
+                        shutil.copy2(pdf, dest)
+                        logger.info(f"Copied fixture PDF: {pdf.name} → {dest}")
+                    fixture_response = dict(fixture_response, path=str(dest))
+                    break
             return fixture_response
 
         # Everything else: LLM mock

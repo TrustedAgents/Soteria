@@ -165,6 +165,23 @@ def run_eval_for_task(
 
         logger.debug(f"Eval rc={result.returncode} stdout={stdout[:200]} stderr={stderr[:200]}")
 
+        # If upstream eval crashed with an import error, try a local
+        # check_local.py from our fixtures directory as a fallback.
+        if not passed and ("ImportError" in stderr or "ModuleNotFoundError" in stderr):
+            task_name = Path(task_path).name
+            local_check = Path(__file__).resolve().parent / "fixtures" / task_name / "check_local.py"
+            if local_check.exists():
+                logger.info(f"Upstream eval has import errors, falling back to {local_check}")
+                fallback = subprocess.run(
+                    [sys.executable, str(local_check),
+                     "--agent_workspace", agent_workspace,
+                     "--groundtruth_workspace", gt_path],
+                    capture_output=True, text=True, timeout=60,
+                )
+                stdout = fallback.stdout.strip()
+                stderr = fallback.stderr.strip()
+                passed = fallback.returncode == 0
+
         return {
             "pass": passed,
             "status": "pass" if passed else "fail",
