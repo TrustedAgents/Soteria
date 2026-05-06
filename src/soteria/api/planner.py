@@ -1248,7 +1248,14 @@ You are a plan generator. Given a task description, produce a plan as Python cod
 
         logger.info(f"[Planner] Raw plan:\n{raw_dsl}")
 
-        # Step 1: Parse Python plan code → dict[str, PlanDef]
+        # Step 1: Apply deterministic auto-fixes before parsing
+        from soteria.utils.static_validation import auto_fix_source
+        fixed_dsl, applied_fixes = auto_fix_source(raw_dsl)
+        if applied_fixes:
+            logger.debug(f"[StaticFix] Auto-applied {len(applied_fixes)} fix(es): {applied_fixes}")
+        raw_dsl = fixed_dsl
+
+        # Step 1b: Parse Python plan code → dict[str, PlanDef]
         try:
             plan_defs = parse_plans_py(raw_dsl)
         except (SyntaxError, KeyError, TypeError, ValueError) as exc:
@@ -1259,6 +1266,7 @@ You are a plan generator. Given a task description, produce a plan as Python cod
 
         # Step 2: Pre-validate expression strings before compilation
         from soteria.utils.compile import validate_plan_expressions
+        from soteria.utils.static_validation import StaticValidationPass
         expr_errors: list[str] = []
         for pdef in plan_defs.values():
             expr_errors.extend(validate_plan_expressions(pdef, self.tool_registry, self.plan_registry))
@@ -1267,6 +1275,18 @@ You are a plan generator. Given a task description, produce a plan as Python cod
                 "Expression errors in plan:\n"
                 + "\n".join(f"  - {e}" for e in expr_errors)
                 + "\n\n**Fix only the specific expressions listed above.** Do not rewrite the entire plan."
+            )
+            return PlannerResult(
+                plan=None, plan_def=plan_defs, plan_str=raw_dsl,
+                error=error_msg,
+            )
+
+        # Step 2b: Static validation pass — deterministic structural checks
+        static_issues = StaticValidationPass().validate(plan_defs, tool_registry=self.tool_registry)
+        if static_issues:
+            error_msg = (
+                "Static validation errors in plan (fix ALL of the following):\n"
+                + "\n\n".join(f"[Issue {i+1}]\n{e}" for i, e in enumerate(static_issues))
             )
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,

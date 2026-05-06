@@ -275,6 +275,12 @@ class SoteriaAgentState:
     # Per-turn wall-clock timer (started at subgoal planning, stopped at _clear_pgas)
     _turn_timer: Timer | None = None
 
+    # Internal error tracking — counts unexpected exceptions caught by the
+    # broad except clause in _plan_and_execute.  Surfaced in telemetry so
+    # evaluation scripts can distinguish internal crashes from agent failures.
+    internal_error_count: int = 0
+    internal_error_messages: list[str] = field(default_factory=list)
+
     # Persistent spec guard for pre-execution checks (prefetch lookups).
     # Lives across sub-goals; its trace mirrors accumulated_trace.
     spec_guard: Any = None            # SpecGuard instance
@@ -486,6 +492,7 @@ class SoteriaAgent:
         pvsg_spec_retries: int = 3,
         supplementary_executor_prompt: str = "",
         disable_verification: bool = False,
+        disable_spec_guard: bool = False,
     ) -> None:
         self.tool_registry = tool_registry
         self.plan_registry = plan_registry
@@ -541,6 +548,7 @@ class SoteriaAgent:
 
         if disable_verification:
             self._agent_loop.verify = False
+        self._disable_spec_guard = disable_spec_guard
 
         # Executor for PGAS
         self._executor = Executor(lm=executor_lm)
@@ -831,7 +839,16 @@ class SoteriaAgent:
                     state.messages.append({"role": "assistant", "content": resp.text})
                     return resp, state
             except Exception as e:
-                logger.error(f"[SoteriaAgent] Unexpected planning error: {e}")
+                import traceback as _tb
+                tb_str = _tb.format_exc()
+                logger.error(
+                    f"[SoteriaAgent] INTERNAL ERROR (not an agent failure — "
+                    f"please report this bug): {e}\n{tb_str}"
+                )
+                state.internal_error_count += 1
+                state.internal_error_messages.append(
+                    f"{type(e).__name__}: {e}"
+                )
                 self._accumulate_failed_planning(state)
                 resp = AgentResponse(
                     kind=AgentResponseKind.TEXT,
@@ -1718,7 +1735,10 @@ class SoteriaAgent:
             coerced_named_args = positional_to_named(
                 action, positional_args, self.tool_registry
             )
-            violation = guard.check_proposed_action(action, coerced_named_args)
+            violation = (
+                None if self._disable_spec_guard
+                else guard.check_proposed_action(action, coerced_named_args)
+            )
             if violation is not None:
                 state.pvsg_rejection_count += 1
                 logger.info(
@@ -1734,6 +1754,7 @@ class SoteriaAgent:
                         f"Spec guard blocked {state.pvsg_rejection_count} actions. "
                         f"Last: {violation.spec_description}: {violation.error}",
                     )
+                # TODO: this may offer LLM an escape hatch to transfer to human
                 feedback = (
                     f"[BLOCKED] {action}: {violation.error}\n"
                     f"Choose a different action or transfer to human."
@@ -1863,7 +1884,7 @@ class SoteriaAgent:
         from soteria.api.pvsg import render_plan_and_context
 
         guard = state.pvsg_spec_guard
-        violations = guard.check_liveness()
+        violations = guard.check_liveness() if not self._disable_spec_guard else []
 
         # R3: liveness recovery — give executor additional steps
         if violations and state.pvsg_executor is not None:
@@ -1905,7 +1926,7 @@ class SoteriaAgent:
                     break
                 action = pred.tool_name
                 na = executor.last_named_args or {}
-                if guard.check_proposed_action(action, na) is not None:
+                if not self._disable_spec_guard and guard.check_proposed_action(action, na) is not None:
                     continue
                 try:
                     positional = named_to_positional(action, na, self.tool_registry)
@@ -1937,7 +1958,7 @@ class SoteriaAgent:
                     worklist.mark_done(action, na)
 
             state.pvsg_recovery_iteration = 0
-            violations = guard.check_liveness()
+            violations = guard.check_liveness() if not self._disable_spec_guard else []
             if violations:
                 logger.warning(
                     f"[PVSG] {len(violations)} liveness violations unresolved after recovery"
@@ -3179,6 +3200,12 @@ class SoteriaAgent:
                 continue
             if read_only and name in write_actions:
                 continue
+            # Terminal actions (e.g. transfer_to_human_agents) must only be
+            # called through the plan FSM where static validation applies.
+            # Exclude them from read-only lookup so they cannot bypass
+            # the check_no_flown prerequisite.
+            if read_only and name in self._terminal_actions:
+                continue
             params = ", ".join(
                 f"{p.name}: {p.type}" for p in td.parameters
             )
@@ -3393,6 +3420,11 @@ class SoteriaAgent:
             if tool_name in write_actions:
                 logger.warning(
                     f"[SoteriaAgent] Read-only lookup blocked write tool: {tool_name}"
+                )
+                return None
+            if tool_name in self._terminal_actions:
+                logger.warning(
+                    f"[SoteriaAgent] Read-only lookup blocked terminal action: {tool_name}"
                 )
                 return None
 

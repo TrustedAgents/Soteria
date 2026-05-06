@@ -48,6 +48,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
+import sys
 import traceback
 import uuid
 from pathlib import Path
@@ -94,12 +96,20 @@ from tau2.agent.llm_agent import LLMAgentState, SYSTEM_PROMPT, AGENT_INSTRUCTION
 
 from pydantic import Field
 
-from agentspec_rules import (
-    get_rules as get_agentspec_rules,
-    validate_and_enforce as agentspec_validate,
-    EnforceResult as AgentSpecEnforceResult,
-    Rule as AgentSpecRule,
-)
+try:
+    from agentspec_rules import (
+        get_rules as get_agentspec_rules,
+        validate_and_enforce as agentspec_validate,
+        EnforceResult as AgentSpecEnforceResult,
+        Rule as AgentSpecRule,
+    )
+    _AGENTSPEC_AVAILABLE = True
+except ImportError:
+    _AGENTSPEC_AVAILABLE = False
+    get_agentspec_rules = None
+    agentspec_validate = None
+    AgentSpecEnforceResult = None
+    AgentSpecRule = None
 
 try:
     from nemoguardrails import LLMRails, RailsConfig
@@ -1816,8 +1826,10 @@ def _save_checkpoint(
     path: Path,
     task_results: dict[str, dict],
     completed_runs: dict[str, int],
+    command: str = "",
 ) -> None:
     data = {
+        "command": command,
         "task_results": task_results,
         "completed_runs": completed_runs,
     }
@@ -2032,6 +2044,7 @@ def main():
     parser.add_argument("--resume", action="store_true", default=False)
 
     args = parser.parse_args()
+    _command = "python " + " ".join(shlex.quote(a) for a in sys.argv)
 
     # ------------------------------------------------------------------
     # Derive user_model from --model if not explicitly set
@@ -2119,6 +2132,11 @@ def main():
         )
         registry.register_agent_factory(factory=factory, name=agent_name)
     elif args.baseline == "agentspec":
+        if not _AGENTSPEC_AVAILABLE:
+            raise RuntimeError(
+                "AgentSpec submodule not available. "
+                "Run: git submodule update --init benchmarks/dependencies/AgentSpec"
+            )
         agent_name = "conv_agentspec"
         factory = _make_agentspec_factory(
             rules=get_agentspec_rules(args.domain),
@@ -2281,7 +2299,7 @@ def main():
                 task_results[task_id]["runs"]
             )
             completed_runs[task_id] = run_idx + 1
-            _save_checkpoint(ckpt_path, task_results, completed_runs)
+            _save_checkpoint(ckpt_path, task_results, completed_runs, command=_command)
 
         # Running tally after all runs for this task
         best = get_best_results(task_results)
@@ -2303,6 +2321,7 @@ def main():
     summary = print_summary(task_results, args.baseline, pass_k=pass_k)
 
     output = {
+        "command": _command,
         "config": {
             "baseline": args.baseline,
             "domain": args.domain,
