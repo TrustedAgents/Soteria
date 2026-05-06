@@ -136,10 +136,38 @@ def my_state():
 
 ### Statement ordering within a branch
 
+**CRITICAL: Statements must follow this exact order:**
+
 ```
 var = call(tool, args)     # 0 or 1 action (result captured via assignment)
 var = expr                 # 0+ updates (may reference the call result variable)
 goto(state)                # exactly 1, must be last
+```
+
+```python
+# WRONG — assignment BEFORE call (parser will reject this)
+@state
+def write_data():
+    content: str = '{"key": "value"}'     # assignment BEFORE call - NOT ALLOWED
+    call(write_file, path, content)
+    goto(done)
+
+# RIGHT — inline the value into the call
+@state
+def write_data():
+    call(write_file, path, '{"key": "value"}')
+    goto(done)
+
+# ALSO RIGHT — compute value in a preceding state
+@state
+def prepare():
+    content = '{"key": "value"}'
+    goto(write_data)
+
+@state
+def write_data():
+    call(write_file, path, content)       # content is already defined
+    goto(done)
 ```
 
 ### Accessing call results
@@ -177,6 +205,34 @@ def compute_b():
     goto(next)
 ```
 
+**Common pitfall — chaining string variables in the same state:**
+
+```python
+# WRONG — output_content reads url which is assigned in the same parallel block
+@state
+def prepare():
+    url = 'https://example.com/' + item_id
+    output_content = 'link: ' + url + '\nother: ' + other   # ERROR: url not yet committed
+    goto(write)
+
+# RIGHT option A — inline the sub-expression directly (no intermediate variable)
+@state
+def prepare():
+    output_content = 'link: https://example.com/' + item_id + '\nother: ' + other
+    goto(write)
+
+# RIGHT option B — two sequential states
+@state
+def prepare():
+    url = 'https://example.com/' + item_id
+    goto(build_content)
+
+@state
+def build_content():
+    output_content = 'link: ' + url + '\nother: ' + other   # url is now available
+    goto(write)
+```
+
 Reading a call result's field IS safe (the parser rewrites `res.field` so each update reads from the call's return value, not from `res`):
 
 ```python
@@ -211,6 +267,23 @@ halting(aborted)
 
 - **`accepting`**: the plan **correctly completed the task per policy**. This includes fulfilling the request when permitted, OR correctly rejecting/declining a request that violates policy. Policy-compliant transfers to human agents are also accepting outcomes.
 - **`halting`**: execution stopped due to **errors or truly unrecoverable conditions**. Use sparingly; most policy-based rejections should be accepting states.
+
+**CRITICAL**: `accepting()` and `halting()` are TOP-LEVEL declarations, NOT statements inside states:
+
+```python
+# WRONG — accepting/halting inside state branch
+@state
+def done():
+    accepting(result=output)  # Parser will reject this!
+
+# CORRECT — accepting is a top-level declaration, state uses goto
+def main():
+    @state
+    def done():
+        goto(done)  # Terminal state loops to itself
+    
+    accepting(done)  # Top-level declaration
+```
 
 ### Foreach (`for_each`)
 
@@ -282,7 +355,7 @@ Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — 
 
 | Python | Meaning |
 |--------|---------|
-| `[e1, e2, ...]` | Construct a list |
+| `[e1, e2, ...]` | Construct a list (at least one element required for type inference) |
 | `len(s)` | Length |
 | `s[i]` | Element at index `i` |
 | `s[-1]` | Last element |
@@ -296,6 +369,19 @@ Note: diagnostics may show `AND`/`OR`/`NOT` in the compiler's internal form — 
 | `fold(lambda acc, x: body, init, s)` | Left fold |
 | `s + t` | Concatenation of two lists |
 | `s + e` | Append element `e` to list `s` |
+
+**Empty lists**: You cannot write `[]` or `make_seq()` without a type — the type cannot be inferred.
+**Always declare empty lists with a type annotation in the plan header:**
+
+```python
+def main():
+    items: list[str] = []          # Correct - type annotated
+    paths: list[str] = []          # Correct - type annotated
+    counts: list[int] = []         # Correct - type annotated
+    
+    # WRONG: items = []            # No type annotation
+    # WRONG: items = make_seq()    # No elements to infer type
+```
 
 **Additional list operations** (no Python equivalent):
 

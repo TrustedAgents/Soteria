@@ -1198,6 +1198,13 @@ class PGAS:
                 if var == fs.result_var:
                     continue  # Already handled
                 val_subs = [(z3.Const(v, z3ty_ctx[v]), to_z3(new_sigma[v], z3ty_ctx[v])) for v in new_sigma if v in z3ty_ctx]
+                # Also substitute the $__foreach_results__ sentinel constant that compile.py
+                # stores in the update expression for the result variable of foreach.
+                if fs.result_var in z3ty_ctx:
+                    val_subs.append((
+                        z3.Const("$__foreach_results__", z3ty_ctx[fs.result_var]),
+                        to_z3(results, z3ty_ctx[fs.result_var]),
+                    ))
                 evaluated = z3.simplify(z3.substitute(expr, *val_subs))
                 new_sigma[var] = eval_z3(evaluated, pyty_ctx)
 

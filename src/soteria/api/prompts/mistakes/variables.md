@@ -2,6 +2,37 @@
 
 These errors occur when variables are used incorrectly in the plan.
 
+## Initialize loop counters and accumulators in the plan header
+
+Variables used in guards before any assignment must be initialized in the inputs section:
+
+```python
+# WRONG — mat_index used in guard but never initialized
+def main():
+    @state
+    def read_next():
+        if mat_index < len(material_paths):  # mat_index undefined!
+            content = call(read_file, material_paths[mat_index])
+            mat_index = mat_index + 1
+            goto(read_next)
+        else:
+            goto(done)
+
+# RIGHT — initialize in plan header
+def main():
+    mat_index: int = 0                       # Initialize counter
+    material_paths: list[str] = []           # Initialize list with type
+    
+    @state
+    def read_next():
+        if mat_index < len(material_paths):
+            content = call(read_file, material_paths[mat_index])
+            mat_index = mat_index + 1
+            goto(read_next)
+        else:
+            goto(done)
+```
+
 ## Updates are **parallel** — no sequential dependencies in same transition
 
 All update RHS expressions see *pre-update* values. You cannot use a variable that was just assigned in the same branch:

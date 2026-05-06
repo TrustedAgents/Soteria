@@ -251,6 +251,7 @@ def configure_lm(
     """
     lm = create_lm(model=model, api_base=api_base, api_key=api_key, **kwargs)
     dspy.configure(lm=lm)
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     return lm
 
 
@@ -505,6 +506,24 @@ def _escalation_guidance(error: str, repeat_count: int) -> str:
             "\n- USE ONLY AVAILABLE TYPES: check the types list in the prompt."
             "\n- Not all `list[X]` types exist — only the ones explicitly listed."
             "\n- Use `Reservation` for a single value, not `list[Reservation]`."
+        )
+    elif "empty plan_dsl" in error or "Empty plan" in error:
+        advice = (
+            "\n- YOUR OUTPUT WAS EMPTY. The plan_dsl field must contain valid Python code."
+            "\n- Write your plan as a Python function starting with `def main():`"
+            "\n- Include the complete plan structure: states with @state decorator, guards with if/elif/else, and goto(state) calls."
+            "\n- Do NOT omit the plan code. Your response MUST include the full plan definition."
+            "\n- Example minimal structure:\n"
+            "```python\n"
+            "def main():\n"
+            "    @state\n"
+            "    def start():\n"
+            "        result = call(tool_name, arg)\n"
+            "        goto(done)\n"
+            "    @state\n"
+            "    def done():\n"
+            "        accepting()\n"
+            "```"
         )
     elif "infeasible" in error or "unsatisfiable" in error or "ensures" in error:
         advice = (

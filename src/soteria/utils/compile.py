@@ -1302,6 +1302,31 @@ def compile_plan(
                 k: raw_updates_py[idx].get(k, v)
                 for k, v in raw_updates[idx].items()
             }
+            # Determine which failing variables are assigned in the SAME transition
+            # (parallel-update confusion) vs. simply missing.
+            assigned_in_same_transition = set(t.update.keys()) | set(display_updates.keys())
+            parallel_culprits = []
+            for upd_var, upd_expr in display_updates.items():
+                for other_var in assigned_in_same_transition:
+                    if other_var != upd_var and other_var in str(upd_expr):
+                        parallel_culprits.append((upd_var, other_var))
+            if parallel_culprits:
+                culprit_hints = "; ".join(
+                    f"'{dst}' reads '{src}' which is assigned in the same block"
+                    for dst, src in parallel_culprits
+                )
+                raise ValueError(
+                    f"Unparsed updates on {t.src}->{t.dst}: {display_updates}.\n"
+                    f"Variables available at state '{t.src}': {avail_at_src}\n"
+                    f"Fix: PARALLEL UPDATE CONFLICT — {culprit_hints}. "
+                    f"Updates in the same state are evaluated in parallel: every RHS sees the "
+                    f"*pre-update* values, so one update cannot read a variable that another update "
+                    f"in the same state is writing. "
+                    f"Solution: move the dependent assignment to a new intermediate state that "
+                    f"goto()s into {t.dst}, so it runs *after* {t.src} has committed its updates. "
+                    f"Alternatively, inline the sub-expression directly (e.g. replace '{parallel_culprits[0][0]}' "
+                    f"with its full RHS inline in the expression that needs it)."
+                )
             raise ValueError(
                 f"Unparsed updates on {t.src}->{t.dst}: {display_updates}.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"

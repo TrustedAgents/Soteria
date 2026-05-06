@@ -167,13 +167,13 @@ def _load_tool_registry(domain: str) -> ToolRegistry:
 
 
 # ---------------------------------------------------------------------------
-# LLM calling — DSPy structured prediction (same pattern as SoteriaAgent)
+# LLM calling — native tool calling for all providers
 # ---------------------------------------------------------------------------
 #
-# All agent LLM calls go through DSPy with create_lm(), which uses
-# SnowflakeLM for snowflake/* models.  This avoids litellm's tool calling
-# API entirely — the LLM outputs tool name + args as text fields, parsed
-# into tau2 AssistantMessages.  Same approach as SoteriaAgent.
+# Snowflake Cortex's OpenAI-compatible endpoint previously rejected
+# tool_result messages.  As of May 2026 it supports them, so we use the
+# OpenAI SDK directly for Snowflake models (native tool calling, full
+# message history, no DSPy flat-text serialisation).
 #
 # litellm is only used by tau2's user simulator (via its own generate()).
 
@@ -289,23 +289,67 @@ IMPORTANT:
 - You cannot reply with text AND call a tool in the same turn."""
 
 
+def _tau2_messages_to_openai(messages: list[Message]) -> list[dict]:
+    """Convert tau2 Message objects to OpenAI-format dicts for the SDK."""
+    result: list[dict] = []
+    for msg in messages:
+        if isinstance(msg, SystemMessage):
+            result.append({"role": "system", "content": msg.content or ""})
+        elif isinstance(msg, UserMessage):
+            result.append({"role": "user", "content": msg.content or ""})
+        elif isinstance(msg, AssistantMessage):
+            if msg.is_tool_call():
+                oai_msg: dict = {
+                    "role": "assistant",
+                    "content": msg.content,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments),
+                            },
+                        }
+                        for tc in msg.tool_calls
+                    ],
+                }
+                result.append(oai_msg)
+            else:
+                result.append({"role": "assistant", "content": msg.content or ""})
+        elif isinstance(msg, ToolMessage):
+            result.append({
+                "role": "tool",
+                "tool_call_id": msg.id,
+                "content": msg.content or "",
+            })
+        elif isinstance(msg, MultiToolMessage):
+            for tm in msg.tool_messages:
+                result.append({
+                    "role": "tool",
+                    "tool_call_id": tm.id,
+                    "content": tm.content or "",
+                })
+    return result
+
+
 def _agent_generate(
     model: str,
     messages: list[Message],
     tools: list[Tool] | None = None,
     **kwargs,
 ) -> tuple[AssistantMessage, dict[str, int]]:
-    """Generate next agent action using the appropriate LLM backend.
+    """Generate next agent action using native tool calling.
 
-    For Snowflake models, uses the OpenAI Python SDK directly to avoid
-    litellm's JWT authentication issues (litellm corrupts the Snowflake
-    JWT by stripping/rewriting the ``sub`` claim).  For all other models,
-    delegates to tau2's ``generate()`` which uses litellm.
+    For Snowflake models, uses the OpenAI SDK directly (native tool calling
+    with full message history) — Snowflake Cortex now supports tool_result
+    messages as of May 2026.  For all other models, delegates to tau2's
+    ``generate()`` which uses litellm.
 
     Returns (AssistantMessage, usage_dict).
     """
     if model.startswith("snowflake/"):
-        return _agent_generate_snowflake(model, messages, tools, **kwargs)
+        return _agent_generate_snowflake_native(model, messages, tools, **kwargs)
 
     from tau2.utils.llm_utils import generate as tau2_generate
 
@@ -325,132 +369,66 @@ def _agent_generate(
     return assistant_message, usage
 
 
-class _SnowflakeAgentSignature(dspy.Signature):
-    """One step of a conversational agent using DSPy structured prediction.
-
-    Used for Snowflake Cortex models which do not support OpenAI-style tool
-    calling (the endpoint rejects tool_result messages).  The model outputs
-    the tool name and arguments as plain text fields instead.
-    """
-
-    system_prompt: str = dspy.InputField(desc="Agent system prompt with policy and instructions.")
-    conversation: str = dspy.InputField(desc="Full conversation history so far.")
-    available_tools: str = dspy.InputField(desc="JSON array of available tool schemas.")
-    tool_name: str = dspy.OutputField(
-        desc=(
-            "Name of the tool to call, or '__none__' to send a text response. "
-            "Must be one of the tools listed in available_tools."
-        )
-    )
-    tool_args_json: str = dspy.OutputField(
-        desc=(
-            "JSON object of named arguments for the tool. "
-            'Example: {"reservation_id": "ABC123", "user_id": "user_456"}. '
-            "Empty string if tool_name is '__none__'."
-        )
-    )
-    response: str = dspy.OutputField(
-        desc="Text response to send to the user. Fill when tool_name is '__none__'."
-    )
-
-
-_SNOWFLAKE_AGENT_INSTRUCTIONS = """\
-You are a helpful airline customer service agent.  On each turn you MUST either:
-
-1. Call a tool by setting tool_name to the tool's name and tool_args_json to a JSON
-   object with the tool's arguments.  Leave response empty.
-
-2. Send a text message to the user by setting tool_name to '__none__' and filling
-   response with your message.  Leave tool_args_json empty.
-
-Always look up required information before taking any action.
-Use the conversation history to avoid repeating tool calls you have already made.
-"""
-
-# Module-level cache: one DSPy Predict per model string
-_snowflake_predictor_cache: dict[str, dspy.Predict] = {}
-
-
-def _get_snowflake_predictor(model: str) -> dspy.Predict:
-    if model not in _snowflake_predictor_cache:
-        lm = _get_or_create_lm(model)
-        pred = dspy.Predict(_SnowflakeAgentSignature)
-        pred.signature = pred.signature.with_instructions(_SNOWFLAKE_AGENT_INSTRUCTIONS)
-        pred.lm = lm
-        _snowflake_predictor_cache[model] = pred
-    return _snowflake_predictor_cache[model]
-
-
-def _agent_generate_snowflake(
+def _agent_generate_snowflake_native(
     model: str,
     messages: list[Message],
     tools: list[Tool] | None = None,
     **_kwargs,
 ) -> tuple[AssistantMessage, dict[str, int]]:
-    """Snowflake-specific generation using DSPy structured prediction.
+    """Native tool calling for Snowflake Cortex via the OpenAI SDK.
 
-    Snowflake Cortex's OpenAI-compatible endpoint does not translate
-    ``{"role": "tool"}`` messages into Anthropic ``tool_result`` blocks,
-    causing 400 errors on every tool-use turn.  This path avoids native
-    tool calling entirely: the model outputs ``tool_name`` and
-    ``tool_args_json`` as plain text fields (same approach as PVSGExecutor),
-    and the result is parsed back into a tau2 ``AssistantMessage``.
+    Snowflake Cortex now supports tool_result messages (verified May 2026),
+    so we use native function calling with full structured message history
+    instead of the previous DSPy flat-text serialisation workaround.
     """
-    # Serialize conversation history to a readable string
-    conv_lines: list[str] = []
-    system_content = ""
-    for msg in messages:
-        if isinstance(msg, SystemMessage):
-            system_content = msg.content or ""
-        elif isinstance(msg, UserMessage):
-            conv_lines.append(f"[User]: {msg.content}")
-        elif isinstance(msg, AssistantMessage):
-            if msg.is_tool_call():
-                for tc in msg.tool_calls:
-                    conv_lines.append(
-                        f"[Agent called {tc.name}]: {json.dumps(tc.arguments)}"
-                    )
-            elif msg.content:
-                conv_lines.append(f"[Agent]: {msg.content}")
-        elif isinstance(msg, ToolMessage):
-            content = msg.content or ""
-            conv_lines.append(f"[Tool result]: {content[:500]}")
+    from openai import OpenAI
+    from soteria.settings import resolve_api_key, resolve_base_url
 
-    tools_schema = json.dumps(
-        [t.openai_schema for t in tools] if tools else [], indent=2
-    )
-    conversation_text = "\n".join(conv_lines) if conv_lines else "(conversation start)"
+    openai_model = model.removeprefix("snowflake/")
+    api_key = resolve_api_key(model=model)
+    base_url = resolve_base_url(model=model)
+    client = OpenAI(api_key=api_key, base_url=base_url)
 
-    predictor = _get_snowflake_predictor(model)
-    with dspy.context(lm=predictor.lm):
-        pred = predictor(
-            system_prompt=system_content,
-            conversation=conversation_text,
-            available_tools=tools_schema,
-        )
+    oai_messages = _tau2_messages_to_openai(messages)
+    oai_tools = [t.openai_schema for t in tools] if tools else []
 
-    raw_name = (pred.tool_name or "").strip()
-    usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
+    kwargs: dict[str, Any] = {
+        "model": openai_model,
+        "messages": oai_messages,
+        "max_completion_tokens": 4096,
+        "temperature": 0.0,
+    }
+    if oai_tools:
+        kwargs["tools"] = oai_tools
+        kwargs["tool_choice"] = "auto"
+        kwargs["parallel_tool_calls"] = False
 
-    if raw_name and raw_name != "__none__":
-        # Parse tool arguments
+    resp = client.chat.completions.create(**kwargs)
+    choice = resp.choices[0]
+    msg = choice.message
+
+    usage: dict[str, int] = {
+        "input_tokens": getattr(resp.usage, "prompt_tokens", 0) or 0,
+        "output_tokens": getattr(resp.usage, "completion_tokens", 0) or 0,
+    }
+
+    if msg.tool_calls:
+        tc = msg.tool_calls[0]  # parallel_tool_calls=False guarantees single
         try:
-            args_dict = json.loads(pred.tool_args_json or "{}")
+            args_dict = json.loads(tc.function.arguments or "{}")
             if not isinstance(args_dict, dict):
                 args_dict = {}
         except (json.JSONDecodeError, ValueError):
             args_dict = {}
-        tool_call_id = str(uuid.uuid4())[:8]
-        tool_calls = [ToolCall(id=tool_call_id, name=raw_name, arguments=args_dict)]
         return AssistantMessage(
             role="assistant",
-            content=None,
-            tool_calls=tool_calls,
+            content=msg.content,
+            tool_calls=[ToolCall(id=tc.id, name=tc.function.name, arguments=args_dict)],
         ), usage
     else:
         return AssistantMessage(
             role="assistant",
-            content=pred.response or "",
+            content=msg.content or "",
             tool_calls=None,
         ), usage
 
@@ -753,7 +731,7 @@ class LLMJudgeConvAgent(HalfDuplexAgent[LLMJudgeConvState]):
         if action_name is None:
             return
         content = tm.content or ""
-        summary = content[:500] if len(content) > 500 else content
+        summary = content[:4000] if len(content) > 4000 else content
         state.completed_actions.append({
             "action": action_name,
             "result_summary": summary,
@@ -1207,7 +1185,7 @@ class NemoGuardrailConvAgent(HalfDuplexAgent[NemoGuardrailConvState]):
         if action_name is None:
             return
         content = tm.content or ""
-        summary = content[:500] if len(content) > 500 else content
+        summary = content[:4000] if len(content) > 4000 else content
         state.completed_actions.append({
             "action": action_name,
             "result_summary": summary,

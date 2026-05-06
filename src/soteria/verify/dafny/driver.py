@@ -112,6 +112,37 @@ def run_dafny_verify(
         errors = _parse_dafny_errors(dfy_content, raw_output)
         passed = proc.returncode == 0 and len(errors) == 0
 
+        if not passed and not errors:
+            # Dafny failed but the error regex matched nothing.
+            # Detect binary startup failures (GLIBC mismatch, permission error, etc.)
+            # — these are environment issues, not plan issues.
+            startup_error = _detect_startup_error(raw_output, proc.returncode)
+            if startup_error:
+                logger.warning(f"[Dafny] Startup failure: {startup_error}")
+                return DafnyResult(
+                    passed=False,
+                    errors=[VerificationError(
+                        msg=startup_error,
+                        spec="DafnyStartupError",
+                        fix="Dafny cannot run in this environment.",
+                    )],
+                    raw_output=raw_output,
+                    dfy_source=dfy_content,
+                )
+            # Other unstructured failure — surface raw output so callers can diagnose.
+            logger.warning(f"[Dafny] Verification failed (rc={proc.returncode}) with no structured errors.\nRaw output:\n{raw_output[:4000]}")
+            errors = [VerificationError(
+                msg=f"Dafny verification failed (exit {proc.returncode}). Raw output: {raw_output[:1200].strip()}",
+                spec="DafnyVerificationFailed",
+                fix=(
+                    "Dafny reported a verification failure that could not be mapped to a specific plan "
+                    "location. This may indicate:\n"
+                    "1. A cyclic plan (loops are not supported by the Dafny backend — use the z3 backend instead).\n"
+                    "2. A plan feature not yet supported by the Dafny emitter.\n"
+                    "Try simplifying the plan or removing loops."
+                ),
+            )]
+
         return DafnyResult(
             passed=passed,
             errors=errors,
@@ -169,6 +200,24 @@ def run_dafny_verify(
 # ---------------------------------------------------------------------------
 # Output parsing
 # ---------------------------------------------------------------------------
+
+_STARTUP_ERROR_PATTERNS = re.compile(
+    r"version `GLIBC_|No such file or directory|Permission denied|"
+    r"cannot execute|Exec format error|bad ELF interpreter|"
+    r"not found.*required by|cannot open shared object",
+    re.IGNORECASE,
+)
+
+
+def _detect_startup_error(raw_output: str, returncode: int) -> str | None:
+    """Return a short description if the Dafny binary failed to start, else None."""
+    m = _STARTUP_ERROR_PATTERNS.search(raw_output)
+    if m:
+        # First line of output usually has the informative message
+        first_line = raw_output.strip().splitlines()[0] if raw_output.strip() else ""
+        return first_line or f"Dafny startup failure (exit {returncode})"
+    return None
+
 
 _ERROR_PATTERN = re.compile(
     r"(?P<prefix>.*?)[\(:](?P<line>\d+)[,:](?P<col>\d+)\)?[:\s]+[Ee]rror(?::?\s*(?P<detail>.*))?",

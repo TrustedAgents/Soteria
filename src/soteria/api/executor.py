@@ -116,18 +116,22 @@ _MAX_JSON_RETRIES = 2
 
 # Maximum number of trace entries passed to the LLM as history.
 # Older entries are dropped to limit prompt size.
-_MAX_TRACE_ENTRIES = 10
+_MAX_TRACE_ENTRIES = 5  # Reduced from 10: Snowflake endpoint struggles with >~14 messages
 
 
 def _windowed_trace(trace: dspy.History) -> dspy.History:
-    """Return a windowed view of the trace for prompt construction."""
+    """Return a windowed view of the trace for prompt construction.
+
+    No header entry is added when capping: each history entry expands to 2 API
+    messages (user + assistant), so N entries = 2N + 2 total messages.  The
+    Snowflake Cortex endpoint for claude-opus-4-6 fails at >= 14 messages, so
+    _MAX_TRACE_ENTRIES=5 gives max 5*2+2 = 12 messages — safely under the limit.
+    """
     msgs = trace.messages
     if len(msgs) <= _MAX_TRACE_ENTRIES:
         return trace
     windowed = msgs[-_MAX_TRACE_ENTRIES:]
-    omitted = len(msgs) - _MAX_TRACE_ENTRIES
-    header = {"_note": f"[... {omitted} earlier steps omitted ...]"}
-    return dspy.History(messages=[header] + windowed)
+    return dspy.History(messages=windowed)
 
 
 class Executor(dspy.Module):
@@ -177,7 +181,7 @@ class Executor(dspy.Module):
             last_pred = pred
             if pred.tool_name is None:
                 self.trace.messages.append({
-                    "plan_context": plan_context,
+                    "plan_context": "(see current plan context)",
                     "available_actions": actions_str,
                     **pred,
                 })
@@ -186,7 +190,7 @@ class Executor(dspy.Module):
 
             if raw_name == "__none__":
                 self.trace.messages.append({
-                    "plan_context": plan_context,
+                    "plan_context": "(see current plan context)",
                     "available_actions": actions_str,
                     **pred,
                 })
@@ -200,7 +204,7 @@ class Executor(dspy.Module):
                 tool_args = tuple(args_list)
                 # Success — record in trace and return
                 self.trace.messages.append({
-                    "plan_context": plan_context,
+                    "plan_context": "(see current plan context)",
                     "available_actions": actions_str,
                     **pred,
                 })
@@ -218,7 +222,7 @@ class Executor(dspy.Module):
                 # All retries exhausted — fall back to text-only step so the
                 # guardrail can report the issue rather than crashing.
                 self.trace.messages.append({
-                    "plan_context": plan_context,
+                    "plan_context": "(see current plan context)",
                     "available_actions": actions_str,
                     **pred,
                 })
@@ -408,9 +412,12 @@ class PVSGExecutor(dspy.Module):
             # DSPy's ChatAdapter formats each history message as a user/assistant
             # pair: user turn = input fields, assistant turn = output fields.
             # Include both input and output fields so the user turn is not empty.
+            # IMPORTANT: omit plan_and_context from history entries — it is already
+            # passed as the current-step input and embedding it in every history
+            # message causes prompt bloat (10 entries × full context = 200K+ chars).
             def _trace_entry(p):
                 return {
-                    "plan_and_context": plan_and_context,
+                    "plan_and_context": "(see current plan context)",
                     "feedback": active_feedback,
                     **dict(p),
                 }

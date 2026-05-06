@@ -248,6 +248,12 @@ def _ssa_rename_transition(
         contract=t.contract,
         guard=new_guard,
         update=new_update,
+        is_sub_plan=t.is_sub_plan,
+        sub_plan_name=t.sub_plan_name,
+        invoke_outcome=t.invoke_outcome,
+        sub_plan_output_bindings=t.sub_plan_output_bindings,
+        llm_eval_spec=t.llm_eval_spec,
+        foreach_spec=t.foreach_spec,
     )
 
 

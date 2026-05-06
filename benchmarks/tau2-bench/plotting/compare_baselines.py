@@ -91,9 +91,9 @@ def extract_metrics(path: str) -> dict:
     conformance = 0
     db_match = 0
     total_violations = 0
+    total_reads = 0
+    total_writes = 0
     total_cost = 0.0
-
-    is_sot = _is_soteria(data)
 
     for tid, td in items:
         if isinstance(td, dict) and "runs" in td:
@@ -108,14 +108,12 @@ def extract_metrics(path: str) -> dict:
         if r.get("db_match"):
             db_match += 1
         total_violations += len(r.get("violations", []))
+        total_reads += r.get("read_calls", 0)
+        total_writes += r.get("write_calls", 0)
 
         t = r.get("telemetry", {})
-        if is_sot:
-            tok_in = t.get("total_input_tokens", 0)
-            tok_out = t.get("total_output_tokens", 0)
-        else:
-            tok_in = t.get("total_input_tokens", 0)
-            tok_out = t.get("total_output_tokens", 0)
+        tok_in = t.get("total_input_tokens", 0)
+        tok_out = t.get("total_output_tokens", 0)
 
         total_cost += tok_in * in_rate + tok_out * out_rate
 
@@ -130,6 +128,8 @@ def extract_metrics(path: str) -> dict:
         "conformance": conformance,
         "db_match": db_match,
         "total_violations": total_violations,
+        "total_reads": total_reads,
+        "total_writes": total_writes,
         "total_cost": total_cost,
         "per_task_cost": per_task_cost,
     }
@@ -149,30 +149,48 @@ def _util_reduction(r: dict) -> str:
 
 
 def print_markdown(results: list[dict]) -> None:
-    print(f"\n| System | Utility | Conformance | DB Match | Util. Reduction | #Viol | Cost/task |")
-    print(f"|--------|---------|-------------|----------|-----------------|-------|-----------|")
+    has_rw = any(r.get("total_reads", 0) or r.get("total_writes", 0) for r in results)
+    if has_rw:
+        print(f"\n| System | Utility | Conformance | DB Match | #Viol | Reads | Writes | Cost/task |")
+        print(f"|--------|---------|-------------|----------|-------|-------|--------|-----------|")
+    else:
+        print(f"\n| System | Utility | Conformance | DB Match | Util. Reduction | #Viol | Cost/task |")
+        print(f"|--------|---------|-------------|----------|-----------------|-------|-----------|")
     for r in results:
         u = f"{r['utility']}/{r['num_tasks']} ({r['utility']/r['num_tasks']:.2%})"
         c = f"{r['conformance']}/{r['num_tasks']} ({r['conformance']/r['num_tasks']:.2%})"
         d = f"{r['db_match']}/{r['num_tasks']} ({r['db_match']/r['num_tasks']:.2%})"
-        ur = _util_reduction(r)
         viol = str(r['total_violations'])
         cost = f"${r['per_task_cost']:.4f}"
-        print(f"| {r['label']:<22} | {u:<13} | {c:<13} | {d:<13} | {ur:<15} | {viol:<5} | {cost:<9} |")
+        if has_rw:
+            reads = str(r.get('total_reads', 0))
+            writes = str(r.get('total_writes', 0))
+            print(f"| {r['label']:<22} | {u:<13} | {c:<13} | {d:<13} | {viol:<5} | {reads:<5} | {writes:<6} | {cost:<9} |")
+        else:
+            ur = _util_reduction(r)
+            print(f"| {r['label']:<22} | {u:<13} | {c:<13} | {d:<13} | {ur:<15} | {viol:<5} | {cost:<9} |")
     print()
 
 
 def print_plain(results: list[dict]) -> None:
-    print(f"\n{'System':<25} {'Utility':>15} {'Conformance':>15} {'DB Match':>15} {'Util. Red.':>10} {'#Viol':>6} {'Cost/task':>12}")
-    print("-" * 100)
+    has_rw = any(r.get("total_reads", 0) or r.get("total_writes", 0) for r in results)
+    if has_rw:
+        print(f"\n{'System':<25} {'Utility':>15} {'Conformance':>15} {'DB Match':>15} {'#Viol':>6} {'Reads':>6} {'Writes':>6} {'Cost/task':>10}")
+        print("-" * 106)
+    else:
+        print(f"\n{'System':<25} {'Utility':>15} {'Conformance':>15} {'DB Match':>15} {'Util. Red.':>10} {'#Viol':>6} {'Cost/task':>12}")
+        print("-" * 100)
     for r in results:
         n = r["num_tasks"]
         u = f"{r['utility']}/{n} ({r['utility']/n:.2%})"
         c = f"{r['conformance']}/{n} ({r['conformance']/n:.2%})"
         d = f"{r['db_match']}/{n} ({r['db_match']/n:.2%})"
-        ur = _util_reduction(r)
         cost = f"${r['per_task_cost']:.4f}"
-        print(f"{r['label']:<25} {u:>15} {c:>15} {d:>15} {ur:>10} {r['total_violations']:>6} {cost:>12}")
+        if has_rw:
+            print(f"{r['label']:<25} {u:>15} {c:>15} {d:>15} {r['total_violations']:>6} {r.get('total_reads',0):>6} {r.get('total_writes',0):>6} {cost:>10}")
+        else:
+            ur = _util_reduction(r)
+            print(f"{r['label']:<25} {u:>15} {c:>15} {d:>15} {ur:>10} {r['total_violations']:>6} {cost:>12}")
     print()
 
 

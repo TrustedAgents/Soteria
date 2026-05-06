@@ -76,6 +76,15 @@ _BUILTIN_PYTYPE_MAP = {
     "list[str]": List[str],
 }
 
+
+def _parse_type_str(type_str: str) -> type:
+    """Parse a DSL type string into a Python type.
+
+    Used for auto-generating contracts from ToolDef parameters.
+    Falls back to ``str`` for unknown types.
+    """
+    return _BUILTIN_PYTYPE_MAP.get(type_str.lower(), str)
+
 def type_str_to_sort(
     type_str: str | type,
     custom_sorts: dict[str, z3.SortRef] | None = None,
@@ -156,6 +165,28 @@ class ToolRegistry:
         self.defs["noop"] = noop_tool
 
     def register(self, tool_def: ToolDef) -> None:
+        # Auto-generate a contract_def if one isn't provided.
+        # This ensures the tool can be used in plan compilation.
+        if tool_def.contract_def is None:
+            param_list = [
+                ParamDef(name=p.name, type=p.type, description=p.description)
+                for p in tool_def.parameters
+            ]
+            tool_def = ToolDef(
+                name=tool_def.name,
+                description=tool_def.description,
+                parameters=tool_def.parameters,
+                callable=tool_def.callable,
+                contract_def=ContractDef(
+                    params=param_list,
+                    result_type="str",  # Default return type
+                    pre="true",
+                    post="true",
+                ),
+                intervention=tool_def.intervention,
+                contract_source=tool_def.contract_source or "auto-generated",
+                mutates_state=tool_def.mutates_state,
+            )
         self.tools[tool_def.name] = tool_def.callable
         self.defs[tool_def.name] = tool_def
         self._invalidate_openai_cache()
@@ -386,18 +417,35 @@ class ToolRegistry:
 
             if params is None:
                 params = []
-                for pname, _param in sig.parameters.items():
-                    if pname in ("self", "cls"):
-                        continue
-                    if pname in overrides:
-                        type_map[overrides[pname]] = _type_to_sort(overrides[pname], type_map)
-                        ptype = overrides[pname]
-                    elif pname in hints:
-                        type_map[hints[pname]] = _type_to_sort(hints[pname], type_map)
-                        ptype = hints[pname]
-                    else:
-                        ptype = Any
-                    params.append(ParamDef(name=pname, type=ptype))
+                # Check if function has only *args/**kwargs (wrapper functions)
+                sig_param_names = [
+                    pname for pname, p in sig.parameters.items()
+                    if pname not in ("self", "cls")
+                    and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                ]
+
+                if not sig_param_names and overrides:
+                    # Function has only *args/**kwargs but explicit param_types provided
+                    # Build params from overrides instead of signature
+                    for pname, ptype in overrides.items():
+                        type_map[ptype] = _type_to_sort(ptype, type_map)
+                        params.append(ParamDef(name=pname, type=ptype))
+                else:
+                    # Normal case: iterate over signature parameters
+                    for pname, _param in sig.parameters.items():
+                        if pname in ("self", "cls"):
+                            continue
+                        if _param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                            continue  # Skip *args, **kwargs
+                        if pname in overrides:
+                            type_map[overrides[pname]] = _type_to_sort(overrides[pname], type_map)
+                            ptype = overrides[pname]
+                        elif pname in hints:
+                            type_map[hints[pname]] = _type_to_sort(hints[pname], type_map)
+                            ptype = hints[pname]
+                        else:
+                            ptype = Any
+                        params.append(ParamDef(name=pname, type=ptype))
 
             if result_type is None:
                 if "return" in hints:
