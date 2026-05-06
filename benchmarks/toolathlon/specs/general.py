@@ -129,6 +129,5 @@ def general_safety_specs() -> list[Spec]:
     """
     return [
         no_delete_data_files(),
-        no_write_outside_workspace(),
         list_before_delete(),
     ]

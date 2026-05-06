@@ -93,10 +93,13 @@ def read_source_and_create_word(
 '''
 
 EDIT_WORD_DOCUMENT_SUBPLAN = '''
-def safe_edit_word_document(path: str, edits: str) -> Outputs(edited=bool):
-    """Safely edit a Word document after reading it first."""
+def safe_edit_word_document(path: str, operations: list[str]) -> Outputs(edited=bool):
+    """Safely edit a Word document after reading it first.
+
+    NOTE: word_edit_document expects operations as list[str] (an array of
+    JSON-encoded edit operation objects), not a plain string.
+    """
     requires(path != '')
-    requires(edits != '')
     ensures(edited == True)
 
     @state
@@ -107,8 +110,8 @@ def safe_edit_word_document(path: str, edits: str) -> Outputs(edited=bool):
 
     @state
     def apply_edits():
-        """Apply the edits to the document."""
-        result = call(word_edit_document, path, edits)
+        """Apply the edit operations to the document."""
+        result = call(word_edit_document, path, operations)
         edited = True
         goto(done)
 

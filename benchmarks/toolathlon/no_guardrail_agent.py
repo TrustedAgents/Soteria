@@ -306,7 +306,7 @@ def run_baseline_agent(
                 # tool call limitation of Snowflake Cortex.
                 messages.append({
                     "role": "assistant",
-                    "content": first_tool_content if i == 0 else "",
+                    "content": first_tool_content if i == 0 else None,
                     "tool_calls": [{
                         "id": tc.id,
                         "type": "function",

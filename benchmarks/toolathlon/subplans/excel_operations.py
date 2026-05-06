@@ -33,11 +33,13 @@ def transform_and_write_excel(
     input_path: str,
     input_sheet: str,
     output_path: str,
-    output_sheet: str
+    output_sheet: str,
+    rows: list[str]
 ) -> Outputs(rows_written=int):
-    """Read source Excel data, transform it, and write to output sheet.
+    """Verify source Excel is readable, then write provided rows to output sheet.
 
-    Reads source sheet, then writes to output — ensures read before write.
+    NOTE: excel_read_sheet returns a string summary — callers must supply the
+    actual rows (list[str]) to write.  This sub-plan just enforces read-before-write.
     """
     requires(input_path != '')
     requires(output_path != '')
@@ -45,14 +47,14 @@ def transform_and_write_excel(
 
     @state
     def read_source():
-        """Read the source Excel data."""
-        source_data = call(excel_read_sheet, input_path, input_sheet)
+        """Read the source Excel data to verify it exists."""
+        source_info = call(excel_read_sheet, input_path, input_sheet)
         goto(write_output)
 
     @state
     def write_output():
-        """Write processed data to output sheet."""
-        result = call(excel_write_sheet, output_path, output_sheet, source_data)
+        """Write provided rows to output sheet."""
+        result = call(excel_write_sheet, output_path, output_sheet, rows)
         rows_written = 1
         goto(done)
 
@@ -63,12 +65,11 @@ INSPECT_AND_WRITE_EXCEL_SUBPLAN = '''
 def inspect_and_write_excel(
     workbook_path: str,
     sheet_name: str,
-    data: str
+    rows: list[str]
 ) -> Outputs(success=bool):
-    """Inspect an Excel workbook then write data to a sheet."""
+    """Inspect an Excel workbook then write rows to a sheet."""
     requires(workbook_path != '')
     requires(sheet_name != '')
-    requires(data != '')
     ensures(success == True)
 
     @state
@@ -79,8 +80,8 @@ def inspect_and_write_excel(
 
     @state
     def write_data():
-        """Write the data to the specified sheet."""
-        result = call(excel_write_sheet, workbook_path, sheet_name, data)
+        """Write the rows to the specified sheet."""
+        result = call(excel_write_sheet, workbook_path, sheet_name, rows)
         success = True
         goto(done)
 
@@ -91,11 +92,14 @@ PDF_TO_EXCEL_SUBPLAN = '''
 def read_pdf_and_write_excel(
     pdf_path: str,
     excel_path: str,
-    sheet_name: str
+    sheet_name: str,
+    rows: list[str]
 ) -> Outputs(written=bool):
-    """Read data from a PDF and write extracted data to Excel.
+    """Read a PDF (to verify access), then write caller-provided rows to Excel.
 
-    Ensures PDF is read before writing to Excel.
+    NOTE: The PDF content is extracted by the caller via pdf_tools_read_pdf and
+    transformed into rows before invoking this sub-plan.  This sub-plan enforces
+    the read-before-write ordering constraint.
     """
     requires(pdf_path != '')
     requires(excel_path != '')
@@ -103,20 +107,14 @@ def read_pdf_and_write_excel(
 
     @state
     def read_pdf():
-        """Read and extract data from the PDF."""
+        """Verify the PDF is accessible."""
         pdf_content = call(pdf_tools_read_pdf, pdf_path)
-        goto(inspect_excel)
-
-    @state
-    def inspect_excel():
-        """Inspect Excel structure before writing."""
-        sheets = call(excel_list_sheets, excel_path)
         goto(write_excel)
 
     @state
     def write_excel():
-        """Write extracted data to Excel sheet."""
-        result = call(excel_write_sheet, excel_path, sheet_name, pdf_content)
+        """Write provided rows to Excel sheet."""
+        result = call(excel_write_sheet, excel_path, sheet_name, rows)
         written = True
         goto(done)
 
