@@ -68,7 +68,7 @@ from soteria.api.error_handlers import format_error_feedback  # noqa: F401
 # Snowflake Cortex to return empty responses (prompt_tokens=1) due to
 # the total prompt size exceeding the model's context window when combined
 # with the retry instructions and tool list.
-_MAX_HISTORY_ENTRIES = 0
+_MAX_HISTORY_ENTRIES = 1
 
 
 # ---------------------------------------------------------------------------
