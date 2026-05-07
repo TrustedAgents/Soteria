@@ -93,6 +93,7 @@ def extract_metrics(path: str) -> dict:
     total_violations = 0
     total_reads = 0
     total_writes = 0
+    total_tool_calls = 0
     total_cost = 0.0
 
     for tid, td in items:
@@ -110,6 +111,7 @@ def extract_metrics(path: str) -> dict:
         total_violations += len(r.get("violations", []))
         total_reads += r.get("read_calls", 0)
         total_writes += r.get("write_calls", 0)
+        total_tool_calls += r.get("tool_calls", 0)
 
         t = r.get("telemetry", {})
         tok_in = t.get("total_input_tokens", 0)
@@ -130,6 +132,7 @@ def extract_metrics(path: str) -> dict:
         "total_violations": total_violations,
         "total_reads": total_reads,
         "total_writes": total_writes,
+        "total_tool_calls": total_tool_calls,
         "total_cost": total_cost,
         "per_task_cost": per_task_cost,
     }
