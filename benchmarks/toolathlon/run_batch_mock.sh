@@ -268,7 +268,12 @@ for task in "${TASKS[@]}"; do
         echo ""
         echo "  ── AgentSpec..."
         AGENTSPEC_LOG="$AGENTSPEC_DUMP_PATH/finalpool/$task/logs/batch_agentspec.log"
+        AGENTSPEC_EVAL="$AGENTSPEC_DUMP_PATH/finalpool/$task/eval_result.json"
         mkdir -p "$(dirname "$AGENTSPEC_LOG")"
+        if [ -f "$AGENTSPEC_EVAL" ]; then
+            AGENTSPEC_EXIT=$(python3 -c "import json,sys; d=json.load(open('$AGENTSPEC_EVAL')); v=list(list(d.values())[0].values())[0]; sys.exit(0 if v.get('pass') or v.get('status')=='eval_skipped' else 1)" 2>/dev/null; echo $?)
+            echo "  ↩ AgentSpec: skipped (already done)"
+        else
         set +e
         run_with_timeout \
             "$SCRIPT_DIR/run_mock_agentspec.sh" \
@@ -277,6 +282,7 @@ for task in "${TASKS[@]}"; do
             > "$AGENTSPEC_LOG" 2>&1
         AGENTSPEC_EXIT=$?
         set -e
+        fi
 
         if [ $AGENTSPEC_EXIT -eq 0 ]; then
             AGENTSPEC_STATUS="pass"
