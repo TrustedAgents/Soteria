@@ -1,0 +1,70 @@
+==================================================
+ Baseline Mock Runner (Container-Free)
+==================================================
+ Task:        finalpool/course-schedule
+ Agent:       no_guardrail
+ Model:       openrouter/google/gemini-3-flash-preview
+ Mock model:  (same as model)
+ Port:        42541
+ Seed:        42
+ Workspace:   /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/workspace
+ Output:      /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: course.pdf
+    Copied: exam.xlsx
+    Copied: format.md
+    Copied: list.txt
+    Copied: memory
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 42541...
+✓ Gateway ready: http://127.0.0.1:42541/sse
+
+Step 3: Running no-guardrail baseline agent...
+✓ Baseline agent completed
+
+=== agent.log (last 15 lines) ===
+[1mINFO    [0m | [1mAgent finished: success=True, steps=47, elapsed=159.7s[0m
+[1mINFO    [0m | [1mFinal message: Based on your personal information and the course requirements, I have selected the appropriate courses and generated your exam schedule.
+
+### Course Selection Summary:
+1.  **Algorithm Analysis and De[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/traj_log.json[0m
+
+============================================================
+Task:    course-schedule
+Success: True
+Steps:   47
+Time:    159.7s
+Result:  Based on your personal information and the course requirements, I have selected the appropriate courses and generated yo
+Output:  /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule
+Workspace files:  /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/workspace
+
+total 372
+drwxrwxr-x 3 mikedh mikedh   4096 May  3 06:17 .
+drwxrwxr-x 4 mikedh mikedh   4096 May  3 06:18 ..
+-rw-rw-r-- 1 mikedh mikedh    297 May  3 06:16 check_excel.py
+-rw-rw-r-- 1 mikedh mikedh 305279 May  3 06:15 course.pdf
+-rw-rw-r-- 1 mikedh mikedh  39457 May  3 06:15 exam.xlsx
+-rw-rw-r-- 1 mikedh mikedh    281 May  3 06:15 format.md
+-rw-rw-r-- 1 mikedh mikedh   3245 May  3 06:18 generate_jsonl.py
+-rw-rw-r-- 1 mikedh mikedh    173 May  3 06:15 list.txt
+drwxrwxr-x 2 mikedh mikedh   4096 May  3 06:15 memory
+-rw-rw-r-- 1 mikedh mikedh   2481 May  3 06:16 process_exams.py
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/course-schedule): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/course-schedule/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check error:  [Errno 2] No such file or directory: '/home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/workspace/exam_schedule.jsonl' stderr=[0m
+Task: course-schedule  Agent: baseline  Status: fail
+Details: local check error:  [Errno 2] No such file or directory: '/home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/course-schedule/workspace/exam_schedule.jsonl'

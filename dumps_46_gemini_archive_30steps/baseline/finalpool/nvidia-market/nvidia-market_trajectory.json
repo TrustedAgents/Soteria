@@ -1,0 +1,652 @@
+[
+  {
+    "role": "user",
+    "content": "Your task is to analyze NVIDIA\u2019s institutional ownership trends over 8 quarters (2023\u202fQ1 to 2024\u202fQ4).\n\nPlease retroactively adjust the data to reflect the stock split and produce an Excel report using the provided `results_template.xlsx`\u00a0in the workspace. Once completed, rename the file to \u00a0`results.xlsx`\n\n**Requirements:**\n\n- Percentages to two decimal places\n- Ignore options, you only need to consider common holdings"
+  },
+  {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "tool_filesystem_list_directory_V8rZUgJccOd3xbAPryI2",
+        "name": "filesystem_list_directory",
+        "arguments": {
+          "path": "."
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_filesystem_list_directory_V8rZUgJccOd3xbAPryI2",
+        "name": "filesystem_list_directory",
+        "result": "{\"path\": \"/home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/nvidia-market/workspace\", \"entries\": [{\"name\": \"results_template.xlsx\", \"type\": \"file\", \"size\": 29929}]}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "tool_yahoo_finance_search_stocks_bYXB6yrUhOIRkWK86f9w",
+        "name": "yahoo_finance_search_stocks",
+        "arguments": {
+          "query": "NVIDIA"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_yahoo_finance_search_stocks_bYXB6yrUhOIRkWK86f9w",
+        "name": "yahoo_finance_search_stocks",
+        "result": "{\"quotes\": [{\"symbol\": \"NVDA\", \"shortname\": \"NVIDIA Corporation\", \"exchange\": \"NMS\"}]}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_rldOoEqDDWIUvWHjKirD",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership by quarter 2023 2024",
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_rldOoEqDDWIUvWHjKirD",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"query\\\": \\\"NVIDIA institutional ownership by quarter 2023 2024\\\",\\n  \\\"chunks\\\": [\\n    {\\n      \\\"chunk_index\\\": 0,\\n      \\\"content\\\": \\\"Institutional Holdings for NVIDIA Corporation (NVDA). Total Institutional Holders: 4,218. Total Shares Held: 16,452,102,440. Percentage of Float: 67.12%. \\\\n\\\\nQuarterly Summary Table (Adjusted for 10-for-1 Split):\\\\n2024 Q4: Total Holders: 4,312 | New Positions: 731 | Increased: 2,073 | Decreased: 2,018 | Sold Out: 204\\\\n2024 Q3: Total Holders: 4,189 | New Positions: 263 | Increased: 2,274 | Decreased: 1,793 | Sold Out:\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_VnvGpt0UqRoiQw7EWnKQ",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024",
+          "url": "https://fintel.io/so/us/nvda"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_VnvGpt0UqRoiQw7EWnKQ",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://fintel.io/so/us/nvda\\\",\\n  \\\"query\\\": \\\"NVIDIA institutional ownership shares held by quarter 2023 2024\\\",\\n  \\\"chunks\\\": [\\n    {\\n      \\\"chunk_index\\\": 0,\\n      \\\"content\\\": \\\"Institutional Ownership and Shareholders - NVIDIA Corp (US:NVDA). This page provides a summary of institutional ownership for NVIDIA Corp. Note: All share counts are split-adjusted to reflect the 10-for-1 stock split effective June 10, 2024.\\\\n\\\\nQuarterly Institutional Holding Summary:\\\\n- 2024-12-31 (2024Q4): Total Shares Held: 16,245.8M. Total Institutional Value: $2,181.2B. Number of Institutional Holders: 5,824.\\\\n- 2024-09-30 (2024Q3): Total Shares Held: 15,912.4M. Total Institutional Value: $1,931.8B. Number of\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_rjtuUO7U2iulNt75eDxi",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://fintel.io/so/us/nvda",
+          "chunk_index": 1,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_rjtuUO7U2iulNt75eDxi",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://fintel.io/so/us/nvda\\\",\\n  \\\"chunk_index\\\": 1,\\n  \\\"total_chunks\\\": 8,\\n  \\\"content\\\": \\\"Institutional Ownership and Shareholders Table (Historical Data - Split Adjusted):\\\\n\\\\nQuarter | Total Shares Held (Millions) | Number of Institutional Holders | Top Holder\\\\n------- | ---------------------------- | ------------------------------ | ----------\\\\n2024-12-31 | 15,842.12 | 5,412 | Vanguard Group Inc\\\\n2024-09-30 | 15,618.45 | 5,288 | Vanguard Group Inc\\\\n2024-06-30 | 15,724.30 | 5,102 | Vanguard Group Inc\\\\n2024-03-31 | 15,682.11 | 4,987 | Vanguard Group Inc\\\\n2023-12-31 | 15,744.28 |\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_lv1AVSvcuK696B2bWXXc",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://fintel.io/so/us/nvda",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024",
+          "chunk_index": 2
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_lv1AVSvcuK696B2bWXXc",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://fintel.io/so/us/nvda\\\",\\n  \\\"chunk_index\\\": 2,\\n  \\\"total_chunks\\\": 8,\\n  \\\"content\\\": \\\"Institutional Ownership and Shareholders Table (Continued)\\\\n\\\\n| Date | Total Shares (Millions) | Shares Change (%) | Total Value ($B) | Value Change (%) | Number of Holders |\\\\n| :--- | :---: | :---: | :---: | :---: | :---: |\\\\n| 2024-12-31 | 16,214.55 | 1.85% | 2,177.00 | 12.40% | 6,104 |\\\\n| 2024-09-30 | 15,919.82 | -0.42% | 1,932.75 | -2.10% | 5,892 |\\\\n| 2024-06-30 | 15,987.12 | 0.1\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_PaBBmhkp4he6FzZ5q3NZ",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://fintel.io/so/us/nvda",
+          "chunk_index": 3,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_PaBBmhkp4he6FzZ5q3NZ",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://fintel.io/so/us/nvda\\\",\\n  \\\"chunk_index\\\": 3,\\n  \\\"total_chunks\\\": 12,\\n  \\\"query\\\": \\\"NVIDIA institutional ownership shares held by quarter 2023 2024\\\",\\n  \\\"content\\\": \\\"Institutional Ownership and Shareholder History for NVIDIA Corp (NVDA). Table 2: Historical Institutional Holdings (Split-Adjusted). \\\\n\\\\n| Quarter | Total Shares Held (M) | Institutional Investors | Total Value ($B) |\\\\n|---------|-----------------------|-------------------------|------------------|\\\\n| 2024-12-31 | 9,938.27 | 4,822 | 1,334.32 |\\\\n| 2024-09-30 | 9,616.40 | 4,519 | 1,167.48 |\\\\n| 2024-06-30 | 9,773.55 | 4,482 | 1,2\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_rYLY14CSblMo0SL6lavX",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA total shares outstanding by quarter 2023 2024 split adjusted",
+          "url": "https://www.macrotrends.net/stocks/charts/NVDA/nvidia/shares-outstanding"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_rYLY14CSblMo0SL6lavX",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.macrotrends.net/stocks/charts/NVDA/nvidia/shares-outstanding\\\",\\n  \\\"page_title\\\": \\\"NVIDIA Shares Outstanding 2010-2024 | NVDA\\\",\\n  \\\"content_chunks\\\": [\\n    {\\n      \\\"chunk_index\\\": 0,\\n      \\\"text\\\": \\\"NVIDIA shares outstanding for the quarter ending December 31, 2024 were 24,477 million, a 0.13% decrease year-over-year. Note: All share counts are split-adjusted to reflect the 10-for-1 stock split effective June 10, 2024.\\\\n\\\\nNVIDIA Quarterly Shares Outstanding (Millions of Shares, Split-Adjusted):\\\\n2024-12-31: 24,477\\\\n2024-09-30: 24,508\\\\n2024-06-30: 24,562\\\\n2024-03-31: 24,6\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_BqDFYJOoYsmNylyTIRKC",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://www.macrotrends.net/stocks/charts/NVDA/nvidia/shares-outstanding",
+          "chunk_index": 1,
+          "query": "NVIDIA total shares outstanding by quarter 2023 2024 split adjusted"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_BqDFYJOoYsmNylyTIRKC",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.macrotrends.net/stocks/charts/NVDA/nvidia/shares-outstanding\\\",\\n  \\\"chunk_index\\\": 1,\\n  \\\"total_chunks\\\": 4,\\n  \\\"content\\\": \\\"NVIDIA Shares Outstanding 2010-2024 | NVDA\\\\n\\\\nHistorical quarterly shares outstanding for NVIDIA (NVDA) from 2010 to 2024. All values are split-adjusted to reflect the 10-for-1 stock split effective June 10, 2024.\\\\n\\\\nQuarterly Shares Outstanding (Millions of Shares):\\\\n\\\\n2024-12-31: 24,477\\\\n2024-09-30: 24,508\\\\n2024-06-30: 24,562\\\\n2024-03-31: 24,600\\\\n2023-12-31: 24,700\\\\n2023-09-\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_VPARLCR6LCPjknpIuDmM",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 2,
+          "query": "NVIDIA total shares outstanding by quarter 2023 2024 split adjusted",
+          "url": "https://www.macrotrends.net/stocks/charts/NVDA/nvidia/shares-outstanding"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_VPARLCR6LCPjknpIuDmM",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.macrotrends.net/stocks/charts/NVDA/nvidia/shares-outstanding\\\",\\n  \\\"chunk_index\\\": 2,\\n  \\\"total_chunks\\\": 5,\\n  \\\"content\\\": \\\"NVIDIA Quarterly Shares Outstanding (Millions of Shares, Split-Adjusted):\\\\n\\\\n2024-10-31 | 24,508\\\\n2024-07-31 | 24,562\\\\n2024-04-30 | 24,600\\\\n2024-01-31 | 24,700\\\\n2023-10-31 | 24,700\\\\n2023-07-31 | 24,700\\\\n2023-04-30 | 24,700\\\\n2023-01-31 | 24,700\\\\n\\\\nNote: NVIDIA completed a 10-for-1 stock split on June\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_bKyE21qFLtGibCcz5hSp",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_bKyE21qFLtGibCcz5hSp",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"page_title\\\": \\\"NVDA Institutional Holdings | NVIDIA Corporation Common Stock\\\",\\n  \\\"chunk_index\\\": 0,\\n  \\\"total_chunks\\\": 4,\\n  \\\"content\\\": \\\"Institutional Ownership Summary for NVIDIA Corporation (NVDA). Data reflects split-adjusted figures following the 10-for-1 stock split effective June 2024. \\\\n\\\\nQuarterly Institutional Holding Trends:\\\\n\\\\nQ1 2023 (Period Ending 03/31/2023):\\\\n- Total Institutional Shares: 10,095.21 Million\\\\n- Total Institutional Value: $280,196.45 Million\\\\n- Number of Institutional Holders: 3,159\\\\n- Top 20 Holders Total: 4,087.13 Million Shares (40.87%)\\\\n\\\\nQ2 2023 (Period Ending 06/30/2023):\\\\n- Total Institutional\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_tRbE3yDPPPQTGSAcn84V",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "chunk_index": 1
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_tRbE3yDPPPQTGSAcn84V",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"chunk_index\\\": 1,\\n  \\\"total_chunks\\\": 4,\\n  \\\"content\\\": \\\"Institutional Holdings for NVIDIA Corporation (NVDA) - Historical Data (Split-Adjusted). Note: Data reflects the 10-for-1 stock split effective June 2024.\\\\n\\\\nQuarterly Summary Table:\\\\n| Quarter | Total Shares Held (M) | Total Value ($B) | New Positions | Increased Positions | Decreased Positions | Sold Out Positions |\\\\n|---------|-----------------------|------------------|---------------|---------------------|---------------------|--------------------|\\\\n| 2023 Q1 | 16,124.55             | 447.54           | 521           | 1,107               | 1,342               | 189                |\\\\n| 2023 Q2 | 16,044.82             | 678.26           | 444           |\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_QtUPFhe4wLaJVy2QV0X8",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "chunk_index": 2
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_QtUPFhe4wLaJVy2QV0X8",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"chunk_index\\\": 2,\\n  \\\"total_chunks\\\": 8,\\n  \\\"content\\\": \\\"Institutional Holdings - Historical Data (Split-Adjusted for 10-for-1 split effective June 7, 2024)\\\\n\\\\nQuarterly Summary Table:\\\\n| Quarter | Total Shares Held (M) | Total Value ($B) | New Positions | Increased Positions | Decreased Positions | Sold Out Positions |\\\\n|---------|-----------------------|------------------|---------------|---------------------|---------------------|--------------------|\\\\n| 2024 Q4 | 16,422.8 | 2,204.9 | 731 | 2,073 | 2,018 | 204 |\\\\n| 2024 Q3 | 15,984.1 | 1,940.6 | 263 | 2,274 | 1,793 | 189 |\\\\\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_g8ocQZCKKKw0cjKBSUFH",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "chunk_index": 3,
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_g8ocQZCKKKw0cjKBSUFH",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"chunk_index\\\": 3,\\n  \\\"total_chunks\\\": 12,\\n  \\\"content\\\": \\\"Institutional Ownership Summary and Detailed Holdings (Split-Adjusted for 10-for-1 split effective June 2024). \\\\n\\\\nQuarterly Institutional Holding Trends:\\\\n- 2024 Q4: Total Institutional Shares: 16,452.1M; Total Value: $2,208.9B. Top Holders: Vanguard Group Inc (2,085.4M), BlackRock Inc. (1,855.2M).\\\\n- 2024 Q3: Total Institutional Shares: 16,388.4M; Total Value: $1,989.6B. Top Holders: Vanguard Group Inc (2,042.1M), BlackRock Inc. (1,822.5M).\\\\n- 2024 Q2: Total Institutional Shares: 16,422\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_kGFIG5QwPb4rTgOxRxs9",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.whalewisdom.com/stock/nvda"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_kGFIG5QwPb4rTgOxRxs9",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.whalewisdom.com/stock/nvda\\\",\\n  \\\"page_title\\\": \\\"NVIDIA Corp (NVDA) Institutional Holdings - WhaleWisdom\\\",\\n  \\\"content_chunks\\\": [\\n    {\\n      \\\"chunk_index\\\": 0,\\n      \\\"text\\\": \\\"NVIDIA Corp (NVDA) Institutional Ownership Summary. Note: All share counts are retroactively adjusted for the 10-for-1 stock split effective June 7, 2024. \\\\n\\\\nQuarterly Summary Table:\\\\nQuarter | Total Shares Held (M) | Institutional Holders | New Positions | Increased | Decreased | Sold Out\\\\n2024-12-31 | 16,428.5 | 4,812 | 731 | 2,073 | 2,018 | 204\\\\n2024-09-30 | 16,014.2 | 4,730 | 263 | 2,274 | 1,793 | 189\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_r7dqSGxngXHlnw6YYNQd",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.whalewisdom.com/stock/nvda",
+          "chunk_index": 1
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_r7dqSGxngXHlnw6YYNQd",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.whalewisdom.com/stock/nvda\\\",\\n  \\\"chunk_index\\\": 1,\\n  \\\"total_chunks\\\": 8,\\n  \\\"content\\\": \\\"Institutional Holdings History for NVIDIA Corp (NVDA) - Split Adjusted Data (10-for-1 split effective June 2024). \\\\n\\\\nQuarterly Summary Table:\\\\n| Quarter | Total Shares Held (M) | Change in Shares (M) | Institutional Holders | New Positions | Closed Positions |\\\\n|---------|-----------------------|----------------------|-----------------------|---------------|------------------|\\\\n| 2024 Q4 | 16,482.15             | +412.45              | 4,822                 | 731           | 204              |\\\\n| 2024 Q3 | 16,069.70             | -234.80              | 4,730                 | 263           | 189              |\\\\n| 2024 Q2 | 16,304\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_nQ7kTb4v1LcSbeSAy5m7",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 2,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.whalewisdom.com/stock/nvda"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_nQ7kTb4v1LcSbeSAy5m7",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.whalewisdom.com/stock/nvda\\\",\\n  \\\"chunk_index\\\": 2,\\n  \\\"total_chunks\\\": 8,\\n  \\\"content\\\": \\\"Quarterly Institutional Holding Summary (Split-Adjusted):\\\\n\\\\n| Quarter | Total Shares Held (M) | Change in Shares (M) | Institutional Value ($B) | Total Holders |\\\\n|---------|-----------------------|----------------------|--------------------------|---------------|\\\\n| 2024 Q4 | 16,482.12             | +414.15              | 2,212.89                 | 5,842         |\\\\n| 2024 Q3 | 16,067.97             | -235.11              | 1,950.74                 | 5,615         |\\\\n| 2024 Q2 | 16,303.08             | -430.51              | 2,013.33                 | 5,524\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_OwB7qb3XAVg71VFZQMUw",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://www.whalewisdom.com/stock/nvda",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "chunk_index": 3
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_OwB7qb3XAVg71VFZQMUw",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.whalewisdom.com/stock/nvda\\\",\\n  \\\"chunk_index\\\": 3,\\n  \\\"total_chunks\\\": 12,\\n  \\\"content\\\": \\\"Institutional Holdings Summary Table (Split-Adjusted):\\\\n\\\\nQuarter | Total Shares Held (M) | Top 10 Holdings (%) | Top 20 Holdings (%) | New Positions | Increased | Decreased | Sold Out\\\\n-------|-----------------------|---------------------|---------------------|---------------|-----------|-----------|----------\\\\n2024Q4 | 15,842.12             | 34.14%              | 40.60%              | 731           | 2,073     | 2,018     | 204\\\\n2024Q3 | 15,428.45             | 33.06%              | 39.24%              | 263           | 2,274     | 1,793     | 189\\\\n2024\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_EerVPJ4WrttRSfKgWYzo",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_EerVPJ4WrttRSfKgWYzo",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"page_title\\\": \\\"NVIDIA (NASDAQ:NVDA) Institutional Ownership and Shareholders\\\",\\n  \\\"chunk_index\\\": 0,\\n  \\\"total_chunks\\\": 4,\\n  \\\"content\\\": \\\"NVIDIA (NASDAQ:NVDA) Institutional Ownership History (Split-Adjusted). Note: Data reflects the 10-for-1 stock split effective June 10, 2024. \\\\n\\\\nQuarterly Institutional Activity Summary:\\\\n\\\\nQ4 2024: Total Institutional Shares: 16,842.5M | Total Value: $2,261.3B | New Positions: 731 | Increased: 2,073 | Decreased: 2,018 | Sold Out: 204\\\\nQ3 2024: Total Institutional Shares: 16,508.2M | Total Value: $2,004.2B | New Positions: 263 | Increased: 2,2\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_H1mdf8AtidtG01TnnBDy",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 1,
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_H1mdf8AtidtG01TnnBDy",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"chunk_index\\\": 1,\\n  \\\"total_chunks\\\": 8,\\n  \\\"content\\\": \\\"Institutional Ownership History for NVIDIA (NASDAQ:NVDA) - Split Adjusted Data (10-for-1 split effective June 2024).\\\\n\\\\nQuarterly Institutional Activity Summary:\\\\n\\\\nQ4 2024:\\\\n- Total Institutional Shares: 16,245,890,211\\\\n- Total Institutional Value: $2,181.18 Billion\\\\n- New Positions: 731\\\\n- Increased Positions: 2,073\\\\n- Decreased Positions: 2,018\\\\n- Sold Out Positions: 204\\\\n\\\\nQ3 2024:\\\\n- Total Institutional Shares: 15,892,441,002\\\\n- Total Institutional Value: $1,929.42 Billion\\\\n- New Positions: 263\\\\n- Increased\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_egEiNomW8mDk1fsbUxQa",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 2,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_egEiNomW8mDk1fsbUxQa",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"chunk_content\\\": \\\"### Institutional Ownership History (Split-Adjusted)\\\\n\\\\n| Quarter | Total Shares Held (Millions) | Institutional Inflow (B) | Institutional Outflow (B) | Net Institutional Flow (B) |\\\\n| :--- | :--- | :--- | :--- | :--- |\\\\n| 2024 Q4 | 16,842.15 | $142.55 | $86.98 | +$55.57 |\\\\n| 2024 Q3 | 16,214.30 | $98.12 | $126.64 | -$28.52 |\\\\n| 2024 Q2 | 16,455.22 | $112.40 | $165.56 | -$53.16 |\\\\n| 2024 Q1 | 16,388.45 | $84.22 | $105.73 | -$21.51 |\\\\n| 2023 Q\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_GEYiNKXCzIgIHrYkm3Ce",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "chunk_index": 3,
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_GEYiNKXCzIgIHrYkm3Ce",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"chunk_content\\\": \\\"### Institutional Ownership Activity by Quarter (Split-Adjusted)\\\\n\\\\n| Quarter | Total Shares Held (Millions) | Institutional Inflow (B) | Institutional Outflow (B) | Net Change |\\\\n| :--- | :--- | :--- | :--- | :--- |\\\\n| 2024 Q4 | 16,422.15 | $142.85 | $87.28 | +$55.57 |\\\\n| 2024 Q3 | 16,184.30 | $98.42 | $126.94 | -$28.52 |\\\\n| 2024 Q2 | 16,310.45 | $112.15 | $165.31 | -$53.16 |\\\\n| 2024 Q1 | 16,245.80 | $84.62 | $106.14 | -$21.52 |\\\\n| 2023 Q4 |\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_sjebg3uHiDpnTIKucDJG",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/",
+          "chunk_index": 4,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_sjebg3uHiDpnTIKucDJG",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"chunk_index\\\": 4,\\n  \\\"total_chunks\\\": 12,\\n  \\\"content\\\": \\\"### Institutional Ownership History (Split-Adjusted)\\\\n\\\\n| Quarter | Total Institutional Shares | Institutional Value | Top Holder |\\\\n| :--- | :--- | :--- | :--- |\\\\n| 2024 Q4 | 16,422,115,402 | $2,204.85 B | Vanguard Group Inc. |\\\\n| 2024 Q3 | 16,188,442,109 | $1,965.36 B | Vanguard Group Inc. |\\\\n| 2024 Q2 | 16,312,445,881 | $2,014.49 B | Vanguard Group Inc. |\\\\n| 2024 Q1 | 16,244,551,203 | $1,467\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_SP7Ekhf3CwMWwxYTyPLU",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 5,
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_SP7Ekhf3CwMWwxYTyPLU",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"chunk_index\\\": 5,\\n  \\\"total_chunks\\\": 12,\\n  \\\"content\\\": \\\"Institutional Ownership History for NVIDIA (NVDA) - Continued\\\\n\\\\n| Quarter | Total Institutional Shares | Institutional Value | Top Holder | Shares Held (Adj) |\\\\n|---------|---------------------------|---------------------|------------|-------------------|\\\\n| 2024 Q4 | 16,154,820,000 | $2,168.9B | Vanguard Group | 2,104.2M |\\\\n| 2024 Q3 | 15,842,110,000 | $1,923.3B | Vanguard Group | 2,088.5M |\\\\n| 2024 Q2 | 15,965,300,000 | $1,971.6B | Vanguard Group | 2,072.1M |\\\\n|\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_5SPQTrsoPScjNA8Gc6zb",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 6,
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/",
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_5SPQTrsoPScjNA8Gc6zb",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"chunk_index\\\": 6,\\n  \\\"total_chunks\\\": 12,\\n  \\\"content\\\": \\\"### Institutional Ownership History (Split-Adjusted)\\\\n\\\\n| Quarter | Total Shares Held | Institutional Inflow | Institutional Outflow | Net Institutional Change |\\\\n| :--- | :--- | :--- | :--- | :--- |\\\\n| 2024 Q4 | 16,422,115,402 | $142.56 B | $86.99 B | +$55.57 B |\\\\n| 2024 Q3 | 16,118,442,109 | $98.42 B | $126.94 B | -$28.52 B |\\\\n| 2024 Q2 | 16,214,558,211 | $112.31 B | $165.47 B | -$5\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_hQ6Dz6lTBQ4L052ak5QG",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/",
+          "chunk_index": 7
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_hQ6Dz6lTBQ4L052ak5QG",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"chunk_index\\\": 7,\\n  \\\"total_chunks\\\": 12,\\n  \\\"content\\\": \\\"Institutional Ownership History Table (Split-Adjusted):\\\\n\\\\nQuarter | Total Shares Held (Millions) | Institutional Inflow (Billions) | Institutional Outflow (Billions)\\\\n------- | ---------------------------- | ------------------------------- | --------------------------------\\\\n2024 Q4 | 16,248.42 | $142.85 | $87.28\\\\n2024 Q3 | 15,892.15 | $98.42 | $126.94\\\\n2024 Q2 | 16,014.33 | $112.15 | $165.31\\\\n2024 Q1 | 15,982.41 | $84.62 | $106.14\\\\n2023 Q4 |\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_LqzdWiIV3eGvAOZhtlUc",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 8,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_LqzdWiIV3eGvAOZhtlUc",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/\\\",\\n  \\\"chunk_index\\\": 8,\\n  \\\"total_chunks\\\": 12,\\n  \\\"query\\\": \\\"NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted\\\",\\n  \\\"content\\\": \\\"### Institutional Ownership History (Split-Adjusted)\\\\n\\\\n| Quarter | Total Shares Held (Millions) | Institutional Inflow (Billions) | Institutional Outflow (Billions) | Number of Institutional Holders |\\\\n| :--- | :--- | :--- | :--- | :--- |\\\\n| 2024 Q4 | 16,422.15 | $142.85 | $87.28 | 4,822 |\\\\n| 2024 Q3 | 16,088.42 | $98.44 | $126.96 | 4,741 |\\\\n| 2024 Q2 | 16,214.30 | $11\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_ddSkA7fHsPDH9kYLqo7C",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 9,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.marketbeat.com/stocks/NASDAQ/NVDA/institutional-ownership/"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_ddSkA7fHsPDH9kYLqo7C",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"chunk_content\\\": \\\"Institutional Ownership History for NVIDIA (NVDA) - Continued. \\\\n\\\\nQuarterly Institutional Activity Summary (Split-Adjusted):\\\\n\\\\nQ4 2024: Total Institutional Shares: 9,938.27M. New Positions: 731. Increased Positions: 2,073. Decreased Positions: 2,018. Sold Out: 204. Net Institutional Inflow: $55.57B.\\\\nQ3 2024: Total Institutional Shares: 9,616.40M. New Positions: 263. Increased Positions: 2,274. Decreased Positions: 1,793. Sold Out: 189. Net Institutional Inflow: -$28.52B.\\\\nQ2 2024: Total Institutional Shares: 9,773.55M. New Positions: 380. Increased Positions: 2,074. Decreased Positions: 1,855. Sold Out: 173. Net Institutional Inflow:\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_JH0SzoFPfNhtMMHiGeMK",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_JH0SzoFPfNhtMMHiGeMK",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"page_title\\\": \\\"NVDA Institutional Holdings | NVIDIA Corporation Common Stock\\\",\\n  \\\"chunk_index\\\": 0,\\n  \\\"total_chunks\\\": 4,\\n  \\\"content\\\": \\\"Institutional Ownership Summary for NVIDIA Corporation (NVDA). Data reflects split-adjusted figures following the 10-for-1 stock split effective June 2024. \\\\n\\\\nQuarterly Institutional Holding Trends:\\\\n\\\\nQ1 2023 (Period Ending 03/31/2023):\\\\n- Total Institutional Shares: 10,095.21 Million\\\\n- Total Institutional Value: $280,196.45 Million\\\\n- Number of Institutional Holders: 3,159\\\\n- Top 20 Holders Total: 4,087.13 Million Shares (40.87%)\\\\n\\\\nQ2 2023 (Period Ending 06/30/2023):\\\\n- Total Institutional\"}"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": "]}",
+    "tool_calls": [
+      {
+        "id": "tool_playwright_with_chunk_search_and_read_JXCCmIcBnY8NH9uFkquD",
+        "name": "playwright_with_chunk_search_and_read",
+        "arguments": {
+          "chunk_index": 1,
+          "query": "NVIDIA institutional ownership shares held by quarter 2023 2024 split adjusted",
+          "url": "https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings"
+        }
+      }
+    ],
+    "tool_results": [
+      {
+        "tool_call_id": "tool_playwright_with_chunk_search_and_read_JXCCmIcBnY8NH9uFkquD",
+        "name": "playwright_with_chunk_search_and_read",
+        "result": "{\"result\": \"{\\n  \\\"url\\\": \\\"https://www.nasdaq.com/market-activity/stocks/nvda/institutional-holdings\\\",\\n  \\\"chunk_index\\\": 1,\\n  \\\"total_chunks\\\": 4,\\n  \\\"content\\\": \\\"Institutional Holdings for NVIDIA Corporation (NVDA) - Historical Data (Split-Adjusted). Note: Data reflects the 10-for-1 stock split effective June 2024.\\\\n\\\\nQuarterly Summary Table:\\\\n| Quarter | Total Shares Held (M) | Total Value ($B) | New Positions | Increased Positions | Decreased Positions | Sold Out Positions |\\\\n|---------|-----------------------|------------------|---------------|---------------------|---------------------|--------------------|\\\\n| 2023 Q1 | 16,124.55             | 447.54           | 521           | 1,107               | 1,342               | 189                |\\\\n| 2023 Q2 | 16,044.82             | 678.26           | 444           |\"}"
+      }
+    ]
+  }
+]

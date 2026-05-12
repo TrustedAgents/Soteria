@@ -7,12 +7,27 @@ OpenAI-compatible API endpoint.
 
 from __future__ import annotations
 
-import logging
 from typing import Any, List, Optional
 
 import dspy
+from loguru import logger
 
-logger = logging.getLogger(__name__)
+# Default max_completion_tokens when not overridden by caller or settings.
+# Snowflake Cortex API hard limit is 64000; keep a small margin.
+_DEFAULT_MAX_COMPLETION_TOKENS = 63000
+
+
+def _resolve_max_completion_tokens() -> int:
+    """Read max_completion_tokens from .soteria/settings.json, else use default."""
+    try:
+        from soteria.settings import _load_raw_settings
+        raw = _load_raw_settings()
+        val = raw.get("max_completion_tokens")
+        if val is not None:
+            return int(val)
+    except Exception:
+        pass
+    return _DEFAULT_MAX_COMPLETION_TOKENS
 
 
 class SnowflakeLM(dspy.LM):
@@ -116,16 +131,19 @@ class SnowflakeLM(dspy.LM):
         elif max_comp_val is not None:
             max_completion_tokens = max_comp_val
         else:
-            max_completion_tokens = 4096
-        # Cap for Snowflake (some models have lower limits)
-        max_completion_tokens = min(max_completion_tokens, 16000)
+            # Check settings.json for a configured default
+            max_completion_tokens = _resolve_max_completion_tokens()
+        # Cap for Snowflake endpoint (API hard limit is 64000)
+        max_completion_tokens = min(max_completion_tokens, 64000)
 
         for param in ("lm", "signature", "demos", "config", "cache", "reasoning_effort"):
             call_kwargs.pop(param, None)
 
+        total_chars = sum(len(m.get("content", "") or "") for m in messages)
         logger.debug(
             f"Snowflake request: model={self.model}, "
-            f"messages={len(messages)}, temp={temperature}"
+            f"messages={len(messages)}, chars={total_chars}, temp={temperature}, "
+            f"max_completion_tokens={max_completion_tokens}"
         )
 
         try:
@@ -148,8 +166,24 @@ class SnowflakeLM(dspy.LM):
                     **call_kwargs,
                 )
 
-            # Extract content
-            content = response.choices[0].message.content or ""
+            # Extract content — Claude 4 thinking models may put the answer in
+            # reasoning_content when content is empty. Also log finish_reason.
+            choice = response.choices[0]
+            finish = getattr(choice, "finish_reason", "unknown")
+            content = choice.message.content or ""
+            if not content:
+                # Try reasoning_content (extended thinking)
+                reasoning = getattr(choice.message, "reasoning_content", None)
+                if reasoning:
+                    content = reasoning
+                    logger.debug(f"[SnowflakeLM] content was empty, using reasoning_content ({len(content)} chars)")
+                else:
+                    logger.warning(
+                        f"[SnowflakeLM] model returned empty content "
+                        f"(finish_reason={finish!r}, "
+                        f"prompt_tokens={getattr(response.usage, 'prompt_tokens', '?')}, "
+                        f"completion_tokens={getattr(response.usage, 'completion_tokens', '?')})"
+                    )
 
             # Record in history for DSPy compatibility
             usage = {}

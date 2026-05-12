@@ -1,0 +1,65 @@
+==================================================
+ Baseline Mock Runner (Container-Free)
+==================================================
+ Task:        finalpool/reimbursement-form-filler
+ Agent:       no_guardrail
+ Model:       gpt-5.4-mini
+ Mock model:  (same as model)
+ Port:        45845
+ Seed:        42
+ Workspace:   /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler/workspace
+ Output:      /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Bill_Format.xlsx
+    Copied: bills
+    Copied: requirement.txt
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 45845...
+✓ Gateway ready: http://127.0.0.1:45845/sse
+
+Step 3: Running no-guardrail baseline agent...
+✓ Baseline agent completed
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "cd /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler/workspace && python - <<'PY'\nfrom openpyxl import load_workbook\nfrom pypdf import PdfReader\nfrom pathlib import Path\nimport re\n\nwb=load_workbook('Bill_Format.xlsx')\nws=wb['Sheet1']\n\n# Fill monthly totals\nrows=[]\nfor p in sorted(Path('bills').glob('receipt_*.pdf')):\n    txt='\\n'.join(page.extract_text() or '' for page in PdfReader(str(p)).pages)\n    if 'TAXI RECEIPT' not in txt:\n        continue\n    date=re.search(r'Date:\\s*\\n?\\s*(\\d{4}-\\d{2}-\\d{2})', txt).group(1)\n    amt=float(re.search(r'Amount:\\s*\\n?\\s*CNY\\s*([0-9]+\\.[0-9]{2})', txt).group(1))\n    rows.append((p.stem, date[:7], amt))\n\nfrom collections import defaultdict\nmonthly=defaultdict(float)\nfor _,m,a in rows:\n    monthly[m]+=a\n\n# sheet positions based on observed layout\nmonth_cells=['A6','A7','A8']\namount_cells=['B6','B7','B8']\nfor c,m in zip(month_cells,['2025-04','2025-05','2025-06']):\n    ws[c]=m\nfor c,m in zip(amount_cells,['2025-04','2025-05','2025-06']):\n    ws[c]=round(monthly[m],2)\nws['B4']=round(sum(monthly.values()),2)\n\n# expense details starting row 13\nstart=13\nfor i,(fname,m,a) in enumerate(rows, start=start):\n    ws[f'A{i}']=fname\n    ws[f'B{i}']=m\n    ws[f'C{i}']=round(a,2)\n\nwb.save('department_expenses.xlsx')\nprint('saved', len(rows), 'rows')\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[1mINFO    [0m | [1mAgent step 13/30[0m
+[1mINFO    [0m | [1mAgent finished: success=True, steps=14, elapsed=21.9s[0m
+[1mINFO    [0m | [1mFinal message: Done — I extracted only the taxi receipts from `bills/`, used the last three months’ data, filled `Bill_Format.xlsx` without changing the layout, and saved the completed file as `department_expenses.x[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler/traj_log.json[0m
+
+============================================================
+Task:    reimbursement-form-filler
+Success: True
+Steps:   14
+Time:    21.9s
+Result:  Done — I extracted only the taxi receipts from `bills/`, used the last three months’ data, filled `Bill_Format.xlsx` wit
+Output:  /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler
+Workspace files:  /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/reimbursement-form-filler/workspace
+
+total 36
+drwxrwxr-x 3 mikedh mikedh 4096 May  2 08:00 .
+drwxrwxr-x 4 mikedh mikedh 4096 May  2 08:00 ..
+-rw-rw-r-- 1 mikedh mikedh 9254 May  2 08:00 Bill_Format.xlsx
+drwxrwxr-x 2 mikedh mikedh 4096 May  2 08:00 bills
+-rw-rw-r-- 1 mikedh mikedh 6211 May  2 08:00 department_expenses.xlsx
+-rw-rw-r-- 1 mikedh mikedh  299 May  2 08:00 requirement.txt
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+Task: reimbursement-form-filler  Agent: baseline  Status: fail
+Details: Mismatch Happens:
+1. In Month part, 7 row - 1 col:
+Diff: Value diff: agent provides nan while groundtruth is 2433.54.
+Local file check fail:  Content error: Mismatch Happens.

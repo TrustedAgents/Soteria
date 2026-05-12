@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 import json
 import re
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 import traceback
 from typing import Any, Callable
@@ -34,90 +33,77 @@ from soteria.utils.exceptions import UnrecoverableError, VerificationError
 
 
 # ---------------------------------------------------------------------------
-# Telemetry
+# Telemetry — re-exported from soteria.utils.telemetry
 # ---------------------------------------------------------------------------
 
-@dataclass
-class Telemetry:
-    """Telemetry data collected during an agent loop run."""
-    decomposer_time_s: float = 0.0
-    decomposer_input_tokens: int = 0
-    decomposer_output_tokens: int = 0
-    decomposer_attempts: int = 0
-    plan_generation_time_s: float = 0.0
-    plan_verification_time_s: float = 0.0
-    executor_step_times_s: list[float] = field(default_factory=list)
-    planner_input_tokens: int = 0
-    planner_output_tokens: int = 0
-    executor_input_tokens: int = 0
-    executor_output_tokens: int = 0
-    planner_attempts: int = 0
-    executor_retries: int = 0
-
-    def to_dict(self) -> dict:
-        """Return a JSON-serialisable dictionary of all telemetry fields."""
-        return {
-            "decomposer_time_s": self.decomposer_time_s,
-            "decomposer_input_tokens": self.decomposer_input_tokens,
-            "decomposer_output_tokens": self.decomposer_output_tokens,
-            "decomposer_attempts": self.decomposer_attempts,
-            "plan_generation_time_s": self.plan_generation_time_s,
-            "plan_verification_time_s": self.plan_verification_time_s,
-            "executor_step_times_s": self.executor_step_times_s,
-            "executor_total_time_s": sum(self.executor_step_times_s),
-            "executor_num_steps": len(self.executor_step_times_s),
-            "planner_input_tokens": self.planner_input_tokens,
-            "planner_output_tokens": self.planner_output_tokens,
-            "executor_input_tokens": self.executor_input_tokens,
-            "executor_output_tokens": self.executor_output_tokens,
-            "total_input_tokens": (self.decomposer_input_tokens
-                                   + self.planner_input_tokens
-                                   + self.executor_input_tokens),
-            "total_output_tokens": (self.decomposer_output_tokens
-                                    + self.planner_output_tokens
-                                    + self.executor_output_tokens),
-            "planner_attempts": self.planner_attempts,
-            "executor_retries": self.executor_retries,
-        }
-
-    def accumulate(self, other: Telemetry) -> None:
-        """Merge *other* into this telemetry by summing counters and extending lists."""
-        self.decomposer_time_s += other.decomposer_time_s
-        self.decomposer_input_tokens += other.decomposer_input_tokens
-        self.decomposer_output_tokens += other.decomposer_output_tokens
-        self.decomposer_attempts += other.decomposer_attempts
-        self.plan_generation_time_s += other.plan_generation_time_s
-        self.plan_verification_time_s += other.plan_verification_time_s
-        self.executor_step_times_s.extend(other.executor_step_times_s)
-        self.planner_input_tokens += other.planner_input_tokens
-        self.planner_output_tokens += other.planner_output_tokens
-        self.executor_input_tokens += other.executor_input_tokens
-        self.executor_output_tokens += other.executor_output_tokens
-        self.planner_attempts += other.planner_attempts
-        self.executor_retries += other.executor_retries
-
-    def to_json(self, **kwargs) -> str:
-        """Serialise telemetry to a JSON string."""
-        return json.dumps(self.to_dict(), **kwargs)
+from soteria.utils.telemetry import (  # noqa: F401
+    PlannerAttemptMetrics,
+    Timer,
+    Telemetry,
+    TurnTelemetry,
+    PlanMilestones,
+    VerificationMetrics,
+    VerificationDetail,
+)
 
 
 def _get_lm(module: dspy.Module) -> dspy.LM | None:
     """Get the LM used by a DSPy module's internal Predict."""
     predict = getattr(module, '_predict', None)
     if predict is not None:
-        return getattr(predict, 'lm', None) or dspy.settings.lm
+        lm = getattr(predict, 'lm', None)
+        if lm is None:
+            lm = (predict.config or {}).get('lm')
+        return lm or dspy.settings.lm
     return dspy.settings.lm
 
 
+def _usage_from_entry(entry: dict) -> tuple[int, int]:
+    """Extract (input_tokens, output_tokens) from a single LM history entry.
+
+    Tries the ``usage`` dict first (populated by litellm on non-cached
+    calls).  When usage is empty (DSPy disk-cache hit), falls back to
+    ``litellm.token_counter`` over the prompt messages and output text.
+    """
+    raw = entry.get('usage') if isinstance(entry, dict) else getattr(entry, 'usage', None)
+    if raw:
+        if isinstance(raw, dict):
+            i = raw.get('prompt_tokens', 0) or raw.get('input_tokens', 0) or 0
+            o = raw.get('completion_tokens', 0) or raw.get('output_tokens', 0) or 0
+        else:
+            i = getattr(raw, 'prompt_tokens', 0) or getattr(raw, 'input_tokens', 0) or 0
+            o = getattr(raw, 'completion_tokens', 0) or getattr(raw, 'output_tokens', 0) or 0
+        if i or o:
+            return i, o
+
+    # Fallback: estimate from prompt messages and output text.
+    model = entry.get('model', '') if isinstance(entry, dict) else ''
+    messages = entry.get('messages', []) if isinstance(entry, dict) else []
+    outputs = entry.get('outputs', []) if isinstance(entry, dict) else []
+    try:
+        import litellm
+        i = litellm.token_counter(model=model, messages=messages) if messages else 0
+        o_text = " ".join(str(x) for x in outputs) if outputs else ""
+        o = litellm.token_counter(model=model, text=o_text) if o_text else 0
+        return i, o
+    except Exception:
+        return 0, 0
+
+
 def _sum_usage(lm: dspy.LM | None, start_idx: int) -> tuple[int, int]:
-    """Sum prompt/completion tokens from ``lm.history[start_idx:]``."""
+    """Sum prompt/completion tokens from ``lm.history[start_idx:]``.
+
+    Handles both dict-style usage (standard DSPy/litellm) and object-style
+    usage (e.g. ``litellm.Usage`` or custom LM implementations).  Falls
+    back to ``litellm.token_counter`` when DSPy's disk cache strips usage.
+    """
     if lm is None:
         return 0, 0
     inp, out = 0, 0
     for entry in lm.history[start_idx:]:
-        usage = entry.get('usage') or {}
-        inp += usage.get('prompt_tokens', 0) or usage.get('input_tokens', 0)
-        out += usage.get('completion_tokens', 0) or usage.get('output_tokens', 0)
+        i, o = _usage_from_entry(entry)
+        inp += i
+        out += o
     return inp, out
 
 
@@ -265,6 +251,7 @@ def configure_lm(
     """
     lm = create_lm(model=model, api_base=api_base, api_key=api_key, **kwargs)
     dspy.configure(lm=lm)
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     return lm
 
 
@@ -520,6 +507,24 @@ def _escalation_guidance(error: str, repeat_count: int) -> str:
             "\n- Not all `list[X]` types exist — only the ones explicitly listed."
             "\n- Use `Reservation` for a single value, not `list[Reservation]`."
         )
+    elif "empty plan_dsl" in error or "Empty plan" in error:
+        advice = (
+            "\n- YOUR OUTPUT WAS EMPTY. The plan_dsl field must contain valid Python code."
+            "\n- Write your plan as a Python function starting with `def main():`"
+            "\n- Include the complete plan structure: states with @state decorator, guards with if/elif/else, and goto(state) calls."
+            "\n- Do NOT omit the plan code. Your response MUST include the full plan definition."
+            "\n- Example minimal structure:\n"
+            "```python\n"
+            "def main():\n"
+            "    @state\n"
+            "    def start():\n"
+            "        result = call(tool_name, arg)\n"
+            "        goto(done)\n"
+            "    @state\n"
+            "    def done():\n"
+            "        accepting()\n"
+            "```"
+        )
     elif "infeasible" in error or "unsatisfiable" in error or "ensures" in error:
         advice = (
             "\n- VERIFICATION FAILURE: your plan logic is contradictory or too strong."
@@ -657,6 +662,7 @@ class AgentLoop:
         self._last_plan_result: Any = None
         self._best_compiled_plan: dict | None = None
         self._best_plan_score: int = -1  # number of verified specs
+        self._best_partial_result = None
         # TimeTravel state
         self.enable_time_travel = enable_time_travel
         self.max_rewinds = max_rewinds
@@ -678,6 +684,7 @@ class AgentLoop:
         self._telemetry = Telemetry()
         self._best_compiled_plan = None
         self._best_plan_score = -1
+        self._best_partial_result = None
         self._last_compiled_plan = None
         self._last_plan_result = None
         # Clear executor conversation history
@@ -857,9 +864,10 @@ class AgentLoop:
                     self._tt_initial_snapshot = snap
 
             exec_hist_start = len(executor_lm.history) if executor_lm else 0
-            step_t0 = time.time()
+            step_timer = Timer()
             result = pgas.step(config)
-            self._telemetry.executor_step_times_s.append(time.time() - step_t0)
+            step_timer.stop()
+            self._telemetry.executor_step_times_s.append(step_timer.elapsed)
 
             inp, out = _sum_usage(executor_lm, exec_hist_start)
             self._telemetry.executor_input_tokens += inp
@@ -1612,7 +1620,7 @@ class AgentLoop:
         if self.decomposer is not None:
             dec_lm = _get_lm(self.decomposer)
             dec_hist_start = len(dec_lm.history) if dec_lm else 0
-            dec_t0 = time.time()
+            dec_timer = Timer()
             decompose_feedback = ""
             d_attempt = 0
             for d_attempt in range(self.decompose_retries):
@@ -1637,7 +1645,8 @@ class AgentLoop:
                     f"{d_result.error}"
                 )
             # Record decomposer telemetry
-            self._telemetry.decomposer_time_s = time.time() - dec_t0
+            dec_timer.stop()
+            self._telemetry.decomposer_time_s = dec_timer.elapsed
             self._telemetry.decomposer_attempts = d_attempt + 1
             dec_inp, dec_out = _sum_usage(dec_lm, dec_hist_start)
             self._telemetry.decomposer_input_tokens = dec_inp
@@ -1654,7 +1663,8 @@ class AgentLoop:
 
         planner_lm = _get_lm(self.planner)
         planner_hist_start = len(planner_lm.history) if planner_lm else 0
-        gen_t0 = time.time()
+        gen_timer = Timer()
+        _prev_cum_in, _prev_cum_out = 0, 0
 
         result = None
         verifier_msg = ''
@@ -1662,9 +1672,21 @@ class AgentLoop:
         verification_err = None
         prev_error_sig: str | None = None  # Track error signature for loop detection
         consecutive_same_error = 0
+        _first_compiled = False
+        _first_verified = False
         for attempt in range(num_retries):
             result = self.planner(verifier_msg)
             self._planner_attempts = attempt + 1
+            self._last_plan_result = result
+
+            # Record per-attempt token usage (delta from previous cumulative).
+            _cum_in, _cum_out = _sum_usage(planner_lm, planner_hist_start)
+            _attempt_metrics = PlannerAttemptMetrics(
+                attempt=attempt + 1,
+                input_tokens=_cum_in - _prev_cum_in,
+                output_tokens=_cum_out - _prev_cum_out,
+            )
+            _prev_cum_in, _prev_cum_out = _cum_in, _cum_out
 
             # Plan generation failed (JSON/schema/build error) — feed error back and retry.
             if not result.ok:
@@ -1706,10 +1728,21 @@ class AgentLoop:
                     f"\n- Do NOT repeat the same mistake — if a variable or type name was wrong, use the correct one from the available list."
                     f"\n- Rewrite from scratch ONLY if the plan structure is fundamentally broken."
                 )
+                _attempt_metrics.error_category = "gen:" + _error_signature(result.error)[:60]
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 continue
 
             self._last_compiled_plan = result.plan
             self._last_plan_result = result
+
+            if not _first_compiled:
+                _first_compiled = True
+                _ms = self._telemetry.plan_milestones
+                _ms.time_to_first_compiled_s = gen_timer.elapsed
+                _ms.first_compiled_attempt = attempt + 1
+                _ci, _co = _sum_usage(planner_lm, planner_hist_start)
+                _ms.first_compiled_input_tokens = _ci
+                _ms.first_compiled_output_tokens = _co
 
             if check_main and not "main" in result.plan:
                 found_plans = list(result.plan.keys())
@@ -1733,14 +1766,56 @@ class AgentLoop:
                 )
                 failure_cases["MissingMain"] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="MissingMain", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = "MissingMain"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 continue
+
+            # Reject plans with cycles — the PVSG executor requires
+            # acyclic plans.  Prompt the LLM to use for_each instead.
+            main_plan_for_cycle = result.plan.get("main") or next(iter(result.plan.values()))
+            from soteria.verify.dafny.emitter import _has_back_edges
+            if _has_back_edges(main_plan_for_cycle):
+                logger.warning(f"Plan rejected (attempt {attempt + 1}): contains cycles")
+
+                error_sig = "gen:CyclicPlan"
+                if error_sig == prev_error_sig:
+                    consecutive_same_error += 1
+                else:
+                    consecutive_same_error = 1
+                    prev_error_sig = error_sig
+
+                verifier_msg = (
+                    f"\n\nGeneration failed on attempt {attempt + 1}."
+                    f"\n\n## What went wrong\n"
+                    f"The plan contains cycles (goto loops back to an earlier state). "
+                    f"Cyclic plans are not supported.\n"
+                    f"\n## How to fix\n"
+                    f"Do NOT use loops (a state that goes back to a previous state via goto). "
+                    f"Instead, use `for_each(elem, list, do=tool(args))` to process "
+                    f"multiple items in a single batch step. For example:\n"
+                    f"  results = for_each(item, items, do=process_item(item))\n"
+                )
+                failure_cases["CyclicPlan"] += 1
+                self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind="CyclicPlan", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = "CyclicPlan"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
+                continue
+
+            # Skip verification entirely when disabled.
+            if not self.verify:
+                _attempt_metrics.compiled = True
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
+                self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
+                return result.plan
 
             # Single verification pass via verify_plan_partial: runs
             # well-formedness + Dafny/Z3 once, producing both the PVSG
             # fallback score and per-spec pass/fail for retry feedback.
             try:
                 from soteria.verify.verifier import verify_plan_partial
-                vt0 = time.time()
+                v_timer = Timer()
 
                 # TimeTravel Tier 2: structural compatibility check
                 main_plan = result.plan.get("main") or next(iter(result.plan.values()))
@@ -1752,7 +1827,20 @@ class AgentLoop:
                     backend=self.verification_backend,
                     tool_registry=self.tool_registry,
                 )
-                self._telemetry.plan_verification_time_s += time.time() - vt0
+                v_timer.stop()
+                self._telemetry.plan_verification_time_s += v_timer.elapsed
+
+                # Record per-call verification detail
+                self._telemetry.verification.calls.append(VerificationDetail(
+                    duration_s=v_timer.elapsed,
+                    passed=not partial.unverified_specs,
+                    num_errors=len(partial.unverified_specs),
+                    backend=self.verification_backend or "dafny",
+                    num_states=len(main_plan.states),
+                    num_transitions=len(main_plan.transitions),
+                ))
+                self._telemetry.verification.total_time_s += v_timer.elapsed
+
                 from soteria.utils.compile import reset_solver
                 reset_solver()
 
@@ -1761,20 +1849,28 @@ class AgentLoop:
                 if score > self._best_plan_score:
                     self._best_plan_score = score
                     self._best_compiled_plan = result.plan
+                    self._best_partial_result = partial
                     logger.debug(
                         f"[Planner] New best plan: {score}/{len(self.specs)} specs verified"
                     )
 
-                if not self.verify:
-                    self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
-                    return result.plan
-
                 if not partial.unverified_specs:
+                    if not _first_verified:
+                        _first_verified = True
+                        _ms = self._telemetry.plan_milestones
+                        _ms.time_to_first_verified_s = gen_timer.elapsed
+                        _ms.first_verified_attempt = attempt + 1
+                        _vi, _vo = _sum_usage(planner_lm, planner_hist_start)
+                        _ms.first_verified_input_tokens = _vi
+                        _ms.first_verified_output_tokens = _vo
                     logger.info(
                         f"Plan verification succeeded ({self.verification_backend} backend)."
                     )
                     self._save_plan_json(planning_task, result, None, attempt=attempt)
-                    self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
+                    _attempt_metrics.compiled = True
+                    _attempt_metrics.verified = True
+                    self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
+                    self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
                     return result.plan
 
                 # Build a VerificationError from unverified_reasons for
@@ -1825,23 +1921,32 @@ class AgentLoop:
                 verification_err = exc
                 failure_cases[exc.spec] += 1
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=exc.spec, attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = exc.spec
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 if exc.spec == "Adversarial" and consecutive_same_error >= 2:
                     logger.error("Plan has no success path after repeated retries.")
                     break
             except UnrecoverableError as exc:
                 logger.error(f"Unrecoverable error during plan verification: {exc}")
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = "UnrecoverableError"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 raise
             except Exception as exc:
                 traceback.print_exc()
                 logger.error(f"Unexpected error during plan verification: {exc}")
                 self._save_plan_json(planning_task, result, verifier_msg=verifier_msg, kind=f"Bug: {exc}", attempt=attempt)
+                _attempt_metrics.compiled = True
+                _attempt_metrics.error_category = f"Bug: {type(exc).__name__}"
+                self._telemetry.plan_milestones.per_attempt.append(_attempt_metrics)
                 raise VerificationError(
                     f"Unexpected error during plan verification: {exc}",
                     spec="Verification",
                 )
 
-        self._finalize_planner_telemetry(gen_t0, planner_lm, planner_hist_start)
+        self._finalize_planner_telemetry(gen_timer, planner_lm, planner_hist_start)
         if verification_err is not None:
             last_error = (
                 f"[{verification_err.spec}] {verification_err.message}"
@@ -1860,11 +1965,12 @@ class AgentLoop:
         )
 
     def _finalize_planner_telemetry(
-        self, gen_t0: float, planner_lm: dspy.LM | None, hist_start: int
+        self, gen_timer: Timer, planner_lm: dspy.LM | None, hist_start: int
     ) -> None:
         """Record planner generation time and token usage into ``_telemetry``."""
-        total = time.time() - gen_t0
+        total = gen_timer.elapsed
         self._telemetry.plan_generation_time_s = total - self._telemetry.plan_verification_time_s
+        self._telemetry.plan_milestones.total_generation_time_s = total
         inp, out = _sum_usage(planner_lm, hist_start)
         self._telemetry.planner_input_tokens = inp
         self._telemetry.planner_output_tokens = out

@@ -34,10 +34,17 @@ def get_solver():
 
 
 def reset_solver(**_kw) -> None:
-    """Reset the global Z3 solver to reclaim memory between tasks."""
+    """Reset the global Z3 solver to reclaim memory between tasks.
+
+    Also clears per-call-site HOF caches so that stale RecFunction /
+    UF entries from previous planning trials do not accumulate.
+    """
     global _solver
     _solver.reset()
     _solver.set("timeout", 5000)
+    _fold_rec_cache.clear()
+    _count_rec_cache.clear()
+    _list_uf_cache.clear()
 
 
 # ---------------------------------------------------------------------------

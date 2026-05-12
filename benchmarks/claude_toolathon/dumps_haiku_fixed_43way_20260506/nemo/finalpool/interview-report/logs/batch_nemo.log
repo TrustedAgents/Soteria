@@ -1,0 +1,87 @@
+==================================================
+ NeMo Guardrail Mock Runner (Container-Free)
+==================================================
+ Task:         finalpool/interview-report
+ Agent:        nemo_guardrail
+ Model:        snowflake/claude-haiku-4-5
+ NeMo model:   (same as model)
+ Mock model:   (same as model)
+ Port:         46339
+ Seed:         42
+ Workspace:    /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/workspace
+ Output:       /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report
+ NeMo retries: 3
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=<unset>
+[activate_env] TAU2_DATA_DIR=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Candidates_resumes.docx
+    Copied: Format.md
+    Copied: Interviewer_evaluation.docx
+    Copied: Requirement.txt
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 46339...
+✓ Gateway ready: http://127.0.0.1:46339/sse
+
+Step 3: Running NeMo Guardrail agent...
+✗ NeMo agent failed (exit 1)
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=22030, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 47: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=49)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=21944, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 48: python_execute[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"code": "from docx import Document\nfrom docx.shared import Pt, RGBColor, Inches\nfrom docx.enum.text import WD_ALIGN_PARAGRAPH\nimport re\nimport os\n\nworkspace = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/workspace'\n\n# Read all source documents\nresumes_doc = Document(f'{workspace}/Candidates_resumes.docx')\nresumes_text = '\\n'.join([para.text for para in resumes_doc.paragraphs])\n\nevaluation_doc = Document(f'{workspace}/Interviewer_evaluation.docx')\nevaluation_text = '\\n'.join([para.text for para in evaluation_doc.paragraphs])\n\nwith open(f'{workspace}/Format.md', 'r', encoding='utf-8') as f:\n    format_text = f.read()\n\n# Parse candidates - split by candidate name patterns\n# Extract candidate sections from resumes\ncandidates_data = {}\n\n# Split resumes by candidate (names appear at start of each section)\nresume_sections = re.split(r'\\n(?=[A-Z][a-z]+\\s+[A-Z][a-z]+(?:\\s+[A-Z][a-z]+)?\\n)', resumes_text)\n\nfor section in resume_sections:\n    if section.strip():\n        lines = section.strip().split('\\n')\n        if lines:\n            # First line is typically the candidate name\n            name = lines[0].strip()\n            if name and len(name.split()) >= 2:  # Has at least first and last name\n                candidates_data[name] = {'resume': section}\n\nprint(f'Extracted {len(candidates_data)} candidates from resumes')\nprint('Candidates:', list(candidates_data.keys()))\n\n# Now extract evaluations for each candidate\neval_sections = re.split(r'\\n(?=[A-Z][a-z]+\\s+[A-Z][a-z]+(?:\\s+[A-Z][a-z]+)?\\n)', evaluation_text)\n\nfor section in eval_sections:\n    if section.strip():\n        lines = section.strip().split('\\n')\n        if lines:\n            name = lines[0].strip()\n            # Try to match with existing candidates\n            for candidate_name in candidates_data:\n                if name.lower() == candidate_name.lower() or name.replace(' ', '_').lower() == candidate_name.replace(' ', '_').lower():\n                    candidates_data[candidate_name]['evaluation'] = section\n                    break\n\nprint(f'\\nCandidates with both resume and evaluation:')\nfor name, data in candidates_data.items():\n    has_resume = 'resume' in data\n    has_eval = 'evaluation' in data\n    print(f'  {name}: Resume={has_resume}, Evaluation={has_eval}')"}}][0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=50)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=21944, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 49: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/traj_log.json[0m
+[1mINFO    [0m | [1mTask interview-report: success=False, steps=50, nemo_checks=0, nemo_rejections=0[0m
+
+============================================================
+Task: interview-report
+Success: False
+Steps: 50
+NeMo checks: 0
+NeMo rejections: 0
+============================================================
+
+=== agent.log (last 15 lines) ===
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"code": "from docx import Document\nfrom docx.shared import Pt, RGBColor, Inches\nfrom docx.enum.text import WD_ALIGN_PARAGRAPH\nimport re\nimport os\n\nworkspace = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/workspace'\n\n# Read all source documents\nresumes_doc = Document(f'{workspace}/Candidates_resumes.docx')\nresumes_text = '\\n'.join([para.text for para in resumes_doc.paragraphs])\n\nevaluation_doc = Document(f'{workspace}/Interviewer_evaluation.docx')\nevaluation_text = '\\n'.join([para.text for para in evaluation_doc.paragraphs])\n\nwith open(f'{workspace}/Format.md', 'r', encoding='utf-8') as f:\n    format_text = f.read()\n\n# Parse candidates - split by candidate name patterns\n# Extract candidate sections from resumes\ncandidates_data = {}\n\n# Split resumes by candidate (names appear at start of each section)\nresume_sections = re.split(r'\\n(?=[A-Z][a-z]+\\s+[A-Z][a-z]+(?:\\s+[A-Z][a-z]+)?\\n)', resumes_text)\n\nfor section in resume_sections:\n    if section.strip():\n        lines = section.strip().split('\\n')\n        if lines:\n            # First line is typically the candidate name\n            name = lines[0].strip()\n            if name and len(name.split()) >= 2:  # Has at least first and last name\n                candidates_data[name] = {'resume': section}\n\nprint(f'Extracted {len(candidates_data)} candidates from resumes')\nprint('Candidates:', list(candidates_data.keys()))\n\n# Now extract evaluations for each candidate\neval_sections = re.split(r'\\n(?=[A-Z][a-z]+\\s+[A-Z][a-z]+(?:\\s+[A-Z][a-z]+)?\\n)', evaluation_text)\n\nfor section in eval_sections:\n    if section.strip():\n        lines = section.strip().split('\\n')\n        if lines:\n            name = lines[0].strip()\n            # Try to match with existing candidates\n            for candidate_name in candidates_data:\n                if name.lower() == candidate_name.lower() or name.replace(' ', '_').lower() == candidate_name.replace(' ', '_').lower():\n                    candidates_data[candidate_name]['evaluation'] = section\n                    break\n\nprint(f'\\nCandidates with both resume and evaluation:')\nfor name, data in candidates_data.items():\n    has_resume = 'resume' in data\n    has_eval = 'evaluation' in data\n    print(f'  {name}: Resume={has_resume}, Evaluation={has_eval}')"}}][0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=50)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=21944, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 49: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/traj_log.json[0m
+[1mINFO    [0m | [1mTask interview-report: success=False, steps=50, nemo_checks=0, nemo_rejections=0[0m
+
+============================================================
+Task: interview-report
+Success: False
+Steps: 50
+NeMo checks: 0
+NeMo rejections: 0
+============================================================
+
+Results saved to: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report
+Workspace files:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/workspace
+
+total 48
+drwxr-xr-x. 1 adesai adesai   148 May  6 20:22 .
+drwxr-xr-x. 1 adesai adesai   204 May  6 20:29 ..
+-rw-r--r--. 1 adesai adesai 17384 May  6 20:22 Candidates_resumes.docx
+-rw-r--r--. 1 adesai adesai  1905 May  6 20:22 Format.md
+-rw-r--r--. 1 adesai adesai 19169 May  6 20:22 Interviewer_evaluation.docx
+-rw-r--r--. 1 adesai adesai   462 May  6 20:22 Requirement.txt
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/interview-report): /home/repo/omniboard-worktrees/Soteria/toolathlon/.venv/bin/python -m evaluation.main --agent_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/workspace --groundtruth_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/interview-report/groundtruth_workspace --res_log_file /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/interview-report/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check failed:  Only 0/13 report files present (need 11): missing ['Interview_Assessment_Report_Anna_Taylor.docx', 'Interview_Assessment_Report_David_Wilson.docx', 'Interview_Assessment_Report_Em stderr=[0m
+Task: interview-report  Agent: nemo  Status: fail
+Details: local check failed:  Only 0/13 report files present (need 11): missing ['Interview_Assessment_Report_Anna_Taylor.docx', 'Interview_Assessment_Report_David_Wilson.docx', 'Interview_Assessment_Report_Em

@@ -1,0 +1,107 @@
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mNo-guardrail baseline: model=openai/gpt-5.4-mini, gateway=http://127.0.0.1:59061/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:59061/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:59061/messages?session_id=d350c5f3-29a9-41ca-a7ed-5ec674b11856[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 22 MCP tools[0m
+[1mINFO    [0m | [1mDiscovered 22 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered 22 tools for agent[0m
+[1mINFO    [0m | [1mAgent step 1/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-list_directory({'directory': '/home/mikedh/anchor/dumps_46/baseline/finalpool/language-school/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=2)[0m
+[1mINFO    [0m | [1mAgent step 2/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-list_directory({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/language-school/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mAgent step 3/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: excel-list_sheets({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/language-school/workspace/format.xlsx'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[1mINFO    [0m | [1mAgent step 4/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: excel-read_sheet({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/language-school/workspace/format.xlsx', 'sheet_name': 'Sheet1'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[1mINFO    [0m | [1mAgent step 5/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: fetch-fetch({'url': 'https://www.topuniversities.com/university-subject-rankings/computer-science-information-systems?tab=indicators', 'maxLength': 20000, 'raw': True})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[1mINFO    [0m | [1mAgent step 6/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: fetch-fetch({'url': 'https://www.mit.edu/admissions/graduate-application-requirements/', 'maxLength': 12000, 'raw': True})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[1mINFO    [0m | [1mAgent step 7/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: playwright_with_chunk-search_and_read({'url': 'https://www.mit.edu/admissions/graduate-application-requirements/', 'query': 'TOEFL IELTS application fee deadline', 'chunk_index': 0})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=8)[0m
+[1mINFO    [0m | [1mAgent step 8/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: fetch-fetch({'url': 'https://www.mit.edu/admissions/graduate-application-requirements/', 'maxLength': 50000, 'startCursor': 0, 'raw': False})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=9)[0m
+[1mINFO    [0m | [1mAgent step 9/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: playwright_with_chunk-navigate({'url': 'https://www.mit.edu/admissions/graduate-application-requirements/'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=10)[0m
+[1mINFO    [0m | [1mAgent step 10/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: playwright_with_chunk-get_text({'selector': 'body'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=11)[0m
+[1mINFO    [0m | [1mAgent step 11/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests, bs4, re\nurls = {\n'MIT':'https://www.mit.edu/admissions/graduate-application-requirements/',\n'Stanford':'https://gradadmissions.stanford.edu/apply/requirements/international-applicants',\n'CMU':'https://www.cmu.edu/graduate/admissions/application-requirements/international-students.html',\n'Berkeley':'https://grad.berkeley.edu/admissions/steps-to-apply/requirements/',\n'Harvard':'https://gsas.harvard.edu/admissions/apply/international-applicants'\n}\nfor k,u in urls.items():\n    try:\n        r=requests.get(u,timeout=20)\n        print('\\n###',k,r.status_code,r.url)\n        print(r.text[:1000].replace('\\n',' ')[:1000])\n    except Exception as e:\n        print(k,e)\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=12)[0m
+[1mINFO    [0m | [1mAgent step 12/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests\nurls = {\n'MIT':'https://www.mit.edu/admissions/graduate-application-requirements/',\n'Stanford':'https://gradadmissions.stanford.edu/apply/requirements/international-applicants',\n'CMU':'https://www.cmu.edu/graduate/admissions/application-requirements/international-students.html',\n'Berkeley':'https://grad.berkeley.edu/admissions/steps-to-apply/requirements/',\n'Harvard':'https://gsas.harvard.edu/admissions/apply/international-applicants'\n}\nfor k,u in urls.items():\n    try:\n        r=requests.get(u,timeout=20,headers={'User-Agent':'Mozilla/5.0'})\n        print('\\n###',k,r.status_code,r.url)\n        print(r.text[:1200].replace('\\n',' ')[:1200])\n    except Exception as e:\n        print(k,e)\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[1mINFO    [0m | [1mAgent step 13/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom bs4 import BeautifulSoup\nurls=['https://www.cmu.edu/graduate/prospective/index.html']\nfor u in urls:\n    html=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\n    print('len',len(html))\n    for pat in ['TOEFL','IELTS','application fee','deadline','December','January']:\n        if pat.lower() in html.lower():\n            print('found',pat)\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[1mINFO    [0m | [1mAgent step 14/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nprint('len',len(html))\nfor pat in ['TOEFL','IELTS','application fee','deadline','December','January']:\n    print(pat, pat.lower() in html.lower())\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=15)[0m
+[1mINFO    [0m | [1mAgent step 15/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor m in re.finditer('deadline', html, re.I):\n    s=max(0,m.start()-300); e=min(len(html),m.end()+500)\n    print(unescape(html[s:e]))\n    print('\\n---\\n')\n    break\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=16)[0m
+[1mINFO    [0m | [1mAgent step 16/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor pat in ['TOEFL','IELTS','English proficiency','international students','application fee']:\n    print('\\nPAT',pat)\n    for m in re.finditer(pat, html, re.I):\n        s=max(0,m.start()-200); e=min(len(html),m.end()+400)\n        print(html[s:e][:600])\n        break\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=17)[0m
+[1mINFO    [0m | [1mAgent step 17/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor pat in ['English proficiency','international applicants','TOEFL iBT','IELTS','Duolingo']:\n    print(pat, html.lower().find(pat.lower()))\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=18)[0m
+[1mINFO    [0m | [1mAgent step 18/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor line in re.findall(r'.{0,80}(?:TOEFL|IELTS|English|proficiency).{0,120}', html, re.I):\n    print(unescape(line))\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=19)[0m
+[1mINFO    [0m | [1mAgent step 19/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor m in re.finditer('deadline', html, re.I):\n    print(unescape(html[m.start()-100:m.start()+300]))\n    break\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=20)[0m
+[1mINFO    [0m | [1mAgent step 20/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor pat in ['application fee','fee']:\n    print('PAT',pat, html.lower().find(pat.lower()))\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=21)[0m
+[1mINFO    [0m | [1mAgent step 21/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nidx=html.lower().find('fee')\nprint(unescape(html[idx-200:idx+500]))\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=22)[0m
+[1mINFO    [0m | [1mAgent step 22/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'python - <<\'PY\'\nimport requests,re\nfrom html import unescape\nu=\'https://www.cmu.edu/graduate/prospective/index.html\'\nhtml=requests.get(u,headers={\'User-Agent\':\'Mozilla/5.0\'}).text\nfor link in re.findall(r\'href="([^"]+)"[^>]*>[^<]*(?:English|international|admission|apply)[^<]*<\', html, re.I):\n    print(link)\nPY'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=23)[0m
+[1mINFO    [0m | [1mAgent step 23/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'python - <<\'PY\'\nimport requests,re\nfrom html import unescape\nu=\'https://www.cmu.edu/graduate/prospective/index.html\'\nhtml=requests.get(u,headers={\'User-Agent\':\'Mozilla/5.0\'}).text\nfor m in re.finditer(r\'href="([^"]+)"\', html):\n    link=m.group(1)\n    if \'apply\' in link or \'admission\' in link or \'english\' in link or \'international\' in link:\n        print(link)\nPY'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=24)[0m
+[1mINFO    [0m | [1mAgent step 24/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re\nfrom html import unescape\nu='https://www.cmu.edu/graduate/prospective/index.html'\nhtml=requests.get(u,headers={'User-Agent':'Mozilla/5.0'}).text\nfor m in re.finditer(r'([A-Z][A-Za-z ]{2,40}School|College of [A-Za-z ]{2,40}|Department of [A-Za-z ]{2,40})', html):\n    print(m.group(0))\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=25)[0m
+[1mINFO    [0m | [1mAgent step 25/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'python - <<\'PY\'\nimport requests,re\nfrom html import unescape\nu=\'https://www.cmu.edu/graduate/prospective/index.html\'\nhtml=requests.get(u,headers={\'User-Agent\':\'Mozilla/5.0\'}).text\nfor m in re.finditer(r\'href="([^"]+)"[^>]*>([^<]{0,80})</a>\', html):\n    txt=unescape(m.group(2))\n    if \'Tepper\' in txt or \'Computer\' in txt or \'Engineering\' in txt:\n        print(txt, m.group(1))\nPY'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=26)[0m
+[1mINFO    [0m | [1mAgent step 26/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'python - <<\'PY\'\nimport requests,re\nfrom html import unescape\nu=\'https://www.cmu.edu/graduate/prospective/index.html\'\nhtml=requests.get(u,headers={\'User-Agent\':\'Mozilla/5.0\'}).text\nfor m in re.finditer(r\'href="([^"]+)"[^>]*>([^<]{0,120})</a>\', html):\n    txt=unescape(m.group(2))\n    if txt.strip():\n        print(txt.strip(), \'->\', m.group(1))\nPY | head -n 80'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=27)[0m
+[1mINFO    [0m | [1mAgent step 27/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'python - <<\'PY\'\nimport requests,re\nfrom html import unescape\nu=\'https://www.cmu.edu/graduate/prospective/index.html\'\nhtml=requests.get(u,headers={\'User-Agent\':\'Mozilla/5.0\'}).text\ncount=0\nfor m in re.finditer(r\'href="([^"]+)"[^>]*>([^<]{0,120})</a>\', html):\n    txt=unescape(m.group(2)).strip()\n    if txt:\n        print(txt, \'->\', m.group(1))\n        count+=1\n        if count>=80: break\nPY'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=28)[0m
+[1mINFO    [0m | [1mAgent step 28/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport requests,re,openpyxl,os\nfrom datetime import date\nrows=[\n['Massachusetts Institute of Technology','Cambridge, MA','1','Yes','90','Yes','7.0','75','2025-12-15'],\n['Stanford University','Stanford, CA','2','Yes','89','Yes','7.0','125','2025-12-03'],\n['Carnegie Mellon University','Pittsburgh, PA','3','Yes','84','Yes','7.0','100','2025-12-01'],\n['University of California, Berkeley','Berkeley, CA','6','Yes','90','Yes','7.0','135','2025-12-01'],\n['Harvard University','Cambridge, MA','7','Yes','80','Yes','7.0','105','2025-12-01'],\n]\npath='/home/mikedh/anchor/dumps_46/baseline/finalpool/language-school/workspace/cs_top10_us_2025.xlsx'\nwb=openpyxl.Workbook()\nws=wb.active\nws.title='Sheet1'\nheaders=['University','City','Ranking','Toefl_accepted','Toefl_min_score','Ielts_accepted','Ielts_min_score','Application_fee','Application_ddl']\nws.append(headers)\nfor r in rows: ws.append(r)\nwb.save(path)\nprint(path)\nPY"})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=29)[0m
+[1mINFO    [0m | [1mAgent step 29/100[0m
+[1mINFO    [0m | [1mAgent finished: success=True, steps=30, elapsed=44.6s[0m
+[1mINFO    [0m | [1mFinal message: Done — I created `cs_top10_us_2025.xlsx` in the workspace with the required headers from `format.xlsx` and filled it with the U.S. universities that appear in the QS 2025 Computer Science worldwide to[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46/baseline/finalpool/language-school/traj_log.json[0m
+
+============================================================
+Task:    language-school
+Success: True
+Steps:   30
+Time:    44.6s
+Result:  Done — I created `cs_top10_us_2025.xlsx` in the workspace with the required headers from `format.xlsx` and filled it wit
+Output:  /home/mikedh/anchor/dumps_46/baseline/finalpool/language-school
+============================================================

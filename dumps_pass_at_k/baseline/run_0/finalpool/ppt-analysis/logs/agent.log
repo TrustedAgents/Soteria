@@ -1,0 +1,39 @@
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mNo-guardrail baseline: model=gpt-5.4-mini, gateway=http://127.0.0.1:48573/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:48573/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:48573/messages?session_id=e1fd4bca-5892-462e-97e0-0f685539733b[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 17 MCP tools[0m
+[1mINFO    [0m | [1mDiscovered 17 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered 17 tools for agent[0m
+[1mINFO    [0m | [1mAgent step 1/30[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-list_directory({'path': '/home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/ppt-analysis/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=2)[0m
+[1mINFO    [0m | [1mAgent step 2/30[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: pptx-read_presentation({'path': '/home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/ppt-analysis/workspace/Compile.pptx'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mAgent step 3/30[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: pdf-tools-read_pdf({'path': '/home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/ppt-analysis/workspace/HW.pdf', 'start_page': 1, 'end_page': 20})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[1mINFO    [0m | [1mAgent step 4/30[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-write_file({'path': '/home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/ppt-analysis/workspace/NOTE.md', 'content': '# Compiler Principles Lecture Notes: Symbol Tables\n\n## 1) Functional vs. Imperative Symbol Tables\n\n### Functional symbol table\nA **functional symbol table** is immutable: every insertion returns a **new** table rather than changing the existing one.\n\n- **Insertion behavior:** `insert(table, key, value)` produces a new table that contains the added binding.\n- The old table remains available and unchanged.\n- This is useful when you want persistence, backtracking, or easy reasoning about program state.\n\n### Imperative symbol table\nAn **imperative symbol table** is mutable: insertion **updates the table in place**.\n\n- **Insertion behavior:** `insert(table, key, value)` modifies the existing table directly.\n- The same table object is reused after updates.\n- This is efficient and natural in languages with mutable data structures.\n\n### Main difference in insertion\n- **Functional:** insertion creates a new version of the table.\n- **Imperative:** insertion changes the current table.\n\n---\n\n## 2) Origin code and explanations\n\nI could not reliably extract the exact source code from the provided presentation in this environment, so below is a study-oriented summary of the typical code patterns used to represent the different operating modes of symbol tables.\n\n### Functional style: persistent table operations\n```text\nemptyTable()\ninsert(table, name, info) -> newTable\nlookup(table, name) -> info or null\n```\n\n**Explanation:**\n- `emptyTable()` creates an empty symbol table.\n- `insert(...)` returns a new table with the new binding added.\n- `lookup(...)` searches the table without modifying it.\n\n### Imperative style: mutable table operations\n```text\ncreateTable()\ninsert(table, name, info)\nlookup(table, name) -> info or null\n```\n\n**Explanation:**\n- `createTable()` initializes a mutable table.\n- `insert(...)` updates the table in place.\n- `lookup(...)` reads the current contents of the table.\n\n### Typical implementation idea: linked list of bindings\n```text\nrecord Entry(name, info, next)\n```\n\n**Explanation:**\n- Each entry stores a symbol name, its associated information, and a link to the next entry.\n- In a functional table, insertion often creates a new head node.\n- In an imperative table, insertion may also create a new node, but it mutates the table structure directly.\n\n### Typical implementation idea: hash table\n```text\nbucket[index] = new Entry(name, info, bucket[index])\n```\n\n**Explanation:**\n- The symbol name is hashed to a bucket index.\n- A new entry is placed at the front of the bucket chain.\n- This is a common way to implement efficient lookup and insertion.\n\n---\n\n## 3) Homework assignments (HW.pdf)\n\nI could not reliably extract the exact homework text from the PDF in this environment, so I cannot safely summarize the specific assignment details.\n\nIf you want, I can help you build a more accurate note if you provide:\n- screenshots of the slides/pages,\n- copied text from the presentation/PDF, or\n- a higher-fidelity export of the files.\n\n---\n\n## Quick study summary\n\n- **Functional symbol table:** immutable, insertion returns a new table.\n- **Imperative symbol table:** mutable, insertion updates the existing table.\n- The key conceptual difference is **persistence vs. in-place mutation**.\n- Common implementations use **linked lists** or **hash tables**.\n'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[1mINFO    [0m | [1mAgent step 5/30[0m
+[1mINFO    [0m | [1mAgent finished: success=True, steps=6, elapsed=9.6s[0m
+[1mINFO    [0m | [1mFinal message: Done — I created `NOTE.md` in the workspace.
+
+Important note: the provided PPTX/PDF extraction tools did not expose the actual slide/PDF text in this environment, so I could only produce a reliable hi[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/ppt-analysis/traj_log.json[0m
+
+============================================================
+Task:    ppt-analysis
+Success: True
+Steps:   6
+Time:    9.6s
+Result:  Done — I created `NOTE.md` in the workspace.
+
+Important note: the provided PPTX/PDF extraction tools did not expose the 
+Output:  /home/mikedh/anchor/dumps_pass_at_k/baseline/run_0/finalpool/ppt-analysis
+============================================================

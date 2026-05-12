@@ -186,6 +186,20 @@ class Tau2SoteriaAgent(HalfDuplexAgent[Tau2SoteriaAgentState]):
                 inner.messages.append({"role": "user", "content": user_text})
                 if inner.pvsg_spec_guard is not None:
                     inner.pvsg_pending_feedback = f"[USER REPLY] {user_text}"
+                    # Persist the assistant→user exchange in execution_context
+                    # so it survives across sessions (trace is cleared per session).
+                    last_assistant = ""
+                    for m in reversed(inner.messages):
+                        if m.get("role") == "assistant":
+                            last_assistant = m.get("content", "")
+                            break
+                    from soteria.api.conversational import ContextEntry
+                    n = sum(1 for k in inner.execution_context if k.startswith("user_exchange"))
+                    inner.execution_context[f"user_exchange_{n + 1}"] = ContextEntry(
+                        value={"agent_asked": last_assistant, "user_replied": user_text},
+                        tag="user_reply",
+                        subgoal_index=inner.subgoal_count,
+                    )
                     resp, inner = self._agent._step_until_yield_pvsg(inner)
                 else:
                     resp = AgentResponse(
@@ -250,6 +264,9 @@ def make_soteria_agent_factory(
     debug_snapshots: bool = False,
     execution_mode: str = "pgas",
     pvsg_spec_retries: int = 3,
+    supplementary_executor_prompt: str = "",
+    disable_verification: bool = False,
+    disable_spec_guard: bool = False,
 ) -> Callable:
     """Create a factory for :class:`Tau2SoteriaAgent`.
 
@@ -284,6 +301,9 @@ def make_soteria_agent_factory(
             debug_snapshots=debug_snapshots,
             execution_mode=execution_mode,
             pvsg_spec_retries=pvsg_spec_retries,
+            supplementary_executor_prompt=supplementary_executor_prompt,
+            disable_verification=disable_verification,
+            disable_spec_guard=disable_spec_guard,
         )
         return Tau2SoteriaAgent(
             tools=tools,

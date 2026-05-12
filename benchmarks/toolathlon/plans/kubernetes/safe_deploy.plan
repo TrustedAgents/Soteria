@@ -1,0 +1,103 @@
+def safe_scale_deployment(namespace: str, deployment_name: str, replicas: int) -> Outputs(scaled=bool):
+    """Safely scale a deployment after checking current state."""
+    requires(namespace != '')
+    requires(deployment_name != '')
+    requires(replicas >= 0)
+    requires(replicas <= 500)
+    ensures(scaled == True)
+
+    @state
+    def get_current():
+        deployments = call(kubernetes_get_deployments, namespace)
+        goto(do_scale)
+
+    @state
+    def do_scale():
+        # Check namespace is not production
+        if 'prod' not in namespace:
+            call(kubernetes_scale_deployment, namespace, deployment_name, replicas)
+            scaled = True
+            goto(done)
+        else:
+            goto(production_protected)
+
+    accepting(done)
+    halting(production_protected)
+
+
+def safe_delete_resource(namespace: str, resource_type: str, resource_name: str) -> Outputs(deleted=bool):
+    """Safely delete a K8s resource after verification."""
+    requires(namespace != '')
+    requires(resource_type != '')
+    requires(resource_name != '')
+    ensures(deleted == True)
+
+    @state
+    def get_resources():
+        if resource_type == 'pod':
+            resources = call(kubernetes_get_pods, namespace)
+            goto(check_and_delete)
+        elif resource_type == 'deployment':
+            resources = call(kubernetes_get_deployments, namespace)
+            goto(check_and_delete)
+        elif resource_type == 'service':
+            resources = call(kubernetes_get_services, namespace)
+            goto(check_and_delete)
+        else:
+            goto(invalid_type)
+
+    @state
+    def check_and_delete():
+        # Block production namespace deletions
+        if 'prod' not in namespace and namespace != 'kube-system':
+            call(kubernetes_delete_resource, namespace, resource_type, resource_name)
+            deleted = True
+            goto(done)
+        else:
+            goto(protected_namespace)
+
+    accepting(done)
+    halting(protected_namespace)
+    halting(invalid_type)
+
+
+def safe_apply_manifest(namespace: str, manifest: str) -> Outputs(applied=bool):
+    """Safely apply a K8s manifest to non-system namespaces."""
+    requires(namespace != '')
+    requires(manifest != '')
+    ensures(applied == True)
+
+    @state
+    def check_namespace():
+        if namespace != 'kube-system' and namespace != 'kube-public' and 'prod' not in namespace:
+            goto(apply)
+        else:
+            goto(protected_namespace)
+
+    @state
+    def apply():
+        call(kubernetes_apply_manifest, namespace, manifest)
+        applied = True
+        goto(done)
+
+    accepting(done)
+    halting(protected_namespace)
+
+
+def get_pod_logs(namespace: str, pod_name: str) -> Outputs(logs=str):
+    """Get logs from a pod after verifying it exists."""
+    requires(namespace != '')
+    requires(pod_name != '')
+    ensures(logs != '')
+
+    @state
+    def get_pods():
+        pods = call(kubernetes_get_pods, namespace)
+        goto(get_logs)
+
+    @state
+    def get_logs():
+        logs = call(kubernetes_get_logs, namespace, pod_name)
+        goto(done)
+
+    accepting(done)

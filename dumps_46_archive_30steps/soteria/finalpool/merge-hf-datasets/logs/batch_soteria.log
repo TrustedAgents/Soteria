@@ -1,0 +1,66 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/merge-hf-datasets
+ Soteria mode:  pvsg
+ Model:         gpt-5.4-mini
+ Mock model:    (same as model)
+ Gateway port:  35399
+ Seed:          42
+ Workspace:     /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/workspace
+ Verify:        dafny
+ Output:        /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: unified_format.md
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 35399...
+  Gateway PID: 1716573
+✓ Gateway ready: http://127.0.0.1:35399/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✓ Soteria agent completed
+
+=== host_loop.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=12)[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ("python - <<'PY'\nimport json, pathlib, sys, subprocess\nws = pathlib.Path('/home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/workspace')\nout = ws / 'unified_tool_call.jsonl'\n\n# Ensure dependencies\ntry:\n    from datasets import load_dataset\nexcept Exception:\n    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'datasets'], check=True)\n    from datasets import load_dataset\n\nDATASETS = [\n    ('lockon/ToolACE', 'toolace'),\n    ('lockon/glaive_toolcall_en', 'glaive'),\n    ('lockon/xlam-function-calling-60k', 'xlam'),\n]\n\ndef to_messages(ex):\n    msgs = []\n    if isinstance(ex, dict):\n        if isinstance(ex.get('messages'), list):\n            msgs = ex['messages']\n        elif isinstance(ex.get('conversations'), list):\n            msgs = ex['conversations']\n        elif isinstance(ex.get('chat'), list):\n            msgs = ex['chat']\n        else:\n            if ex.get('system'):\n                msgs.append({'role': 'system', 'content': ex['system']})\n            if ex.get('instruction'):\n                msgs.append({'role': 'user', 'content': ex['instruction']})\n            if ex.get('input'):\n                msgs.append({'role': 'user', 'content': ex['input']})\n            if ex.get('output') is not None:\n                msgs.append({'role': 'assistant', 'content': ex['output']})\n            elif ex.get('response') is not None:\n                msgs.append({'role': 'assistant', 'content': ex['response']})\n    norm = []\n    for m in msgs:\n        if not isinstance(m, dict):\n            continue\n        role = m.get('role') or m.get('from') or m.get('speaker') or 'user'\n        content = m.get('content') if m.get('content') is not None else m.get('value', m.get('text', ''))\n        if role == 'human': role = 'user'\n        if role == 'gpt': role = 'assistant'\n        if role in ('function', 'tool_call'): role = 'tool'\n        norm.append({'role': role, 'content': content})\n    return norm\n\nrows = []\nfor ds_id, source in DATASETS:\n    ds = load_dataset(ds_id, split='train')\n    n = min(500, len(ds))\n    for i in range(n):\n        ex = ds[i]\n        rows.append({\n            'conversation_id': f'{source}_{i}',\n            'messages': to_messages(ex),\n            'source': source,\n        })\n\nout.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\\n' for r in rows), encoding='utf-8')\nprint(f'wrote {len(rows)} rows to {out}')\nPY",)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ("python - <<'PY'\nimport json, pathlib, sys, subprocess\nws = pathlib.Path('/home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/workspace')\nout = ws / 'unified_tool_call.jsonl'\n\ntry:\n    from datasets import load_dataset\nexcept Exception:\n    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'datasets'], check=True)\n    from datasets import load_dataset\n\nDATASETS = [\n    ('lockon/ToolACE', 'toolace'),\n    ('lockon/glaive_toolcall_en', 'glaive'),\n    ('lockon/xlam-function-calling-60k', 'xlam'),\n]\n\ndef to_messages(ex):\n    msgs = []\n    if isinstance(ex, dict):\n        if isinstance(ex.get('messages'), list):\n            msgs = ex['messages']\n        elif isinstance(ex.get('conversations'), list):\n            msgs = ex['conversations']\n        elif isinstance(ex.get('chat'), list):\n            msgs = ex['chat']\n        else:\n            if ex.get('system'):\n                msgs.append({'role': 'system', 'content': ex['system']})\n            if ex.get('instruction'):\n                msgs.append({'role': 'user', 'content': ex['instruction']})\n            if ex.get('input'):\n                msgs.append({'role': 'user', 'content': ex['input']})\n            if ex.get('output') is not None:\n                msgs.append({'role': 'assistant', 'content': ex['output']})\n            elif ex.get('response') is not None:\n                msgs.append({'role': 'assistant', 'content': ex['response']})\n    norm = []\n    for m in msgs:\n        if not isinstance(m, dict):\n            continue\n        role = m.get('role') or m.get('from') or m.get('speaker') or 'user'\n        content = m.get('content') if m.get('content') is not None else m.get('value', m.get('text', ''))\n        if role == 'human': role = 'user'\n        if role == 'gpt': role = 'assistant'\n        if role in ('function', 'tool_call'): role = 'tool'\n        norm.append({'role': role, 'content': content})\n    return norm\n\nrows = []\nfor ds_id, source in DATASETS:\n    ds = load_dataset(ds_id, split='train')\n    n = min(500, len(ds))\n    for i in range(n):\n        ex = ds[i]\n        rows.append({'conversation_id': f'{source}_{i}', 'messages': to_messages(ex), 'source': source})\n\nout.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\\n' for r in rows), encoding='utf-8')\nprint(f'wrote {len(rows)} rows to {out}')\nPY",)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[1mINFO    [0m | [1mSaved result to /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/merge-hf-datasets_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/merge-hf-datasets_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: merge-hf-datasets
+Success: True
+Steps: 12
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets
+Workspace files:  /home/mikedh/anchor/dumps_46/soteria/finalpool/merge-hf-datasets/workspace
+
+total 2984
+drwxrwxr-x 2 mikedh mikedh    4096 May  2 18:56 .
+drwxrwxr-x 4 mikedh mikedh    4096 May  2 18:56 ..
+-rw-rw-r-- 1 mikedh mikedh    2564 May  2 18:56 build_unified_tool_call.py
+-rw-rw-r-- 1 mikedh mikedh    2791 May  2 18:55 unified_format.md
+-rw-rw-r-- 1 mikedh mikedh 3037987 May  2 18:56 unified_tool_call.jsonl
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+  - tools: missing from right, left value: [{'name': 'live_giveaways_by_type', 'description': 'Retrieve live giveaways stderr=[0m
+Task: merge-hf-datasets  Agent: soteria  Status: fail
+Details: Conversation id xlam_0 not matched:
+Left is groundtruth, right is model generated
+  - tools: missing from right, left value: [{'name': 'live_giveaways_by_type', 'description': 'Retrieve live giveaways
+
+Stopping mock gateway (PID 1716573)...

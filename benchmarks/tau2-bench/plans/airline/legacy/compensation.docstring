@@ -1,0 +1,19 @@
+Issue a compensation certificate after verifying user eligibility and confirming flight status.
+
+Inputs (in order):
+  1. user_id: str — the user's unique identifier
+  2. reservation_id: str — the reservation to compensate
+  3. complaint_type: str — type of complaint (e.g. 'cancelled_flight', 'delayed_flight')
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - complaint_type != ''
+
+Output:
+  - cert_amount: int — the certificate amount issued
+
+Postconditions (guaranteed at accepting states):
+  - cert_amount > 0
+
+The plan first calls get_user_details and get_reservation_details to look up the user and reservation. It then checks eligibility: the user must be a silver/gold member, have travel insurance, or fly business class. If eligible, it calls get_flight_status on the first flight to confirm the complaint. For cancelled flights, the amount is $100 * number of passengers; for delayed flights, $50 * number of passengers. If the status matches, it calls send_certificate. The plan halts at not_eligible if the user doesn't qualify or the flight status doesn't match the complaint.

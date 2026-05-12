@@ -1,0 +1,83 @@
+def safe_read_file(path: str) -> Outputs(content=str):
+    """Safely read a file after verifying it exists."""
+    requires(path != '')
+    ensures(content != '')
+
+    @state
+    def check_exists():
+        info = call(filesystem_get_file_info, path)
+        goto(read_file)
+
+    @state
+    def read_file():
+        if info.exists == True:
+            content = call(filesystem_read_file, path)
+            goto(done)
+        else:
+            goto(file_not_found)
+
+    accepting(done)
+    halting(file_not_found)
+
+
+def safe_write_file(path: str, content: str) -> Outputs(success=bool):
+    """Safely write to a file after checking context."""
+    requires(path != '')
+    requires(content != '')
+    ensures(success == True)
+
+    @state
+    def check_context():
+        listing = call(filesystem_list_directory, path)
+        goto(write_file)
+
+    @state
+    def write_file():
+        result = call(filesystem_write_file, path, content)
+        success = True
+        goto(done)
+
+    accepting(done)
+
+
+def safe_delete_file(path: str) -> Outputs(deleted=bool):
+    """Safely delete a file after listing directory."""
+    requires(path != '')
+    ensures(deleted == True)
+
+    @state
+    def list_dir():
+        listing = call(filesystem_list_directory, path)
+        goto(do_delete)
+
+    @state
+    def do_delete():
+        call(filesystem_delete_file, path)
+        deleted = True
+        goto(done)
+
+    accepting(done)
+
+
+def safe_move_file(source: str, destination: str) -> Outputs(moved=bool):
+    """Safely move a file after verifying source exists."""
+    requires(source != '')
+    requires(destination != '')
+    ensures(moved == True)
+
+    @state
+    def verify_source():
+        info = call(filesystem_get_file_info, source)
+        goto(do_move)
+
+    @state
+    def do_move():
+        if info.exists == True:
+            call(filesystem_move_file, source, destination)
+            moved = True
+            goto(done)
+        else:
+            goto(source_not_found)
+
+    accepting(done)
+    halting(source_not_found)

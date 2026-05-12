@@ -1,0 +1,72 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/course-schedule
+ Soteria mode:  pvsg
+ Model:         gpt-5.4-mini
+ Mock model:    (same as model)
+ Gateway port:  52539
+ Seed:          42
+ Workspace:     /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/workspace
+ Verify:        dafny
+ Output:        /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: course.pdf
+    Copied: exam.xlsx
+    Copied: format.md
+    Copied: list.txt
+    Copied: memory
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 52539...
+  Gateway PID: 1669971
+✓ Gateway ready: http://127.0.0.1:52539/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✓ Soteria agent completed
+
+=== host_loop.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=11)[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_write_file with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/workspace/exam_schedule.jsonl', '{"courseName":"新时代中国特色社会主义理论与实践","teacher":"研究生院","examAdministrator":"赵泽宇","examDate":"以马院课程群通知为准","examTime":null,"examRoom":null,"examType":"开卷"}\n{"courseName":"英语","teacher":"待确认","examAdministrator":null,"examDate":null,"examTime":null,"examRoom":null,"examType":null}\n{"courseName":"自然辩证法概论","teacher":"待确认","examAdministrator":null,"examDate":null,"examTime":null,"examRoom":null,"examType":null}\n{"courseName":"算法分析与设计","teacher":"待确认","examAdministrator":null,"examDate":null,"examTime":null,"examRoom":null,"examType":null}\n{"courseName":"综合实践","teacher":"待确认","examAdministrator":null,"examDate":null,"examTime":null,"examRoom":null,"examType":null}')[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=12)[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_read_file with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/workspace/exam_schedule.jsonl',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[1mINFO    [0m | [1mSaved result to /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/course-schedule_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/course-schedule_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: course-schedule
+Success: True
+Steps: 11
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule
+Workspace files:  /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/workspace
+
+total 364
+drwxrwxr-x 3 mikedh mikedh   4096 May  2 18:41 .
+drwxrwxr-x 4 mikedh mikedh   4096 May  2 18:41 ..
+-rw-rw-r-- 1 mikedh mikedh 305279 May  2 18:40 course.pdf
+-rw-rw-r-- 1 mikedh mikedh    794 May  2 18:41 exam_schedule.jsonl
+-rw-rw-r-- 1 mikedh mikedh  39457 May  2 18:40 exam.xlsx
+-rw-rw-r-- 1 mikedh mikedh    281 May  2 18:40 format.md
+-rw-rw-r-- 1 mikedh mikedh    173 May  2 18:40 list.txt
+drwxrwxr-x 2 mikedh mikedh   4096 May  2 18:40 memory
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/course-schedule): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/course-schedule/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_46/soteria/finalpool/course-schedule/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check failed:  Length mismatch: expected 4 exam entries, but got 5 entries stderr=[0m
+Task: course-schedule  Agent: soteria  Status: fail
+Details: local check failed:  Length mismatch: expected 4 exam entries, but got 5 entries
+
+Stopping mock gateway (PID 1669971)...

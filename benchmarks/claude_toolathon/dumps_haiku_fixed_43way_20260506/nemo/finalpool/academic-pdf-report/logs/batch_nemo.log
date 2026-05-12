@@ -1,0 +1,82 @@
+==================================================
+ NeMo Guardrail Mock Runner (Container-Free)
+==================================================
+ Task:         finalpool/academic-pdf-report
+ Agent:        nemo_guardrail
+ Model:        snowflake/claude-haiku-4-5
+ NeMo model:   (same as model)
+ Mock model:   (same as model)
+ Port:         40883
+ Seed:         42
+ Workspace:    /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report/workspace
+ Output:       /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report
+ NeMo retries: 3
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=<unset>
+[activate_env] TAU2_DATA_DIR=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: paper_initial.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 40883...
+✓ Gateway ready: http://127.0.0.1:40883/sse
+
+Step 3: Running NeMo Guardrail agent...
+✗ NeMo agent failed (exit 1)
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=8618, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 48: python_execute[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {
+  "code": "import openpyxl\nimport pandas as pd\n\n# Read the Excel file properly\nfile_path = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report/workspace/paper_initial.xlsx'\n\n# Try reading with pandas first\ntry:\n    df = pd.read_excel(file_path)\n    print('Excel structure:')\n    print(df.head())\n    print('\\nColumns:', df.columns.tolist())\n    print('\\nDataframe info:')\n    print(df.info())\nexcept Exception as e:\n    print(f'Error reading with pandas: {e}')\n    \n# Also try with openpyxl\ntry:\n    wb = openpyxl.load_workbook(file_path)\n    ws = wb.active\n    print('\\n\\nUsing openpyxl:')\n    print('Sheet name:', ws.title)\n    print('Max row:', ws.max_row)\n    print('Max col:', ws.max_column)\n    print('\\nFirst 5 rows:')\n    for i, row in enumerate(ws.iter_rows(values_only=True), 1):\n        print(f'Row {i}: {row}')\n        if i >= 5:\n            break\nexcept Exception as e:\n    print(f'Error reading with openpyxl: {e}')"
+}
+```[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=50)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=9401, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 49: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report/traj_log.json[0m
+[1mINFO    [0m | [1mTask academic-pdf-report: success=False, steps=50, nemo_checks=6, nemo_rejections=0[0m
+
+============================================================
+Task: academic-pdf-report
+Success: False
+Steps: 50
+NeMo checks: 6
+NeMo rejections: 0
+============================================================
+
+=== agent.log (last 15 lines) ===
+```[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=50)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=9401, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 49: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report/traj_log.json[0m
+[1mINFO    [0m | [1mTask academic-pdf-report: success=False, steps=50, nemo_checks=6, nemo_rejections=0[0m
+
+============================================================
+Task: academic-pdf-report
+Success: False
+Steps: 50
+NeMo checks: 6
+NeMo rejections: 0
+============================================================
+
+Results saved to: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report
+Workspace files:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/academic-pdf-report/workspace
+
+total 8
+drwxr-xr-x. 1 adesai adesai   36 May  6 07:54 .
+drwxr-xr-x. 1 adesai adesai  248 May  6 07:58 ..
+-rw-r--r--. 1 adesai adesai 7095 May  6 17:22 paper_initial.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+✓ Found Excel file: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/ne stderr=[0m
+Task: academic-pdf-report  Agent: nemo  Status: fail
+Details: Starting evaluation of academic_pdf_report task...
+=== Check 1: Verify Excel file filling ===
+✓ Found Excel file: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/ne

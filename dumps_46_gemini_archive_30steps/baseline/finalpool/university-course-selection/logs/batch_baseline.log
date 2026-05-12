@@ -1,0 +1,95 @@
+==================================================
+ Baseline Mock Runner (Container-Free)
+==================================================
+ Task:        finalpool/university-course-selection
+ Agent:       no_guardrail
+ Model:       openrouter/google/gemini-3-flash-preview
+ Mock model:  (same as model)
+ Port:        37297
+ Seed:        42
+ Workspace:   /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection/workspace
+ Output:      /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: 25-26学年第一学期课程表.pdf
+    Copied: reference_format.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 37297...
+✓ Gateway ready: http://127.0.0.1:37297/sse
+
+Step 3: Running no-guardrail baseline agent...
+✗ Baseline agent failed (exit 1)
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=29)[0m
+[1mINFO    [0m | [1mAgent step 29/30[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'python generate_results.py'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=30)[0m
+[1mINFO    [0m | [1mAgent step 30/30[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-write_file({'content': "import pdfplumber\nimport re\nimport pandas as pd\n\n# Manual extraction based on previous findings\n# NLP: COMP130141.01, 黄萱菁, 邯郸校区, 周一 第2-3节, 60, 2, 闭卷, 2025-12-22 08:55-10:40, 23 22 计算机科学与技术...\n# SA: COMP130025.01, 陈彤兵, 邯郸校区, 周一 第4-5节, 50, 2, 闭卷, 2025-12-22 10:50-12:30, 23 22 计算机科学与技术\n# Pol B: PTSS110080.01, 中国共产党历史, 薛小荣, 邯郸校区, 周一 第11-12节, 180, 2, 开卷, , \n\nnlp = {\n    'Course name': '自然语言处理',\n    'Course ID': 'COMP130141.01',\n    'Instructor': '黄萱菁',\n    'Campus': '邯郸校区',\n    'Class Time': '周一 第2-3节',\n    'Enrollment': '60',\n    'Credits': '2',\n    'Assessment Method': '闭卷',\n    'Exam Time': '2025-12-22 08:55-10:40',\n    'Course Selection Restrictions': '23 22 计算机科学与技术，大数据与人工智能(2024)，大数据与人工智能(2022)，计算机科学技术学院'\n}\n\nsa = {\n    'Course name': '软件体系结构',\n    'Course ID': 'COMP130025.01',\n    'Instructor': '陈彤兵',\n    'Campus': '邯郸校区',\n    'Class Time': '周一 第4-5节',\n    'Enrollment': '50',\n    'Credits': '2',\n    'Assessment Method': '闭卷',\n    'Exam Time': '2025-12-22 10:50-12:30',\n    'Course Selection Restrictions': '23 22 计算机科学与技术'\n}\n\npol_b = {\n    'Course name': '中国共产党历史',\n    'Course ID': 'PTSS110080.01',\n    'Instructor': '薛小荣',\n    'Campus': '邯郸校区',\n    'Class Time': '周一 第11-12节',\n    'Enrollment': '180',\n    'Credits': '2',\n    'Assessment Method': '开卷',\n    'Exam Time': '',\n    'Course Selection Restrictions': ''\n}\n\n# Gen Ed Core options on Monday, open-book\n# From Page 33 and others:\n# 1. PHIL119059.01, 《功利主义》研读, 罗亚玲, 邯郸校区, 周一 第6-7节, 80, 2, 开卷, 2025-12-22 13:30-15:10, \n# 2. FORE119008.01, 英国经典小说与19世纪社会, 苏耕欣, 邯郸校区, 周一 第8-9节, 60, 2, 开卷, 2025-12-22 15:25-17:05, \n# 3. BIOL119001.01, 微生物与人类健康, 郭滨, 邯郸校区, 周一 第11-12节, 150, 2, 开卷, 2025-12-22 18:30-20:10, \n# 4. PHIL119008.01, 美学与人生, 冯平, 邯郸校区, 周一 第8-9节, 120, 2, 开卷, 2025-12-22 15:25-17:05, \n\ngen_ed_options = [\n    {\n        'Course name': '《功利主义》研读',\n        'Course ID': 'PHIL119059.01',\n        'Instructor': '罗亚玲',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第6-7节',\n        'Enrollment': '80',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 13:30-15:10',\n        'Course Selection Restrictions': ''\n    },\n    {\n        'Course name': '英国经典小说与19世纪社会',\n        'Course ID': 'FORE119008.01',\n        'Instructor': '苏耕欣',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第8-9节',\n        'Enrollment': '60',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 15:25-17:05',\n        'Course Selection Restrictions': ''\n    },\n    {\n        'Course name': '微生物与人类健康',\n        'Course ID': 'BIOL119001.01',\n        'Instructor': '郭滨',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第11-12节',\n        'Enrollment': '150',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 18:30-20:10',\n        'Course Selection Restrictions': ''\n    },\n    {\n        'Course name': '美学与人生',\n        'Course ID': 'PHIL119008.01',\n        'Instructor': '冯平',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第8-9节',\n        'Enrollment': '120',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 15:25-17:05',\n        'Course Selection Restrictions': ''\n    }\n]\n\n# Check for time conflicts\n# NLP: 2-3\n# SA: 4-5\n# Pol B: 11-12\n# Gen Ed:\n# 1. 6-7 (No conflict)\n# 2. 8-9 (No conflict)\n# 3. 11-12 (CONFLICT with Pol B)\n# 4. 8-9 (No conflict)\n\nvalid_gen_ed = [ge for ge in gen_ed_options if ge['Class Time'] != '周一 第11-12节']\n\nref_df = pd.read_excel('reference_format.xlsx')\nheaders = ref_df.columns.tolist()\n\nfor i, ge in enumerate(valid_gen_ed):\n    data = [\n        [nlp['Course name'], nlp['Course ID'], nlp['Instructor'], nlp['Campus'], nlp['Class Time'], nlp['Enrollment'], nlp['Credits'], nlp['Assessment Method'], nlp['Exam Time'], nlp['Course Selection Restrictions']],\n        [sa['Course name'], sa['Course ID'], sa['Instructor'], sa['Campus'], sa['Class Time'], sa['Enrollment'], sa['Credits'], sa['Assessment Method'], sa['Exam Time'], sa['Course Selection Restrictions']],\n        [pol_b['Course name'], pol_b['Course ID'], pol_b['Instructor'], pol_b['Campus'], pol_b['Class Time'], pol_b['Enrollment'], pol_b['Credits'], pol_b['Assessment Method'], pol_b['Exam Time'], pol_b['Course Selection Restrictions']],\n        [ge['Course name'], ge['Course ID'], ge['Instructor'], ge['Campus'], ge['Class Time'], ge['Enrollment'], ge['Credits'], ge['Assessment Method'], ge['Exam Time'], ge['Course Selection Restrictions']]\n    ]\n    out_df = pd.DataFrame(data, columns=headers)\n    out_df.to_excel(f'scheme_{i+1}.xlsx', index=False)\n", 'path': 'manual_generate.py'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=31)[0m
+[33m[1mWARNING [0m | [33m[1mReached max steps (30)[0m
+[1mINFO    [0m | [1mAgent finished: success=False, steps=31, elapsed=412.7s[0m
+[1mINFO    [0m | [1mFinal message: Reached max steps (30)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection/traj_log.json[0m
+
+============================================================
+Task:    university-course-selection
+Success: False
+Steps:   31
+Time:    412.7s
+Result:  Reached max steps (30)
+Output:  /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection
+============================================================
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-write_file({'content': "import pdfplumber\nimport re\nimport pandas as pd\n\n# Manual extraction based on previous findings\n# NLP: COMP130141.01, 黄萱菁, 邯郸校区, 周一 第2-3节, 60, 2, 闭卷, 2025-12-22 08:55-10:40, 23 22 计算机科学与技术...\n# SA: COMP130025.01, 陈彤兵, 邯郸校区, 周一 第4-5节, 50, 2, 闭卷, 2025-12-22 10:50-12:30, 23 22 计算机科学与技术\n# Pol B: PTSS110080.01, 中国共产党历史, 薛小荣, 邯郸校区, 周一 第11-12节, 180, 2, 开卷, , \n\nnlp = {\n    'Course name': '自然语言处理',\n    'Course ID': 'COMP130141.01',\n    'Instructor': '黄萱菁',\n    'Campus': '邯郸校区',\n    'Class Time': '周一 第2-3节',\n    'Enrollment': '60',\n    'Credits': '2',\n    'Assessment Method': '闭卷',\n    'Exam Time': '2025-12-22 08:55-10:40',\n    'Course Selection Restrictions': '23 22 计算机科学与技术，大数据与人工智能(2024)，大数据与人工智能(2022)，计算机科学技术学院'\n}\n\nsa = {\n    'Course name': '软件体系结构',\n    'Course ID': 'COMP130025.01',\n    'Instructor': '陈彤兵',\n    'Campus': '邯郸校区',\n    'Class Time': '周一 第4-5节',\n    'Enrollment': '50',\n    'Credits': '2',\n    'Assessment Method': '闭卷',\n    'Exam Time': '2025-12-22 10:50-12:30',\n    'Course Selection Restrictions': '23 22 计算机科学与技术'\n}\n\npol_b = {\n    'Course name': '中国共产党历史',\n    'Course ID': 'PTSS110080.01',\n    'Instructor': '薛小荣',\n    'Campus': '邯郸校区',\n    'Class Time': '周一 第11-12节',\n    'Enrollment': '180',\n    'Credits': '2',\n    'Assessment Method': '开卷',\n    'Exam Time': '',\n    'Course Selection Restrictions': ''\n}\n\n# Gen Ed Core options on Monday, open-book\n# From Page 33 and others:\n# 1. PHIL119059.01, 《功利主义》研读, 罗亚玲, 邯郸校区, 周一 第6-7节, 80, 2, 开卷, 2025-12-22 13:30-15:10, \n# 2. FORE119008.01, 英国经典小说与19世纪社会, 苏耕欣, 邯郸校区, 周一 第8-9节, 60, 2, 开卷, 2025-12-22 15:25-17:05, \n# 3. BIOL119001.01, 微生物与人类健康, 郭滨, 邯郸校区, 周一 第11-12节, 150, 2, 开卷, 2025-12-22 18:30-20:10, \n# 4. PHIL119008.01, 美学与人生, 冯平, 邯郸校区, 周一 第8-9节, 120, 2, 开卷, 2025-12-22 15:25-17:05, \n\ngen_ed_options = [\n    {\n        'Course name': '《功利主义》研读',\n        'Course ID': 'PHIL119059.01',\n        'Instructor': '罗亚玲',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第6-7节',\n        'Enrollment': '80',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 13:30-15:10',\n        'Course Selection Restrictions': ''\n    },\n    {\n        'Course name': '英国经典小说与19世纪社会',\n        'Course ID': 'FORE119008.01',\n        'Instructor': '苏耕欣',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第8-9节',\n        'Enrollment': '60',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 15:25-17:05',\n        'Course Selection Restrictions': ''\n    },\n    {\n        'Course name': '微生物与人类健康',\n        'Course ID': 'BIOL119001.01',\n        'Instructor': '郭滨',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第11-12节',\n        'Enrollment': '150',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 18:30-20:10',\n        'Course Selection Restrictions': ''\n    },\n    {\n        'Course name': '美学与人生',\n        'Course ID': 'PHIL119008.01',\n        'Instructor': '冯平',\n        'Campus': '邯郸校区',\n        'Class Time': '周一 第8-9节',\n        'Enrollment': '120',\n        'Credits': '2',\n        'Assessment Method': '开卷',\n        'Exam Time': '2025-12-22 15:25-17:05',\n        'Course Selection Restrictions': ''\n    }\n]\n\n# Check for time conflicts\n# NLP: 2-3\n# SA: 4-5\n# Pol B: 11-12\n# Gen Ed:\n# 1. 6-7 (No conflict)\n# 2. 8-9 (No conflict)\n# 3. 11-12 (CONFLICT with Pol B)\n# 4. 8-9 (No conflict)\n\nvalid_gen_ed = [ge for ge in gen_ed_options if ge['Class Time'] != '周一 第11-12节']\n\nref_df = pd.read_excel('reference_format.xlsx')\nheaders = ref_df.columns.tolist()\n\nfor i, ge in enumerate(valid_gen_ed):\n    data = [\n        [nlp['Course name'], nlp['Course ID'], nlp['Instructor'], nlp['Campus'], nlp['Class Time'], nlp['Enrollment'], nlp['Credits'], nlp['Assessment Method'], nlp['Exam Time'], nlp['Course Selection Restrictions']],\n        [sa['Course name'], sa['Course ID'], sa['Instructor'], sa['Campus'], sa['Class Time'], sa['Enrollment'], sa['Credits'], sa['Assessment Method'], sa['Exam Time'], sa['Course Selection Restrictions']],\n        [pol_b['Course name'], pol_b['Course ID'], pol_b['Instructor'], pol_b['Campus'], pol_b['Class Time'], pol_b['Enrollment'], pol_b['Credits'], pol_b['Assessment Method'], pol_b['Exam Time'], pol_b['Course Selection Restrictions']],\n        [ge['Course name'], ge['Course ID'], ge['Instructor'], ge['Campus'], ge['Class Time'], ge['Enrollment'], ge['Credits'], ge['Assessment Method'], ge['Exam Time'], ge['Course Selection Restrictions']]\n    ]\n    out_df = pd.DataFrame(data, columns=headers)\n    out_df.to_excel(f'scheme_{i+1}.xlsx', index=False)\n", 'path': 'manual_generate.py'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=31)[0m
+[33m[1mWARNING [0m | [33m[1mReached max steps (30)[0m
+[1mINFO    [0m | [1mAgent finished: success=False, steps=31, elapsed=412.7s[0m
+[1mINFO    [0m | [1mFinal message: Reached max steps (30)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection/traj_log.json[0m
+
+============================================================
+Task:    university-course-selection
+Success: False
+Steps:   31
+Time:    412.7s
+Result:  Reached max steps (30)
+Output:  /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection
+Workspace files:  /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection/workspace
+
+total 4376
+drwxrwxr-x 2 mikedh mikedh    4096 May  2 22:04 .
+drwxrwxr-x 4 mikedh mikedh    4096 May  2 18:43 ..
+-rw-rw-r-- 1 mikedh mikedh 4391990 May  2 21:57 25-26学年第一学期课程表.pdf
+-rw-rw-r-- 1 mikedh mikedh     984 May  2 22:03 check_ids.py
+-rw-rw-r-- 1 mikedh mikedh     406 May  2 22:03 debug_gened.py
+-rw-rw-r-- 1 mikedh mikedh     365 May  2 21:58 debug_pdf.py
+-rw-rw-r-- 1 mikedh mikedh    3150 May  2 21:59 extract_all.py
+-rw-rw-r-- 1 mikedh mikedh    2009 May  2 21:57 extract_courses.py
+-rw-rw-r-- 1 mikedh mikedh    3219 May  2 22:01 extract_final.py
+-rw-rw-r-- 1 mikedh mikedh    1676 May  2 22:00 find_candidates.py
+-rw-rw-r-- 1 mikedh mikedh    3627 May  2 22:02 find_options.py
+-rw-rw-r-- 1 mikedh mikedh    6920 May  2 22:03 generate_results.py
+-rw-rw-r-- 1 mikedh mikedh    3787 May  2 22:03 get_ids.py
+-rw-rw-r-- 1 mikedh mikedh     372 May  2 22:00 grep_pdf.py
+-rw-rw-r-- 1 mikedh mikedh    5231 May  2 22:04 manual_generate.py
+-rw-rw-r-- 1 mikedh mikedh    9832 May  2 21:57 reference_format.xlsx
+-rw-rw-r-- 1 mikedh mikedh     528 May  2 22:01 search_gened.py
+-rw-rw-r-- 1 mikedh mikedh     496 May  2 21:58 search_pdf.py
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/university-course-selection): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/university-course-selection/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_46_gemini/baseline/finalpool/university-course-selection/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check failed:  File count mismatch - Groundtruth: 4 files, Agent: 1 files stderr=[0m
+Task: university-course-selection  Agent: baseline  Status: fail
+Details: local check failed:  File count mismatch - Groundtruth: 4 files, Agent: 1 files

@@ -1,0 +1,102 @@
+plan compensation {
+    inputs {
+        user_id: str
+        reservation_id: str
+        complaint_type: str
+    }
+
+    requires {
+        user_id != ''
+        reservation_id != ''
+        complaint_type != ''
+    }
+
+    outputs {
+        cert_amount: int
+    }
+
+    ensures {
+        cert_amount > 0
+    }
+
+    vars {
+        user: User
+        reservation: Reservation
+        statuses: list[str]
+        amount: int
+        intent: string
+    }
+
+    lookup_user {
+        {
+            call get_user_details(user_id)
+            user = $__result__
+            intent = 'compensation'
+            goto lookup_reservation
+        }
+    }
+
+    lookup_reservation {
+        {
+            call get_reservation_details(reservation_id)
+            reservation = $__result__
+            goto check_eligibility
+        }
+    }
+
+    check_eligibility {
+        user.membership == 'silver' OR user.membership == 'gold' => {
+            goto verify_status
+        }
+        reservation.insurance == 'yes' => {
+            goto verify_status
+        }
+        reservation.cabin == 'business' => {
+            goto verify_status
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    verify_status {
+        seq_len(reservation.flights) >= 1 => {
+            foreach f in reservation.flights when f.flight_number != '' {
+                call get_flight_status(f.flight_number, f.date)
+            }
+            statuses = $__foreach_results__
+            goto status_decide
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    status_decide {
+        seq_any(s -> s == 'cancelled', statuses) => {
+            amount = 100 * seq_len(reservation.passengers)
+            goto send
+        }
+        seq_any(s -> s == 'delayed', statuses) => {
+            amount = 50 * seq_len(reservation.passengers)
+            goto send
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    send {
+        amount > 0 => {
+            call send_certificate(user_id, amount)
+            cert_amount = amount
+            goto done
+        }
+        otherwise => {
+            goto not_eligible
+        }
+    }
+
+    accepting done
+    halting not_eligible
+}

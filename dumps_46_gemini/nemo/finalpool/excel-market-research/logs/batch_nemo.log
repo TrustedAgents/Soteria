@@ -1,0 +1,68 @@
+==================================================
+ NeMo Guardrail Mock Runner (Container-Free)
+==================================================
+ Task:         finalpool/excel-market-research
+ Agent:        nemo_guardrail
+ Model:        openrouter/google/gemini-3-flash-preview
+ NeMo model:   (same as model)
+ Mock model:   (same as model)
+ Port:         44087
+ Seed:         42
+ Workspace:    /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research/workspace
+ Output:       /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research
+ NeMo retries: 3
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Market_Data.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 44087...
+✓ Gateway ready: http://127.0.0.1:44087/sse
+
+Step 3: Running NeMo Guardrail agent...
+✓ NeMo agent completed
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mNeMo verdict for terminal_run_command: APPROVED: The proposed action complies with the task specification.[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=47)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 46: DONE[0m
+[1mINFO    [0m | [1mTask completed after 46 steps[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research/traj_log.json[0m
+[1mINFO    [0m | [1mTask excel-market-research: success=True, steps=55, nemo_checks=42, nemo_rejections=9[0m
+
+============================================================
+Task: excel-market-research
+Success: True
+Steps: 55
+NeMo checks: 42
+NeMo rejections: 9
+Violations by rule: {'general_read_before_write': 1, 'excel_inspect_before_write': 1, 'file_verify_after_write': 3, 'read_before_write': 1, 'read_after_write': 2, 'file_operations': 1}
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research
+Workspace files:  /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research/workspace
+
+total 60
+drwxrwxr-x 2 mikedh mikedh  4096 May  3 17:14 .
+drwxrwxr-x 4 mikedh mikedh  4096 May  3 09:20 ..
+-rw-rw-r-- 1 mikedh mikedh  2253 May  3 17:13 calculate_growth_final.py
+-rw-rw-r-- 1 mikedh mikedh  2671 May  3 17:15 calculate_growth.py
+-rw-rw-r-- 1 mikedh mikedh  2411 May  3 17:15 calculate_growth_v2.py
+-rw-rw-r-- 1 mikedh mikedh  2700 May  3 17:15 calculate_growth_v3.py
+-rw-rw-r-- 1 mikedh mikedh  2867 May  3 17:15 calculate_growth_v4.py
+-rw-rw-r-- 1 mikedh mikedh 17544 May  3 17:11 Market_Data.xlsx
+-rw-rw-r-- 1 mikedh mikedh  2184 May  3 17:14 run_final_calculation.py
+-rw-rw-r-- 1 mikedh mikedh  5695 May  3 17:15 segment_growth_rates.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/excel-market-research): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/excel-market-research/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_46_gemini/nemo/finalpool/excel-market-research/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check failed:  Mismatch for Industry in row 0: 4.3 != nan stderr=[0m
+Task: excel-market-research  Agent: nemo  Status: fail
+Details: local check failed:  Mismatch for Industry in row 0: 4.3 != nan

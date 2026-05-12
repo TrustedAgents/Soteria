@@ -1,0 +1,60 @@
+plan main {
+    uses book_flight
+
+    inputs {
+        user_id: str = 'sophia_silva_7557'
+    }
+
+    start {
+        {
+            call get_user_details(user_id)
+            user = $__result__
+            goto fetch_flights
+        }
+    }
+
+    fetch_flights {
+        {
+            call search_direct_flight('ORD', 'PHL', '2024-05-26')
+            flights = $__result__
+            goto choose_flight
+        }
+    }
+
+    choose_flight {
+        seq_len(flights) >= 1 => {
+            selected_flight = seq_head(flights)
+            goto decide_passengers
+        }
+        otherwise => {
+            goto failed
+        }
+    }
+
+    decide_passengers {
+        selected_flight.prices['economy'] * 2 <= 500 => {
+            passengers = make_seq(Passenger.make(user.full_name.first_name, user.full_name.last_name, user.dob), Passenger.make('Kevin', 'Smith', '2001-04-12'))
+            goto book
+        }
+        otherwise => {
+            passengers = make_seq(Passenger.make(user.full_name.first_name, user.full_name.last_name, user.dob))
+            goto book
+        }
+    }
+
+    book {
+        {
+            invoke book_flight(user_id, 'one_way', 'ORD', 'PHL', 'economy', passengers, 0, 0, 'no', '2024-05-26', '') {
+                accepted(reservation) => {
+                    goto done
+                }
+                halted => {
+                    goto failed
+                }
+            }
+        }
+    }
+
+    accepting done
+    halting failed
+}

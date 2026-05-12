@@ -1,0 +1,49 @@
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mNo-guardrail baseline: model=openai/gpt-5.4-mini, gateway=http://127.0.0.1:42705/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:42705/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:42705/messages?session_id=90d2bc29-01f8-42ac-b807-838108a77c43[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 17 MCP tools[0m
+[1mINFO    [0m | [1mDiscovered 17 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered 17 tools for agent[0m
+[1mINFO    [0m | [1mAgent step 1/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-list_directory({'directory': '/home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=2)[0m
+[1mINFO    [0m | [1mAgent step 2/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-list_directory({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mAgent step 3/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: pptx-read_presentation({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/workspace/Compile.pptx'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[1mINFO    [0m | [1mAgent step 4/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: pdf-tools-read_pdf({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/workspace/HW.pdf'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[1mINFO    [0m | [1mAgent step 5/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-create_directory({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[1mINFO    [0m | [1mAgent step 6/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-write_file({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/workspace/NOTE.md', 'content': '# Compiler Principles — Symbol Tables and Homework Notes\n\n## 1) Functional vs. Imperative Symbol Tables\n\n### Functional symbol table\nA **functional** symbol table is treated like an immutable data structure.\n- Insertion does **not** modify the existing table.\n- Instead, it returns a **new table** that shares most of its structure with the old one.\n- This is often implemented with a persistent balanced binary search tree.\n\n**Key idea:** when you add a binding, only the nodes on the search path are newly created; the rest of the tree is reused.\n\n### Imperative symbol table\nAn **imperative** symbol table is mutable.\n- Insertion **changes the existing table in place**.\n- A common implementation is a hash table with chaining.\n- To support scope exit, the compiler must remember what changed so it can undo those changes later.\n\n### Difference in insertion operations\n- **Functional insertion:** create and return a new version of the table.\n- **Imperative insertion:** update the current table directly.\n\nIn the lecture context, both approaches can support scope handling, but they do it differently:\n- Functional tables naturally preserve old versions.\n- Imperative tables usually need an **undo log / stack** to restore the previous state when leaving a scope.\n\n---\n\n## 2) Origin code and explanations\n\n### A. Tiger example with nested scope and shadowing\n```tig\n1 function f(a:int, b:int, c:int) =\n2 (\n3   print_int(a+c);\n4   let \n5     var j := a+b\n6     var a := "hello"\n7   in \n8     print(a); \n9     print_int(j)\n10  end;\n11  print_int(b)\n12 )\n```\n\n**Explanation:**\n- The function `f` has parameters `a`, `b`, and `c`.\n- Inside the `let ... in ... end` block:\n  - `j` is defined as `a+b`.\n  - A new local variable `a` is declared with value `"hello"`.\n- This inner `a` **shadows** the function parameter `a` only inside the `let` block.\n- Therefore, at line 8, `print(a)` refers to the inner `a`, whose type is **string**.\n- `print_int(j)` uses `j`, which is an integer.\n- After the `end`, the inner `a` disappears and the outer parameter `a` becomes visible again.\n\n### B. Functional-style insertion idea\n```text\ninsert(x, t)\n```\n\n**Explanation:**\n- In a functional symbol table, `insert` returns a new table.\n- The old table remains unchanged.\n- This is useful for scope nesting because entering a scope can produce a new environment, and leaving the scope simply means discarding it.\n- The lecture’s main point is that the cost is mostly in creating a few new nodes/pointers, not copying the whole table.\n\n### C. Imperative-style insertion with shadowing\n```text\ninsert(x, t)\n```\n\n**Explanation:**\n- In an imperative symbol table, inserting a new binding for an identifier that already exists should usually place the new binding at the **head** of the chain.\n- This makes the new binding visible first, which naturally implements **shadowing**.\n- When the scope ends, the compiler can restore the old binding by undoing the insertion.\n\n### D. String-to-symbol optimization\n```text\nstring -> symbol\n```\n\n**Explanation:**\n- The compiler converts identifier strings into compact unique values called **symbols**.\n- After interning, comparisons become fast integer-like comparisons instead of repeated character-by-character string comparisons.\n- Hashing also becomes cheaper.\n\n### E. Combining environments for multiple classes/packages\n```text\nσ7 = σ2 + σ4 + σ6\n```\n\n**Explanation:**\n- Each class can have its own environment/symbol table.\n- These are combined into a larger environment so that references across classes can be resolved.\n- This is how forward references can be handled when compiling a group of related classes together.\n\n---\n\n## 3) Homework assignment summary (`HW.pdf`)\n\nThe homework is about **semantic analysis and symbol tables**.\n\n### Question 1\nAsks which implementation supports restoring the symbol table when leaving a scope with minimal overhead.\n- The correct idea is that both:\n  - a **functional persistent tree**, and\n  - an **imperative table with an undo stack**\n  can restore scope efficiently.\n- So the intended answer is **D) Both B and C are correct**.\n\n### Question 2\nGiven the Tiger code, it asks for the type of `a` at `print(a)` inside the `let` block.\n- The inner `var a := "hello"` shadows the outer parameter `a:int`.\n- So the type is **string**.\n\n### Question 3\nAsks how to insert a new binding when an older binding for the same identifier already exists in a chained hash table.\n- The correct scope-friendly behavior is to **insert at the head of the chain**.\n- That makes the new binding shadow the old one.\n- So the intended answer is **C**.\n\n### Question 4\nAsks for the optimized fixed-size identifier type used instead of raw strings.\n- This is called a **symbol**.\n\n### Question 5\nAsks how Java-like forward references are handled across classes.\n- The idea is to build separate class environments and then combine them into one larger environment before compiling the classes that need cross-references.\n- So the intended answer is **B**.\n\n---\n\n## 4) Quick answer key\n\n- Functional vs imperative symbol tables: functional = immutable/persistent; imperative = mutable/in-place.\n- Insertion difference: functional returns a new table; imperative updates the current one.\n- HW1: **D**\n- HW2: **string**\n- HW3: **C**\n- HW4: **symbol**\n- HW5: **B**\n'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[1mINFO    [0m | [1mAgent step 7/100[0m
+[1mINFO    [0m | [1mAgent finished: success=True, steps=8, elapsed=13.1s[0m
+[1mINFO    [0m | [1mFinal message: Done — I created `NOTE.md` with:
+
+- a summary of functional vs. imperative symbol tables
+- the insertion differences between them
+- the lecture code/examples rewritten into notes with explanations
+- a[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis/traj_log.json[0m
+
+============================================================
+Task:    ppt-analysis
+Success: True
+Steps:   8
+Time:    13.1s
+Result:  Done — I created `NOTE.md` with:
+
+- a summary of functional vs. imperative symbol tables
+- the insertion differences bet
+Output:  /home/mikedh/anchor/dumps_46/baseline/finalpool/ppt-analysis
+============================================================

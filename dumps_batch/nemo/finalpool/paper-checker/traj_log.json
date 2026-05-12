@@ -1,0 +1,203 @@
+{
+  "config": {
+    "task_dir": "/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/paper-checker",
+    "id": "/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/paper-checker",
+    "agent_workspace": "/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace"
+  },
+  "status": "success",
+  "messages": [
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_0",
+          "name": "filesystem-list_directory",
+          "arguments": {
+            "path": "/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace"
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "tool_call_id": "call_0",
+          "result": {
+            "path": "/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace",
+            "entries": [
+              {
+                "name": "my_paper",
+                "type": "directory",
+                "size": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_1",
+          "name": "filesystem-list_directory",
+          "arguments": {
+            "path": "/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper"
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "tool_call_id": "call_1",
+          "result": {
+            "path": "/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper",
+            "entries": [
+              {
+                "name": "README.md",
+                "type": "file",
+                "size": 51
+              },
+              {
+                "name": "appendix",
+                "type": "directory",
+                "size": null
+              },
+              {
+                "name": "colm2024_conference.bbl",
+                "type": "file",
+                "size": 37004
+              },
+              {
+                "name": "colm2024_conference.bib",
+                "type": "file",
+                "size": 46626
+              },
+              {
+                "name": "colm2024_conference.bst",
+                "type": "file",
+                "size": 26973
+              },
+              {
+                "name": "colm2024_conference.sty",
+                "type": "file",
+                "size": 9230
+              },
+              {
+                "name": "colm2024_conference.tex",
+                "type": "file",
+                "size": 3912
+              },
+              {
+                "name": "fancyhdr.sty",
+                "type": "file",
+                "size": 20521
+              },
+              {
+                "name": "figures",
+                "type": "directory",
+                "size": null
+              },
+              {
+                "name": "math_commands.tex",
+                "type": "file",
+                "size": 12284
+              },
+              {
+                "name": "natbib.sty",
+                "type": "file",
+                "size": 45154
+              },
+              {
+                "name": "sections",
+                "type": "directory",
+                "size": null
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_2",
+          "name": "terminal-run_command",
+          "arguments": {
+            "command": "python3 - <<'PY'\nimport os, re, json\nbase='/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper'\npaths=[]\nfor root, dirs, files in os.walk(base):\n    for f in files:\n        if f.endswith('.tex') or f.endswith('.bib') or f.endswith('.bbl') or f.endswith('.md'):\n            paths.append(os.path.join(root,f))\nprint(json.dumps(sorted(paths), indent=2))\nPY"
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "tool_call_id": "call_2",
+          "result": {
+            "output": "[\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/README.md\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.bbl\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.bib\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/math_commands.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/1_introduction.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/2_scenarios.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/3_advanced.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/4_evaluation.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/5_tradeoff.tex\",\n  \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/conclusion.tex\"\n]\n",
+            "returncode": 0
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_3",
+          "name": "terminal-run_command",
+          "arguments": {
+            "command": "python3 - <<'PY'\nimport os,re,json\nbase='/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper'\ntex_files=[]\nbib_files=[]\nfor root,dirs,files in os.walk(base):\n    for f in files:\n        p=os.path.join(root,f)\n        if f.endswith('.tex'): tex_files.append(p)\n        elif f.endswith('.bib'): bib_files.append(p)\n# collect bib keys\nbib_keys=set()\nfor p in bib_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'@\\w+\\s*\\{\\s*([^,\\s]+)\\s*,', txt):\n        bib_keys.add(m.group(1))\n# collect labels and refs/cites\nlabels={}\nrefs=[]\ncites=[]\nautorefs=[]\nfor p in tex_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'\\\\label\\{([^}]+)\\}', txt):\n        labels.setdefault(m.group(1),[]).append(p)\n    for m in re.finditer(r'\\\\(?:ref|eqref|autoref)\\{([^}]+)\\}', txt):\n        refs.append((p,m.group(1),m.group(0)))\n    for m in re.finditer(r'\\\\cite[t|p|alp|author|year|num|N|][]*\\{([^}]+)\\}', txt):\n        # split comma-separated keys\n        for k in [x.strip() for x in m.group(1).split(',') if x.strip()]:\n            cites.append((p,k,m.group(0)))\n# also catch cite commands generally\nfor p in tex_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'\\\\cite[a-zA-Z*]*\\{([^}]+)\\}', txt):\n        for k in [x.strip() for x in m.group(1).split(',') if x.strip()]:\n            cites.append((p,k,m.group(0)))\n# dedupe cites\ncites_unique=[]; seen=set()\nfor item in cites:\n    if item not in seen:\n        seen.add(item); cites_unique.append(item)\nmissing_cites=sorted({k for _,k,_ in cites_unique if k not in bib_keys})\nmissing_refs=sorted({k for _,k,_ in refs if k not in labels})\nduplicate_labels=sorted([k for k,v in labels.items() if len(v)>1])\nprint(json.dumps({\n  'tex_files': tex_files,\n  'bib_files': bib_files,\n  'bib_key_count': len(bib_keys),\n  'label_count': len(labels),\n  'duplicate_labels': duplicate_labels,\n  'missing_citations': missing_cites,\n  'missing_refs': missing_refs,\n  'sample_labels': {k:v for k,v in list(labels.items())[:20]},\n}, indent=2))\nPY"
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "tool_call_id": "call_3",
+          "result": {
+            "output": "\nTraceback (most recent call last):\n  File \"<stdin>\", line 27, in <module>\n  File \"/home/mikedh/anaconda3/lib/python3.13/re/__init__.py\", line 285, in finditer\n    return _compile(pattern, flags).finditer(string)\n           ~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"/home/mikedh/anaconda3/lib/python3.13/re/__init__.py\", line 350, in _compile\n    p = _compiler.compile(pattern, flags)\n  File \"/home/mikedh/anaconda3/lib/python3.13/re/_compiler.py\", line 748, in compile\n    p = _parser.parse(p, flags)\n  File \"/home/mikedh/anaconda3/lib/python3.13/re/_parser.py\", line 985, in parse\n    raise source.error(\"unbalanced parenthesis\")\nre.PatternError: unbalanced parenthesis at position 45\n",
+            "returncode": 1
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_4",
+          "name": "terminal-run_command",
+          "arguments": {
+            "command": "python3 - <<'PY'\nimport os, re, json\nbase='/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper'\ntex_files=[]\nbib_files=[]\nfor root,dirs,files in os.walk(base):\n    for f in files:\n        p=os.path.join(root,f)\n        if f.endswith('.tex'): tex_files.append(p)\n        elif f.endswith('.bib'): bib_files.append(p)\n\nbib_keys=set()\nfor p in bib_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'@\\w+\\s*\\{\\s*([^,\\s]+)\\s*,', txt):\n        bib_keys.add(m.group(1))\n\nlabels={}\nrefs=[]\ncites=[]\nfor p in tex_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'\\\\label\\{([^}]+)\\}', txt):\n        labels.setdefault(m.group(1),[]).append(p)\n    for m in re.finditer(r'\\\\(?:ref|eqref|autoref)\\{([^}]+)\\}', txt):\n        refs.append((p,m.group(1),m.group(0)))\n    for m in re.finditer(r'\\\\cite[a-zA-Z*]*\\{([^}]+)\\}', txt):\n        for k in [x.strip() for x in m.group(1).split(',') if x.strip()]:\n            cites.append((p,k,m.group(0)))\n\ncites_unique=[]; seen=set()\nfor item in cites:\n    if item not in seen:\n        seen.add(item); cites_unique.append(item)\n\nmissing_cites=sorted({k for _,k,_ in cites_unique if k not in bib_keys})\nmissing_refs=sorted({k for _,k,_ in refs if k not in labels})\nduplicate_labels=sorted([k for k,v in labels.items() if len(v)>1])\n\nprint(json.dumps({\n  'tex_files': tex_files,\n  'bib_files': bib_files,\n  'bib_key_count': len(bib_keys),\n  'label_count': len(labels),\n  'duplicate_labels': duplicate_labels,\n  'missing_citations': missing_cites,\n  'missing_refs': missing_refs,\n  'bib_keys_sample': sorted(list(bib_keys))[:50],\n  'labels_sample': {k:v for k,v in list(labels.items())[:50]},\n}, indent=2))\nPY"
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "tool_call_id": "call_4",
+          "result": {
+            "output": "{\n  \"tex_files\": [\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/math_commands.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/4_evaluation.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/conclusion.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/2_scenarios.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/1_introduction.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/3_advanced.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/5_tradeoff.tex\"\n  ],\n  \"bib_files\": [\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.bib\"\n  ],\n  \"bib_key_count\": 117,\n  \"label_count\": 37,\n  \"duplicate_labels\": [],\n  \"missing_citations\": [],\n  \"missing_refs\": [\n    \"#1\",\n    \"#2\",\n    \"#3\",\n    \"#4\",\n    \"fig:call-api-v0\",\n    \"tab:1\"\n  ],\n  \"bib_keys_sample\": [\n    \"Baker2020Emergent\",\n    \"SFRAIResearch2024\",\n    \"ahn2022saycan\",\n    \"artzi2013weakly\",\n    \"asai2023retrieval\",\n    \"baker2019emergent\",\n    \"balog2016deepcoder\",\n    \"barbir2007challenges\",\n    \"beauchamp2011oxford\",\n    \"berant2013semantic\",\n    \"boiko2023autonomous\",\n    \"bowers2023top\",\n    \"brown2020language\",\n    \"cai2023large\",\n    \"cao2023api\",\n    \"chen2017reading\",\n    \"chen2021evaluating\",\n    \"chen2023program\",\n    \"cheng-etal-2022-hitab\",\n    \"cheng2023binding\",\n    \"ehsan2022restful\",\n    \"eleti2023function\",\n    \"ellis2023dreamcoder\",\n    \"gao2021simcse\",\n    \"gao2023assistgpt\",\n    \"gao2023pal\",\n    \"grand2023lilo\",\n    \"gupta2022visual\",\n    \"hao2023toolkengpt\",\n    \"hendrycks2021measuring\",\n    \"hf-models\",\n    \"hsieh2023tool\",\n    \"huang2024metatool\",\n    \"hudson2019gqa\",\n    \"joshi2017triviaqa\",\n    \"kolve2017ai2\",\n    \"komeili-etal-2022-internet\",\n    \"kwiatkowski2019natural\",\n    \"lazaridou2022internetaugmented\",\n    \"li-etal-2023-api\",\n    \"liang2011learning\",\n    \"liang2013lambda\",\n    \"liang2023code\",\n    \"liang2023taskmatrixai\",\n    \"liu2023language\",\n    \"liu2024agentbench\",\n    \"lu2023chameleon\",\n    \"lu2023dynamic\",\n    \"mialon2023augmented\",\n    \"nakano2022webgpt\"\n  ],\n  \"labels_sample\": {\n    \"app:learning-effort\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"fig:overall-cost\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"tab:est-compute-cost\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"fig:inference-cost\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"tab:missing-eval\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"sec:embodied\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\"\n    ],\n    \"def:tools_broad\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\"\n    ],\n    \"fig:agent-env\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\"\n    ],\n    \"sec:good-tool\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-c",
+            "returncode": 0
+          }
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_5",
+          "name": "terminal-run_command",
+          "arguments": {
+            "command": "python3 - <<'PY'\nimport os, re, json\nbase='/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper'\ntex_files=[]\nbib_files=[]\nfor root,dirs,files in os.walk(base):\n    for f in files:\n        p=os.path.join(root,f)\n        if f.endswith('.tex'): tex_files.append(p)\n        elif f.endswith('.bib'): bib_files.append(p)\n\nbib_keys=set()\nfor p in bib_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'@\\w+\\s*\\{\\s*([^,\\s]+)\\s*,', txt):\n        bib_keys.add(m.group(1))\n\nlabels={}\nrefs=[]\ncites=[]\nfor p in tex_files:\n    txt=open(p,encoding='utf-8',errors='ignore').read()\n    for m in re.finditer(r'\\\\label\\{([^}]+)\\}', txt):\n        labels.setdefault(m.group(1),[]).append(p)\n    for m in re.finditer(r'\\\\(?:ref|eqref|autoref)\\{([^}]+)\\}', txt):\n        refs.append((p,m.group(1),m.group(0)))\n    for m in re.finditer(r'\\\\cite[a-zA-Z*]*\\{([^}]+)\\}', txt):\n        for k in [x.strip() for x in m.group(1).split(',') if x.strip()]:\n            cites.append((p,k,m.group(0)))\n\ncites_unique=[]; seen=set()\nfor item in cites:\n    if item not in seen:\n        seen.add(item); cites_unique.append(item)\n\nmissing_cites=sorted({k for _,k,_ in cites_unique if k not in bib_keys})\nmissing_refs=sorted({k for _,k,_ in refs if k not in labels})\nduplicate_labels=sorted([k for k,v in labels.items() if len(v)>1])\n\nprint(json.dumps({\n  'tex_files': tex_files,\n  'bib_files': bib_files,\n  'bib_key_count': len(bib_keys),\n  'label_count': len(labels),\n  'duplicate_labels': duplicate_labels,\n  'missing_citations': missing_cites,\n  'missing_refs': missing_refs,\n  'bib_keys_sample': sorted(list(bib_keys))[:50],\n  'labels_sample': {k:v for k,v in list(labels.items())[:50]},\n}, indent=2))\nPY"
+          }
+        }
+      ],
+      "tool_results": [
+        {
+          "tool_call_id": "call_5",
+          "result": {
+            "output": "{\n  \"tex_files\": [\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/math_commands.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/4_evaluation.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/conclusion.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/2_scenarios.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/1_introduction.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/3_advanced.tex\",\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/sections/5_tradeoff.tex\"\n  ],\n  \"bib_files\": [\n    \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/colm2024_conference.bib\"\n  ],\n  \"bib_key_count\": 117,\n  \"label_count\": 37,\n  \"duplicate_labels\": [],\n  \"missing_citations\": [],\n  \"missing_refs\": [\n    \"#1\",\n    \"#2\",\n    \"#3\",\n    \"#4\",\n    \"fig:call-api-v0\",\n    \"tab:1\"\n  ],\n  \"bib_keys_sample\": [\n    \"Baker2020Emergent\",\n    \"SFRAIResearch2024\",\n    \"ahn2022saycan\",\n    \"artzi2013weakly\",\n    \"asai2023retrieval\",\n    \"baker2019emergent\",\n    \"balog2016deepcoder\",\n    \"barbir2007challenges\",\n    \"beauchamp2011oxford\",\n    \"berant2013semantic\",\n    \"boiko2023autonomous\",\n    \"bowers2023top\",\n    \"brown2020language\",\n    \"cai2023large\",\n    \"cao2023api\",\n    \"chen2017reading\",\n    \"chen2021evaluating\",\n    \"chen2023program\",\n    \"cheng-etal-2022-hitab\",\n    \"cheng2023binding\",\n    \"ehsan2022restful\",\n    \"eleti2023function\",\n    \"ellis2023dreamcoder\",\n    \"gao2021simcse\",\n    \"gao2023assistgpt\",\n    \"gao2023pal\",\n    \"grand2023lilo\",\n    \"gupta2022visual\",\n    \"hao2023toolkengpt\",\n    \"hendrycks2021measuring\",\n    \"hf-models\",\n    \"hsieh2023tool\",\n    \"huang2024metatool\",\n    \"hudson2019gqa\",\n    \"joshi2017triviaqa\",\n    \"kolve2017ai2\",\n    \"komeili-etal-2022-internet\",\n    \"kwiatkowski2019natural\",\n    \"lazaridou2022internetaugmented\",\n    \"li-etal-2023-api\",\n    \"liang2011learning\",\n    \"liang2013lambda\",\n    \"liang2023code\",\n    \"liang2023taskmatrixai\",\n    \"liu2023language\",\n    \"liu2024agentbench\",\n    \"lu2023chameleon\",\n    \"lu2023dynamic\",\n    \"mialon2023augmented\",\n    \"nakano2022webgpt\"\n  ],\n  \"labels_sample\": {\n    \"app:learning-effort\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"fig:overall-cost\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"tab:est-compute-cost\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"fig:inference-cost\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"tab:missing-eval\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/learning-effort.tex\"\n    ],\n    \"sec:embodied\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\"\n    ],\n    \"def:tools_broad\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\"\n    ],\n    \"fig:agent-env\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-checker/workspace/my_paper/appendix/embodied.tex\"\n    ],\n    \"sec:good-tool\": [\n      \"/home/mikedh/anchor/dumps_batch/nemo/finalpool/paper-c",
+            "returncode": 0
+          }
+        }
+      ]
+    }
+  ]
+}

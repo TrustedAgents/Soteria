@@ -1,0 +1,19 @@
+Cancel an existing flight reservation after verifying cancellation eligibility.
+
+Inputs (in order):
+  1. user_id: str — the user's unique identifier
+  2. reservation_id: str — the reservation to cancel
+  3. reason: str — reason for cancellation (e.g. 'change_of_plan', 'airline_cancelled', 'other')
+
+Preconditions:
+  - user_id != ''
+  - reservation_id != ''
+  - reason != ''
+
+Output:
+  - cancelled_reservation: Reservation — the cancelled reservation record
+
+Postconditions (guaranteed at accepting states):
+  (none — the cancel_reservation API does not guarantee reservation_id preservation in its contract)
+
+The plan first calls get_reservation_details to look up the reservation, then calls check_no_flown to verify no flight segments have been flown. If any segment has been flown, it transfers to a human agent. Otherwise, it checks cancellation eligibility in order: (1) business class cabin, (2) has travel insurance, (3) booking within last 24 hours via hours_difference, (4) airline cancelled a flight via check_no_cancelled. If any condition is met, it calls cancel_reservation. If none apply, the plan halts at the denied state.

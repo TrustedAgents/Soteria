@@ -1,0 +1,65 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/git-repo
+ Soteria mode:  pvsg
+ Model:         openrouter/google/gemini-3-flash-preview
+ Mock model:    (same as model)
+ Gateway port:  59009
+ Seed:          42
+ Workspace:     /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/workspace
+ Verify:        dafny
+ Output:        /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: paper.pdf
+    Copied: result.json
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 59009...
+  Gateway PID: 3339905
+✓ Gateway ready: http://127.0.0.1:59009/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✓ Soteria agent completed
+
+=== host_loop.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_write_file with arguments ('result.json', '{\n    "URL": "https://github.com/astramind-ai/Mixture-of-depths"\n}')[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_read_file with arguments ('result.json',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[1mINFO    [0m | [1mSaved result to /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/git-repo_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/git-repo_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: git-repo
+Success: True
+Steps: 5
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo
+Workspace files:  /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/workspace
+
+total 1760
+drwxrwxr-x 2 mikedh mikedh    4096 May  3 07:57 .
+drwxrwxr-x 4 mikedh mikedh    4096 May  3 07:59 ..
+-rw-rw-r-- 1 mikedh mikedh 1787268 May  3 07:57 paper.pdf
+-rw-rw-r-- 1 mikedh mikedh      66 May  3 07:59 result.json
+
+Step 4: Running Toolathlon evaluation...
+Eval status: pass
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/git-repo): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/git-repo/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_46_gemini/soteria/finalpool/git-repo/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=0 stdout=Pass all tests! stderr=[0m
+Task: git-repo  Agent: soteria  Status: pass
+Details: Pass all tests!
+
+Stopping mock gateway (PID 3339905)...

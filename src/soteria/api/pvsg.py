@@ -356,6 +356,8 @@ def render_plan_and_context(
     plan: Plan,
     worklist: Worklist,
     execution_context: dict[str, Any] | None = None,
+    current_subgoal_index: int = 0,
+    subgoal_text: str = "",
 ) -> str:
     """Render the dynamic per-step content: plan worklist + execution context.
 
@@ -364,6 +366,9 @@ def render_plan_and_context(
     remaining steps.
     """
     lines: list[str] = []
+    if subgoal_text:
+        lines.append(f"CURRENT SUB-GOAL: {subgoal_text}")
+        lines.append("")
     lines.append(f"Plan: {plan.name}")
 
     done_steps = [s for s in worklist.steps if s.status == "DONE"]
@@ -417,12 +422,38 @@ def render_plan_and_context(
             lines.append(line)
 
     if execution_context:
-        # Build var→key mapping: plan variable names that correspond
-        # to worklist steps with update variables (result_var in description)
-        lines.append("")
-        lines.append("Execution context:")
-        for key, val in execution_context.items():
-            lines.append(f"  {key}: {val}")
+        current = {}
+        prior = {}
+        for key, entry in execution_context.items():
+            # Support both (val, sg_idx) tuples and plain values / TaggedResult
+            if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], int):
+                val, sg_idx = entry
+            else:
+                val, sg_idx = entry, 0
+            if sg_idx == current_subgoal_index:
+                current[key] = val
+            else:
+                prior[key] = val
+
+        _MAX_VAL_CHARS = 500  # limit per-result display to keep context manageable
+
+        def _fmt(val: Any) -> str:
+            s = str(val)
+            return s if len(s) <= _MAX_VAL_CHARS else s[:_MAX_VAL_CHARS] + "...[truncated]"
+
+        if current:
+            lines.append("")
+            lines.append("Execution context (CURRENT sub-goal):")
+            for key, val in current.items():
+                lines.append(f"  {key}: {_fmt(val)}")
+        if prior:
+            lines.append("")
+            lines.append(
+                "Execution context (PRIOR sub-goals — reuse ONLY if "
+                "arguments match the current plan, otherwise re-fetch):"
+            )
+            for key, val in prior.items():
+                lines.append(f"  {key}: {_fmt(val)}")
 
     return "\n".join(lines)
 
@@ -656,9 +687,14 @@ class PVSGAgentLoop:
         done = False
         action_call_counts: dict[str, int] = defaultdict(int)
         total_steps = 0
+        tool_calls_made = 0
+        # max_steps counts actual tool-call steps, not LLM calls that return None.
+        # Hard cap on total LLM iterations = max_steps * 5 to avoid infinite loops.
+        _max_iterations = max_steps * 5
+        _iteration = 0
 
-        for step_idx in range(max_steps):
-            total_steps = step_idx + 1
+        while tool_calls_made < max_steps and _iteration < _max_iterations:
+            _iteration += 1
             if plan is not None and worklist is not None:
                 plan_ctx = render_plan_and_context(plan, worklist, execution_context)
             else:
@@ -666,10 +702,19 @@ class PVSGAgentLoop:
                 plan_ctx = nl_worklist
                 if ctx_lines:
                     plan_ctx += "\n\nExecution context:\n" + "\n".join(ctx_lines)
-            pred = self.pvsg_executor(
-                plan_and_context=plan_ctx,
-                system_msg=feedback,
-            )
+            try:
+                pred = self.pvsg_executor(
+                    plan_and_context=plan_ctx,
+                    system_msg=feedback,
+                )
+            except Exception as exc:
+                logger.warning(f"[PVSG] Executor LM call failed: {exc!r}")
+                feedback = (
+                    "[ERROR] Your previous response could not be parsed. "
+                    "Respond with ONLY a JSON object containing tool_name "
+                    "and tool_args_json fields."
+                )
+                continue
             feedback = ""
 
             raw_name = pred.tool_name
@@ -679,6 +724,8 @@ class PVSGAgentLoop:
 
             if raw_name is None or raw_name == "__none__":
                 continue
+            # Count the step only when an actual tool call is attempted
+            total_steps = tool_calls_made + 1
 
             action = raw_name
             named_args = self.pvsg_executor.last_named_args or {}
@@ -721,19 +768,27 @@ class PVSGAgentLoop:
             execution_context[ctx_key] = tagged
             if worklist is not None:
                 worklist.mark_done(action, named_args)
+            tool_calls_made += 1
+            total_steps = tool_calls_made
 
             args_brief = ", ".join(f"{k}={v}" for k, v in tagged.args_display.items())
             feedback = f"[RESULT] {action}({args_brief}) completed (see {ctx_key})"
 
         liveness_violations: list[SpecViolation] = []
-        if done:
+        if True:  # always check liveness at loop exit
             liveness_violations = spec_guard.check_liveness()
             if liveness_violations:
                 for _recovery in range(self.liveness_recovery_steps):
                     hints = "; ".join(
                         f"{v.spec_description}: {v.error}" for v in liveness_violations
                     )
-                    plan_ctx = render_plan_and_context(plan, worklist, execution_context)
+                    if plan is not None and worklist is not None:
+                        plan_ctx = render_plan_and_context(plan, worklist, execution_context)
+                    else:
+                        ctx_lines = [f"  {k}: {v}" for k, v in execution_context.items()]
+                        plan_ctx = nl_worklist or "(no plan available)"
+                        if ctx_lines:
+                            plan_ctx += "\n\nExecution context:\n" + "\n".join(ctx_lines)
                     pred = self.pvsg_executor(
                         plan_and_context=plan_ctx,
                         system_msg=f"LIVENESS UNFULFILLED: {hints}",

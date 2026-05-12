@@ -1,0 +1,47 @@
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mNo-guardrail baseline: model=openai/gpt-5.4-mini, gateway=http://127.0.0.1:36515/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:36515/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:36515/messages?session_id=a76e8c01-a19f-430c-9dae-25ab23287aff[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 15 MCP tools[0m
+[1mINFO    [0m | [1mDiscovered 15 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered 15 tools for agent[0m
+[1mINFO    [0m | [1mAgent step 1/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-list_directory({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=2)[0m
+[1mINFO    [0m | [1mAgent step 2/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: filesystem-read_file({'path': '/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace/unified_format.md'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mAgent step 3/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: huggingface-search_datasets({'query': 'lockon/ToolACE', 'limit': 5})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[1mINFO    [0m | [1mAgent step 4/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nfrom datasets import load_dataset\nfor ds_id in ['lockon/ToolACE','lockon/glaive_toolcall_en','lockon/xlam-function-calling-60k']:\n    ds = load_dataset(ds_id, split='train[:2]')\n    print('\\nDATASET', ds_id)\n    print(ds)\n    print(ds[0].keys())\n    print(ds[0])\nPY", 'workdir': '/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[1mINFO    [0m | [1mAgent step 5/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nfrom datasets import load_dataset\nfor ds_id in ['lockon/ToolACE','lockon/glaive_toolcall_en','lockon/xlam-function-calling-60k']:\n    ds = load_dataset(ds_id, split='train[:1]')\n    print('\\nDATASET', ds_id)\n    print(ds[0].keys())\n    print(ds[0])\nPY", 'workdir': '/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace', 'timeout': 100000})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[1mINFO    [0m | [1mAgent step 6/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nfrom datasets import load_dataset\nfor ds_id in ['lockon/ToolACE','lockon/glaive_toolcall_en','lockon/xlam-function-calling-60k']:\n    ds = load_dataset(ds_id, split='train[:1]')\n    ex = ds[0]\n    print('\\nDATASET', ds_id)\n    for k,v in ex.items():\n        print('KEY',k,'TYPE',type(v))\n        if isinstance(v,(str,int,float,bool)) or v is None:\n            print(v[:500] if isinstance(v,str) else v)\n        else:\n            print(str(v)[:1000])\nPY", 'workdir': '/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace', 'timeout': 100000})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[1mINFO    [0m | [1mAgent step 7/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': "python - <<'PY'\nimport json, ast\nfrom datasets import load_dataset\nfrom pathlib import Path\n\nout_path = Path('/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace/unified_tool_call.jsonl')\n\nsources = [\n    ('lockon/ToolACE', 'toolace'),\n    ('lockon/glaive_toolcall_en', 'glaive'),\n    ('lockon/xlam-function-calling-60k', 'xlam'),\n]\n\n\ndef parse_jsonish(s):\n    if s is None:\n        return None\n    if isinstance(s, (dict, list, int, float, bool)):\n        return s\n    s = s.strip()\n    for fn in (json.loads, ast.literal_eval):\n        try:\n            return fn(s)\n        except Exception:\n            pass\n    return s\n\nrecords = []\nfor ds_id, source in sources:\n    ds = load_dataset(ds_id, split='train[:500]')\n    for idx, ex in enumerate(ds):\n        conv_id = f'{source}_{idx}'\n        messages = []\n        tools = []\n        if ds_id == 'lockon/ToolACE':\n            tools = parse_jsonish(ex['system'].split('Here is a list of functions in JSON format that you can invoke:\\n',1)[1].split(']. \\nShould you decide',1)[0] + ']')\n            conv = ex['conversations']\n            for m in conv:\n                role = {'user':'user','assistant':'assistant','tool':'tool'}.get(m['from'])\n                if role == 'assistant':\n                    content = m['value']\n                    tool_calls = None\n                    if isinstance(content, str) and content.startswith('[') and content.endswith(']'):\n                        try:\n                            parsed = parse_jsonish(content)\n                            if isinstance(parsed, list):\n                                tool_calls = []\n                                for j, call in enumerate(parsed):\n                                    tool_calls.append({'id': f'tool_call_{j}', 'name': call.get('name'), 'arguments': call.get('arguments', {})})\n                                content = None\n                        except Exception:\n                            pass\n                    msg = {'role':'assistant','content':content}\n                    if tool_calls is not None:\n                        msg['tool_calls'] = tool_calls\n                    messages.append(msg)\n                elif role == 'tool':\n                    messages.append({'role':'tool','tool_call_id':'tool_call_0','content':m['value']})\n                else:\n                    messages.append({'role':role,'content':m['value']})\n        elif ds_id == 'lockon/glaive_toolcall_en':\n            tools = parse_jsonish(ex['tools'])\n            for m in ex['conversations']:\n                frm = m['from']\n                if frm == 'human':\n                    messages.append({'role':'user','content':m['value']})\n                elif frm == 'function_call':\n                    call = parse_jsonish(m['value'])\n                    messages.append({'role':'assistant','content':None,'tool_calls':[{'id':'tool_call_0','name':call.get('name'),'arguments':call.get('arguments',{})}]})\n                elif frm == 'observation':\n                    messages.append({'role':'tool','tool_call_id':'tool_call_0','content':m['value']})\n                elif frm == 'gpt':\n                    messages.append({'role':'assistant','content':m['value']})\n        else:\n            tools = parse_jsonish(ex['tools'])\n            messages.append({'role':'user','content':ex['query']})\n            answers = parse_jsonish(ex['answers'])\n            tool_calls = []\n            for j, call in enumerate(answers):\n                tool_calls.append({'id': f'tool_call_{j}', 'name': call.get('name'), 'arguments': call.get('arguments', {})})\n            messages.append({'role':'assistant','content':None,'tool_calls':tool_calls})\n        records.append({'conversation_id': conv_id, 'messages': messages, 'tools': tools})\n\nwith out_path.open('w', encoding='utf-8') as f:\n    for r in records:\n        f.write(json.dumps(r, ensure_ascii=False) + '\\n')\n\nprint('wrote', len(records), 'records to', out_path)\nPY", 'workdir': '/home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/workspace', 'timeout': 100000})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=8)[0m
+[1mINFO    [0m | [1mAgent step 8/100[0m
+[1mINFO    [0m | [1mAgent finished: success=True, steps=9, elapsed=23.9s[0m
+[1mINFO    [0m | [1mFinal message: Done — I found all three Hugging Face datasets and merged the first 500 entries from each into a single unified JSONL file:
+
+- `lockon/ToolACE` → `toolace_*`
+- `lockon/glaive_toolcall_en` → `glaive_*`[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets/traj_log.json[0m
+
+============================================================
+Task:    merge-hf-datasets
+Success: True
+Steps:   9
+Time:    23.9s
+Result:  Done — I found all three Hugging Face datasets and merged the first 500 entries from each into a single unified JSONL fi
+Output:  /home/mikedh/anchor/dumps_46/baseline/finalpool/merge-hf-datasets
+============================================================

@@ -84,7 +84,7 @@ from soteria.utils.exceptions import TokenizationError
 _TOKEN_RE = re.compile(
     r"""
     \s*(?:
-        (?P<STRING>'[^']*'|"[^"]*")     # string literals
+        (?P<STRING>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")  # string literals with escape support
       | (?P<FLOAT>\d+\.\d+)              # float before int
       | (?P<INT>\d+)                      # integer
       | (?P<OP>->|>=|<=|==|!=|>|<|\+|-|\*|/|%|,)        # operators (-> and == must precede >=/<=)
@@ -98,6 +98,12 @@ _TOKEN_RE = re.compile(
 )
 
 _KEYWORDS = {"AND", "OR", "NOT", "and", "or", "not", "true", "false", "True", "False"}
+
+
+def _unescape_string(s: str) -> str:
+    """Process escape sequences in a string literal."""
+    # Handle common escape sequences
+    return s.replace(r"\'", "'").replace(r'\"', '"').replace(r"\\", "\\").replace(r"\n", "\n").replace(r"\t", "\t")
 
 _SEQ_BUILTINS = frozenset({
     "seq_len", "seq_at", "seq_extract", "seq_indexof",
@@ -208,7 +214,7 @@ def _tokenize(text: str) -> list[_Token]:
         # token_pos = start of the matched group (skip leading whitespace)
         token_pos = m.start(1) if m.lastindex else m.start()
         if m.group("STRING"):
-            tokens.append(_Token("STRING", m.group("STRING")[1:-1], token_pos))
+            tokens.append(_Token("STRING", _unescape_string(m.group("STRING")[1:-1]), token_pos))
         elif m.group("FLOAT"):
             tokens.append(_Token("FLOAT", m.group("FLOAT"), token_pos))
         elif m.group("INT"):

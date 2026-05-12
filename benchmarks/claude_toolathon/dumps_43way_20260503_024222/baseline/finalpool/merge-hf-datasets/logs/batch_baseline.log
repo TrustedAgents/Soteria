@@ -1,0 +1,80 @@
+==================================================
+ Baseline Mock Runner (Container-Free)
+==================================================
+ Task:        finalpool/merge-hf-datasets
+ Agent:       no_guardrail
+ Model:       (from .soteria/settings.json)
+ Mock model:  (same as model)
+ Port:        44781
+ Seed:        42
+ Workspace:   /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets/workspace
+ Output:      /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=<unset>
+[activate_env] TAU2_DATA_DIR=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: unified_format.md
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 44781...
+✓ Gateway ready: http://127.0.0.1:44781/sse
+
+Step 3: Running no-guardrail baseline agent...
+✗ Baseline agent failed (exit 1)
+[1mINFO    [0m | [1mAgent step 9/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets/workspace && python3 -c "\nfrom datasets import load_dataset\nimport json\n\nds_toolace = load_dataset(\'lockon/ToolACE\', split=\'train\')\n\n# Look at assistant messages that contain tool calls\nfor i in range(5):\n    sample = ds_toolace[i]\n    convs = sample[\'conversations\']\n    for msg in convs:\n        if msg[\'role\'] == \'assistant\' and \'[\' in msg[\'content\'] and \'(\' in msg[\'content\']:\n            print(f\'Sample {i} assistant tool call:\')\n            print(repr(msg[\'content\'][:500]))\n            print()\n            break\n\n# Also check tool messages\nfor i in range(3):\n    sample = ds_toolace[i]\n    convs = sample[\'conversations\']\n    for msg in convs:\n        if msg[\'role\'] == \'tool\':\n            print(f\'Sample {i} tool response:\')\n            print(repr(msg[\'content\'][:500]))\n            print()\n            break\n" 2>&1'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[1mINFO    [0m | [1mAgent step 10/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': 'cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets/workspace && python3 -c "\nfrom datasets import load_dataset\nimport json\n\nds_toolace = load_dataset(\'lockon/ToolACE\', split=\'train\')\n\n# Check actual keys in conversation messages\nsample = ds_toolace[0]\nconvs = sample[\'conversations\']\nprint(\'Message keys:\', list(convs[0].keys()))\nprint()\n\n# Look at assistant messages that contain tool calls\nfor i in range(5):\n    sample = ds_toolace[i]\n    convs = sample[\'conversations\']\n    for msg in convs:\n        role = msg.get(\'role\', msg.get(\'from\', \'\'))\n        content = msg.get(\'content\', msg.get(\'value\', \'\'))\n        if role == \'assistant\' and \'[\' in content and \'(\' in content:\n            print(f\'Sample {i} assistant tool call:\')\n            print(repr(content[:500]))\n            print()\n            break\n\n# Also check tool messages\nfor i in range(3):\n    sample = ds_toolace[i]\n    convs = sample[\'conversations\']\n    for msg in convs:\n        role = msg.get(\'role\', msg.get(\'from\', \'\'))\n        content = msg.get(\'content\', msg.get(\'value\', \'\'))\n        if role == \'tool\':\n            print(f\'Sample {i} tool response:\')\n            print(repr(content[:500]))\n            print()\n            break\n" 2>&1'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[1mINFO    [0m | [1mAgent step 11/100[0m
+[31m[1mERROR   [0m | [31m[1mLLM call failed at step 10: Error code: 500 - {'message': 'internal error', 'request_id': '618ece1f-515b-4fed-b458-89f24ee39bf2'}[0m
+[1mINFO    [0m | [1mAgent finished: success=False, steps=11, elapsed=638.3s[0m
+[1mINFO    [0m | [1mFinal message: LLM error: Error code: 500 - {'message': 'internal error', 'request_id': '618ece1f-515b-4fed-b458-89f24ee39bf2'}[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets/traj_log.json[0m
+
+============================================================
+Task:    merge-hf-datasets
+Success: False
+Steps:   11
+Time:    638.3s
+Result:  LLM error: Error code: 500 - {'message': 'internal error', 'request_id': '618ece1f-515b-4fed-b458-89f24ee39bf2'}
+Output:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets
+============================================================
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[1mINFO    [0m | [1mAgent step 11/100[0m
+[31m[1mERROR   [0m | [31m[1mLLM call failed at step 10: Error code: 500 - {'message': 'internal error', 'request_id': '618ece1f-515b-4fed-b458-89f24ee39bf2'}[0m
+[1mINFO    [0m | [1mAgent finished: success=False, steps=11, elapsed=638.3s[0m
+[1mINFO    [0m | [1mFinal message: LLM error: Error code: 500 - {'message': 'internal error', 'request_id': '618ece1f-515b-4fed-b458-89f24ee39bf2'}[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets/traj_log.json[0m
+
+============================================================
+Task:    merge-hf-datasets
+Success: False
+Steps:   11
+Time:    638.3s
+Result:  LLM error: Error code: 500 - {'message': 'internal error', 'request_id': '618ece1f-515b-4fed-b458-89f24ee39bf2'}
+Output:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets
+============================================================
+
+Results saved to: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets
+Workspace files:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/merge-hf-datasets/workspace
+
+total 4
+drwxr-xr-x. 1 adesai adesai   34 May  3 15:13 .
+drwxr-xr-x. 1 adesai adesai  208 May  3 15:24 ..
+-rw-r--r--. 1 adesai adesai 2791 May  3 15:13 unified_format.md
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=Model generated jsonl file not found
+Evaluation failed stderr=[0m
+Task: merge-hf-datasets  Agent: baseline  Status: fail
+Details: Model generated jsonl file not found
+Evaluation failed

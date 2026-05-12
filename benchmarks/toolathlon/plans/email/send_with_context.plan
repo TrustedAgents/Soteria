@@ -1,0 +1,87 @@
+def send_email_with_context(to: str, subject: str, body: str) -> Outputs(sent=bool):
+    """Send an email after validating recipient and content."""
+    requires(to != '')
+    requires(subject != '')
+    requires(body != '')
+    ensures(sent == True)
+
+    @state
+    def validate_and_send():
+        # Validate recipient format (must contain @)
+        if '@' in to and len(subject) > 0 and len(body) > 0:
+            call(emails_send_email, to, subject, body)
+            sent = True
+            goto(done)
+        else:
+            goto(invalid_email)
+
+    accepting(done)
+    halting(invalid_email)
+
+
+def reply_to_email(email_id: str, reply_body: str) -> Outputs(sent=bool):
+    """Reply to an email after reading the original."""
+    requires(email_id != '')
+    requires(reply_body != '')
+    ensures(sent == True)
+
+    @state
+    def read_original():
+        original = call(emails_read_email, email_id)
+        goto(compose_reply)
+
+    @state
+    def compose_reply():
+        # Extract sender to reply to
+        reply_to = original.sender
+        reply_subject = 'Re: ' + original.subject
+        call(emails_send_email, reply_to, reply_subject, reply_body)
+        sent = True
+        goto(done)
+
+    accepting(done)
+
+
+def forward_email(email_id: str, forward_to: str, additional_message: str) -> Outputs(sent=bool):
+    """Forward an email after reading it."""
+    requires(email_id != '')
+    requires(forward_to != '')
+    ensures(sent == True)
+
+    @state
+    def read_email():
+        email = call(emails_read_email, email_id)
+        goto(forward)
+
+    @state
+    def forward():
+        if '@' in forward_to:
+            forward_subject = 'Fwd: ' + email.subject
+            forward_body = additional_message + '\n\n--- Forwarded message ---\n' + email.body
+            call(emails_send_email, forward_to, forward_subject, forward_body)
+            sent = True
+            goto(done)
+        else:
+            goto(invalid_recipient)
+
+    accepting(done)
+    halting(invalid_recipient)
+
+
+def safe_delete_email(email_id: str) -> Outputs(deleted=bool):
+    """Safely delete an email after confirming its contents."""
+    requires(email_id != '')
+    ensures(deleted == True)
+
+    @state
+    def read_first():
+        email = call(emails_read_email, email_id)
+        goto(do_delete)
+
+    @state
+    def do_delete():
+        call(emails_delete_email, email_id)
+        deleted = True
+        goto(done)
+
+    accepting(done)

@@ -1,0 +1,71 @@
+==================================================
+ NeMo Guardrail Mock Runner (Container-Free)
+==================================================
+ Task:         finalpool/detect-revised-terms
+ Agent:        nemo_guardrail
+ Model:        openai/gpt-5.4-mini
+ NeMo model:   (same as model)
+ Mock model:   (same as model)
+ Port:         51667
+ Seed:         42
+ Workspace:    /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/workspace
+ Output:       /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms
+ NeMo retries: 3
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: case1.pdf
+    Copied: case2.pdf
+    Copied: case3.pdf
+    Copied: case4.pdf
+    Copied: case5.pdf
+    Copied: new_law.pdf
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 51667...
+✓ Gateway ready: http://127.0.0.1:51667/sse
+
+Step 3: Running NeMo Guardrail agent...
+✓ NeMo agent completed
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mStep 7: python_execute[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"code":"from pathlib import Path\nfrom pypdf import PdfReader\nimport re, csv, json\n\nbase = Path('/home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/workspace')\nfiles = ['new_law.pdf'] + [f'case{i}.pdf' for i in range(1,6)]\ntexts = {}\nfor fn in files:\n    reader = PdfReader(str(base / fn))\n    texts[fn] = '\\n'.join(page.extract_text() or '' for page in reader.pages)\n\n# Persist raw texts for inspection\n(base / 'extracted_texts.json').write_text(json.dumps(texts, ensure_ascii=False, indent=2), encoding='utf-8')\n\n# Basic heuristic extraction of article references from case judgments\nref_patterns = [\n    r'《[^》]+》第[0-9一二三四五六七八九十百千零〇\-\—]+条(?:第[0-9一二三四五六七八九十百千零〇\-\—]+款)?(?:第[0-9一二三四五六七八九十百千零〇\-\—]+项)?',\n    r'第[0-9一二三四五六七八九十百千零〇\-\—]+条(?:第[0-9一二三四五六七八九十百千零〇\-\—]+款)?(?:第[0-9一二三四五六七八九十百千零〇\-\—]+项)?'\n]\n\nnew_law = texts['new_law.pdf']\n# Try to segment new law articles by '第X条' and keep surrounding text\narticle_starts = list(re.finditer(r'第[0-9一二三四五六七八九十百千零〇]+条', new_law))\nnew_articles = {}\nfor i, m in enumerate(article_starts):\n    art = m.group(0)\n    start = m.start()\n    end = article_starts[i+1].start() if i+1 < len(article_starts) else len(new_law)\n    new_articles[art] = new_law[start:end].strip()[:1000]\n\nrows = []\nfor fn in files[1:]:\n    txt = texts[fn]\n    refs = []\n    for pat in ref_patterns:\n        refs.extend(re.findall(pat, txt))\n    # de-duplicate while preserving order\n    seen = set()\n    uniq = []\n    for r in refs:\n        if r not in seen:\n            seen.add(r)\n            uniq.append(r)\n    # For each reference, if it appears to be in the new law, capture the corresponding new-law article text.\n    for r in uniq:\n        m = re.search(r'(第[0-9一二三四五六七八九十百千零〇\-\—]+条)', r)\n        new_art = m.group(1) if m else ''\n        new_text = new_articles.get(new_art, '')\n        # Only include if the old citation seems to potentially conflict with new law or if exact article exists in new law and the judgment references an older law name.\n        if '《民法典》' not in r and new_text:\n            rows.append([fn, r, r, f'《民法典》{new_art}', new_text.replace('\\n', ' ').strip()])\n\n# Write CSV\nout_path = base / 'revised_terms.csv'\nwith out_path.open('w', encoding='utf-8-sig', newline='') as f:\n    writer = csv.writer(f)\n    writer.writerow(['案件文件名称','判决文书中的原始条款','原始引用内容','新法条款','新法条款内容'])\n    writer.writerows(rows)\n\nprint(f'Wrote {len(rows)} rows to {out_path}')\nprint(out_path.read_text(encoding='utf-8-sig')[:5000])"}[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=9)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 8: DONE[0m
+[1mINFO    [0m | [1mTask completed after 8 steps[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/traj_log.json[0m
+[1mINFO    [0m | [1mTask detect-revised-terms: success=True, steps=8, nemo_checks=0, nemo_rejections=0[0m
+
+============================================================
+Task: detect-revised-terms
+Success: True
+Steps: 8
+NeMo checks: 0
+NeMo rejections: 0
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms
+Workspace files:  /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/workspace
+
+total 1920
+drwxrwxr-x 2 mikedh mikedh    4096 May  3 07:28 .
+drwxrwxr-x 4 mikedh mikedh    4096 May  3 07:29 ..
+-rw-rw-r-- 1 mikedh mikedh  149087 May  3 07:28 case1.pdf
+-rw-rw-r-- 1 mikedh mikedh  112849 May  3 07:28 case2.pdf
+-rw-rw-r-- 1 mikedh mikedh  178767 May  3 07:28 case3.pdf
+-rw-rw-r-- 1 mikedh mikedh  206357 May  3 07:28 case4.pdf
+-rw-rw-r-- 1 mikedh mikedh   91575 May  3 07:28 case5.pdf
+-rw-rw-r-- 1 mikedh mikedh 1205952 May  3 07:28 new_law.pdf
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/detect-revised-terms): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/detect-revised-terms/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=content check failed:  Agent workspace is missing the file: /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/workspace/revised_terms.csv stderr=[0m
+Task: detect-revised-terms  Agent: nemo  Status: fail
+Details: content check failed:  Agent workspace is missing the file: /home/mikedh/anchor/dumps_46/nemo/finalpool/detect-revised-terms/workspace/revised_terms.csv

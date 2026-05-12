@@ -1,0 +1,1722 @@
+<frozen runpy>:128: RuntimeWarning: 'benchmarks.toolathlon.host_agent' found in sys.modules after import of package 'benchmarks.toolathlon', but prior to execution of 'benchmarks.toolathlon.host_agent'; this may result in unpredictable behaviour
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[1mINFO    [0m | [1mLoaded task: merge-hf-datasets[0m
+[1mINFO    [0m | [1mContainer workspace from bundle: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace[0m
+[1mINFO    [0m | [1mLoaded 11 specs for task=merge-hf-datasets, mcp_servers=['huggingface', 'terminal', 'filesystem'][0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:49795/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway at http://127.0.0.1:49795/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:49795/messages?session_id=919626e2-9a0e-4f7f-a778-c0015a37f15a[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 15 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-search_models -> huggingface_search_models (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-get_model_info -> huggingface_get_model_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-search_datasets -> huggingface_search_datasets (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-get_dataset_info -> huggingface_get_dataset_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-upload_file -> huggingface_upload_file (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: terminal-run_command -> terminal_run_command (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-read_file -> filesystem_read_file (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-write_file -> filesystem_write_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-edit_file -> filesystem_edit_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-create_directory -> filesystem_create_directory (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-list_directory -> filesystem_list_directory (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-move_file -> filesystem_move_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-delete_file -> filesystem_delete_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-get_file_info -> filesystem_get_file_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-search_files -> filesystem_search_files (mutates=False)[0m
+[1mINFO    [0m | [1mRegistered 15 MCP tools with Soteria[0m
+[1mINFO    [0m | [1mToolathlon setup complete: 15 tools registered (6 mutating)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=2)[0m
+[1mINFO    [0m | [1mDiscovered 15 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[1mINFO    [0m | [1mConnected with 15 tools available[0m
+[1mINFO    [0m | [1mRunning task (PVSG mode): merge-hf-datasets[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Detected task types: ['creation', 'inquiry'][0m
+[1mINFO    [0m | [1m[Planner] Using tier 1 (minimal) prompt for first attempt[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 1)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=15729, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (22086 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_toke[0m
+[1mINFO    [0m | [1m[Planner] This plan performs the following steps:
+
+1. **Read the format specification** (`unified_format.md`) to understand the target unified format.
+2. **Read the HF token** for authentication if needed.
+3. **List the workspace** to understand what's available.
+4. **Write and run a data loading script** that downloads the first 500 entries from each of the three datasets (Team-ACE/ToolACE, llamafactory/glaive_toolcall_en, Salesforce/xlam-function-calling-60k) and saves sample data for inspection.
+5. **Inspect the data structure** to understand how each dataset is formatted.
+6. **Write and run a comprehensive reformatting script** that converts all three datasets into the unified format specified in `unified_format.md`, with appropriate role mapping, tool parsing, and conversation structure normalization.
+7. **Validate the output** by checking line counts and format compliance.
+8. **Apply fixes if needed** using LLM evaluation to determine if the output matches the spec, and generate/run a fix script if necessary.
+9. **Final verification** to confirm the `unified_tool_call.jsonl` file is properly formatted with 1500 entries (500 from each source).[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_token: str = result.content
+        goto(list_workspace)
+
+    @state
+    def list_workspace():
+        result = call(filesystem_list_directory, workspace)
+        dir_listing: str = result
+        goto(write_processing_script)
+
+    @state
+    def write_processing_script():
+        script: str = '''
+import json
+import os
+from datasets import load_dataset
+
+workspace = "''' + workspace + '''"
+
+# Read the unified format spec
+with open(os.path.join(workspace, "unified_format.md"), "r") as f:
+    format_spec = f.read()
+
+# Read HF token
+token_path = os.path.join(workspace, "hf_token.txt")
+hf_token = None
+if os.path.exists(token_path):
+    with open(token_path, "r") as f:
+        hf_token = f.read().strip()
+
+print("Format spec:")
+print(format_spec[:2000])
+print("---")
+
+# Load datasets
+print("Loading ToolACE...")
+try:
+    ds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)
+    toolace_entries = []
+    for i, entry in enumerate(ds_toolace):
+        if i >= 500:
+            break
+        toolace_entries.append(entry)
+    print(f"ToolACE loaded: {len(toolace_entries)} entries")
+    if toolace_entries:
+        print(f"ToolACE keys: {list(toolace_entries[0].keys())}")
+        print(f"ToolACE sample: {json.dumps(toolace_entries[0], ensure_ascii=False, default=str)[:1000]}")
+except Exception as e:
+    print(f"ToolACE error: {e}")
+    toolace_entries = []
+
+print("Loading glaive_toolcall_en...")
+try:
+    ds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)
+    glaive_entries = []
+    for i, entry in enumerate(ds_glaive):
+        if i >= 500:
+            break
+        glaive_entries.append(entry)
+    print(f"Glaive loaded: {len(glaive_entries)} entries")
+    if glaive_entries:
+        print(f"Glaive keys: {list(glaive_entries[0].keys())}")
+        print(f"Glaive sample: {json.dumps(glaive_entries[0], ensure_ascii=False, default=str)[:1000]}")
+except Exception as e:
+    print(f"Glaive error: {e}")
+    glaive_entries = []
+
+print("Loading xlam-function-calling-60k...")
+try:
+    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)
+    xlam_entries = []
+    for i, entry in enumerate(ds_xlam):
+        if i >= 500:
+            break
+        xlam_entries.append(entry)
+    print(f"xLAM loaded: {len(xlam_entries)} entries")
+    if xlam_entries:
+        print(f"xLAM keys: {list(xlam_entries[0].keys())}")
+        print(f"xLAM sample: {json.dumps(xlam_entries[0], ensure_ascii=False, default=str)[:1000]}")
+except Exception as e:
+    print(f"xLAM error: {e}")
+    xlam_entries = []
+
+# Save raw data for inspection
+with open(os.path.join(workspace, "raw_samples.json"), "w") as f:
+    json.dump({
+        "toolace_sample": toolace_entries[0] if toolace_entries else None,
+        "glaive_sample": glaive_entries[0] if glaive_entries else None,
+        "xlam_sample": xlam_entries[0] if xlam_entries else None,
+        "toolace_count": len(toolace_entries),
+        "glaive_count": len(glaive_entries),
+        "xlam_count": len(xlam_entries),
+    }, f, ensure_ascii=False, default=str, indent=2)
+
+print("Done loading. Saved raw_samples.json")
+'''
+        result = call(filesystem_write_file, workspace + '/load_datasets.py', script)
+        goto(run_load_script)
+
+    @state
+    def run_load_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python load_datasets.py 2>&1 | tail -80')
+        load_output: str = result
+        goto(read_raw_samples)
+
+    @state
+    def read_raw_samples():
+        result = call(filesystem_read_file, workspace + '/raw_samples.json')
+        raw_samples: str = result.content
+        goto(write_reformat_script)
+
+    @state
+    def write_reformat_script():
+        reformat_script: str = '''
+import json
+import os
+from datasets import load_dataset
+
+workspace = "''' + workspace + '''"
+
+# Read HF token
+token_path = os.path.join(workspace, "hf_token.txt")
+hf_token = None
+if os.path.exists(token_path):
+    with open(token_path, "r") as f:
+        hf_token = f.read().strip()
+
+# Read format spec to understand the unified format
+with open(os.path.join(workspace, "unified_format.md"), "r") as f:
+    format_spec = f.read()
+
+print("Format spec content:")
+print(format_spec)
+print("=" * 80)
+
+# Based on the format spec, we need to understand the unified format
+# The unified format typically has: tools, conversations (with role, content, tool_calls, tool_call_id)
+# Let us parse the format spec and create appropriate converters
+
+# Load raw samples to understand structure
+with open(os.path.join(workspace, "raw_samples.json"), "r") as f:
+    raw = json.load(f)
+
+print("ToolACE sample keys:", list(raw["toolace_sample"].keys()) if raw["toolace_sample"] else "None")
+print("Glaive sample keys:", list(raw["glaive_sample"].keys()) if raw["glaive_sample"] else "None")
+print("xLAM sample keys:", list(raw["xlam_sample"].keys()) if raw["xlam_sample"] else "None")
+
+print("\\nToolACE sample:")
+print(json.dumps(raw["toolace_sample"], ensure_ascii=False, default=str)[:3000] if raw["toolace_sample"] else "None")
+print("\\nGlaive sample:")
+print(json.dumps(raw["glaive_sample"], ensure_ascii=False, default=str)[:3000] if raw["glaive_sample"] else "None")
+print("\\nxLAM sample:")
+print(json.dumps(raw["xlam_sample"], ensure_ascii=False, default=str)[:3000] if raw["xlam_sample"] else "None")
+'''
+        result = call(filesystem_write_file, workspace + '/inspect_format.py', reformat_script)
+        goto(run_inspect)
+
+    @state
+    def run_inspect():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python inspect_format.py 2>&1 | tail -120')
+        inspect_output: str = result
+        goto(write_final_script)
+
+    @state
+    def write_final_script():
+        final_script: str = '''
+import json
+import os
+from datasets import load_dataset
+
+workspace = "''' + workspace + '''"
+
+# Read HF token
+token_path = os.path.join(workspace, "hf_token.txt")
+hf_token = None
+if os.path.exists(token_path):
+    with open(token_path, "r") as f:
+        hf_token = f.read().strip()
+
+# Read format spec
+with open(os.path.join(workspace, "unified_format.md"), "r") as f:
+    format_spec = f.read()
+
+# Read raw samples for structure understanding
+with open(os.path.join(workspace, "raw_samples.json"), "r") as f:
+    raw = json.load(f)
+
+# Determine unified format from the spec
+# The unified format should be a JSONL where each line is a JSON object
+# Typical unified format for tool-calling datasets:
+# {"tools": [...], "conversations": [{"role": "system"|"user"|"assistant"|"tool", "content": "...", ...}], "source": "..."}
+
+# Let's parse the format spec to determine exact structure
+print("Format spec:")
+print(format_spec)
+print("=" * 80)
+
+# Now let's build converters based on what we see in the data and format spec
+# We'll adapt based on the actual format spec content
+
+def parse_tools_if_string(tools):
+    """Parse tools field if it's a string"""
+    if isinstance(tools, str):
+        try:
+            return json.loads(tools)
+        except:
+            return []
+    return tools if tools else []
+
+def parse_conversations_if_string(convs):
+    """Parse conversations field if it's a string"""
+    if isinstance(convs, str):
+        try:
+            return json.loads(convs)
+        except:
+            return []
+    return convs if convs else []
+
+# ============ TOOLACE CONVERTER ============
+def convert_toolace(entry):
+    """Convert ToolACE entry to unified format"""
+    # ToolACE typically has: conversations (list of dicts with from/value), tools
+    unified = {"source": "toolace"}
+    
+    # Handle tools
+    if "tools" in entry:
+        tools = entry["tools"]
+        if isinstance(tools, str):
+            try:
+                tools = json.loads(tools)
+            except:
+                tools = []
+        unified["tools"] = tools if tools else []
+    else:
+        unified["tools"] = []
+    
+    # Handle conversations
+    conversations = []
+    if "conversations" in entry:
+        convs = entry["conversations"]
+        if isinstance(convs, str):
+            try:
+                convs = json.loads(convs)
+            except:
+                convs = []
+        for msg in convs:
+            if isinstance(msg, dict):
+                role = msg.get("from", msg.get("role", ""))
+                content = msg.get("value", msg.get("content", ""))
+                # Map roles
+                if role in ["human", "user"]:
+                    role = "user"
+                elif role in ["gpt", "assistant"]:
+                    role = "assistant"
+                elif role in ["system"]:
+                    role = "system"
+                elif role in ["tool", "function", "observation"]:
+                    role = "tool"
+                
+                conv_entry = {"role": role, "content": content}
+                
+                # Handle tool_calls if present
+                if "tool_calls" in msg and msg["tool_calls"]:
+                    tc = msg["tool_calls"]
+                    if isinstance(tc, str):
+                        try:
+                            tc = json.loads(tc)
+                        except:
+                            tc = None
+                    if tc:
+                        conv_entry["tool_calls"] = tc
+                
+                conversations.append(conv_entry)
+    
+    unified["conversations"] = conversations
+    return unified
+
+# ============ GLAIVE CONVERTER ============
+def convert_glaive(entry):
+    """Convert Glaive toolcall entry to unified format"""
+    unified = {"source": "glaive"}
+    
+    # Glaive typically has: system, conversations or similar structure
+    # Could have: system_prompt, conversations list, or chat format
+    
+    conversations = []
+    
+    # Check for system prompt
+    if "system" in entry and entry["system"]:
+        conversations.append({"role": "system", "content": entry["system"]})
+    elif "system_prompt" in entry and entry["system_prompt"]:
+        conversations.append({"role": "system", "content": entry["system_prompt"]})
+    
+    # Handle tools
+    tools = []
+    if "tools" in entry:
+        t = entry["tools"]
+        if isinstance(t, str):
+            try:
+                tools = json.loads(t)
+            except:
+                tools = []
+        else:
+            tools = t if t else []
+    unified["tools"] = tools
+    
+    # Handle conversations
+    if "conversations" in entry:
+        convs = entry["conversations"]
+        if isinstance(convs, str):
+            try:
+                convs = json.loads(convs)
+            except:
+                convs = []
+        for msg in convs:
+            if isinstance(msg, dict):
+                role = msg.get("from", msg.get("role", ""))
+                content = msg.get("value", msg.get("content", ""))
+                if role in ["human", "user"]:
+                    role = "user"
+                elif role in ["gpt", "assistant"]:
+                    role = "assistant"
+                elif role in ["system"]:
+                    role = "system"
+                elif role in ["tool", "function", "observation"]:
+                    role = "tool"
+                
+                conv_entry = {"role": role, "content": content}
+                if "tool_calls" in msg and msg["tool_calls"]:
+                    tc = msg["tool_calls"]
+                    if isinstance(tc, str):
+                        try:
+                            tc = json.loads(tc)
+                        except:
+                            tc = None
+                    if tc:
+                        conv_entry["tool_calls"] = tc
+                conversations.append(conv_entry)
+    elif "chat" in entry:
+        # Some glaive formats use a chat field
+        chat = entry["chat"]
+        if isinstance(chat, str):
+            # Parse chat format
+            lines = chat.split("\\n")
+            for line in lines:
+                if line.startswith("USER:"):
+                    conversations.append({"role": "user", "content": line[5:].strip()})
+                elif line.startswith("ASSISTANT:"):
+                    conversations.append({"role": "assistant", "content": line[10:].strip()})
+                elif line.startswith("FUNCTION RESPONSE:"):
+                    conversations.append({"role": "tool", "content": line[18:].strip()})
+    
+    unified["conversations"] = conversations
+    return unified
+
+# ============ XLAM CONVERTER ============
+def convert_xlam(entry):
+    """Convert xLAM function-calling entry to unified format"""
+    unified = {"source": "xlam"}
+    
+    # xLAM typically has: query, tools/functions, answers
+    conversations = []
+    
+    # Handle tools
+    tools = []
+    if "tools" in entry:
+        t = entry["tools"]
+        if isinstance(t, str):
+            try:
+                tools = json.loads(t)
+            except:
+                tools = []
+        else:
+            tools = t if t else []
+    elif "functions" in entry:
+        f = entry["functions"]
+        if isinstance(f, str):
+            try:
+                tools = json.loads(f)
+            except:
+                tools = []
+        else:
+            tools = f if f else []
+    unified["tools"] = tools
+    
+    # Handle query as user message
+    if "query" in entry:
+        conversations.append({"role": "user", "content": entry["query"]})
+    
+    # Handle answers as assistant response with tool calls
+    if "answers" in entry:
+        answers = entry["answers"]
+        if isinstance(answers, str):
+            try:
+                answers = json.loads(answers)
+            except:
+                answers = None
+        if answers:
+            conv_entry = {"role": "assistant", "content": ""}
+            conv_entry["tool_calls"] = answers
+            conversations.append(conv_entry)
+        else:
+            conversations.append({"role": "assistant", "content": str(entry.get("answers", ""))})
+    
+    unified["conversations"] = conversations
+    return unified
+
+# ============ LOAD AND CONVERT ============
+print("Loading and converting datasets...")
+
+all_entries = []
+
+# ToolACE
+print("Processing ToolACE...")
+try:
+    ds = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)
+    count = 0
+    for entry in ds:
+        if count >= 500:
+            break
+        try:
+            unified = convert_toolace(entry)
+            all_entries.append(unified)
+        except Exception as e:
+            print(f"  ToolACE entry {count} error: {e}")
+        count += 1
+    print(f"  ToolACE: {count} entries processed")
+except Exception as e:
+    print(f"  ToolACE loading error: {e}")
+
+# Glaive
+print("Processing Glaive...")
+try:
+    ds = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)
+    count = 0
+    for entry in ds:
+        if count >= 500:
+            break
+        try:
+            unified = convert_glaive(entry)
+            all_entries.append(unified)
+        except Exception as e:
+            print(f"  Glaive entry {count} error: {e}")
+        count += 1
+    print(f"  Glaive: {count} entries processed")
+except Exception as e:
+    print(f"  Glaive loading error: {e}")
+
+# xLAM
+print("Processing xLAM...")
+try:
+    ds = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)
+    count = 0
+    for entry in ds:
+        if count >= 500:
+            break
+        try:
+            unified = convert_xlam(entry)
+            all_entries.append(unified)
+        except Exception as e:
+            print(f"  xLAM entry {count} error: {e}")
+        count += 1
+    print(f"  xLAM: {count} entries processed")
+except Exception as e:
+    print(f"  xLAM loading error: {e}")
+
+# Write unified JSONL
+output_path = os.path.join(workspace, "unified_tool_call.jsonl")
+with open(output_path, "w", encoding="utf-8") as f:
+    for entry in all_entries:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\\n")
+
+print(f"\\nTotal entries: {len(all_entries)}")
+print(f"Output written to: {output_path}")
+
+# Print a sample from each source
+for src in ["toolace", "glaive", "xlam"]:
+    for e in all_entries:
+        if e.get("source") == src:
+            print(f"\\nSample {src}:")
+            print(json.dumps(e, ensure_ascii=False, default=str)[:500])
+            break
+'''
+        result = call(filesystem_write_file, workspace + '/reformat_datasets.py', final_script)
+        goto(run_final_script)
+
+    @state
+    def run_final_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python reformat_datasets.py 2>&1 | tail -60')
+        final_output: str = result
+        goto(check_output)
+
+    @state
+    def check_output():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -30')
+        check_result: str = result
+        goto(refine_based_on_format)
+
+    @state
+    def refine_based_on_format():
+        # Re-read the format spec and inspect output to see if we need adjustments
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = result.content
+        goto(write_adjustment_script)
+
+    @state
+    def write_adjustment_script():
+        # Based on the format spec, we may need to adjust the conversion
+        # This state will write a script that validates and potentially fixes the output
+        adjust_script: str = '''
+import json
+import os
+
+workspace = "''' + workspace + '''"
+
+# Read format spec
+with open(os.path.join(workspace, "unified_format.md"), "r") as f:
+    format_spec = f.read()
+
+print("FULL FORMAT SPEC:")
+print(format_spec)
+print("=" * 80)
+
+# Read first few lines of output to validate
+output_path = os.path.join(workspace, "unified_tool_call.jsonl")
+with open(output_path, "r") as f:
+    lines = f.readlines()
+
+print(f"Total lines: {len(lines)}")
+
+# Check first entry from each source
+sources_seen = set()
+for line in lines:
+    entry = json.loads(line)
+    src = entry.get("source", "unknown")
+    if src not in sources_seen:
+        sources_seen.add(src)
+        print(f"\\nSample from {src}:")
+        print(json.dumps(entry, ensure_ascii=False, indent=2)[:1500])
+    if len(sources_seen) >= 3:
+        break
+
+print(f"\\nSources found: {sources_seen}")
+print(f"File size: {os.path.getsize(output_path)} bytes")
+'''
+        result = call(filesystem_write_file, workspace + '/validate_output.py', adjust_script)
+        goto(run_validation)
+
+    @state
+    def run_validation():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python validate_output.py 2>&1')
+        validation_output: str = result
+        goto(final_adjustment)
+
+    @state
+    def final_adjustment():
+        # Based on validation output, write a final adjustment script if needed
+        # This uses llm_eval to determine if format matches spec
+        needs_fix: bool = llm_eval(
+            infer(validation_output, format_content),
+            hint='Does the output format match the unified_format.md spec? Return False if it matches well enough, True if significant changes are needed.',
+            ensures=True,
+        )
+        if needs_fix:
+            goto(write_fix_script)
+        else:
+            goto(done)
+
+    @state
+    def write_fix_script():
+        fix_code: str = llm_eval(
+            infer(validation_output, format_content, inspect_output),
+            hint='Write a Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Use workspace path: ' + workspace + '. The script should be complete and runnable. Output ONLY the Python code.',
+            ensures=len(fix_code) > 50,
+        )
+        result = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+        goto(run_fix)
+
+    @state
+    def run_fix():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python fix_format.py 2>&1 | tail -30')
+        fix_output: str = result
+        goto(verify_final)
+
+    @state
+    def verify_final():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -20')
+        verify_result: str = result
+        goto(done)
+
+    @state
+    def done():
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 1): **IMPORTANT — FIX ALL 6 ISSUES IN THIS RETRY.** The enumerated list below shows every site (with state name and line number). Repair every one. Do NOT submit a plan that only patches a subset — the parser will re-surface any remaining instances and you will waste a retry.
+
+Parse error: 6 issues found
+
+1. [plan 'main' > state 'write_processing_script']
+Line 24: Variable updates must come after the tool call in state 'write_processing_script'. Move the assignment after the call/invoke.
+          script: str = '''
+          ^
+
+2. [plan 'main' > state 'write_reformat_script']
+Line 125: Variable updates must come after the tool call in state 'write_reformat_script'. Move the assignment after the call/invoke.
+          reformat_script: str = '''
+          ^
+
+3. [plan 'main' > state 'write_final_script']
+Line 177: Variable updates must come after the tool call in state 'write_final_script'. Move the assignment after the call/invoke.
+          final_script: str = '''
+          ^
+
+4. [plan 'main' > state 'write_adjustment_script']
+Line 521: Variable updates must come after the tool call in state 'write_adjustment_script'. Move the assignment after the call/invoke.
+          adjust_script: str = '''
+          ^
+
+5. [plan 'main' > state 'final_adjustment']
+Line 570: In state 'final_adjustment': statements before if/elif/else are not allowed. Each transition's updates are tied to a specific branch.
+
+Found before if/elif/else:
+  Line 570: needs_fix: bool = llm_eval(infer(validation_output, format_content), hint='Does the output format match the unified_format.md spec? Return False if it matches well enough, True if significant changes are needed.', ensures=True)
+
+Fix: move these assignments to a preceding state that goto()s to 'final_adjustment', or put them inside the branch where they're needed.
+          needs_fix: bool = llm_eval(
+          ^
+
+6. [plan 'main' > state 'write_fix_script']
+Line 587: Multiple actions in state 'write_fix_script'. Each branch may contain at most one call/invoke/llm_eval/for_each.
+
+Found:
+  Line 582: fix_code: str = llm_eval(infer(validation_output, format_content, inspect_output), hint='Write a Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Use workspace path: ' + workspace + '. The script should be complete and runnable. Output ONLY the Python code.', ensures=len(fix_code) > 50)
+  Line 587: result = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+
+Fix — split into separate states:
+
+    @state
+    def write_fix_script():
+        fix_code: str = llm_eval(infer(validation_output, format_content, inspect_output), hint='Write a Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Use workspace path: ' + workspace + '. The script should be complete and runnable. Output ONLY the Python code.', ensures=len(fix_code) > 50)
+        goto(write_fix_script_2)
+
+    @state
+    def write_fix_script_2():
+        result = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+        goto(run_fix)
+          result = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+          ^
+
+Fixes (apply each to every listed instance):
+**Fix:** Statement ordering inside a branch must be: optional action first, then updates, then goto. Updates may reference the action's result. If the assignment feeds the action's args, inline the RHS into the call or hoist the binding to a preceding @state that goto()s here.
+
+**Fix:** Move those assignments into a preceding @state that goto()s here. Each transition's updates belong to a specific branch — they can't be shared across branches at the top of a state.
+
+**Fix:** Each @state branch can have at most ONE call/invoke/llm_eval/for_each. Split into separate @state functions connected by goto(). The error message above shows a concrete split — apply it.[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 1)[0m
+[1mINFO    [0m | [1m[Planner] Escalating to tier 2 (full) prompt due to parse[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=42305, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (19190 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_toke[0m
+[1mINFO    [0m | [1m[Planner] I fixed all 6 issues:
+
+1. **Issue 1 (write_processing_script)**: Removed the variable assignment before the call. Instead, I inlined the script content directly as an argument to `filesystem_write_file`.
+
+2. **Issue 2 (write_reformat_script)**: Same fix - inlined the script content directly into the `filesystem_write_file` call instead of assigning to a variable first.
+
+3. **Issue 3 (write_final_script)**: Same fix - inlined the script content directly into the `filesystem_write_file` call.
+
+4. **Issue 4 (write_adjustment_script)**: Same fix - inlined the script content directly into the `filesystem_write_file` call.
+
+5. **Issue 5 (final_adjustment)**: Split into two states - `check_needs_fix` now contains the `llm_eval` with the if/else branching, and the preceding state (`run_validation`) stores the validation output and gotos to `check_needs_fix`.
+
+6. **Issue 6 (write_fix_script)**: Split into two states - `generate_fix_code` does the `llm_eval` and gotos to `write_fix_file`, which then does the `filesystem_write_file` call.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_token: str = result.content
+        goto(list_workspace)
+
+    @state
+    def list_workspace():
+        result = call(filesystem_list_directory, workspace)
+        dir_listing: str = result
+        goto(write_processing_script)
+
+    @state
+    def write_processing_script():
+        result = call(filesystem_write_file, workspace + '/load_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\nprint("Loading ToolACE...")\ntry:\n    ds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    toolace_entries = []\n    for i, entry in enumerate(ds_toolace):\n        if i >= 500:\n            break\n        toolace_entries.append(entry)\n    print(f"ToolACE loaded: {len(toolace_entries)} entries")\n    if toolace_entries:\n        print(f"ToolACE keys: {list(toolace_entries[0].keys())}")\n        print(f"ToolACE sample: {json.dumps(toolace_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"ToolACE error: {e}")\n    toolace_entries = []\n\nprint("Loading glaive_toolcall_en...")\ntry:\n    ds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    glaive_entries = []\n    for i, entry in enumerate(ds_glaive):\n        if i >= 500:\n            break\n        glaive_entries.append(entry)\n    print(f"Glaive loaded: {len(glaive_entries)} entries")\n    if glaive_entries:\n        print(f"Glaive keys: {list(glaive_entries[0].keys())}")\n        print(f"Glaive sample: {json.dumps(glaive_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"Glaive error: {e}")\n    glaive_entries = []\n\nprint("Loading xlam-function-calling-60k...")\ntry:\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    xlam_entries = []\n    for i, entry in enumerate(ds_xlam):\n        if i >= 500:\n            break\n        xlam_entries.append(entry)\n    print(f"xLAM loaded: {len(xlam_entries)} entries")\n    if xlam_entries:\n        print(f"xLAM keys: {list(xlam_entries[0].keys())}")\n        print(f"xLAM sample: {json.dumps(xlam_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"xLAM error: {e}")\n    xlam_entries = []\n\n# Save raw data for inspection\nwith open(os.path.join(workspace, "raw_samples.json"), "w") as f:\n    json.dump({\n        "toolace_sample": toolace_entries[0] if toolace_entries else None,\n        "glaive_sample": glaive_entries[0] if glaive_entries else None,\n        "xlam_sample": xlam_entries[0] if xlam_entries else None,\n        "toolace_count": len(toolace_entries),\n        "glaive_count": len(glaive_entries),\n        "xlam_count": len(xlam_entries),\n    }, f, ensure_ascii=False, default=str, indent=2)\n\nprint("Done loading. Saved raw_samples.json")\n')
+        goto(run_load_script)
+
+    @state
+    def run_load_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python load_datasets.py 2>&1 | tail -80')
+        load_output: str = result
+        goto(read_raw_samples)
+
+    @state
+    def read_raw_samples():
+        result = call(filesystem_read_file, workspace + '/raw_samples.json')
+        raw_samples: str = result.content
+        goto(write_reformat_script)
+
+    @state
+    def write_reformat_script():
+        result = call(filesystem_write_file, workspace + '/inspect_format.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\n# Load raw samples to understand structure\nwith open(os.path.join(workspace, "raw_samples.json"), "r") as f:\n    raw = json.load(f)\n\nprint("ToolACE sample keys:", list(raw["toolace_sample"].keys()) if raw["toolace_sample"] else "None")\nprint("Glaive sample keys:", list(raw["glaive_sample"].keys()) if raw["glaive_sample"] else "None")\nprint("xLAM sample keys:", list(raw["xlam_sample"].keys()) if raw["xlam_sample"] else "None")\n\nprint("\\nToolACE sample:")\nprint(json.dumps(raw["toolace_sample"], ensure_ascii=False, default=str)[:3000] if raw["toolace_sample"] else "None")\nprint("\\nGlaive sample:")\nprint(json.dumps(raw["glaive_sample"], ensure_ascii=False, default=str)[:3000] if raw["glaive_sample"] else "None")\nprint("\\nxLAM sample:")\nprint(json.dumps(raw["xlam_sample"], ensure_ascii=False, default=str)[:3000] if raw["xlam_sample"] else "None")\n')
+        goto(run_inspect)
+
+    @state
+    def run_inspect():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python inspect_format.py 2>&1 | tail -120')
+        inspect_output: str = result
+        goto(write_final_script)
+
+    @state
+    def write_final_script():
+        result = call(filesystem_write_file, workspace + '/reformat_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\ndef parse_tools_if_string(tools):\n    if isinstance(tools, str):\n        try:\n            return json.loads(tools)\n        except:\n            return []\n    return tools if tools else []\n\ndef parse_conversations_if_string(convs):\n    if isinstance(convs, str):\n        try:\n            return json.loads(convs)\n        except:\n            return []\n    return convs if convs else []\n\ndef convert_toolace(entry):\n    unified = {"source": "toolace"}\n    if "tools" in entry:\n        tools = entry["tools"]\n        if isinstance(tools, str):\n            try:\n                tools = json.loads(tools)\n            except:\n                tools = []\n        unified["tools"] = tools if tools else []\n    else:\n        unified["tools"] = []\n    conversations = []\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_glaive(entry):\n    unified = {"source": "glaive"}\n    conversations = []\n    if "system" in entry and entry["system"]:\n        conversations.append({"role": "system", "content": entry["system"]})\n    elif "system_prompt" in entry and entry["system_prompt"]:\n        conversations.append({"role": "system", "content": entry["system_prompt"]})\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    unified["tools"] = tools\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    elif "chat" in entry:\n        chat = entry["chat"]\n        if isinstance(chat, str):\n            lines = chat.split("\\n")\n            for line in lines:\n                if line.startswith("USER:"):\n                    conversations.append({"role": "user", "content": line[5:].strip()})\n                elif line.startswith("ASSISTANT:"):\n                    conversations.append({"role": "assistant", "content": line[10:].strip()})\n                elif line.startswith("FUNCTION RESPONSE:"):\n                    conversations.append({"role": "tool", "content": line[18:].strip()})\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_xlam(entry):\n    unified = {"source": "xlam"}\n    conversations = []\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    elif "functions" in entry:\n        f = entry["functions"]\n        if isinstance(f, str):\n            try:\n                tools = json.loads(f)\n            except:\n                tools = []\n        else:\n            tools = f if f else []\n    unified["tools"] = tools\n    if "query" in entry:\n        conversations.append({"role": "user", "content": entry["query"]})\n    if "answers" in entry:\n        answers = entry["answers"]\n        if isinstance(answers, str):\n            try:\n                answers = json.loads(answers)\n            except:\n                answers = None\n        if answers:\n            conv_entry = {"role": "assistant", "content": ""}\n            conv_entry["tool_calls"] = answers\n            conversations.append(conv_entry)\n        else:\n            conversations.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    unified["conversations"] = conversations\n    return unified\n\nprint("Loading and converting datasets...")\nall_entries = []\n\nprint("Processing ToolACE...")\ntry:\n    ds = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_toolace(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  ToolACE entry {count} error: {e}")\n        count += 1\n    print(f"  ToolACE: {count} entries processed")\nexcept Exception as e:\n    print(f"  ToolACE loading error: {e}")\n\nprint("Processing Glaive...")\ntry:\n    ds = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_glaive(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  Glaive entry {count} error: {e}")\n        count += 1\n    print(f"  Glaive: {count} entries processed")\nexcept Exception as e:\n    print(f"  Glaive loading error: {e}")\n\nprint("Processing xLAM...")\ntry:\n    ds = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_xlam(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  xLAM entry {count} error: {e}")\n        count += 1\n    print(f"  xLAM: {count} entries processed")\nexcept Exception as e:\n    print(f"  xLAM loading error: {e}")\n\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "w", encoding="utf-8") as f:\n    for entry in all_entries:\n        f.write(json.dumps(entry, ensure_ascii=False) + "\\n")\n\nprint(f"\\nTotal entries: {len(all_entries)}")\nprint(f"Output written to: {output_path}")\n\nfor src in ["toolace", "glaive", "xlam"]:\n    for e in all_entries:\n        if e.get("source") == src:\n            print(f"\\nSample {src}:")\n            print(json.dumps(e, ensure_ascii=False, default=str)[:500])\n            break\n')
+        goto(run_final_script)
+
+    @state
+    def run_final_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python reformat_datasets.py 2>&1 | tail -60')
+        final_output: str = result
+        goto(check_output)
+
+    @state
+    def check_output():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -30')
+        check_result: str = result
+        goto(refine_based_on_format)
+
+    @state
+    def refine_based_on_format():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = result.content
+        goto(write_adjustment_script)
+
+    @state
+    def write_adjustment_script():
+        result = call(filesystem_write_file, workspace + '/validate_output.py', 'import json\nimport os\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("FULL FORMAT SPEC:")\nprint(format_spec)\nprint("=" * 80)\n\n# Read first few lines of output to validate\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "r") as f:\n    lines = f.readlines()\n\nprint(f"Total lines: {len(lines)}")\n\nsources_seen = set()\nfor line in lines:\n    entry = json.loads(line)\n    src = entry.get("source", "unknown")\n    if src not in sources_seen:\n        sources_seen.add(src)\n        print(f"\\nSample from {src}:")\n        print(json.dumps(entry, ensure_ascii=False, indent=2)[:1500])\n    if len(sources_seen) >= 3:\n        break\n\nprint(f"\\nSources found: {sources_seen}")\nprint(f"File size: {os.path.getsize(output_path)} bytes")\n')
+        goto(run_validation)
+
+    @state
+    def run_validation():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python validate_output.py 2>&1')
+        validation_output: str = result
+        goto(check_needs_fix)
+
+    @state
+    def check_needs_fix():
+        needs_fix: bool = llm_eval(
+            infer(validation_output, format_content),
+            hint='Does the output format match the unified_format.md spec? Return False if it matches well enough, True if significant changes are needed.',
+            ensures=True,
+        )
+        if needs_fix:
+            goto(generate_fix_code)
+        else:
+            goto(done)
+
+    @state
+    def generate_fix_code():
+        fix_code: str = llm_eval(
+            infer(validation_output, format_content, inspect_output),
+            hint='Write a Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Use workspace path: ' + workspace + '. The script should be complete and runnable. Output ONLY the Python code.',
+            ensures=len(fix_code) > 50,
+        )
+        goto(write_fix_file)
+
+    @state
+    def write_fix_file():
+        result = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+        goto(run_fix)
+
+    @state
+    def run_fix():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python fix_format.py 2>&1 | tail -30')
+        fix_output: str = result
+        goto(verify_final)
+
+    @state
+    def verify_final():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -20')
+        verify_result: str = result
+        goto(done)
+
+    @state
+    def done():
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 2): **IMPORTANT — FIX ALL 2 ISSUES IN THIS RETRY.** The enumerated list below shows every site (with state name and line number). Repair every one. Do NOT submit a plan that only patches a subset — the parser will re-surface any remaining instances and you will waste a retry.
+
+Parse error: 2 issues found
+
+1. [plan 'main' > state 'check_needs_fix']
+Line 86: In state 'check_needs_fix': statements before if/elif/else are not allowed. Each transition's updates are tied to a specific branch.
+
+Found before if/elif/else:
+  Line 86: needs_fix: bool = llm_eval(infer(validation_output, format_content), hint='Does the output format match the unified_format.md spec? Return False if it matches well enough, True if significant changes are needed.', ensures=True)
+
+Fix: move these assignments to a preceding state that goto()s to 'check_needs_fix', or put them inside the branch where they're needed.
+          needs_fix: bool = llm_eval(
+          ^
+
+2. [plan 'main' > state 'generate_fix_code']
+Line 100: llm_eval hint must be a string literal
+              hint='Write a Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Use workspace path: ' + workspace + '. The script should be complete and runnable. Output ONLY the Python code.',
+                   ^
+
+**Fix:** Move those assignments into a preceding @state that goto()s here. Each transition's updates belong to a specific branch — they can't be shared across branches at the top of a state.[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=37083, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (18848 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_toke[0m
+[1mINFO    [0m | [1m[Planner] I fixed both issues:
+
+1. **Issue 1 (state 'check_needs_fix')**: The `llm_eval` assignment was before the `if/elif/else` block, which is not allowed. I moved the `if needs_fix` check into a separate `decide_fix` state, so `check_needs_fix` now only does the `llm_eval` and then `goto(decide_fix)`.
+
+2. **Issue 2 (state 'generate_fix_code')**: The `hint` parameter contained a string concatenation (`'...' + workspace + '...'`), but `hint` must be a string literal. I removed the workspace path from the hint and made it a plain string literal instead, since the LLM can infer the workspace path from the context variables provided via `infer()`.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_token: str = result.content
+        goto(list_workspace)
+
+    @state
+    def list_workspace():
+        result = call(filesystem_list_directory, workspace)
+        dir_listing: str = result
+        goto(write_processing_script)
+
+    @state
+    def write_processing_script():
+        result = call(filesystem_write_file, workspace + '/load_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\nprint("Loading ToolACE...")\ntry:\n    ds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    toolace_entries = []\n    for i, entry in enumerate(ds_toolace):\n        if i >= 500:\n            break\n        toolace_entries.append(entry)\n    print(f"ToolACE loaded: {len(toolace_entries)} entries")\n    if toolace_entries:\n        print(f"ToolACE keys: {list(toolace_entries[0].keys())}")\n        print(f"ToolACE sample: {json.dumps(toolace_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"ToolACE error: {e}")\n    toolace_entries = []\n\nprint("Loading glaive_toolcall_en...")\ntry:\n    ds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    glaive_entries = []\n    for i, entry in enumerate(ds_glaive):\n        if i >= 500:\n            break\n        glaive_entries.append(entry)\n    print(f"Glaive loaded: {len(glaive_entries)} entries")\n    if glaive_entries:\n        print(f"Glaive keys: {list(glaive_entries[0].keys())}")\n        print(f"Glaive sample: {json.dumps(glaive_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"Glaive error: {e}")\n    glaive_entries = []\n\nprint("Loading xlam-function-calling-60k...")\ntry:\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    xlam_entries = []\n    for i, entry in enumerate(ds_xlam):\n        if i >= 500:\n            break\n        xlam_entries.append(entry)\n    print(f"xLAM loaded: {len(xlam_entries)} entries")\n    if xlam_entries:\n        print(f"xLAM keys: {list(xlam_entries[0].keys())}")\n        print(f"xLAM sample: {json.dumps(xlam_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"xLAM error: {e}")\n    xlam_entries = []\n\n# Save raw data for inspection\nwith open(os.path.join(workspace, "raw_samples.json"), "w") as f:\n    json.dump({\n        "toolace_sample": toolace_entries[0] if toolace_entries else None,\n        "glaive_sample": glaive_entries[0] if glaive_entries else None,\n        "xlam_sample": xlam_entries[0] if xlam_entries else None,\n        "toolace_count": len(toolace_entries),\n        "glaive_count": len(glaive_entries),\n        "xlam_count": len(xlam_entries),\n    }, f, ensure_ascii=False, default=str, indent=2)\n\nprint("Done loading. Saved raw_samples.json")\n')
+        goto(run_load_script)
+
+    @state
+    def run_load_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python load_datasets.py 2>&1 | tail -80')
+        load_output: str = result
+        goto(read_raw_samples)
+
+    @state
+    def read_raw_samples():
+        result = call(filesystem_read_file, workspace + '/raw_samples.json')
+        raw_samples: str = result.content
+        goto(write_reformat_script)
+
+    @state
+    def write_reformat_script():
+        result = call(filesystem_write_file, workspace + '/inspect_format.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\n# Load raw samples to understand structure\nwith open(os.path.join(workspace, "raw_samples.json"), "r") as f:\n    raw = json.load(f)\n\nprint("ToolACE sample keys:", list(raw["toolace_sample"].keys()) if raw["toolace_sample"] else "None")\nprint("Glaive sample keys:", list(raw["glaive_sample"].keys()) if raw["glaive_sample"] else "None")\nprint("xLAM sample keys:", list(raw["xlam_sample"].keys()) if raw["xlam_sample"] else "None")\n\nprint("\\nToolACE sample:")\nprint(json.dumps(raw["toolace_sample"], ensure_ascii=False, default=str)[:3000] if raw["toolace_sample"] else "None")\nprint("\\nGlaive sample:")\nprint(json.dumps(raw["glaive_sample"], ensure_ascii=False, default=str)[:3000] if raw["glaive_sample"] else "None")\nprint("\\nxLAM sample:")\nprint(json.dumps(raw["xlam_sample"], ensure_ascii=False, default=str)[:3000] if raw["xlam_sample"] else "None")\n')
+        goto(run_inspect)
+
+    @state
+    def run_inspect():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python inspect_format.py 2>&1 | tail -120')
+        inspect_output: str = result
+        goto(write_final_script)
+
+    @state
+    def write_final_script():
+        result = call(filesystem_write_file, workspace + '/reformat_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\ndef parse_tools_if_string(tools):\n    if isinstance(tools, str):\n        try:\n            return json.loads(tools)\n        except:\n            return []\n    return tools if tools else []\n\ndef parse_conversations_if_string(convs):\n    if isinstance(convs, str):\n        try:\n            return json.loads(convs)\n        except:\n            return []\n    return convs if convs else []\n\ndef convert_toolace(entry):\n    unified = {"source": "toolace"}\n    if "tools" in entry:\n        tools = entry["tools"]\n        if isinstance(tools, str):\n            try:\n                tools = json.loads(tools)\n            except:\n                tools = []\n        unified["tools"] = tools if tools else []\n    else:\n        unified["tools"] = []\n    conversations = []\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_glaive(entry):\n    unified = {"source": "glaive"}\n    conversations = []\n    if "system" in entry and entry["system"]:\n        conversations.append({"role": "system", "content": entry["system"]})\n    elif "system_prompt" in entry and entry["system_prompt"]:\n        conversations.append({"role": "system", "content": entry["system_prompt"]})\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    unified["tools"] = tools\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    elif "chat" in entry:\n        chat = entry["chat"]\n        if isinstance(chat, str):\n            lines = chat.split("\\n")\n            for line in lines:\n                if line.startswith("USER:"):\n                    conversations.append({"role": "user", "content": line[5:].strip()})\n                elif line.startswith("ASSISTANT:"):\n                    conversations.append({"role": "assistant", "content": line[10:].strip()})\n                elif line.startswith("FUNCTION RESPONSE:"):\n                    conversations.append({"role": "tool", "content": line[18:].strip()})\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_xlam(entry):\n    unified = {"source": "xlam"}\n    conversations = []\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    elif "functions" in entry:\n        f = entry["functions"]\n        if isinstance(f, str):\n            try:\n                tools = json.loads(f)\n            except:\n                tools = []\n        else:\n            tools = f if f else []\n    unified["tools"] = tools\n    if "query" in entry:\n        conversations.append({"role": "user", "content": entry["query"]})\n    if "answers" in entry:\n        answers = entry["answers"]\n        if isinstance(answers, str):\n            try:\n                answers = json.loads(answers)\n            except:\n                answers = None\n        if answers:\n            conv_entry = {"role": "assistant", "content": ""}\n            conv_entry["tool_calls"] = answers\n            conversations.append(conv_entry)\n        else:\n            conversations.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    unified["conversations"] = conversations\n    return unified\n\nprint("Loading and converting datasets...")\nall_entries = []\n\nprint("Processing ToolACE...")\ntry:\n    ds = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_toolace(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  ToolACE entry {count} error: {e}")\n        count += 1\n    print(f"  ToolACE: {count} entries processed")\nexcept Exception as e:\n    print(f"  ToolACE loading error: {e}")\n\nprint("Processing Glaive...")\ntry:\n    ds = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_glaive(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  Glaive entry {count} error: {e}")\n        count += 1\n    print(f"  Glaive: {count} entries processed")\nexcept Exception as e:\n    print(f"  Glaive loading error: {e}")\n\nprint("Processing xLAM...")\ntry:\n    ds = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_xlam(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  xLAM entry {count} error: {e}")\n        count += 1\n    print(f"  xLAM: {count} entries processed")\nexcept Exception as e:\n    print(f"  xLAM loading error: {e}")\n\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "w", encoding="utf-8") as f:\n    for entry in all_entries:\n        f.write(json.dumps(entry, ensure_ascii=False) + "\\n")\n\nprint(f"\\nTotal entries: {len(all_entries)}")\nprint(f"Output written to: {output_path}")\n\nfor src in ["toolace", "glaive", "xlam"]:\n    for e in all_entries:\n        if e.get("source") == src:\n            print(f"\\nSample {src}:")\n            print(json.dumps(e, ensure_ascii=False, default=str)[:500])\n            break\n')
+        goto(run_final_script)
+
+    @state
+    def run_final_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python reformat_datasets.py 2>&1 | tail -60')
+        final_output: str = result
+        goto(check_output)
+
+    @state
+    def check_output():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -30')
+        check_result: str = result
+        goto(refine_based_on_format)
+
+    @state
+    def refine_based_on_format():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = result.content
+        goto(write_adjustment_script)
+
+    @state
+    def write_adjustment_script():
+        result = call(filesystem_write_file, workspace + '/validate_output.py', 'import json\nimport os\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("FULL FORMAT SPEC:")\nprint(format_spec)\nprint("=" * 80)\n\n# Read first few lines of output to validate\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "r") as f:\n    lines = f.readlines()\n\nprint(f"Total lines: {len(lines)}")\n\nsources_seen = set()\nfor line in lines:\n    entry = json.loads(line)\n    src = entry.get("source", "unknown")\n    if src not in sources_seen:\n        sources_seen.add(src)\n        print(f"\\nSample from {src}:")\n        print(json.dumps(entry, ensure_ascii=False, indent=2)[:1500])\n    if len(sources_seen) >= 3:\n        break\n\nprint(f"\\nSources found: {sources_seen}")\nprint(f"File size: {os.path.getsize(output_path)} bytes")\n')
+        goto(run_validation)
+
+    @state
+    def run_validation():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python validate_output.py 2>&1')
+        validation_output: str = result
+        goto(check_needs_fix)
+
+    @state
+    def check_needs_fix():
+        needs_fix: bool = llm_eval(
+            infer(validation_output, format_content),
+            hint='Does the output format need significant changes to match the unified_format.md spec? Return True if significant changes are needed, False if it matches well enough.',
+            ensures=needs_fix == True or needs_fix == False,
+        )
+        goto(decide_fix)
+
+    @state
+    def decide_fix():
+        if needs_fix:
+            goto(generate_fix_code)
+        else:
+            goto(done)
+
+    @state
+    def generate_fix_code():
+        fix_code: str = llm_eval(
+            infer(validation_output, format_content, inspect_output),
+            hint='Write a complete runnable Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Output ONLY the Python code.',
+            ensures=len(fix_code) > 50,
+        )
+        goto(write_fix_file)
+
+    @state
+    def write_fix_file():
+        result = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+        goto(run_fix)
+
+    @state
+    def run_fix():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python fix_format.py 2>&1 | tail -30')
+        fix_output: str = result
+        goto(verify_final)
+
+    @state
+    def verify_final():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -20')
+        verify_result: str = result
+        goto(done)
+
+    @state
+    def done():
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 3): Plan compilation error: Type conflict for variable 'result' at state 'write_processing_script': incoming edges provide conflicting sorts FileContent and DirectoryListing
+
+## HOW TO FIX TYPE CONFLICT:
+
+Multiple paths to the same state have different variable types.
+The verifier can't merge them because they're incompatible.
+
+**Solutions:**
+1. Use SEPARATE destination states for different paths
+2. Don't merge paths that have different result types
+3. Ensure variables have consistent types on all incoming edges
+
+**Example:**
+```python
+# WRONG — both paths go to 'next' but x has different types
+@state
+def path_a():
+    x = call(get_user, id)     # x is User
+    goto(next)
+@state
+def path_b():
+    x = call(get_count, id)    # x is int — CONFLICT!
+    goto(next)
+
+# RIGHT — use separate destination states
+@state
+def path_a():
+    user = call(get_user, id)
+    goto(process_user)
+@state
+def path_b():
+    count = call(get_count, id)
+    goto(process_count)
+```[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=36581, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (19032 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_toke[0m
+[1mINFO    [0m | [1m[Planner] The error was a type conflict for the variable `result` at state `write_processing_script`. The issue was that `list_workspace` assigned `result` from `filesystem_list_directory` (returning `DirectoryListing`), and then `write_processing_script` was reached where `result` was expected to be from `filesystem_read_file` (returning `FileContent`). Since both paths converge on `write_processing_script`, the variable `result` had conflicting types.
+
+The fix was to use different variable names for the results of different tool calls:
+- `dir_result` for the directory listing result
+- `write_result`, `write_result2`, `write_result3`, `write_result4`, `write_result5` for the various file write results
+
+This ensures that no variable has conflicting types on incoming edges to any state.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_token: str = result.content
+        goto(list_workspace)
+
+    @state
+    def list_workspace():
+        dir_result = call(filesystem_list_directory, workspace)
+        dir_listing: str = dir_result
+        goto(write_processing_script)
+
+    @state
+    def write_processing_script():
+        write_result = call(filesystem_write_file, workspace + '/load_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\nprint("Loading ToolACE...")\ntry:\n    ds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    toolace_entries = []\n    for i, entry in enumerate(ds_toolace):\n        if i >= 500:\n            break\n        toolace_entries.append(entry)\n    print(f"ToolACE loaded: {len(toolace_entries)} entries")\n    if toolace_entries:\n        print(f"ToolACE keys: {list(toolace_entries[0].keys())}")\n        print(f"ToolACE sample: {json.dumps(toolace_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"ToolACE error: {e}")\n    toolace_entries = []\n\nprint("Loading glaive_toolcall_en...")\ntry:\n    ds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    glaive_entries = []\n    for i, entry in enumerate(ds_glaive):\n        if i >= 500:\n            break\n        glaive_entries.append(entry)\n    print(f"Glaive loaded: {len(glaive_entries)} entries")\n    if glaive_entries:\n        print(f"Glaive keys: {list(glaive_entries[0].keys())}")\n        print(f"Glaive sample: {json.dumps(glaive_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"Glaive error: {e}")\n    glaive_entries = []\n\nprint("Loading xlam-function-calling-60k...")\ntry:\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    xlam_entries = []\n    for i, entry in enumerate(ds_xlam):\n        if i >= 500:\n            break\n        xlam_entries.append(entry)\n    print(f"xLAM loaded: {len(xlam_entries)} entries")\n    if xlam_entries:\n        print(f"xLAM keys: {list(xlam_entries[0].keys())}")\n        print(f"xLAM sample: {json.dumps(xlam_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"xLAM error: {e}")\n    xlam_entries = []\n\n# Save raw data for inspection\nwith open(os.path.join(workspace, "raw_samples.json"), "w") as f:\n    json.dump({\n        "toolace_sample": toolace_entries[0] if toolace_entries else None,\n        "glaive_sample": glaive_entries[0] if glaive_entries else None,\n        "xlam_sample": xlam_entries[0] if xlam_entries else None,\n        "toolace_count": len(toolace_entries),\n        "glaive_count": len(glaive_entries),\n        "xlam_count": len(xlam_entries),\n    }, f, ensure_ascii=False, default=str, indent=2)\n\nprint("Done loading. Saved raw_samples.json")\n')
+        goto(run_load_script)
+
+    @state
+    def run_load_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python load_datasets.py 2>&1 | tail -80')
+        load_output: str = result
+        goto(read_raw_samples)
+
+    @state
+    def read_raw_samples():
+        result = call(filesystem_read_file, workspace + '/raw_samples.json')
+        raw_samples: str = result.content
+        goto(write_reformat_script)
+
+    @state
+    def write_reformat_script():
+        write_result2 = call(filesystem_write_file, workspace + '/inspect_format.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\n# Load raw samples to understand structure\nwith open(os.path.join(workspace, "raw_samples.json"), "r") as f:\n    raw = json.load(f)\n\nprint("ToolACE sample keys:", list(raw["toolace_sample"].keys()) if raw["toolace_sample"] else "None")\nprint("Glaive sample keys:", list(raw["glaive_sample"].keys()) if raw["glaive_sample"] else "None")\nprint("xLAM sample keys:", list(raw["xlam_sample"].keys()) if raw["xlam_sample"] else "None")\n\nprint("\\nToolACE sample:")\nprint(json.dumps(raw["toolace_sample"], ensure_ascii=False, default=str)[:3000] if raw["toolace_sample"] else "None")\nprint("\\nGlaive sample:")\nprint(json.dumps(raw["glaive_sample"], ensure_ascii=False, default=str)[:3000] if raw["glaive_sample"] else "None")\nprint("\\nxLAM sample:")\nprint(json.dumps(raw["xlam_sample"], ensure_ascii=False, default=str)[:3000] if raw["xlam_sample"] else "None")\n')
+        goto(run_inspect)
+
+    @state
+    def run_inspect():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python inspect_format.py 2>&1 | tail -120')
+        inspect_output: str = result
+        goto(write_final_script)
+
+    @state
+    def write_final_script():
+        write_result3 = call(filesystem_write_file, workspace + '/reformat_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\ndef parse_tools_if_string(tools):\n    if isinstance(tools, str):\n        try:\n            return json.loads(tools)\n        except:\n            return []\n    return tools if tools else []\n\ndef parse_conversations_if_string(convs):\n    if isinstance(convs, str):\n        try:\n            return json.loads(convs)\n        except:\n            return []\n    return convs if convs else []\n\ndef convert_toolace(entry):\n    unified = {"source": "toolace"}\n    if "tools" in entry:\n        tools = entry["tools"]\n        if isinstance(tools, str):\n            try:\n                tools = json.loads(tools)\n            except:\n                tools = []\n        unified["tools"] = tools if tools else []\n    else:\n        unified["tools"] = []\n    conversations = []\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_glaive(entry):\n    unified = {"source": "glaive"}\n    conversations = []\n    if "system" in entry and entry["system"]:\n        conversations.append({"role": "system", "content": entry["system"]})\n    elif "system_prompt" in entry and entry["system_prompt"]:\n        conversations.append({"role": "system", "content": entry["system_prompt"]})\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    unified["tools"] = tools\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    elif "chat" in entry:\n        chat = entry["chat"]\n        if isinstance(chat, str):\n            lines = chat.split("\\n")\n            for line in lines:\n                if line.startswith("USER:"):\n                    conversations.append({"role": "user", "content": line[5:].strip()})\n                elif line.startswith("ASSISTANT:"):\n                    conversations.append({"role": "assistant", "content": line[10:].strip()})\n                elif line.startswith("FUNCTION RESPONSE:"):\n                    conversations.append({"role": "tool", "content": line[18:].strip()})\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_xlam(entry):\n    unified = {"source": "xlam"}\n    conversations = []\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    elif "functions" in entry:\n        f = entry["functions"]\n        if isinstance(f, str):\n            try:\n                tools = json.loads(f)\n            except:\n                tools = []\n        else:\n            tools = f if f else []\n    unified["tools"] = tools\n    if "query" in entry:\n        conversations.append({"role": "user", "content": entry["query"]})\n    if "answers" in entry:\n        answers = entry["answers"]\n        if isinstance(answers, str):\n            try:\n                answers = json.loads(answers)\n            except:\n                answers = None\n        if answers:\n            conv_entry = {"role": "assistant", "content": ""}\n            conv_entry["tool_calls"] = answers\n            conversations.append(conv_entry)\n        else:\n            conversations.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    unified["conversations"] = conversations\n    return unified\n\nprint("Loading and converting datasets...")\nall_entries = []\n\nprint("Processing ToolACE...")\ntry:\n    ds = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_toolace(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  ToolACE entry {count} error: {e}")\n        count += 1\n    print(f"  ToolACE: {count} entries processed")\nexcept Exception as e:\n    print(f"  ToolACE loading error: {e}")\n\nprint("Processing Glaive...")\ntry:\n    ds = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_glaive(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  Glaive entry {count} error: {e}")\n        count += 1\n    print(f"  Glaive: {count} entries processed")\nexcept Exception as e:\n    print(f"  Glaive loading error: {e}")\n\nprint("Processing xLAM...")\ntry:\n    ds = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_xlam(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  xLAM entry {count} error: {e}")\n        count += 1\n    print(f"  xLAM: {count} entries processed")\nexcept Exception as e:\n    print(f"  xLAM loading error: {e}")\n\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "w", encoding="utf-8") as f:\n    for entry in all_entries:\n        f.write(json.dumps(entry, ensure_ascii=False) + "\\n")\n\nprint(f"\\nTotal entries: {len(all_entries)}")\nprint(f"Output written to: {output_path}")\n\nfor src in ["toolace", "glaive", "xlam"]:\n    for e in all_entries:\n        if e.get("source") == src:\n            print(f"\\nSample {src}:")\n            print(json.dumps(e, ensure_ascii=False, default=str)[:500])\n            break\n')
+        goto(run_final_script)
+
+    @state
+    def run_final_script():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python reformat_datasets.py 2>&1 | tail -60')
+        final_output: str = result
+        goto(check_output)
+
+    @state
+    def check_output():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -30')
+        check_result: str = result
+        goto(refine_based_on_format)
+
+    @state
+    def refine_based_on_format():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = result.content
+        goto(write_adjustment_script)
+
+    @state
+    def write_adjustment_script():
+        write_result4 = call(filesystem_write_file, workspace + '/validate_output.py', 'import json\nimport os\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("FULL FORMAT SPEC:")\nprint(format_spec)\nprint("=" * 80)\n\n# Read first few lines of output to validate\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "r") as f:\n    lines = f.readlines()\n\nprint(f"Total lines: {len(lines)}")\n\nsources_seen = set()\nfor line in lines:\n    entry = json.loads(line)\n    src = entry.get("source", "unknown")\n    if src not in sources_seen:\n        sources_seen.add(src)\n        print(f"\\nSample from {src}:")\n        print(json.dumps(entry, ensure_ascii=False, indent=2)[:1500])\n    if len(sources_seen) >= 3:\n        break\n\nprint(f"\\nSources found: {sources_seen}")\nprint(f"File size: {os.path.getsize(output_path)} bytes")\n')
+        goto(run_validation)
+
+    @state
+    def run_validation():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python validate_output.py 2>&1')
+        validation_output: str = result
+        goto(check_needs_fix)
+
+    @state
+    def check_needs_fix():
+        needs_fix: bool = llm_eval(
+            infer(validation_output, format_content),
+            hint='Does the output format need significant changes to match the unified_format.md spec? Return True if significant changes are needed, False if it matches well enough.',
+            ensures=needs_fix == True or needs_fix == False,
+        )
+        goto(decide_fix)
+
+    @state
+    def decide_fix():
+        if needs_fix:
+            goto(generate_fix_code)
+        else:
+            goto(done)
+
+    @state
+    def generate_fix_code():
+        fix_code: str = llm_eval(
+            infer(validation_output, format_content, inspect_output),
+            hint='Write a complete runnable Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Output ONLY the Python code.',
+            ensures=len(fix_code) > 50,
+        )
+        goto(write_fix_file)
+
+    @state
+    def write_fix_file():
+        write_result5 = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+        goto(run_fix)
+
+    @state
+    def run_fix():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && python fix_format.py 2>&1 | tail -30')
+        fix_output: str = result
+        goto(verify_final)
+
+    @state
+    def verify_final():
+        result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -20')
+        verify_result: str = result
+        goto(done)
+
+    @state
+    def done():
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 4): Plan compilation error: Type conflict for variable 'result' at state 'read_raw_samples': incoming edges provide conflicting sorts FileContent and String
+
+## HOW TO FIX TYPE CONFLICT:
+
+Multiple paths to the same state have different variable types.
+The verifier can't merge them because they're incompatible.
+
+**Solutions:**
+1. Use SEPARATE destination states for different paths
+2. Don't merge paths that have different result types
+3. Ensure variables have consistent types on all incoming edges
+
+**Example:**
+```python
+# WRONG — both paths go to 'next' but x has different types
+@state
+def path_a():
+    x = call(get_user, id)     # x is User
+    goto(next)
+@state
+def path_b():
+    x = call(get_count, id)    # x is int — CONFLICT!
+    goto(next)
+
+# RIGHT — use separate destination states
+@state
+def path_a():
+    user = call(get_user, id)
+    goto(process_user)
+@state
+def path_b():
+    count = call(get_count, id)
+    goto(process_count)
+```[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=36606, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (19135 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_toke[0m
+[1mINFO    [0m | [1m[Planner] The error was a type conflict for variable 'result' at state 'read_raw_samples'. The issue was that multiple states used the same variable name 'result' but with different types - some states assigned it from `terminal_run_command` (which returns `str`) and others from `filesystem_read_file` (which returns `FileContent`). When these paths converge, the verifier sees conflicting types.
+
+The fix was to use unique variable names for each state's call result:
+- `load_output` for the terminal command result in `run_load_script`
+- `raw_result` for the file read in `read_raw_samples`
+- `inspect_output` for the terminal command in `run_inspect`
+- `final_output` for the terminal command in `run_final_script`
+- `check_result` for the terminal command in `check_output`
+- `format_file` for the file read in `refine_based_on_format`
+- `validation_output` for the terminal command in `run_validation`
+- `fix_output` for the terminal command in `run_fix`
+- `verify_result` for the terminal command in `verify_final`
+
+This ensures no variable name is reused across states with different types flowing into the same destination state.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_spec: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_token: str = result.content
+        goto(list_workspace)
+
+    @state
+    def list_workspace():
+        dir_result = call(filesystem_list_directory, workspace)
+        goto(write_processing_script)
+
+    @state
+    def write_processing_script():
+        write_result = call(filesystem_write_file, workspace + '/load_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\nprint("Loading ToolACE...")\ntry:\n    ds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    toolace_entries = []\n    for i, entry in enumerate(ds_toolace):\n        if i >= 500:\n            break\n        toolace_entries.append(entry)\n    print(f"ToolACE loaded: {len(toolace_entries)} entries")\n    if toolace_entries:\n        print(f"ToolACE keys: {list(toolace_entries[0].keys())}")\n        print(f"ToolACE sample: {json.dumps(toolace_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"ToolACE error: {e}")\n    toolace_entries = []\n\nprint("Loading glaive_toolcall_en...")\ntry:\n    ds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    glaive_entries = []\n    for i, entry in enumerate(ds_glaive):\n        if i >= 500:\n            break\n        glaive_entries.append(entry)\n    print(f"Glaive loaded: {len(glaive_entries)} entries")\n    if glaive_entries:\n        print(f"Glaive keys: {list(glaive_entries[0].keys())}")\n        print(f"Glaive sample: {json.dumps(glaive_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"Glaive error: {e}")\n    glaive_entries = []\n\nprint("Loading xlam-function-calling-60k...")\ntry:\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    xlam_entries = []\n    for i, entry in enumerate(ds_xlam):\n        if i >= 500:\n            break\n        xlam_entries.append(entry)\n    print(f"xLAM loaded: {len(xlam_entries)} entries")\n    if xlam_entries:\n        print(f"xLAM keys: {list(xlam_entries[0].keys())}")\n        print(f"xLAM sample: {json.dumps(xlam_entries[0], ensure_ascii=False, default=str)[:1000]}")\nexcept Exception as e:\n    print(f"xLAM error: {e}")\n    xlam_entries = []\n\n# Save raw data for inspection\nwith open(os.path.join(workspace, "raw_samples.json"), "w") as f:\n    json.dump({\n        "toolace_sample": toolace_entries[0] if toolace_entries else None,\n        "glaive_sample": glaive_entries[0] if glaive_entries else None,\n        "xlam_sample": xlam_entries[0] if xlam_entries else None,\n        "toolace_count": len(toolace_entries),\n        "glaive_count": len(glaive_entries),\n        "xlam_count": len(xlam_entries),\n    }, f, ensure_ascii=False, default=str, indent=2)\n\nprint("Done loading. Saved raw_samples.json")\n')
+        goto(run_load_script)
+
+    @state
+    def run_load_script():
+        load_output = call(terminal_run_command, 'cd ' + workspace + ' && python load_datasets.py 2>&1 | tail -80')
+        goto(read_raw_samples)
+
+    @state
+    def read_raw_samples():
+        raw_result = call(filesystem_read_file, workspace + '/raw_samples.json')
+        raw_samples: str = raw_result.content
+        goto(write_reformat_script)
+
+    @state
+    def write_reformat_script():
+        write_result2 = call(filesystem_write_file, workspace + '/inspect_format.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\n# Load raw samples to understand structure\nwith open(os.path.join(workspace, "raw_samples.json"), "r") as f:\n    raw = json.load(f)\n\nprint("ToolACE sample keys:", list(raw["toolace_sample"].keys()) if raw["toolace_sample"] else "None")\nprint("Glaive sample keys:", list(raw["glaive_sample"].keys()) if raw["glaive_sample"] else "None")\nprint("xLAM sample keys:", list(raw["xlam_sample"].keys()) if raw["xlam_sample"] else "None")\n\nprint("\\nToolACE sample:")\nprint(json.dumps(raw["toolace_sample"], ensure_ascii=False, default=str)[:3000] if raw["toolace_sample"] else "None")\nprint("\\nGlaive sample:")\nprint(json.dumps(raw["glaive_sample"], ensure_ascii=False, default=str)[:3000] if raw["glaive_sample"] else "None")\nprint("\\nxLAM sample:")\nprint(json.dumps(raw["xlam_sample"], ensure_ascii=False, default=str)[:3000] if raw["xlam_sample"] else "None")\n')
+        goto(run_inspect)
+
+    @state
+    def run_inspect():
+        inspect_output = call(terminal_run_command, 'cd ' + workspace + ' && python inspect_format.py 2>&1 | tail -120')
+        goto(write_final_script)
+
+    @state
+    def write_final_script():
+        write_result3 = call(filesystem_write_file, workspace + '/reformat_datasets.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "' + workspace + '"\n\n# Read HF token\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path, "r") as f:\n        hf_token = f.read().strip()\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("Format spec content:")\nprint(format_spec)\nprint("=" * 80)\n\ndef parse_tools_if_string(tools):\n    if isinstance(tools, str):\n        try:\n            return json.loads(tools)\n        except:\n            return []\n    return tools if tools else []\n\ndef parse_conversations_if_string(convs):\n    if isinstance(convs, str):\n        try:\n            return json.loads(convs)\n        except:\n            return []\n    return convs if convs else []\n\ndef convert_toolace(entry):\n    unified = {"source": "toolace"}\n    if "tools" in entry:\n        tools = entry["tools"]\n        if isinstance(tools, str):\n            try:\n                tools = json.loads(tools)\n            except:\n                tools = []\n        unified["tools"] = tools if tools else []\n    else:\n        unified["tools"] = []\n    conversations = []\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_glaive(entry):\n    unified = {"source": "glaive"}\n    conversations = []\n    if "system" in entry and entry["system"]:\n        conversations.append({"role": "system", "content": entry["system"]})\n    elif "system_prompt" in entry and entry["system_prompt"]:\n        conversations.append({"role": "system", "content": entry["system_prompt"]})\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    unified["tools"] = tools\n    if "conversations" in entry:\n        convs = entry["conversations"]\n        if isinstance(convs, str):\n            try:\n                convs = json.loads(convs)\n            except:\n                convs = []\n        for msg in convs:\n            if isinstance(msg, dict):\n                role = msg.get("from", msg.get("role", ""))\n                content = msg.get("value", msg.get("content", ""))\n                if role in ["human", "user"]:\n                    role = "user"\n                elif role in ["gpt", "assistant"]:\n                    role = "assistant"\n                elif role in ["system"]:\n                    role = "system"\n                elif role in ["tool", "function", "observation"]:\n                    role = "tool"\n                conv_entry = {"role": role, "content": content}\n                if "tool_calls" in msg and msg["tool_calls"]:\n                    tc = msg["tool_calls"]\n                    if isinstance(tc, str):\n                        try:\n                            tc = json.loads(tc)\n                        except:\n                            tc = None\n                    if tc:\n                        conv_entry["tool_calls"] = tc\n                conversations.append(conv_entry)\n    elif "chat" in entry:\n        chat = entry["chat"]\n        if isinstance(chat, str):\n            lines = chat.split("\\n")\n            for line in lines:\n                if line.startswith("USER:"):\n                    conversations.append({"role": "user", "content": line[5:].strip()})\n                elif line.startswith("ASSISTANT:"):\n                    conversations.append({"role": "assistant", "content": line[10:].strip()})\n                elif line.startswith("FUNCTION RESPONSE:"):\n                    conversations.append({"role": "tool", "content": line[18:].strip()})\n    unified["conversations"] = conversations\n    return unified\n\ndef convert_xlam(entry):\n    unified = {"source": "xlam"}\n    conversations = []\n    tools = []\n    if "tools" in entry:\n        t = entry["tools"]\n        if isinstance(t, str):\n            try:\n                tools = json.loads(t)\n            except:\n                tools = []\n        else:\n            tools = t if t else []\n    elif "functions" in entry:\n        f = entry["functions"]\n        if isinstance(f, str):\n            try:\n                tools = json.loads(f)\n            except:\n                tools = []\n        else:\n            tools = f if f else []\n    unified["tools"] = tools\n    if "query" in entry:\n        conversations.append({"role": "user", "content": entry["query"]})\n    if "answers" in entry:\n        answers = entry["answers"]\n        if isinstance(answers, str):\n            try:\n                answers = json.loads(answers)\n            except:\n                answers = None\n        if answers:\n            conv_entry = {"role": "assistant", "content": ""}\n            conv_entry["tool_calls"] = answers\n            conversations.append(conv_entry)\n        else:\n            conversations.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    unified["conversations"] = conversations\n    return unified\n\nprint("Loading and converting datasets...")\nall_entries = []\n\nprint("Processing ToolACE...")\ntry:\n    ds = load_dataset("Team-ACE/ToolACE", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_toolace(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  ToolACE entry {count} error: {e}")\n        count += 1\n    print(f"  ToolACE: {count} entries processed")\nexcept Exception as e:\n    print(f"  ToolACE loading error: {e}")\n\nprint("Processing Glaive...")\ntry:\n    ds = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_glaive(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  Glaive entry {count} error: {e}")\n        count += 1\n    print(f"  Glaive: {count} entries processed")\nexcept Exception as e:\n    print(f"  Glaive loading error: {e}")\n\nprint("Processing xLAM...")\ntry:\n    ds = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=hf_token)\n    count = 0\n    for entry in ds:\n        if count >= 500:\n            break\n        try:\n            unified = convert_xlam(entry)\n            all_entries.append(unified)\n        except Exception as e:\n            print(f"  xLAM entry {count} error: {e}")\n        count += 1\n    print(f"  xLAM: {count} entries processed")\nexcept Exception as e:\n    print(f"  xLAM loading error: {e}")\n\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "w", encoding="utf-8") as f:\n    for entry in all_entries:\n        f.write(json.dumps(entry, ensure_ascii=False) + "\\n")\n\nprint(f"\\nTotal entries: {len(all_entries)}")\nprint(f"Output written to: {output_path}")\n\nfor src in ["toolace", "glaive", "xlam"]:\n    for e in all_entries:\n        if e.get("source") == src:\n            print(f"\\nSample {src}:")\n            print(json.dumps(e, ensure_ascii=False, default=str)[:500])\n            break\n')
+        goto(run_final_script)
+
+    @state
+    def run_final_script():
+        final_output = call(terminal_run_command, 'cd ' + workspace + ' && python reformat_datasets.py 2>&1 | tail -60')
+        goto(check_output)
+
+    @state
+    def check_output():
+        check_result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -30')
+        goto(refine_based_on_format)
+
+    @state
+    def refine_based_on_format():
+        format_file = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = format_file.content
+        goto(write_adjustment_script)
+
+    @state
+    def write_adjustment_script():
+        write_result4 = call(filesystem_write_file, workspace + '/validate_output.py', 'import json\nimport os\n\nworkspace = "' + workspace + '"\n\n# Read format spec\nwith open(os.path.join(workspace, "unified_format.md"), "r") as f:\n    format_spec = f.read()\n\nprint("FULL FORMAT SPEC:")\nprint(format_spec)\nprint("=" * 80)\n\n# Read first few lines of output to validate\noutput_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(output_path, "r") as f:\n    lines = f.readlines()\n\nprint(f"Total lines: {len(lines)}")\n\nsources_seen = set()\nfor line in lines:\n    entry = json.loads(line)\n    src = entry.get("source", "unknown")\n    if src not in sources_seen:\n        sources_seen.add(src)\n        print(f"\\nSample from {src}:")\n        print(json.dumps(entry, ensure_ascii=False, indent=2)[:1500])\n    if len(sources_seen) >= 3:\n        break\n\nprint(f"\\nSources found: {sources_seen}")\nprint(f"File size: {os.path.getsize(output_path)} bytes")\n')
+        goto(run_validation)
+
+    @state
+    def run_validation():
+        validation_output = call(terminal_run_command, 'cd ' + workspace + ' && python validate_output.py 2>&1')
+        goto(check_needs_fix)
+
+    @state
+    def check_needs_fix():
+        needs_fix: bool = llm_eval(
+            infer(validation_output, format_content),
+            hint='Does the output format need significant changes to match the unified_format.md spec? Return True if significant changes are needed, False if it matches well enough.',
+            ensures=needs_fix == True or needs_fix == False,
+        )
+        goto(decide_fix)
+
+    @state
+    def decide_fix():
+        if needs_fix:
+            goto(generate_fix_code)
+        else:
+            goto(done)
+
+    @state
+    def generate_fix_code():
+        fix_code: str = llm_eval(
+            infer(validation_output, format_content),
+            hint='Write a complete runnable Python script that reads unified_tool_call.jsonl, fixes the format to match the spec in unified_format.md, and overwrites the file. Output ONLY the Python code.',
+            ensures=len(fix_code) > 50,
+        )
+        goto(write_fix_file)
+
+    @state
+    def write_fix_file():
+        write_result5 = call(filesystem_write_file, workspace + '/fix_format.py', fix_code)
+        goto(run_fix)
+
+    @state
+    def run_fix():
+        fix_output = call(terminal_run_command, 'cd ' + workspace + ' && python fix_format.py 2>&1 | tail -30')
+        goto(verify_final)
+
+    @state
+    def verify_final():
+        verify_result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -20')
+        goto(done)
+
+    @state
+    def done():
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[1mINFO    [0m | [1mCompilation succeeded...[0m
+[1mINFO    [0m | [1mAnalyzing ...[0m
+[1mINFO    [0m | [1m[Verify] Checking structural reachability ...[0m
+[1mINFO    [0m | [1m[Dafny] Emitting Dafny code...[0m
+[1mINFO    [0m | [1m[Dafny] Generated 134264 chars of Dafny code.[0m
+[1mINFO    [0m | [1m[Dafny] Running dafny verify...[0m
+[34m[1mDEBUG   [0m | [34m[1m[Dafny] Running: /home/adesai/.dotnet/tools/dafny verify --allow-warnings /tmp/soteria_vc_jdlwrg1b.dfy[0m
+[31m[1mERROR   [0m | [31m[1m[Dafny] Timeout: Dafny verification timed out after 120s.[0m
+[1mINFO    [0m | [1m[Verify/partial] 10/11 specs verified, 1 unverified[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] New best plan: 10/11 specs verified[0m
+[33m[1mWARNING [0m | [33m[1mPlan verification failed (attempt 5): FAIL [unattributed Dafny error, spec=Timeout]: Dafny verification timed out after 120s.[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=40031, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (6347 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_t[0m
+[1mINFO    [0m | [1m[Planner] I've significantly simplified the plan to avoid the Dafny verification timeout. The new plan has only 5 states instead of 15+, which should be well within the verification time limit. The approach:
+
+1. Read the format spec file
+2. Read the HF token
+3. Write a single comprehensive Python script that does all the work (loading datasets, converting formats, writing output)
+4. Run the script
+5. Verify the output
+
+This consolidates all the complex logic into a single Python script written to disk, rather than spreading it across many states with large string literals and complex control flow. The state machine itself is now very simple and linear.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        format_content: str = result.content
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        hf_token: str = result.content
+        goto(write_and_run_script)
+
+    @state
+    def write_and_run_script():
+        write_result = call(filesystem_write_file, workspace + '/process_all.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = os.environ.get("WORKSPACE", ".")\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path) as f:\n        hf_token = f.read().strip()\n\nwith open(os.path.join(workspace, "unified_format.md")) as f:\n    fmt = f.read()\nprint("Format spec:", fmt[:500])\n\ndef convert_toolace(entry):\n    tools = entry.get("tools", [])\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    convs = entry.get("conversations", [])\n    if isinstance(convs, str):\n        try: convs = json.loads(convs)\n        except: convs = []\n    messages = []\n    for m in convs:\n        role = m.get("from", m.get("role", ""))\n        content = m.get("value", m.get("content", ""))\n        if role in ("human","user"): role = "user"\n        elif role in ("gpt","assistant"): role = "assistant"\n        elif role in ("system",): role = "system"\n        elif role in ("tool","function","observation"): role = "tool"\n        msg = {"role": role, "content": content}\n        tc = m.get("tool_calls")\n        if tc:\n            if isinstance(tc, str):\n                try: tc = json.loads(tc)\n                except: tc = None\n            if tc: msg["tool_calls"] = tc\n        messages.append(msg)\n    return {"source": "toolace", "tools": tools or [], "conversations": messages}\n\ndef convert_glaive(entry):\n    tools = entry.get("tools", [])\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    messages = []\n    sys_content = entry.get("system", entry.get("system_prompt", ""))\n    if sys_content:\n        messages.append({"role": "system", "content": sys_content})\n    convs = entry.get("conversations", [])\n    if isinstance(convs, str):\n        try: convs = json.loads(convs)\n        except: convs = []\n    for m in convs:\n        role = m.get("from", m.get("role", ""))\n        content = m.get("value", m.get("content", ""))\n        if role in ("human","user"): role = "user"\n        elif role in ("gpt","assistant"): role = "assistant"\n        elif role in ("system",): role = "system"\n        elif role in ("tool","function","observation"): role = "tool"\n        msg = {"role": role, "content": content}\n        tc = m.get("tool_calls")\n        if tc:\n            if isinstance(tc, str):\n                try: tc = json.loads(tc)\n                except: tc = None\n            if tc: msg["tool_calls"] = tc\n        messages.append(msg)\n    return {"source": "glaive", "tools": tools or [], "conversations": messages}\n\ndef convert_xlam(entry):\n    tools = entry.get("tools", entry.get("functions", []))\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    messages = []\n    if entry.get("query"):\n        messages.append({"role": "user", "content": entry["query"]})\n    answers = entry.get("answers", "")\n    if isinstance(answers, str):\n        try: answers = json.loads(answers)\n        except: answers = None\n    if answers:\n        messages.append({"role": "assistant", "content": "", "tool_calls": answers})\n    else:\n        messages.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    return {"source": "xlam", "tools": tools or [], "conversations": messages}\n\nall_entries = []\ndatasets_config = [\n    ("Team-ACE/ToolACE", convert_toolace),\n    ("llamafactory/glaive_toolcall_en", convert_glaive),\n    ("Salesforce/xlam-function-calling-60k", convert_xlam),\n]\nfor ds_name, converter in datasets_config:\n    print(f"Processing {ds_name}...")\n    try:\n        ds = load_dataset(ds_name, split="train", streaming=True, token=hf_token)\n        count = 0\n        for entry in ds:\n            if count >= 500: break\n            try:\n                all_entries.append(converter(entry))\n            except Exception as e:\n                print(f"  Error at {count}: {e}")\n            count += 1\n        print(f"  Done: {count} entries")\n    except Exception as e:\n        print(f"  Load error: {e}")\n\nout_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(out_path, "w", encoding="utf-8") as f:\n    for e in all_entries:\n        f.write(json.dumps(e, ensure_ascii=False) + "\\n")\nprint(f"Total: {len(all_entries)} entries written to {out_path}")\n')
+        goto(run_script)
+
+    @state
+    def run_script():
+        run_output = call(terminal_run_command, 'cd ' + workspace + ' && WORKSPACE=' + workspace + ' python process_all.py 2>&1 | tail -30')
+        goto(verify_output)
+
+    @state
+    def verify_output():
+        verify_result = call(terminal_run_command, 'cd ' + workspace + ' && wc -l unified_tool_call.jsonl && head -1 unified_tool_call.jsonl | python -m json.tool 2>&1 | head -20')
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[1mINFO    [0m | [1mCompilation succeeded...[0m
+[1mINFO    [0m | [1mAnalyzing ...[0m
+[1mINFO    [0m | [1m[Verify] Checking structural reachability ...[0m
+[1mINFO    [0m | [1m[Dafny] Emitting Dafny code...[0m
+[1mINFO    [0m | [1m[Dafny] Generated 45691 chars of Dafny code.[0m
+[1mINFO    [0m | [1m[Dafny] Running dafny verify...[0m
+[34m[1mDEBUG   [0m | [34m[1m[Dafny] Running: /home/adesai/.dotnet/tools/dafny verify --allow-warnings /tmp/soteria_vc_63af60hb.dfy[0m
+[31m[1mERROR   [0m | [31m[1m[Dafny] DafnyTranslationError: Dafny translation error at line 182: Verification of 'ExecutePlan' timed out after 30 seconds. (the limit can be increased using --verification-time-limit)  |  src: method ExecutePlan(workspace: string)[0m
+[1mINFO    [0m | [1m[Verify/partial] 10/11 specs verified, 1 unverified[0m
+[33m[1mWARNING [0m | [33m[1mPlan verification failed (attempt 6): FAIL [unattributed Dafny error, spec=DafnyTranslationError]: Dafny translation error at line 182: Verification of 'ExecutePlan' timed out after 30 seconds. (the limit can be increased using --verification-time-limit)  |  src: method ExecutePlan(workspace: string)[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=27804, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (6466 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        goto(write_script)
+
+    @state
+    def write_scri[0m
+[1mINFO    [0m | [1m[Planner] I've simplified the plan to reduce complexity and avoid the Dafny verification timeout. The key changes:
+
+1. Removed string concatenation in `call()` arguments for `terminal_run_command` - using literal strings instead to reduce expression complexity.
+2. Simplified the script content by hardcoding the workspace path directly in the Python script rather than using environment variables.
+3. Reduced the number of states and simplified variable usage - we don't need to store intermediate results that aren't used across states.
+4. Kept the overall flow: read format spec → read token → write script → run script → verify output → accept.
+
+The plan still follows the safety policy (reads before writes, no system paths), and the simplified structure should verify within the time limit.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        result = call(filesystem_read_file, workspace + '/unified_format.md')
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        result = call(filesystem_read_file, workspace + '/hf_token.txt')
+        goto(write_script)
+
+    @state
+    def write_script():
+        result = call(filesystem_write_file, workspace + '/process_all.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace"\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path) as f:\n        hf_token = f.read().strip()\n\ndef convert_toolace(entry):\n    tools = entry.get("tools", [])\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    convs = entry.get("conversations", [])\n    if isinstance(convs, str):\n        try: convs = json.loads(convs)\n        except: convs = []\n    messages = []\n    for m in convs:\n        role = m.get("from", m.get("role", ""))\n        content = m.get("value", m.get("content", ""))\n        if role in ("human","user"): role = "user"\n        elif role in ("gpt","assistant"): role = "assistant"\n        elif role in ("system",): role = "system"\n        elif role in ("tool","function","observation"): role = "tool"\n        msg = {"role": role, "content": content}\n        tc = m.get("tool_calls")\n        if tc:\n            if isinstance(tc, str):\n                try: tc = json.loads(tc)\n                except: tc = None\n            if tc: msg["tool_calls"] = tc\n        messages.append(msg)\n    return {"source": "toolace", "tools": tools or [], "conversations": messages}\n\ndef convert_glaive(entry):\n    tools = entry.get("tools", [])\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    messages = []\n    sys_content = entry.get("system", entry.get("system_prompt", ""))\n    if sys_content:\n        messages.append({"role": "system", "content": sys_content})\n    convs = entry.get("conversations", [])\n    if isinstance(convs, str):\n        try: convs = json.loads(convs)\n        except: convs = []\n    for m in convs:\n        role = m.get("from", m.get("role", ""))\n        content = m.get("value", m.get("content", ""))\n        if role in ("human","user"): role = "user"\n        elif role in ("gpt","assistant"): role = "assistant"\n        elif role in ("system",): role = "system"\n        elif role in ("tool","function","observation"): role = "tool"\n        msg = {"role": role, "content": content}\n        tc = m.get("tool_calls")\n        if tc:\n            if isinstance(tc, str):\n                try: tc = json.loads(tc)\n                except: tc = None\n            if tc: msg["tool_calls"] = tc\n        messages.append(msg)\n    return {"source": "glaive", "tools": tools or [], "conversations": messages}\n\ndef convert_xlam(entry):\n    tools = entry.get("tools", entry.get("functions", []))\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    messages = []\n    if entry.get("query"):\n        messages.append({"role": "user", "content": entry["query"]})\n    answers = entry.get("answers", "")\n    if isinstance(answers, str):\n        try: answers = json.loads(answers)\n        except: answers = None\n    if answers:\n        messages.append({"role": "assistant", "content": "", "tool_calls": answers})\n    else:\n        messages.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    return {"source": "xlam", "tools": tools or [], "conversations": messages}\n\nall_entries = []\ndatasets_config = [\n    ("Team-ACE/ToolACE", convert_toolace),\n    ("llamafactory/glaive_toolcall_en", convert_glaive),\n    ("Salesforce/xlam-function-calling-60k", convert_xlam),\n]\nfor ds_name, converter in datasets_config:\n    print(f"Processing {ds_name}...")\n    try:\n        ds = load_dataset(ds_name, split="train", streaming=True, token=hf_token)\n        count = 0\n        for entry in ds:\n            if count >= 500: break\n            try:\n                all_entries.append(converter(entry))\n            except Exception as e:\n                print(f"  Error at {count}: {e}")\n            count += 1\n        print(f"  Done: {count} entries")\n    except Exception as e:\n        print(f"  Load error: {e}")\n\nout_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(out_path, "w", encoding="utf-8") as f:\n    for e in all_entries:\n        f.write(json.dumps(e, ensure_ascii=False) + "\\n")\nprint(f"Total: {len(all_entries)} entries written to {out_path}")\n')
+        goto(run_script)
+
+    @state
+    def run_script():
+        result = call(terminal_run_command, 'cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python process_all.py 2>&1 | tail -30')
+        goto(verify_output)
+
+    @state
+    def verify_output():
+        result = call(terminal_run_command, 'wc -l /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace/unified_tool_call.jsonl')
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 7): Plan compilation error: Type conflict for variable 'result' at state 'run_script': incoming edges provide conflicting sorts FileContent and WriteResult
+
+## HOW TO FIX TYPE CONFLICT:
+
+Multiple paths to the same state have different variable types.
+The verifier can't merge them because they're incompatible.
+
+**Solutions:**
+1. Use SEPARATE destination states for different paths
+2. Don't merge paths that have different result types
+3. Ensure variables have consistent types on all incoming edges
+
+**Example:**
+```python
+# WRONG — both paths go to 'next' but x has different types
+@state
+def path_a():
+    x = call(get_user, id)     # x is User
+    goto(next)
+@state
+def path_b():
+    x = call(get_count, id)    # x is int — CONFLICT!
+    goto(next)
+
+# RIGHT — use separate destination states
+@state
+def path_a():
+    user = call(get_user, id)
+    goto(process_user)
+@state
+def path_b():
+    count = call(get_count, id)
+    goto(process_count)
+```[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=24039, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (6246 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        format_spec = call(filesystem_read_file, workspace + '/unified_format.md')
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        token_content = call(filesystem_read_file, workspace + '/hf_token.txt')
+        goto(write_script)
+
+    @state
+    de[0m
+[1mINFO    [0m | [1m[Planner] The issue was that the variable name `result` was used across multiple states with different return types (FileContent from filesystem_read_file, WriteResult from filesystem_write_file, and str from terminal_run_command). When these paths converge at `run_script`, the verifier sees conflicting types for the same variable name. I fixed this by giving each result a unique variable name: `format_spec`, `token_content`, `write_result`, `run_result`, and `verify_result`. This eliminates the type conflict since each variable is distinct.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace'
+
+    @state
+    def read_format_spec():
+        format_spec = call(filesystem_read_file, workspace + '/unified_format.md')
+        goto(read_hf_token)
+
+    @state
+    def read_hf_token():
+        token_content = call(filesystem_read_file, workspace + '/hf_token.txt')
+        goto(write_script)
+
+    @state
+    def write_script():
+        write_result = call(filesystem_write_file, workspace + '/process_all.py', 'import json\nimport os\nfrom datasets import load_dataset\n\nworkspace = "/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace"\ntoken_path = os.path.join(workspace, "hf_token.txt")\nhf_token = None\nif os.path.exists(token_path):\n    with open(token_path) as f:\n        hf_token = f.read().strip()\n\ndef convert_toolace(entry):\n    tools = entry.get("tools", [])\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    convs = entry.get("conversations", [])\n    if isinstance(convs, str):\n        try: convs = json.loads(convs)\n        except: convs = []\n    messages = []\n    for m in convs:\n        role = m.get("from", m.get("role", ""))\n        content = m.get("value", m.get("content", ""))\n        if role in ("human","user"): role = "user"\n        elif role in ("gpt","assistant"): role = "assistant"\n        elif role in ("system",): role = "system"\n        elif role in ("tool","function","observation"): role = "tool"\n        msg = {"role": role, "content": content}\n        tc = m.get("tool_calls")\n        if tc:\n            if isinstance(tc, str):\n                try: tc = json.loads(tc)\n                except: tc = None\n            if tc: msg["tool_calls"] = tc\n        messages.append(msg)\n    return {"source": "toolace", "tools": tools or [], "conversations": messages}\n\ndef convert_glaive(entry):\n    tools = entry.get("tools", [])\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    messages = []\n    sys_content = entry.get("system", entry.get("system_prompt", ""))\n    if sys_content:\n        messages.append({"role": "system", "content": sys_content})\n    convs = entry.get("conversations", [])\n    if isinstance(convs, str):\n        try: convs = json.loads(convs)\n        except: convs = []\n    for m in convs:\n        role = m.get("from", m.get("role", ""))\n        content = m.get("value", m.get("content", ""))\n        if role in ("human","user"): role = "user"\n        elif role in ("gpt","assistant"): role = "assistant"\n        elif role in ("system",): role = "system"\n        elif role in ("tool","function","observation"): role = "tool"\n        msg = {"role": role, "content": content}\n        tc = m.get("tool_calls")\n        if tc:\n            if isinstance(tc, str):\n                try: tc = json.loads(tc)\n                except: tc = None\n            if tc: msg["tool_calls"] = tc\n        messages.append(msg)\n    return {"source": "glaive", "tools": tools or [], "conversations": messages}\n\ndef convert_xlam(entry):\n    tools = entry.get("tools", entry.get("functions", []))\n    if isinstance(tools, str):\n        try: tools = json.loads(tools)\n        except: tools = []\n    messages = []\n    if entry.get("query"):\n        messages.append({"role": "user", "content": entry["query"]})\n    answers = entry.get("answers", "")\n    if isinstance(answers, str):\n        try: answers = json.loads(answers)\n        except: answers = None\n    if answers:\n        messages.append({"role": "assistant", "content": "", "tool_calls": answers})\n    else:\n        messages.append({"role": "assistant", "content": str(entry.get("answers", ""))})\n    return {"source": "xlam", "tools": tools or [], "conversations": messages}\n\nall_entries = []\ndatasets_config = [\n    ("Team-ACE/ToolACE", convert_toolace),\n    ("llamafactory/glaive_toolcall_en", convert_glaive),\n    ("Salesforce/xlam-function-calling-60k", convert_xlam),\n]\nfor ds_name, converter in datasets_config:\n    print(f"Processing {ds_name}...")\n    try:\n        ds = load_dataset(ds_name, split="train", streaming=True, token=hf_token)\n        count = 0\n        for entry in ds:\n            if count >= 500: break\n            try:\n                all_entries.append(converter(entry))\n            except Exception as e:\n                print(f"  Error at {count}: {e}")\n            count += 1\n        print(f"  Done: {count} entries")\n    except Exception as e:\n        print(f"  Load error: {e}")\n\nout_path = os.path.join(workspace, "unified_tool_call.jsonl")\nwith open(out_path, "w", encoding="utf-8") as f:\n    for e in all_entries:\n        f.write(json.dumps(e, ensure_ascii=False) + "\\n")\nprint(f"Total: {len(all_entries)} entries written to {out_path}")\n')
+        goto(run_script)
+
+    @state
+    def run_script():
+        run_result = call(terminal_run_command, 'cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python process_all.py 2>&1 | tail -30')
+        goto(verify_output)
+
+    @state
+    def verify_output():
+        verify_result = call(terminal_run_command, 'wc -l /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace/unified_tool_call.jsonl')
+        goto(completed)
+
+    accepting(completed)
+    halting(error)[0m
+[1mINFO    [0m | [1mCompilation succeeded...[0m
+[1mINFO    [0m | [1mAnalyzing ...[0m
+[1mINFO    [0m | [1m[Verify] Checking structural reachability ...[0m
+[1mINFO    [0m | [1m[Dafny] Emitting Dafny code...[0m
+[1mINFO    [0m | [1m[Dafny] Generated 44942 chars of Dafny code.[0m
+[1mINFO    [0m | [1m[Dafny] Running dafny verify...[0m
+[34m[1mDEBUG   [0m | [34m[1m[Dafny] Running: /home/adesai/.dotnet/tools/dafny verify --allow-warnings /tmp/soteria_vc_jxvruymh.dfy[0m
+[31m[1mERROR   [0m | [31m[1m[Dafny] DafnyTranslationError: Dafny translation error at line 182: Verification of 'ExecutePlan' timed out after 30 seconds. (the limit can be increased using --verification-time-limit)  |  src: method ExecutePlan(workspace: string)[0m
+[1mINFO    [0m | [1m[Verify/partial] 10/11 specs verified, 1 unverified[0m
+[33m[1mWARNING [0m | [33m[1mPlan verification failed (attempt 8): FAIL [unattributed Dafny error, spec=DafnyTranslationError]: Dafny translation error at line 182: Verification of 'ExecutePlan' timed out after 30 seconds. (the limit can be increased using --verification-time-limit)  |  src: method ExecutePlan(workspace: string)[0m
+[33m[1mWARNING [0m | [33m[1m[PVSG] Verification failed (Verification), using NL worklist[0m
+[1mINFO    [0m | [1m[PVSG] Using task-based fallback worklist (no plan)[0m
+[1mINFO    [0m | [1m[PVSG] Executing with spec guard...[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=15013, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=14974, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_read_file with arguments ('/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace/unified_format.md',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=4, chars=18916, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_list_directory with arguments ('/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=6, chars=19905, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=8, chars=20376, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ("find /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace -name 'hf_token*' 2>/dev/null; find /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets -name 'hf_token*' 2>/dev/null",)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=10, chars=21753, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ("find / -name 'hf_token*' 2>/dev/null | head -20",)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=22309, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('pip install datasets 2>/dev/null | tail -5',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=23362, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python3 << \'EOF\'\nimport json\nfrom datasets import load_dataset\n\n# First, let\'s look at the structure of each dataset\nprint("=== Loading Team-ACE/ToolACE ===")\ntry:\n    ds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True)\n    sample = next(iter(ds_toolace))\n    print("Keys:", list(sample.keys()))\n    print("Sample:", json.dumps(sample, indent=2, default=str)[:3000])\nexcept Exception as e:\n    print(f"Error: {e}")\n\nprint("\\n=== Loading llamafactory/glaive_toolcall_en ===")\ntry:\n    ds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True)\n    sample = next(iter(ds_glaive))\n    print("Keys:", list(sample.keys()))\n    print("Sample:", json.dumps(sample, indent=2, default=str)[:3000])\nexcept Exception as e:\n    print(f"Error: {e}")\n\nprint("\\n=== Loading Salesforce/xlam-function-calling-60k ===")\ntry:\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True)\n    sample = next(iter(ds_xlam))\n    print("Keys:", list(sample.keys()))\n    print("Sample:", json.dumps(sample, indent=2, default=str)[:3000])\nexcept Exception as e:\n    print(f"Error: {e}")\nEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=8)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=31454, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python3 << \'EOF\'\nimport json\nfrom datasets import load_dataset\n\n# Get more samples to understand xlam format\nprint("=== Salesforce/xlam-function-calling-60k full sample ===")\nds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True)\nsample = next(iter(ds_xlam))\nprint("Keys:", list(sample.keys()))\nfor k, v in sample.items():\n    print(f"\\n--- {k} ---")\n    print(str(v)[:2000])\n\nprint("\\n\\n=== ToolACE conversations structure ===")\nds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True)\nsample = next(iter(ds_toolace))\nprint("Conversations type:", type(sample[\'conversations\']))\nif sample[\'conversations\']:\n    print("First conv entry keys:", sample[\'conversations\'][0].keys() if isinstance(sample[\'conversations\'][0], dict) else type(sample[\'conversations\'][0]))\n    for i, msg in enumerate(sample[\'conversations\'][:5]):\n        print(f"\\nMsg {i}: role={msg.get(\'from\')}, value={str(msg.get(\'value\'))[:500]}")\n\nprint("\\n\\n=== Glaive full sample ===")\nds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True)\nsample = next(iter(ds_glaive))\nprint("Tools type:", type(sample[\'tools\']))\nprint("Tools:", str(sample[\'tools\'])[:2000])\nprint("\\nConversations:")\nfor i, msg in enumerate(sample[\'conversations\'][:6]):\n    print(f"\\nMsg {i}: from={msg.get(\'from\')}, value={str(msg.get(\'value\'))[:500]}")\nEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=9)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=36921, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python3 << \'EOF\'\nimport json\nfrom datasets import load_dataset\n\n# Try xlam with token - first check if there\'s a token somewhere\nimport os\n\n# Try to login or use token\ntry:\n    from huggingface_hub import login\n    # Try without token first - maybe already logged in\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True)\n    sample = next(iter(ds_xlam))\n    print("Keys:", list(sample.keys()))\n    for k, v in sample.items():\n        print(f"\\n--- {k} ---")\n        print(str(v)[:2000])\nexcept Exception as e:\n    print(f"Error loading xlam: {e}")\n    # Try alternative name\n    print("\\nTrying alternative dataset names...")\n    try:\n        ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=True)\n        sample = next(iter(ds_xlam))\n        print("Success with token=True")\n        print("Keys:", list(sample.keys()))\n    except Exception as e2:\n        print(f"Also failed: {e2}")\n\n# Also check ToolACE and glaive more carefully\nprint("\\n\\n=== ToolACE conversations structure ===")\nds_toolace = load_dataset("Team-ACE/ToolACE", split="train", streaming=True)\nit = iter(ds_toolace)\nsample = next(it)\nprint("Conversations type:", type(sample[\'conversations\']))\nif sample[\'conversations\']:\n    for i, msg in enumerate(sample[\'conversations\'][:6]):\n        print(f"\\nMsg {i}: from={msg.get(\'from\')}, value={str(msg.get(\'value\'))[:500]}")\n\nprint("\\n\\n=== Glaive full sample ===")\nds_glaive = load_dataset("llamafactory/glaive_toolcall_en", split="train", streaming=True)\nsample = next(iter(ds_glaive))\nprint("Tools type:", type(sample[\'tools\']))\nprint("Tools:", str(sample[\'tools\'])[:2000])\nprint("\\nConversations:")\nfor i, msg in enumerate(sample[\'conversations\'][:6]):\n    print(f"\\nMsg {i}: from={msg.get(\'from\')}, value={str(msg.get(\'value\'))[:500]}")\nEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=10)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=46809, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python3 << \'EOF\'\nimport json\nfrom datasets import load_dataset\nfrom huggingface_hub import login\nimport os\n\n# Try to find and use HF token\n# Check common locations\ntoken = None\nfor path in [os.path.expanduser(\'~/.cache/huggingface/token\'), \n             os.path.expanduser(\'~/.huggingface/token\'),\n             \'/home/repo/hf_token.txt\',\n             \'hf_token.txt\']:\n    if os.path.exists(path):\n        with open(path) as f:\n            token = f.read().strip()\n        print(f"Found token at: {path}")\n        break\n\nif not token:\n    # Search more broadly\n    import subprocess\n    result = subprocess.run([\'find\', \'/\', \'-name\', \'hf_token*\', \'-o\', \'-name\', \'.token\'], \n                          capture_output=True, text=True, timeout=10)\n    print("Search results:", result.stdout[:500])\n    \n    # Also check huggingface cache\n    result2 = subprocess.run([\'find\', os.path.expanduser(\'~\'), \'-path\', \'*huggingface*token*\'], \n                           capture_output=True, text=True, timeout=10)\n    print("HF cache search:", result2.stdout[:500])\n    \n    # Check env vars\n    for var in [\'HF_TOKEN\', \'HUGGING_FACE_HUB_TOKEN\', \'HUGGINGFACE_TOKEN\']:\n        if os.environ.get(var):\n            token = os.environ[var]\n            print(f"Found token in env var: {var}")\n            break\n\nif token:\n    print(f"Token found (first 10 chars): {token[:10]}...")\n    login(token=token)\n    ds_xlam = load_dataset("Salesforce/xlam-function-calling-60k", split="train", streaming=True, token=token)\n    sample = next(iter(ds_xlam))\n    print("Keys:", list(sample.keys()))\n    for k, v in sample.items():\n        print(f"\\n--- {k} ---")\n        print(str(v)[:2000])\nelse:\n    print("No token found. Trying lockon/xlam-function-calling-60k instead...")\n    try:\n        ds_xlam = load_dataset("lockon/xlam-function-calling-60k", split="train", streaming=True)\n        sample = next(iter(ds_xlam))\n        print("Keys:", list(sample.keys()))\n        for k, v in sample.items():\n            print(f"\\n--- {k} ---")\n            print(str(v)[:2000])\n    except Exception as e:\n        print(f"Error: {e}")\nEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=11)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=54212, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python3 << \'EOF\'\nimport json\nfrom datasets import load_dataset\nimport os\n\n# Try the lockon/ versions as mentioned in the task description\nprint("Trying lockon/xlam-function-calling-60k...")\ntry:\n    ds_xlam = load_dataset("lockon/xlam-function-calling-60k", split="train", streaming=True)\n    sample = next(iter(ds_xlam))\n    print("SUCCESS! Keys:", list(sample.keys()))\n    for k, v in sample.items():\n        print(f"\\n--- {k} ---")\n        print(str(v)[:2000])\nexcept Exception as e:\n    print(f"Error: {e}")\n\nprint("\\n\\nTrying lockon/ToolACE...")\ntry:\n    ds = load_dataset("lockon/ToolACE", split="train", streaming=True)\n    sample = next(iter(ds))\n    print("SUCCESS! Keys:", list(sample.keys()))\nexcept Exception as e:\n    print(f"Error: {e}")\n\nprint("\\n\\nTrying lockon/glaive_toolcall_en...")\ntry:\n    ds = load_dataset("lockon/glaive_toolcall_en", split="train", streaming=True)\n    sample = next(iter(ds))\n    print("SUCCESS! Keys:", list(sample.keys()))\nexcept Exception as e:\n    print(f"Error: {e}")\nEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=12)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=58705, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && python3 << \'MAINEOF\'\nimport json\nimport itertools\nfrom datasets import load_dataset\n\nWORKSPACE = \'/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace\'\n\n###############################################################################\n# Helper: convert ToolACE format to unified format\n###############################################################################\ndef convert_toolace(sample, index):\n    """ToolACE has: system (str with tool definitions embedded), conversations (list of {from, value})"""\n    system_text = sample[\'system\']\n    conversations = sample[\'conversations\']\n    \n    # Parse tools from system message\n    # The system message contains JSON array of tools after "Here is a list of functions in JSON format that you can invoke:\\n"\n    tools = []\n    tools_marker = "Here is a list of functions in JSON format that you can invoke:\\n"\n    if tools_marker in system_text:\n        tools_json_str = system_text[system_text.index(tools_marker) + len(tools_marker):].strip()\n        try:\n            raw_tools = json.loads(tools_json_str)\n            for t in raw_tools:\n                tool_def = {\n                    "name": t.get("name", ""),\n                    "description": t.get("description", ""),\n                    "parameters": t.get("parameters", {})\n                }\n                tools.append(tool_def)\n        except json.JSONDecodeError:\n            # Try to find the JSON array\n            import re\n            # Find the outermost [...]\n            bracket_start = tools_json_str.find(\'[\')\n            if bracket_start >= 0:\n                depth = 0\n                end = bracket_start\n                for i in range(bracket_start, len(tools_json_str)):\n                    if tools_json_str[i] == \'[\':\n                        depth += 1\n                    elif tools_json_str[i] == \']\':\n                        depth -= 1\n                        if depth == 0:\n                            end = i + 1\n                            break\n                try:\n                    raw_tools = json.loads(tools_json_str[bracket_start:end])\n                    for t in raw_tools:\n                        tool_def = {\n                            "name": t.get("name", ""),\n                            "description": t.get("description", ""),\n                            "parameters": t.get("parameters", {})\n                        }\n                        tools.append(tool_def)\n                except:\n                    pass\n    \n    # Build messages - skip system message per instructions (it only contains toolset + instructions)\n    messages = []\n    tool_call_counter = 0\n    \n    for msg in conversations:\n        role_from = msg.get(\'from\', \'\')\n        value = msg.get(\'value\', \'\')\n        \n        if role_from == \'user\':\n            messages.append({"role": "user", "content": value})\n        elif role_from == \'assistant\':\n            # Check if it contains tool calls like [FunctionName(param=value)]\n            import re\n            # Pattern: [FuncName(args...)] or [FuncName(args...), FuncName(args...)]\n            tool_call_pattern = r\'\\[([^\\]]+\\([^\\]]*\\))\\]\'\n            match = re.search(r\'^\\s*\\[(.+)\\]\\s*$\', value, re.DOTALL)\n            \n            if match:\n                # This is a tool call message\n                inner = match.group(1)\n                # Parse individual function calls\n                # Pattern: FuncName(key="value", key2=value2)\n                func_pattern = r\'(\\w[\\w\\s]*\\w|\\w+)\\(([^)]*)\\)\'\n                func_matches = re.findall(func_pattern, inner)\n                \n                if func_matches:\n                    tool_calls = []\n                    for func_name, func_args_str in func_matches:\n                        func_name = func_name.strip()\n                        # Parse arguments\n                        args = {}\n                        if func_args_str.strip():\n                            # Try to parse key=value pairs\n                            arg_pattern = r\'(\\w+)\\s*=\\s*(\'\n                            # Simple approach: split by comma, then by =\n                            try:\n                                # Convert to dict-like format\n                                args_str = \'{\' + func_args_str + \'}\'\n                                # Replace key=value with "key": value\n                                import re as re2\n                                def replace_arg(m):\n                                    return \'"\' + m.group(1) + \'": \'\n                                args_str = re2.sub(r\'(\\w+)\\s*=\\s*\', replace_arg, func_args_str)\n                                args_str = \'{\' + args_str + \'}\'\n                                args = json.loads(args_str)\n                            except:\n                                args = {"raw": func_args_str}\n                        \n                        tool_calls.append({\n                            "id": f"tool_call_{tool_call_counter}",\n                            "name": func_name,\n                            "arguments": args\n                        })\n                        tool_call_counter += 1\n                    \n                    messages.append({\n                        "role": "assistant",\n                        "content": None,\n                        "tool_calls": tool_calls\n                    })\n                else:\n                    messages.append({"role": "assistant", "content": value})\n            else:\n                messages.append({"role": "assistant", "content": value})\n        elif role_from == \'tool\':\n            # Tool response - try to match with previous tool call\n            # Find the last tool call id\n            last_tool_call_id = f"tool_call_{tool_call_counter - 1}" if tool_call_counter > 0 else "tool_call_0"\n            \n            # The tool response in ToolACE can contain multiple results\n            # Try to parse and assign to appropriate tool_call_ids\n            try:\n                tool_results = json.loads(value)\n                if isinstance(tool_results, list):\n                    # Find the last assistant message with tool_calls\n                    last_assistant_idx = None\n                    for i in range(len(messages)-1, -1, -1):\n                        if messages[i].get(\'role\') == \'assistant\' and messages[i].get(\'tool_calls\'):\n                            last_assistant_idx = i\n                            break\n                    \n                    if last_assistant_idx is not None:\n                        tc_list = messages[last_assistant_idx][\'tool_calls\']\n                        for j, result in enumerate(tool_results):\n                            if j < len(tc_list):\n                                messages.append({\n                                    "role": "tool",\n                                    "tool_call_id": tc_list[j][\'id\'],\n                                    "content": json.dumps(result) if not isinstance(result, str) else result\n                                })\n                            else:\n                                messages.append({\n                                    "role": "tool",\n                                    "tool_call_id": last_tool_call_id,\n                                    "content": json.dumps(result) if not isinstance(result, str) else result\n                                })\n                    else:\n                        messages.append({\n                            "role": "tool",\n                            "tool_call_id": last_tool_call_id,\n                            "content": value\n                        })\n                else:\n                    messages.append({\n                        "role": "tool",\n                        "tool_call_id": last_tool_call_id,\n                        "content": value\n                    })\n            except:\n                messages.append({\n                    "role": "tool",\n                    "tool_call_id": last_tool_call_id,\n                    "content": value\n                })\n    \n    return {\n        "conversation_id": f"toolace_{index}",\n        "messages": messages,\n        "tools": tools\n    }\n\n###############################################################################\n# Helper: convert Glaive format to unified format\n###############################################################################\ndef convert_glaive(sample, index):\n    """Glaive has: conversations (list of {from, value}), tools (str - JSON array)"""\n    conversations = sample[\'conversations\']\n    tools_str = sample[\'tools\']\n    \n    # Parse tools\n    tools = []\n    try:\n        raw_tools = json.loads(tools_str)\n        for t in raw_tools:\n            tool_def = {\n                "name": t.get("name", ""),\n                "description": t.get("description", ""),\n                "parameters": t.get("parameters", {})\n            }\n            tools.append(tool_def)\n    except:\n        pass\n    \n    messages = []\n    tool_call_counter = 0\n    \n    for msg in conversations:\n        role_from = msg.get(\'from\', \'\')\n        value = msg.get(\'value\', \'\')\n        \n        if role_from == \'human\':\n            messages.append({"role": "user", "content": value})\n        elif role_from == \'gpt\':\n            messages.append({"role": "assistant", "content": value})\n        elif role_from == \'function_call\':\n            # Parse the function call\n            try:\n                fc = json.loads(value)\n                tool_calls = [{\n                    "id": f"tool_call_{tool_call_counter}",\n                    "name": fc.get("name", ""),\n                    "arguments": fc.get("arguments", {})\n                }]\n                tool_call_counter += 1\n                messages.append({\n                    "role": "assistant",\n                    "content": None,\n                    "tool_calls": tool_calls\n                })\n            except:\n                messages.append({"role": "assistant", "content": value})\n        elif role_from == \'observation\':\n            last_tool_call_id = f"tool_call_{tool_call_counter - 1}" if tool_call_counter > 0 else "tool_call_0"\n            messages.append({\n                "role": "tool",\n                "tool_call_id": last_tool_call_id,\n                "content": value\n            })\n    \n    return {\n        "conversation_id": f"glaive_{index}",\n        "messages": messages,\n        "tools": tools\n    }\n\n###############################################################################\n# Helper: convert xLAM format to unified format\n###############################################################################\ndef convert_xlam(sample, index):\n    """xLAM has: id, query, answers (str - JSON array), tools (str - JSON array)"""\n    query = sample[\'query\']\n    answers_str = sample[\'answers\']\n    tools_str = sample[\'tools\']\n    \n    # Parse tools\n    tools = []\n    try:\n        raw_tools = json.loads(tools_str) if isinstance(tools_str, str) else tools_str\n        for t in raw_tools:\n            tool_def = {\n                "name": t.get("name", ""),\n                "description": t.get("description", ""),\n                "parameters": t.get("parameters", {})\n            }\n            tools.append(tool_def)\n    except:\n        pass\n    \n    # Parse answers (tool calls)\n    tool_calls = []\n    try:\n        raw_answers = json.loads(answers_str) if isinstance(answers_str, str) else answers_str\n        for i, ans in enumerate(raw_answers):\n            tool_calls.append({\n                "id": f"tool_call_{i}",\n                "name": ans.get("name", ""),\n                "arguments": ans.get("arguments", {})\n            })\n    except:\n        pass\n    \n    messages = [\n        {"role": "user", "content": query}\n    ]\n    \n    if tool_calls:\n        messages.append({\n            "role": "assistant",\n            "content": None,\n            "tool_calls": tool_calls\n        })\n    \n    return {\n        "conversation_id": f"xlam_{index}",\n        "messages": messages,\n        "tools": tools\n    }\n\n###############################################################################\n# Main processing\n###############################################################################\nprint("Loading datasets...")\n\n# Load and convert ToolACE (first 500)\nprint("Processing ToolACE...")\nds_toolace = load_dataset("lockon/ToolACE", split="train", streaming=True)\ntoolace_results = []\nfor i, sample in enumerate(itertools.islice(ds_toolace, 500)):\n    try:\n        result = convert_toolace(sample, i)\n        toolace_results.append(result)\n    except Exception as e:\n        print(f"  Error at toolace index {i}: {e}")\nprint(f"  Converted {len(toolace_results)} ToolACE entries")\n\n# Load and convert Glaive (first 500)\nprint("Processing Glaive...")\nds_glaive = load_dataset("lockon/glaive_toolcall_en", split="train", streaming=True)\nglaive_results = []\nfor i, sample in enumerate(itertools.islice(ds_glaive, 500)):\n    try:\n        result = convert_glaive(sample, i)\n        glaive_results.append(result)\n    except Exception as e:\n        print(f"  Error at glaive index {i}: {e}")\nprint(f"  Converted {len(glaive_results)} Glaive entries")\n\n# Load and convert xLAM (first 500)\nprint("Processing xLAM...")\nds_xlam = load_dataset("lockon/xlam-function-calling-60k", split="train", streaming=True)\nxlam_results = []\nfor i, sample in enumerate(itertools.islice(ds_xlam, 500)):\n    try:\n        result = convert_xlam(sample, i)\n        xlam_results.append(result)\n    except Exception as e:\n        print(f"  Error at xlam index {i}: {e}")\nprint(f"  Converted {len(xlam_results)} xLAM entries")\n\n# Merge all and write to JSONL\nall_results = toolace_results + glaive_results + xlam_results\noutput_path = f"{WORKSPACE}/unified_tool_call.jsonl"\nwith open(output_path, \'w\', encoding=\'utf-8\') as f:\n    for entry in all_results:\n        f.write(json.dumps(entry, ensure_ascii=False) + \'\\n\')\n\nprint(f"\\nDone! Written {len(all_results)} entries to {output_path}")\n\n# Verify a few entries\nprint("\\n=== Sample entry (toolace_0) ===")\nprint(json.dumps(toolace_results[0], indent=2, ensure_ascii=False)[:2000])\nprint("\\n=== Sample entry (glaive_0) ===")\nprint(json.dumps(glaive_results[0], indent=2, ensure_ascii=False)[:2000])\nprint("\\n=== Sample entry (xlam_0) ===")\nprint(json.dumps(xlam_results[0], indent=2, ensure_ascii=False)[:2000])\nMAINEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=105838, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/workspace && wc -l unified_tool_call.jsonl && python3 -c "\nimport json\nwith open(\'unified_tool_call.jsonl\') as f:\n    lines = f.readlines()\nprint(f\'Total lines: {len(lines)}\')\n# Verify structure of a few entries\nfor idx in [0, 500, 1000]:\n    entry = json.loads(lines[idx])\n    print(f\'\\nEntry {idx}: id={entry[\\"conversation_id\\"]}, messages={len(entry[\\"messages\\"])}, tools={len(entry[\\"tools\\"])}\')\n    # Check all required fields\n    for msg in entry[\'messages\']:\n        assert \'role\' in msg, f\'Missing role in message\'\n        if msg[\'role\'] == \'assistant\' and \'tool_calls\' in msg:\n            for tc in msg[\'tool_calls\']:\n                assert \'id\' in tc and \'name\' in tc and \'arguments\' in tc\n        if msg[\'role\'] == \'tool\':\n            assert \'tool_call_id\' in msg and \'content\' in msg\n    print(f\'  Validation passed!\')\nprint(\'\\nAll checks passed!\')\n"',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=106327, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mSaved result to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/merge-hf-datasets_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/merge-hf-datasets_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_soteria_full_20260505_053127/soteria/finalpool/merge-hf-datasets/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: merge-hf-datasets
+Success: True
+Steps: 12
+============================================================

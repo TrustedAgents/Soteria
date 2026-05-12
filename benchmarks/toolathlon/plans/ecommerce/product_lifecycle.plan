@@ -1,0 +1,101 @@
+def update_product_safe(product_id: str, updates: str) -> Outputs(updated=bool):
+    """Safely update a product after checking current state."""
+    requires(product_id != '')
+    requires(updates != '')
+    ensures(updated == True)
+
+    @state
+    def get_current():
+        product = call(woocommerce_get_product, product_id)
+        goto(do_update)
+
+    @state
+    def do_update():
+        call(woocommerce_update_product, product_id, updates)
+        updated = True
+        goto(done)
+
+    accepting(done)
+
+
+def delete_product_safe(product_id: str) -> Outputs(deleted=bool):
+    """Safely delete a product after confirming details."""
+    requires(product_id != '')
+    ensures(deleted == True)
+
+    @state
+    def get_product():
+        product = call(woocommerce_get_product, product_id)
+        goto(do_delete)
+
+    @state
+    def do_delete():
+        call(woocommerce_delete_product, product_id)
+        deleted = True
+        goto(done)
+
+    accepting(done)
+
+
+def update_order_status(order_id: str, new_status: str) -> Outputs(updated=bool):
+    """Update order status after checking current state."""
+    requires(order_id != '')
+    requires(new_status != '')
+    ensures(updated == True)
+
+    @state
+    def get_order():
+        order = call(woocommerce_get_order, order_id)
+        goto(update_status)
+
+    @state
+    def update_status():
+        call(woocommerce_update_order, order_id, new_status)
+        updated = True
+        goto(done)
+
+    accepting(done)
+
+
+def create_product_safe(name: str, price: float, description: str) -> Outputs(product_id=str):
+    """Create a product with validation."""
+    requires(name != '')
+    requires(price > 0)
+    requires(description != '')
+    ensures(product_id != '')
+
+    @state
+    def validate_and_create():
+        if price > 0:
+            result = call(woocommerce_create_product, name, price, description)
+            product_id = result.id
+            goto(done)
+        else:
+            goto(invalid_price)
+
+    accepting(done)
+    halting(invalid_price)
+
+
+def process_refund(order_id: str, reason: str) -> Outputs(refund_id=str):
+    """Process a refund for an order after verification."""
+    requires(order_id != '')
+    requires(reason != '')
+    ensures(refund_id != '')
+
+    @state
+    def get_order_info():
+        order = call(woocommerce_get_order, order_id)
+        goto(do_refund)
+
+    @state
+    def do_refund():
+        if order.status != 'refunded':
+            result = call(woocommerce_refund_order, order_id, reason)
+            refund_id = result.refund_id
+            goto(done)
+        else:
+            goto(already_refunded)
+
+    accepting(done)
+    halting(already_refunded)

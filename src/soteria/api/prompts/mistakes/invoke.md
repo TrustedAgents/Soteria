@@ -100,6 +100,41 @@ def try_cancel():
             goto(error)
 ```
 
+## Sub-plan bool outputs — do NOT use `.field` dot access
+
+When a sub-plan returns `Outputs(success=bool)` or `Outputs(eligible=bool)`, the
+bound variable in `case accepted(val)` is already a plain `bool`.  Do NOT use
+`val.success` or `val.field` — that is a dot access on a Bool, which is invalid.
+
+```python
+# Sub-plan: Outputs(success=bool)
+
+# WRONG — success is a Bool, dot access is undefined
+@state
+def try_it():
+    match invoke(check_eligibility, account_id):
+        case accepted(result):
+            if result.success == True:   # ERROR: Bool has no field 'success'
+                goto(proceed)
+        case halted():
+            goto(fail)
+
+# RIGHT — the bound variable IS the bool value directly
+@state
+def try_it():
+    match invoke(check_eligibility, account_id):
+        case accepted(is_eligible):
+            if is_eligible == True:      # is_eligible is already a bool
+                goto(proceed)
+            else:
+                goto(skip)
+        case halted():
+            goto(fail)
+```
+
+The same applies to any primitive output type: `Outputs(count=int)`, `Outputs(name=str)`, etc.
+The bound name in `accepted(x)` is the value itself — never a wrapper struct.
+
 ## Halted branch variables
 
 Variables assigned only in `case accepted(...)` are NOT available in `case halted()`:

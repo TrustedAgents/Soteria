@@ -1,0 +1,64 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/excel-market-research
+ Soteria mode:  pvsg
+ Model:         (from .soteria/settings.json)
+ Mock model:    (same as model)
+ Gateway port:  57183
+ Seed:          42
+ Workspace:     /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/workspace
+ Verify:        dafny
+ Output:        /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=<unset>
+[activate_env] TAU2_DATA_DIR=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Market_Data.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 57183...
+  Gateway PID: 985535
+✓ Gateway ready: http://127.0.0.1:57183/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✓ Soteria agent completed
+
+=== host_loop.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=10, chars=36061, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ('cd /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/workspace && python3 << \'PYEOF\'\nimport openpyxl\n\n# Read the workbook\nwb = openpyxl.load_workbook(\'Market_Data.xlsx\', data_only=True)\n\n# Parse Methodology sheet\nmethod_ws = wb[\'Methodology\']\nmethod_data = []\nfor row in method_ws.iter_rows(values_only=True):\n    method_data.append(list(row))\n\n# Sources (columns) from row 1 (0-indexed)\n# Row 1: [None, \'Segment/Source\', \'Agriculture\', \'Oil & Gas\', \'Food\', \'Metals\', \'Electronic\', \'Electric\', \'Auto Production\', \'Transportation\', \'Furniture\', \'Construction\', \'Industry\', \'Steel Production\', \'Air Bus\', \'Boeing\', \'MRO\', None]\nsources = method_data[1][2:17]  # [\'Agriculture\', \'Oil & Gas\', \'Food\', \'Metals\', \'Electronic\', \'Electric\', \'Auto Production\', \'Transportation\', \'Furniture\', \'Construction\', \'Industry\', \'Steel Production\', \'Air Bus\', \'Boeing\', \'MRO\']\n\n# Segments and their weights (rows 3-12, 0-indexed)\nsegments = []\nfor i in range(3, 13):  # Auto OEM through Aero (excluding Total)\n    seg_name = method_data[i][1]\n    weights = {}\n    for j, src in enumerate(sources):\n        w = method_data[i][j+2]\n        if w is not None and w != 0:\n            weights[src] = w\n    segments.append((seg_name, weights))\n\nprint("Segments and weights:")\nfor seg_name, weights in segments:\n    print(f"  {seg_name}: {weights}")\n\n# Parse RawData sheet\nraw_ws = wb[\'RawData\']\nraw_data = []\nfor row in raw_ws.iter_rows(values_only=True):\n    raw_data.append(list(row))\n\n# Row 0: [\'APAC\', ...] - title\n# Row 1: [None, \'CDP\', \'CDP\', ...] - source types\n# Row 2: [None, \'mn USD\', ...] - units\n# Row 3: [\'YY\', \'Agriculture\', \'Oil & Gas\', ...] - headers\n# Row 4+: data rows\n\n# Get source column headers from row 3\nraw_headers = raw_data[3]  # [\'YY\', \'Agriculture\', \'Oil & Gas\', \'Food\', \'Metals\', \'Electronic\', \'Electric\', \'Auto Production\', \'Transportation\', \'Furniture\', \'Construction\', \'Industry\', \'Steel Production\', \'Air Bus\', \'Boeing\', \'MRO\']\nprint(f"\\nRaw headers: {raw_headers}")\n\n# Build a dict: source_name -> {year: value}\nsource_data = {}  # source_name -> {year: value}\nfor src_idx, src_name in enumerate(raw_headers[1:], start=1):\n    source_data[src_name] = {}\n    for row_idx in range(4, len(raw_data)):\n        year = raw_data[row_idx][0]\n        val = raw_data[row_idx][src_idx]\n        if year is not None:\n            source_data[src_name][year] = val\n\nprint(f"\\nYears available: {sorted(source_data[\'Agriculture\'].keys())}")\n\n# Calculate YoY growth rates for each source\n# growth_rate[source][year] = (val_year - val_prev) / val_prev * 100\nsource_growth = {}  # source_name -> {year: growth_rate or None}\nfor src_name in sources:\n    source_growth[src_name] = {}\n    data = source_data[src_name]\n    years_sorted = sorted(data.keys())\n    for i in range(1, len(years_sorted)):\n        curr_year = years_sorted[i]\n        prev_year = years_sorted[i-1]\n        # Only calculate if both current and previous year have non-null data\n        # AND they are consecutive years\n        if curr_year == prev_year + 1:\n            curr_val = data[curr_year]\n            prev_val = data[prev_year]\n            if curr_val is not None and prev_val is not None:\n                growth = (curr_val - prev_val) / prev_val * 100\n                source_growth[src_name][curr_year] = growth\n            else:\n                source_growth[src_name][curr_year] = None\n        # If years are not consecutive, skip\n\nprint(f"\\nSource growth for Agriculture (2015-2024):")\nfor y in range(2015, 2025):\n    print(f"  {y}: {source_growth[\'Agriculture\'].get(y)}")\n\nprint(f"\\nSource growth for Auto Production (2020-2024):")\nfor y in range(2015, 2025):\n    print(f"  {y}: {source_growth[\'Auto Production\'].get(y)}")\n\nprint(f"\\nSource growth for Steel Production (2023-2024):")\nfor y in range(2015, 2025):\n    print(f"  {y}: {source_growth[\'Steel Production\'].get(y)}")\n\n# Calculate segment growth rates\n# For each segment, for each year (2015-2024):\n#   weighted_sum = sum(weight_i * source_growth_i[year]) for all sources in segment\n#   If ANY source growth is None/missing for that year, segment growth = N/A\n\nyears = list(range(2015, 2025))\nresult_data = []  # list of rows: [year, seg1_growth, seg2_growth, ...]\n\nfor year in years:\n    row = [year]\n    for seg_name, weights in segments:\n        seg_growth = 0.0\n        valid = True\n        for src_name, weight in weights.items():\n            g = source_growth.get(src_name, {}).get(year)\n            if g is None:\n                valid = False\n                break\n            seg_growth += weight * g\n        if valid:\n            row.append(round(seg_growth, 1))\n        else:\n            row.append(\'N/A\')\n    result_data.append(row)\n\n# Print results\nseg_names = [s[0] for s in segments]\nprint(f"\\nResults:")\nprint(f"Year\\t" + "\\t".join(seg_names))\nfor row in result_data:\n    print("\\t".join(str(x) for x in row))\n\n# Write to Excel\nout_wb = openpyxl.Workbook()\nout_ws = out_wb.active\nout_ws.title = \'Sheet1\'\n\n# Write header\nheader = [\'Year\'] + seg_names\nout_ws.append(header)\n\n# Write data rows\nfor row in result_data:\n    out_ws.append(row)\n\nout_wb.save(\'segment_growth_rates.xlsx\')\nprint("\\nFile saved: segment_growth_rates.xlsx")\n\nPYEOF',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=54880, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mSaved result to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/excel-market-research_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/excel-market-research_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: excel-market-research
+Success: True
+Steps: 5
+============================================================
+
+Results saved to: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research
+Workspace files:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/workspace
+
+total 28
+drwxr-xr-x. 1 adesai adesai    82 May  3 07:26 .
+drwxr-xr-x. 1 adesai adesai   224 May  3 07:26 ..
+-rw-r--r--. 1 adesai adesai 17544 May  3 07:20 Market_Data.xlsx
+-rw-r--r--. 1 adesai adesai  5477 May  3 07:26 segment_growth_rates.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: pass
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/excel-market-research): /home/repo/omniboard-worktrees/Soteria/toolathlon/.venv/bin/python -m evaluation.main --agent_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/workspace --groundtruth_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/excel-market-research/groundtruth_workspace --res_log_file /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/excel-market-research/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=0 stdout=Pass all tests! stderr=[0m
+Task: excel-market-research  Agent: soteria  Status: pass
+Details: Pass all tests!
+
+Stopping mock gateway (PID 985535)...

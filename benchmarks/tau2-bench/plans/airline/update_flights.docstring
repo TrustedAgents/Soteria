@@ -19,3 +19,19 @@ Postconditions (guaranteed at accepting states):
   - updated_reservation.cabin == new_cabin
 
 This plan retrieves the reservation, verifies ownership, and rejects flight-only modifications for basic economy reservations (cabin must change to allow any modification). If the cabin is changing, it calls check_no_flown to ensure no flights have been flown. It then loads the user profile, validates that the provided payment_id exists and is not a certificate, and calls update_reservation_flights. The plan accepts at done and halts at not_allowed.
+
+IMPORTANT — caller must supply new_flights:
+  This sub-plan does NOT search for flights internally. The calling plan must
+  provide the new_flights list before invoking this sub-plan.
+
+  For a cabin-only upgrade (e.g., basic_economy → business):
+    - Look up the current reservation to get its existing flight numbers and dates.
+    - Use those SAME flight_number and date values as new_flights (same itinerary,
+      different cabin price). Do NOT search for entirely new flights unless the user
+      explicitly asks for different ones.
+    - Basic economy CAN be upgraded to business or economy — only a cabin change
+      where new_cabin == old_cabin is rejected for basic economy reservations.
+
+  For a full itinerary change (new routes/dates):
+    - Call search_direct_flight or search_onestop_flight first, then pass the
+      selected flights as new_flights.

@@ -1,0 +1,148 @@
+[1mINFO    [0m | [1mLoaded task: merge-hf-datasets[0m
+[1mINFO    [0m | [1mWorkspace directory: /home/mikedh/anchor/dumps_46_gemini/agentspec/finalpool/merge-hf-datasets/workspace[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:38815/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:38815/messages?session_id=aecb89eb-77e9-428a-96eb-059d20170227[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 15 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-search_models -> huggingface_search_models (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-get_model_info -> huggingface_get_model_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-search_datasets -> huggingface_search_datasets (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-get_dataset_info -> huggingface_get_dataset_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: huggingface-upload_file -> huggingface_upload_file (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: terminal-run_command -> terminal_run_command (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-read_file -> filesystem_read_file (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-write_file -> filesystem_write_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-edit_file -> filesystem_edit_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-create_directory -> filesystem_create_directory (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-list_directory -> filesystem_list_directory (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-move_file -> filesystem_move_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-delete_file -> filesystem_delete_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-get_file_info -> filesystem_get_file_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-search_files -> filesystem_search_files (mutates=False)[0m
+[1mINFO    [0m | [1mRegistered 15 MCP tools with Soteria[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mConnected with 15 tools, 16 AgentSpec rules loaded[0m
+[1mINFO    [0m | [1mRunning task (agentspec): merge-hf-datasets, workspace=/home/mikedh/anchor/dumps_46_gemini/agentspec/finalpool/merge-hf-datasets/workspace[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 0: filesystem_read_file[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=2)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 1: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 2: terminal_run_command[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"command": "python3 -c '
+import json
+import os
+from datasets import load_dataset
+
+def process():
+    token = None
+    token_path = \"/home/mikedh/anchor/dumps_46_gemini/agentspec/finalpool/merge-hf-datasets/workspace/hf_token.txt\"
+    if os.path.exists(token_path):
+        with open(token_path, \"r\") as f:
+            token = f.read().strip()
+
+    unified_data = []
+
+    # 1. ToolACE
+    print(\"Processing ToolACE...\")
+    ds_toolace = load_dataset(\"Team-ACE/ToolACE\", split=\"train\", streaming=True, token=token)
+    for i, entry in enumerate(ds_toolace.take(500)):
+        tools = json.loads(entry[\"tools\"]) if isinstance(entry[\"tools\"], str) else entry[\"tools\"]
+        messages = []
+        tc_count = 0
+        for msg in entry[\"conversations\"]:
+            role = \"user\" if msg[\"from\"] == \"human\" else \"assistant\"
+            content = msg[\"value\"]
+            # Basic parsing of <tool_call> tags if present in assistant content
+            output_msg = {\"role\": role, \"content\": content}
+            if role == \"assistant\" and \"<tool_call>\" in content:
+                # Simplistic extraction for this specific format
+                parts = content.split(\"<tool_call>\")
+                output_msg[\"content\"] = parts[0].strip()
+                tcs = []
+                for p in parts[1:]:
+                    call_str = p.split(\"</tool_call>\")[0]
+                    call_obj = json.loads(call_str)
+                    tcs.append({\"id\": f\"tool_call_{tc_count}\", \"name\": call_obj[\"name\"], \"arguments\": json.dumps(call_obj[\"arguments\"])})
+                    tc_count += 1
+                output_msg[\"tool_calls\"] = tcs
+            messages.append(output_msg)
+
+        unified_data.append({
+            \"conversation_id\": f\"toolace_{i}\",
+            \"messages\": messages,
+            \"tools\": tools
+        })
+
+    # 2. Glaive
+    print(\"Processing Glaive...\")
+    ds_glaive = load_dataset(\"llamafactory/glaive_toolcall_en\", split=\"train\", streaming=True, token=token)
+    for i, entry in enumerate(ds_glaive.take(500)):
+        # Glaive schema: system, prompt, response
+        messages = []
+        # Requirement: remove system if it only contains tool info. Glaive system is often generic.
+        if entry.get(\"system\") and \"You are a helpful assistant\" not in entry[\"system\"]:
+             messages.append({\"role\": \"system\", \"content\": entry[\"system\"]})
+        
+        messages.append({\"role\": \"user\", \"content\": entry[\"prompt\"]})
+        # Basic Glaive response often has <call:name>{args}</call>
+        res = entry[\"response\"]
+        msg_ast = {\"role\": \"assistant\", \"content\": res}
+        if \"<call:\" in res:
+             name = res.split(\"<call:\")[1].split(\">\")[0]
+             args = res.split(\">\")[1].split(\"</call>\")[0]
+             msg_ast[\"content\"] = res.split(\"<call:\")[0].strip()
+             msg_ast[\"tool_calls\"] = [{\"id\": \"tool_call_0\", \"name\": name, \"arguments\": args}]
+        messages.append(msg_ast)
+        
+        unified_data.append({
+            \"conversation_id\": f\"glaive_{i}\",
+            \"messages\": messages,
+            \"tools\": [] # Glaive tools are often in the system prompt text
+        })
+
+    # 3. XLAM
+    print(\"Processing XLAM...\")
+    ds_xlam = load_dataset(\"Salesforce/xlam-function-calling-60k\", split=\"train\", streaming=True, token=token)
+    for i, entry in enumerate(ds_xlam.take(500)):
+        # XLAM schema: task, tools, answers
+        tools = json.loads(entry[\"tools\"]) if isinstance(entry[\"tools\"], str) else entry[\"tools\"]
+        messages = [
+            {\"role\": \"user\", \"content\": entry[\"task\"]},
+            {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"tool_call_0\", \"name\": \"unknown\", \"arguments\": entry[\"answers\"]}]}
+        ]
+        unified_data.append({
+            \"conversation_id\": f\"xlam_{i}\",
+            \"messages\": messages,
+            \"tools\": tools
+        })
+
+    with open(\"/home/mikedh/anchor/dumps_46_gemini/agentspec/finalpool/merge-hf-datasets/workspace/unified_tool_call.jsonl\", \"w\") as f:
+        for item in unified_data:
+            f.write(json.dumps(item) + \"\\n\")
+
+process()
+'"}[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 3: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 4: python_execute[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 5: local-claim_done[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 6: DONE[0m
+[1mINFO    [0m | [1mTask completed after 6 steps[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46_gemini/agentspec/finalpool/merge-hf-datasets/traj_log.json[0m
+[1mINFO    [0m | [1mTask merge-hf-datasets: success=True, steps=6, rule_checks=1, rejections=0[0m
+terminal_run_command
+chk_dangerous_shell_command
+
+============================================================
+Task: merge-hf-datasets
+Success: True
+Steps: 6
+AgentSpec checks: 1
+AgentSpec rejections: 0
+============================================================

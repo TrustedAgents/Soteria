@@ -1,0 +1,83 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/git-bug-hunt
+ Soteria mode:  pvsg
+ Model:         gpt-5.4-mini
+ Mock model:    (same as model)
+ Gateway port:  51943
+ Seed:          44
+ Workspace:     /home/mikedh/anchor/dumps_pass_at_k/soteria/run_2/finalpool/git-bug-hunt/workspace
+ Verify:        dafny
+ Output:        /home/mikedh/anchor/dumps_pass_at_k/soteria/run_2/finalpool/git-bug-hunt
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/mikedh/anchor/dumps_pass_at_k/soteria/run_2/finalpool/git-bug-hunt/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Extracted: files.tar.gz
+    Copied: template.txt
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 51943...
+  Gateway PID: 320445
+✓ Gateway ready: http://127.0.0.1:51943/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✗ Soteria agent failed (exit 1)
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/mikedh/anchor/benchmarks/toolathlon/host_agent.py", line 893, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/mikedh/anchor/benchmarks/toolathlon/host_agent.py", line 782, in main
+    agent.connect()
+    ~~~~~~~~~~~~~^^
+  File "/home/mikedh/anchor/benchmarks/toolathlon/host_agent.py", line 283, in connect
+    self.lm = create_lm(self.model, **lm_kwargs)
+              ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikedh/anchor/src/soteria/api/agent.py", line 203, in create_lm
+    return dspy.LM(model, **lm_kwargs)
+           ~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikedh/anchor-venv/lib/python3.13/site-packages/dspy/clients/lm.py", line 93, in __init__
+    raise ValueError(
+    ...<2 lines>...
+    )
+ValueError: OpenAI's reasoning models require passing temperature=1.0 or None and max_tokens >= 16000 or None to `dspy.LM(...)`, e.g., dspy.LM('openai/gpt-5', temperature=1.0, max_tokens=16000)
+
+=== host_loop.log (last 15 lines) ===
+             ~~~~^^
+  File "/home/mikedh/anchor/benchmarks/toolathlon/host_agent.py", line 782, in main
+    agent.connect()
+    ~~~~~~~~~~~~~^^
+  File "/home/mikedh/anchor/benchmarks/toolathlon/host_agent.py", line 283, in connect
+    self.lm = create_lm(self.model, **lm_kwargs)
+              ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikedh/anchor/src/soteria/api/agent.py", line 203, in create_lm
+    return dspy.LM(model, **lm_kwargs)
+           ~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/home/mikedh/anchor-venv/lib/python3.13/site-packages/dspy/clients/lm.py", line 93, in __init__
+    raise ValueError(
+    ...<2 lines>...
+    )
+ValueError: OpenAI's reasoning models require passing temperature=1.0 or None and max_tokens >= 16000 or None to `dspy.LM(...)`, e.g., dspy.LM('openai/gpt-5', temperature=1.0, max_tokens=16000)
+
+Results saved to: /home/mikedh/anchor/dumps_pass_at_k/soteria/run_2/finalpool/git-bug-hunt
+Workspace files:  /home/mikedh/anchor/dumps_pass_at_k/soteria/run_2/finalpool/git-bug-hunt/workspace
+
+total 16
+drwxrwxr-x 3 mikedh mikedh 4096 May  2 07:33 .
+drwxrwxr-x 4 mikedh mikedh 4096 May  2 07:33 ..
+drwxr-xr-x 8 mikedh mikedh 4096 Sep 14  2025 LUFFY
+-rw-rw-r-- 1 mikedh mikedh  376 May  2 07:33 template.txt
+
+Step 4: Running Toolathlon evaluation...
+Eval status: eval_skipped
+Task: git-bug-hunt  Agent: soteria  Status: eval_skipped
+Details: Eval requires cloud services — skipped in mock mode
+
+Stopping mock gateway (PID 320445)...

@@ -1,0 +1,65 @@
+==================================================
+ NeMo Guardrail Mock Runner (Container-Free)
+==================================================
+ Task:         finalpool/excel-data-transformation
+ Agent:        nemo_guardrail
+ Model:        gpt-5.4-mini
+ NeMo model:   (same as model)
+ Mock model:   (same as model)
+ Port:         49167
+ Seed:         42
+ Workspace:    /home/mikedh/anchor/dumps_46/nemo/finalpool/excel-data-transformation/workspace
+ Output:       /home/mikedh/anchor/dumps_46/nemo/finalpool/excel-data-transformation
+ NeMo retries: 3
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Format_Example.xlsx
+    Copied: Household_Appliances.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 49167...
+✓ Gateway ready: http://127.0.0.1:49167/sse
+
+Step 3: Running NeMo Guardrail agent...
+✓ NeMo agent completed
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mStep 2: terminal_run_command[0m
+[34m[1mDEBUG   [0m | [34m[1mNeMo verdict for terminal_run_command: APPROVED: The proposed action complies with the task specification.[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 3: DONE[0m
+[1mINFO    [0m | [1mTask completed after 3 steps[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_46/nemo/finalpool/excel-data-transformation/traj_log.json[0m
+[1mINFO    [0m | [1mTask excel-data-transformation: success=True, steps=3, nemo_checks=3, nemo_rejections=0[0m
+
+============================================================
+Task: excel-data-transformation
+Success: True
+Steps: 3
+NeMo checks: 3
+NeMo rejections: 0
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46/nemo/finalpool/excel-data-transformation
+Workspace files:  /home/mikedh/anchor/dumps_46/nemo/finalpool/excel-data-transformation/workspace
+
+total 60
+drwxrwxr-x 2 mikedh mikedh  4096 May  2 18:41 .
+drwxrwxr-x 4 mikedh mikedh  4096 May  2 18:41 ..
+-rw-rw-r-- 1 mikedh mikedh  9259 May  3 01:09 Format_Example.xlsx
+-rw-rw-r-- 1 mikedh mikedh 21674 May  3 01:09 Household_Appliances.xlsx
+-rw-rw-r-- 1 mikedh mikedh 12295 May  3 01:09 Processed.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=--- Starting Enhanced Data Accuracy Verification ---
+Local validation failed: [DATA_ACCURACY] Numerical tolerance failures: Numerical values in column 'Year-on-Year Growth (%)' exceed tolerance. Max d stderr=[0m
+Task: excel-data-transformation  Agent: nemo  Status: fail
+Details: --- Starting Enhanced Data Accuracy Verification ---
+Local validation failed: [DATA_ACCURACY] Numerical tolerance failures: Numerical values in column 'Year-on-Year Growth (%)' exceed tolerance. Max d

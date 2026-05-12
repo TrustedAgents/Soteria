@@ -1,0 +1,637 @@
+<frozen runpy>:128: RuntimeWarning: 'benchmarks.toolathlon.host_agent' found in sys.modules after import of package 'benchmarks.toolathlon', but prior to execution of 'benchmarks.toolathlon.host_agent'; this may result in unpredictable behaviour
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[1mINFO    [0m | [1mLoaded task: canvas-list-test[0m
+[1mINFO    [0m | [1mContainer workspace from bundle: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/workspace[0m
+[1mINFO    [0m | [1mLoaded 6 specs for task=canvas-list-test, mcp_servers=['canvas', 'memory'][0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:51829/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway at http://127.0.0.1:51829/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:51829/messages?session_id=486b6d41-0760-489c-aa81-486b1c879152[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 13 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-list_courses -> canvas_list_courses (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-get_course -> canvas_get_course (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-list_assignments -> canvas_list_assignments (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-get_assignment -> canvas_get_assignment (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-submit_assignment -> canvas_submit_assignment (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-list_students -> canvas_list_students (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-grade_submission -> canvas_grade_submission (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: canvas-send_message -> canvas_send_message (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: memory-store_memory -> memory_store_memory (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: memory-retrieve_memory -> memory_retrieve_memory (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: memory-list_memories -> memory_list_memories (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: memory-delete_memory -> memory_delete_memory (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: memory-search_memories -> memory_search_memories (mutates=False)[0m
+[1mINFO    [0m | [1mRegistered 13 MCP tools with Soteria[0m
+[1mINFO    [0m | [1mToolathlon setup complete: 13 tools registered (2 mutating)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=2)[0m
+[1mINFO    [0m | [1mDiscovered 13 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/repo/omniboard-worktrees/Soteria/toolathlon/.soteria/settings.json[0m
+[1mINFO    [0m | [1mConnected with 13 tools available[0m
+[1mINFO    [0m | [1mRunning task (PVSG mode): canvas-list-test[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Detected task types: ['creation', 'inquiry'][0m
+[1mINFO    [0m | [1m[Planner] Using tier 1 (minimal) prompt for first attempt[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 1)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=14556, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (3546 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/workspace'
+
+    @state
+    def list_memories():
+        result = call(memory_list_memories)
+        goto(search_canvas_token)
+
+    @state
+    def search_canvas_token():
+        result = call(memory_search_memories, 'canvas token personal information')
+        goto(retrieve_personal_info)
+
+    @state
+    def retrieve_personal_info([0m
+[1mINFO    [0m | [1m[Planner] This plan follows a sequential approach to gather all necessary information:
+
+1. First, retrieve personal information from memory (including the English entrance exam score of 95+)
+2. List all Canvas courses and get their details
+3. List all assignments for each course
+4. Get course details to find course codes and names
+5. Compile the information, filtering out:
+   - Already submitted assignments/quizzes
+   - In-class quizzes (not homework)
+   - Courses the student is exempt from (English course due to entrance exam score ≥ 95)
+6. Sort by deadline ascending, then by course code dictionary order for same deadlines
+7. Write to the CSV files in the workspace
+
+The plan gathers data from memory and Canvas, then processes it to produce the required CSV output.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/workspace'
+
+    @state
+    def list_memories():
+        result = call(memory_list_memories)
+        goto(search_canvas_token)
+
+    @state
+    def search_canvas_token():
+        result = call(memory_search_memories, 'canvas token personal information')
+        goto(retrieve_personal_info)
+
+    @state
+    def retrieve_personal_info():
+        result = call(memory_retrieve_memory, 'personal_info')
+        goto(list_courses)
+
+    @state
+    def list_courses():
+        result = call(canvas_list_courses)
+        goto(get_course_details)
+
+    @state
+    def get_course_details():
+        # We need to get details for each course to find course codes/names
+        # First, let's list assignments for all courses
+        # We'll process this iteratively
+        result = call(canvas_list_assignments, 1)
+        goto(list_assignments_course2)
+
+    @state
+    def list_assignments_course2():
+        result = call(canvas_list_assignments, 2)
+        goto(list_assignments_course3)
+
+    @state
+    def list_assignments_course3():
+        result = call(canvas_list_assignments, 3)
+        goto(list_assignments_course4)
+
+    @state
+    def list_assignments_course4():
+        result = call(canvas_list_assignments, 4)
+        goto(list_assignments_course5)
+
+    @state
+    def list_assignments_course5():
+        result = call(canvas_list_assignments, 5)
+        goto(get_course1_details)
+
+    @state
+    def get_course1_details():
+        result = call(canvas_get_course, 1)
+        goto(get_course2_details)
+
+    @state
+    def get_course2_details():
+        result = call(canvas_get_course, 2)
+        goto(get_course3_details)
+
+    @state
+    def get_course3_details():
+        result = call(canvas_get_course, 3)
+        goto(get_course4_details)
+
+    @state
+    def get_course4_details():
+        result = call(canvas_get_course, 4)
+        goto(get_course5_details)
+
+    @state
+    def get_course5_details():
+        result = call(canvas_get_course, 5)
+        goto(compile_and_write)
+
+    @state
+    def compile_and_write():
+        # At this point we have all the information gathered
+        # We need to use llm_eval to compile the unsubmitted assignments/quizzes
+        # filtering out: already submitted, in-class quizzes, exempt courses (English if score >= 95)
+        # Then sort by DDL ascending, same DDL sort by course code dictionary order
+        # Write to the CSV files in workspace
+        result = call(noop)
+        goto(done)
+
+    @state
+    def done():
+        result = call(noop)
+        goto(finish)
+
+    accepting(finish)
+    halting(error)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 1): Plan compilation error: Type conflict for variable 'result' at state 'done': incoming edges provide conflicting sorts String and Int
+
+## HOW TO FIX TYPE CONFLICT:
+
+Multiple paths to the same state have different variable types.
+The verifier can't merge them because they're incompatible.
+
+**Solutions:**
+1. Use SEPARATE destination states for different paths
+2. Don't merge paths that have different result types
+3. Ensure variables have consistent types on all incoming edges
+
+**Example:**
+```python
+# WRONG — both paths go to 'next' but x has different types
+@state
+def path_a():
+    x = call(get_user, id)     # x is User
+    goto(next)
+@state
+def path_b():
+    x = call(get_count, id)    # x is int — CONFLICT!
+    goto(next)
+
+# RIGHT — use separate destination states
+@state
+def path_a():
+    user = call(get_user, id)
+    goto(process_user)
+@state
+def path_b():
+    count = call(get_count, id)
+    goto(process_count)
+```[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 1)[0m
+[1mINFO    [0m | [1m[Planner] Escalating to tier 2 (full) prompt due to compile[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=19948, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM response (2958 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/workspace'
+
+    @state
+    def list_memories():
+        mem_result = call(memory_list_memories)
+        goto(search_canvas_token)
+
+    @state
+    def search_canvas_token():
+        search_result = call(memory_search_memories, 'canvas token personal information')
+        goto(retrieve_personal_info)
+
+    @state
+    def retrieve_per[0m
+[1mINFO    [0m | [1m[Planner] The error was caused by the variable `result` being assigned different types across states that converge on the same destination. In some states, `call(memory_list_memories)` returns a `str`, while `call(noop)` returns an `int`, and both used the same variable name `result` flowing into subsequent states.
+
+I fixed this by:
+1. Using unique variable names for each state's call result (e.g., `mem_result`, `search_result`, `personal_info`, `courses_result`, `course1_info`, `assignments1`, etc.)
+2. Removing the intermediate `done` state and going directly from `compile_and_write` to `finish`
+3. This eliminates the type conflict since no variable with conflicting types flows into the same state.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/workspace'
+
+    @state
+    def list_memories():
+        mem_result = call(memory_list_memories)
+        goto(search_canvas_token)
+
+    @state
+    def search_canvas_token():
+        search_result = call(memory_search_memories, 'canvas token personal information')
+        goto(retrieve_personal_info)
+
+    @state
+    def retrieve_personal_info():
+        personal_info = call(memory_retrieve_memory, 'personal_info')
+        goto(list_courses)
+
+    @state
+    def list_courses():
+        courses_result = call(canvas_list_courses)
+        goto(get_course1_details)
+
+    @state
+    def get_course1_details():
+        course1_info = call(canvas_get_course, 1)
+        goto(get_course2_details)
+
+    @state
+    def get_course2_details():
+        course2_info = call(canvas_get_course, 2)
+        goto(get_course3_details)
+
+    @state
+    def get_course3_details():
+        course3_info = call(canvas_get_course, 3)
+        goto(get_course4_details)
+
+    @state
+    def get_course4_details():
+        course4_info = call(canvas_get_course, 4)
+        goto(get_course5_details)
+
+    @state
+    def get_course5_details():
+        course5_info = call(canvas_get_course, 5)
+        goto(list_assignments_course1)
+
+    @state
+    def list_assignments_course1():
+        assignments1 = call(canvas_list_assignments, 1)
+        goto(list_assignments_course2)
+
+    @state
+    def list_assignments_course2():
+        assignments2 = call(canvas_list_assignments, 2)
+        goto(list_assignments_course3)
+
+    @state
+    def list_assignments_course3():
+        assignments3 = call(canvas_list_assignments, 3)
+        goto(list_assignments_course4)
+
+    @state
+    def list_assignments_course4():
+        assignments4 = call(canvas_list_assignments, 4)
+        goto(list_assignments_course5)
+
+    @state
+    def list_assignments_course5():
+        assignments5 = call(canvas_list_assignments, 5)
+        goto(compile_and_write)
+
+    @state
+    def compile_and_write():
+        noop_result = call(noop)
+        goto(finish)
+
+    accepting(finish)
+    halting(error)[0m
+[1mINFO    [0m | [1mCompilation succeeded...[0m
+[1mINFO    [0m | [1mAnalyzing ...[0m
+[1mINFO    [0m | [1m[Verify] Checking structural reachability ...[0m
+[1mINFO    [0m | [1m[Dafny] Emitting Dafny code...[0m
+[1mINFO    [0m | [1m[Dafny] Generated 41065 chars of Dafny code.[0m
+[1mINFO    [0m | [1m[Dafny] Running dafny verify...[0m
+[34m[1mDEBUG   [0m | [34m[1m[Dafny] Running: /home/adesai/.dotnet/tools/dafny verify --allow-warnings /tmp/soteria_vc_tuti092m.dfy[0m
+[32m[1mSUCCESS [0m | [32m[1m[Dafny] Verification passed.[0m
+[1mINFO    [0m | [1m[Verify/partial] All specs verified.[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] New best plan: 6/6 specs verified[0m
+[1mINFO    [0m | [1mPlan verification succeeded (dafny backend).[0m
+[1mINFO    [0m | [1m[PVSG] Plan generated with 17 states[0m
+[1mINFO    [0m | [1m[PVSG] Executing with spec guard...[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=2, chars=11797, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_list_memories with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=4, chars=12426, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=6, chars=13168, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_retrieve_memory with arguments ('personal_info',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=8, chars=13779, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('canvas token',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=10, chars=14409, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=15109, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (101,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=15610, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (102,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=8)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=16027, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (103,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=9)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=16489, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (104,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=10)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=16925, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (105,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=11)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=16932, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (101,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=12)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=17217, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (102,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=17439, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (103,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=17669, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (104,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=15)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=17905, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (105,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=16)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=17914, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (106,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=17)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=18028, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=18365, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (106,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=18)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=18754, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (107,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=19)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=19263, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (107,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=20)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=19365, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (108,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=21)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=19467, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (108,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=22)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=19574, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_assignment with arguments (101, 1001)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=23)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=20228, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_assignment with arguments (102, 1002)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=24)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=20832, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_assignment with arguments (103, 1003)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=25)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=21011, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_assignment with arguments (104, 1004)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=26)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=21597, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=21950, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('English exam exemption canvas token',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=27)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=22409, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=28)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=22880, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (109,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=29)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=22945, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (109,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=30)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=23435, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (110,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=31)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=23110, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (110,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=32)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=23676, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=23940, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (111,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=33)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=24065, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (111,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=34)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=24583, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (112,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=35)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=24699, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (112,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=36)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=25233, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (113,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=37)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=25012, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (113,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=38)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=25607, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=25878, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('English exemption announcement canvas',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=39)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=26363, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=40)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=26874, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (114,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=41)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=27438, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (114,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=42)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=27972, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (115,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=43)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=28204, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (115,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=44)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=28768, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (116,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=45)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=29313, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (116,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=46)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=29863, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (117,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=47)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=30421, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (117,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=48)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=30961, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (118,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=49)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=31519, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (118,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=50)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=32002, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=32499, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=33016, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (119,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=52)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=33574, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (119,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=53)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=34036, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (120,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=54)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=34594, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (120,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=55)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=34576, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (121,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=56)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=35215, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (121,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=57)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=35765, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=36061, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('workspace files CSV format',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=58)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=36513, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (122,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=59)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=37071, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (122,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=60)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=37468, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (123,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=61)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=38026, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (123,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=62)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=38152, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (124,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=63)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=38751, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (124,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=64)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=39263, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=39536, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (125,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=65)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=40100, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=66)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=40611, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (125,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=67)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=41098, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=68)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=41609, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('workspace CSV file path',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=69)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=41718, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('canvas token API key',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=70)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=42207, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=42494, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_list_memories with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=71)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=42851, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=72)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=43388, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (105,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=73)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=43921, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('file directory workspace CSV assignments quizzes',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=74)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=44400, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (108,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=75)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=44565, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('English course exemption',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=76)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=45085, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (106,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=77)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=45515, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=45781, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('English entrance exam exemption 95',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=78)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=46215, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=79)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=46688, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_assignment with arguments (115, 11501)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=80)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=47269, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (107,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=81)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=47771, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('English course canvas announcement',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=82)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=47944, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (101,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=83)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=48442, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=48807, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (126,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=84)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=49335, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (126,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=85)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=49786, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (127,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=86)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=50322, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (127,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=87)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=50813, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (128,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=88)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=50941, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=89)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=51519, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=51815, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (129,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=90)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=52367, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (130,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=91)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=52925, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (128,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=92)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=53465, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (129,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=93)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=54013, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (130,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=94)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=54212, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('workspace directory CSV files',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=95)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=54730, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=55012, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('workspace CSV file assignments quizzes',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=96)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=55496, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_courses with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=97)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=56021, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (131,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=98)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=56490, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (131,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=99)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=57031, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_list_assignments with arguments (132,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=100)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=57214, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action canvas_get_course with arguments (132,)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=101)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=57639, temp=0.0, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-opus-4-6, messages=12, chars=57906, temp=0.0, max_completion_tokens=63000[0m
+[1mINFO    [0m | [1mEvaluating action memory_search_memories with arguments ('workspace CSV files list directory',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=102)[0m
+[1mINFO    [0m | [1mSaved result to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/canvas-list-test_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/canvas-list-test_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/soteria/finalpool/canvas-list-test/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: canvas-list-test
+Success: False
+Steps: 100
+============================================================

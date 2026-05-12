@@ -1,0 +1,119 @@
+plan book_flight {
+    inputs {
+        user_id: str
+        trip_type: Literal['round_trip', 'one_way']
+        origin: str
+        destination: str
+        cabin: Literal['business', 'economy', 'basic_economy']
+        passengers: list[Passenger]
+        total_baggages: int
+        nonfree_baggages: int
+        insurance: Literal['yes', 'no']
+        outbound_date: str
+        return_date: str
+    }
+
+    requires {
+        user_id != ''
+        origin != ''
+        destination != ''
+        origin != destination
+        outbound_date != ''
+        seq_len(passengers) >= 1
+        seq_len(passengers) <= 5
+        total_baggages >= 0
+        nonfree_baggages >= 0
+        nonfree_baggages <= total_baggages
+    }
+
+    outputs {
+        booked_reservation: Reservation
+    }
+
+    ensures {
+        booked_reservation.user_id == user_id
+        booked_reservation.origin == origin
+        booked_reservation.destination == destination
+        booked_reservation.cabin == cabin
+        booked_reservation.total_baggages == total_baggages
+        booked_reservation.nonfree_baggages == nonfree_baggages
+        booked_reservation.insurance == insurance
+    }
+
+    vars {
+        user: User
+        outbound_results: list[DirectFlight]
+        return_results: list[DirectFlight]
+        flights: list[FlightInfo]
+        payment_methods: list[Payment]
+        intent: string
+    }
+
+    lookup_user {
+        {
+            call get_user_details(user_id)
+            user = $__result__
+            intent = 'booking'
+            goto search_outbound
+        }
+    }
+
+    search_outbound {
+        {
+            call search_direct_flight(origin, destination, outbound_date)
+            outbound_results = $__result__
+            goto check_trip_type
+        }
+    }
+
+    check_trip_type {
+        trip_type == 'round_trip' AND return_date != '' => {
+            call search_direct_flight(destination, origin, return_date)
+            return_results = $__result__
+            goto select_flights
+        }
+        trip_type == 'one_way' => {
+            goto select_flights
+        }
+        otherwise => {
+            goto no_flights
+        }
+    }
+
+    select_flights {
+        seq_len(outbound_results) >= 1 => {
+            llm_eval flights: list[FlightInfo] = infer(outbound_results, return_results, trip_type, cabin) {
+                hint 'Select flights from the search results. For one_way, pick one outbound flight. For round_trip, pick one outbound and one return flight. Each FlightInfo needs flight_number and date. Choose flights that have available seats in the requested cabin class and are reasonably priced.'
+                ensures { seq_len(flights) >= 1 }
+                goto select_payment
+            }
+        }
+        otherwise => {
+            goto no_flights
+        }
+    }
+
+    select_payment {
+        {
+            llm_eval payment_methods: list[Payment] = infer(user, flights, outbound_results, return_results, cabin, passengers) {
+                hint 'Select payment methods from user.payment_methods to cover the total flight cost. Compute total price = (price per flight in the requested cabin) * number of passengers, summed across all flights. Look up each flight price from outbound_results/return_results by matching flight_number. Each Payment needs a payment_id (must be a key in user.payment_methods) and an amount. The sum of all payment amounts must equal the total price exactly. Use at most one credit card, one certificate, and three gift cards.'
+                ensures { seq_len(payment_methods) >= 1 AND seq_all(p -> has_key(user.payment_methods, p.payment_id), payment_methods) }
+                goto do_book
+            }
+        }
+    }
+
+    do_book {
+        seq_len(flights) >= 1 AND seq_len(passengers) >= 1 AND seq_len(payment_methods) >= 1 => {
+            call book_reservation(user_id, origin, destination, trip_type, cabin, flights, passengers, payment_methods, total_baggages, nonfree_baggages, insurance)
+            booked_reservation = $__result__
+            goto done
+        }
+        otherwise => {
+            goto no_flights
+        }
+    }
+
+    accepting done
+    halting no_flights
+}

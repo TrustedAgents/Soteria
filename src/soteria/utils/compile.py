@@ -516,6 +516,16 @@ def compile_plan(
     """
     from soteria.plan.transition import Var as _Var
 
+    # Work on copies of the mutable fields so the caller's PlanDef is not
+    # mutated (compile_plan appends intermediate states and injects
+    # auto-declared variables, making it non-idempotent otherwise).
+    import dataclasses as _dataclasses
+    plan_def = _dataclasses.replace(
+        plan_def,
+        states=list(plan_def.states),
+        variables=dict(plan_def.variables),
+    )
+
     tool_defs = tool_registry.tool_defs
     custom_sorts = tool_registry.nominal_ctx
     py_custom_sorts = tool_registry.nominal_pyty_ctx
@@ -1207,8 +1217,13 @@ def compile_plan(
                                         elif "literal" in arg_dict:
                                             try:
                                                 args_template.append(_parse(str(arg_dict["literal"]), elem_ctx, custom_sorts))
-                                            except Exception:
-                                                args_template.append(arg_dict["literal"])
+                                            except Exception as exc:
+                                                raise ValueError(
+                                                    f"Error compiling plan '{plan_def.name}': "
+                                                    f"foreach at {t.src}->{t.dst}: "
+                                                    f"cannot parse arg '{arg_dict['literal']}' "
+                                                    f"with element type {elem_sort}: {exc}"
+                                                ) from exc
                                     else:
                                         args_template.append(arg_dict)
                                 t.foreach_spec = _ForeachSpec(
@@ -1233,6 +1248,27 @@ def compile_plan(
     # g1..gN are the other guards leaving the same source state.
     for idx, t in enumerate(plan.transitions):
         if raw_guards[idx] == "otherwise":
+            # Detect siblings whose guard failed to parse (raw_guards[jdx] is still
+            # a non-None string) — their guard is still the BoolVal(True) sentinel,
+            # so including them would produce NOT(True) = False (unreachable) or
+            # silently exclude them (wrong coverage).  Raise an error instead.
+            unparsed_siblings = [
+                (jdx, other, raw_guards[jdx])
+                for jdx, other in enumerate(plan.transitions)
+                if other.src == t.src and jdx != idx
+                and raw_guards[jdx] is not None
+                and raw_guards[jdx] != "otherwise"
+            ]
+            if unparsed_siblings:
+                details = "; ".join(
+                    f"{other.src}->{other.dst}: {raw_guards_py[jdx] or rg!r}"
+                    for jdx, other, rg in unparsed_siblings
+                )
+                raise ValueError(
+                    f"Cannot resolve 'otherwise' guard on {t.src}->{t.dst}: "
+                    f"sibling guard(s) failed to parse: {details}. "
+                    f"Fix the sibling guard expression(s) first."
+                )
             sibling_guards = [
                 other.guard
                 for jdx, other in enumerate(plan.transitions)
@@ -1266,6 +1302,31 @@ def compile_plan(
                 k: raw_updates_py[idx].get(k, v)
                 for k, v in raw_updates[idx].items()
             }
+            # Determine which failing variables are assigned in the SAME transition
+            # (parallel-update confusion) vs. simply missing.
+            assigned_in_same_transition = set(t.update.keys()) | set(display_updates.keys())
+            parallel_culprits = []
+            for upd_var, upd_expr in display_updates.items():
+                for other_var in assigned_in_same_transition:
+                    if other_var != upd_var and other_var in str(upd_expr):
+                        parallel_culprits.append((upd_var, other_var))
+            if parallel_culprits:
+                culprit_hints = "; ".join(
+                    f"'{dst}' reads '{src}' which is assigned in the same block"
+                    for dst, src in parallel_culprits
+                )
+                raise ValueError(
+                    f"Unparsed updates on {t.src}->{t.dst}: {display_updates}.\n"
+                    f"Variables available at state '{t.src}': {avail_at_src}\n"
+                    f"Fix: PARALLEL UPDATE CONFLICT — {culprit_hints}. "
+                    f"Updates in the same state are evaluated in parallel: every RHS sees the "
+                    f"*pre-update* values, so one update cannot read a variable that another update "
+                    f"in the same state is writing. "
+                    f"Solution: move the dependent assignment to a new intermediate state that "
+                    f"goto()s into {t.dst}, so it runs *after* {t.src} has committed its updates. "
+                    f"Alternatively, inline the sub-expression directly (e.g. replace '{parallel_culprits[0][0]}' "
+                    f"with its full RHS inline in the expression that needs it)."
+                )
             raise ValueError(
                 f"Unparsed updates on {t.src}->{t.dst}: {display_updates}.\n"
                 f"Variables available at state '{t.src}': {avail_at_src}\n"

@@ -1,0 +1,64 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/excel-market-research
+ Soteria mode:  pvsg
+ Model:         gpt-5.4-mini
+ Mock model:    (same as model)
+ Gateway port:  41939
+ Seed:          42
+ Workspace:     /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/workspace
+ Verify:        dafny
+ Output:        /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Market_Data.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 41939...
+  Gateway PID: 188474
+✓ Gateway ready: http://127.0.0.1:41939/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✓ Soteria agent completed
+
+=== host_loop.log (last 15 lines) ===
+[1mINFO    [0m | [1mPlan verification succeeded (dafny backend).[0m
+[1mINFO    [0m | [1m[PVSG] Plan generated with 4 states[0m
+[1mINFO    [0m | [1m[PVSG] Executing with spec guard...[0m
+[1mINFO    [0m | [1mEvaluating action terminal_run_command with arguments ("python - <<'PY'\nimport openpyxl, json, os, math\nfrom statistics import mean\n\nworkspace='/home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/workspace'\ninput_path=os.path.join(workspace,'Market_Data.xlsx')\noutput_path=os.path.join(workspace,'segment_growth_rates.xlsx')\n\nwb=openpyxl.load_workbook(input_path, data_only=True)\nmethod=wb['Methodology']\n# Read methodology rows: assume segment names in first column and source mapping in another; exclude Total\nrows=[]\nfor r in method.iter_rows(values_only=True):\n    if not r or all(v is None for v in r):\n        continue\n    rows.append(list(r))\n\n# Find segment names from first non-empty column, excluding header and Total\nsegments=[]\nfor row in rows:\n    val=row[0]\n    if isinstance(val,str) and val.strip() and val.strip().lower()!='total' and val.strip().lower()!='segment':\n        if val.strip() not in segments:\n            segments.append(val.strip())\n\n# Find data sheet: first sheet other than Methodology\nsheet_name=[s for s in wb.sheetnames if s!='Methodology'][0]\nws=wb[sheet_name]\n# Assume years in first column and segment columns in header row\nheaders=[c.value for c in ws[1]]\nheader_map={str(h).strip():i+1 for i,h in enumerate(headers) if h is not None}\n# Build year->row values\nyear_col=1\n# Determine years 2014-2024 maybe; compute yoy 2015-2024\n# Use exact segment names from methodology that exist in headers\navailable=[s for s in segments if s in header_map]\n# If methodology has mapping rows with source names in second column, use those if first column missing\nif not available:\n    for row in rows:\n        if len(row)>1 and isinstance(row[1],str) and row[1].strip() and row[1].strip().lower()!='total':\n            if row[1].strip() in header_map and row[1].strip() not in available:\n                available.append(row[1].strip())\n\n# Collect year values\nyear_rows={}\nfor r in range(2, ws.max_row+1):\n    y=ws.cell(r,year_col).value\n    if isinstance(y,(int,float)):\n        year_rows[int(y)]=r\n\nout_wb=openpyxl.Workbook()\nout_ws=out_wb.active\nout_ws.title='Segment Growth Rates'\nout_ws.cell(1,1,'Year')\nfor j,seg in enumerate(available, start=2):\n    out_ws.cell(1,j,seg)\n\nfor idx,year in enumerate(range(2015,2025), start=2):\n    out_ws.cell(idx,1,year)\n    prev_row=year_rows.get(year-1)\n    curr_row=year_rows.get(year)\n    for j,seg in enumerate(available, start=2):\n        if prev_row is None or curr_row is None:\n            val=None\n        else:\n            prev=ws.cell(prev_row, header_map[seg]).value\n            curr=ws.cell(curr_row, header_map[seg]).value\n            try:\n                val=((curr-prev)/prev*100) if prev not in (None,0) and curr is not None else None\n            except Exception:\n                val=None\n        out_ws.cell(idx,j, None if val is None else round(val,1))\n\nout_wb.save(output_path)\nprint(json.dumps({'output_path':output_path,'segments':available,'sheet':sheet_name}))\nPY",)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mSaved result to /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/excel-market-research_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/excel-market-research_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: excel-market-research
+Success: True
+Steps: 1
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research
+Workspace files:  /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/workspace
+
+total 36
+drwxrwxr-x 2 mikedh mikedh  4096 May  2 06:06 .
+drwxrwxr-x 4 mikedh mikedh  4096 May  2 06:07 ..
+-rw-rw-r-- 1 mikedh mikedh 17544 May  2 06:37 Market_Data.xlsx
+-rw-rw-r-- 1 mikedh mikedh  4930 May  2 06:37 segment_growth_rates.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/excel-market-research): /home/mikedh/anchor-venv/bin/python -m evaluation.main --agent_workspace /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/workspace --groundtruth_workspace /home/mikedh/anchor/benchmarks/dependencies/toolathlon/tasks/finalpool/excel-market-research/groundtruth_workspace --res_log_file /home/mikedh/anchor/dumps_batch/soteria/finalpool/excel-market-research/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check error:  'Auto OEM' stderr=[0m
+Task: excel-market-research  Agent: soteria  Status: fail
+Details: local check error:  'Auto OEM'
+
+Stopping mock gateway (PID 188474)...

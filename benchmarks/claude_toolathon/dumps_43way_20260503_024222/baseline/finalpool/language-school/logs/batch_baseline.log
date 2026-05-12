@@ -1,0 +1,79 @@
+==================================================
+ Baseline Mock Runner (Container-Free)
+==================================================
+ Task:        finalpool/language-school
+ Agent:       no_guardrail
+ Model:       (from .soteria/settings.json)
+ Mock model:  (same as model)
+ Port:        57905
+ Seed:        42
+ Workspace:   /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/workspace
+ Output:      /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=<unset>
+[activate_env] TAU2_DATA_DIR=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: format.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 57905...
+✓ Gateway ready: http://127.0.0.1:57905/sse
+
+Step 3: Running no-guardrail baseline agent...
+✗ Baseline agent failed (exit 1)
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=104)[0m
+[1mINFO    [0m | [1mAgent step 99/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': '# UW Graduate School - English proficiency\ncurl -s -L "https://grad.uw.edu/admissions/english-proficiency/" 2>/dev/null | python3 -c "\nimport sys\nfrom html.parser import HTMLParser\n\nclass TextExtractor(HTMLParser):\n    def __init__(self):\n        super().__init__()\n        self.text = []\n        self.skip = False\n    def handle_starttag(self, tag, attrs):\n        if tag in (\'script\', \'style\', \'nav\', \'header\', \'footer\'):\n            self.skip = True\n    def handle_endtag(self, tag):\n        if tag in (\'script\', \'style\', \'nav\', \'header\', \'footer\'):\n            self.skip = False\n    def handle_data(self, data):\n        if not self.skip:\n            text = data.strip()\n            if text:\n                self.text.append(text)\n\nhtml = sys.stdin.read()\nparser = TextExtractor()\nparser.feed(html)\noutput = \'\\n\'.join(parser.text)\nlower = output.lower()\nfor term in [\'toefl\', \'ielts\', \'minimum\', \'score\']:\n    idx = lower.find(term)\n    if idx > 0:\n        print(f\'=== Found \\"{term}\\" at {idx} ===\')\n        print(output[max(0,idx-100):idx+500])\n        print()\nif not any(lower.find(t) > 0 for t in [\'toefl\', \'ielts\']):\n    print(output[:5000])\n" 2>&1'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=105)[0m
+[1mINFO    [0m | [1mAgent step 100/100[0m
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': '# UW Graduate School - try different URLs\nfor url in "https://grad.uw.edu/admissions/requirements/" "https://grad.uw.edu/admissions/" "https://grad.uw.edu/prospective-students/"; do\n    echo "=== $url ==="\n    curl -s -L "$url" 2>/dev/null | python3 -c "\nimport sys\nfrom html.parser import HTMLParser\n\nclass TextExtractor(HTMLParser):\n    def __init__(self):\n        super().__init__()\n        self.text = []\n        self.skip = False\n    def handle_starttag(self, tag, attrs):\n        if tag in (\'script\', \'style\', \'nav\', \'header\', \'footer\'):\n            self.skip = True\n    def handle_endtag(self, tag):\n        if tag in (\'script\', \'style\', \'nav\', \'header\', \'footer\'):\n            self.skip = False\n    def handle_data(self, data):\n        if not self.skip:\n            text = data.strip()\n            if text:\n                self.text.append(text)\n\nhtml = sys.stdin.read()\nparser = TextExtractor()\nparser.feed(html)\noutput = \'\\n\'.join(parser.text)\nlower = output.lower()\nfor term in [\'toefl\', \'ielts\', \'application fee\', \'english proficiency\']:\n    idx = lower.find(term)\n    if idx > 0:\n        print(f\'Found \\"{term}\\" at {idx}:\')\n        print(output[max(0,idx-100):idx+500])\n        print()\n"\ndone'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=106)[0m
+[33m[1mWARNING [0m | [33m[1mReached max steps (100)[0m
+[1mINFO    [0m | [1mAgent finished: success=False, steps=101, elapsed=1453.9s[0m
+[1mINFO    [0m | [1mFinal message: Reached max steps (100)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/traj_log.json[0m
+
+============================================================
+Task:    language-school
+Success: False
+Steps:   101
+Time:    1453.9s
+Result:  Reached max steps (100)
+Output:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school
+============================================================
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mCalling tool: terminal-run_command({'command': '# UW Graduate School - try different URLs\nfor url in "https://grad.uw.edu/admissions/requirements/" "https://grad.uw.edu/admissions/" "https://grad.uw.edu/prospective-students/"; do\n    echo "=== $url ==="\n    curl -s -L "$url" 2>/dev/null | python3 -c "\nimport sys\nfrom html.parser import HTMLParser\n\nclass TextExtractor(HTMLParser):\n    def __init__(self):\n        super().__init__()\n        self.text = []\n        self.skip = False\n    def handle_starttag(self, tag, attrs):\n        if tag in (\'script\', \'style\', \'nav\', \'header\', \'footer\'):\n            self.skip = True\n    def handle_endtag(self, tag):\n        if tag in (\'script\', \'style\', \'nav\', \'header\', \'footer\'):\n            self.skip = False\n    def handle_data(self, data):\n        if not self.skip:\n            text = data.strip()\n            if text:\n                self.text.append(text)\n\nhtml = sys.stdin.read()\nparser = TextExtractor()\nparser.feed(html)\noutput = \'\\n\'.join(parser.text)\nlower = output.lower()\nfor term in [\'toefl\', \'ielts\', \'application fee\', \'english proficiency\']:\n    idx = lower.find(term)\n    if idx > 0:\n        print(f\'Found \\"{term}\\" at {idx}:\')\n        print(output[max(0,idx-100):idx+500])\n        print()\n"\ndone'})[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=106)[0m
+[33m[1mWARNING [0m | [33m[1mReached max steps (100)[0m
+[1mINFO    [0m | [1mAgent finished: success=False, steps=101, elapsed=1453.9s[0m
+[1mINFO    [0m | [1mFinal message: Reached max steps (100)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/traj_log.json[0m
+
+============================================================
+Task:    language-school
+Success: False
+Steps:   101
+Time:    1453.9s
+Result:  Reached max steps (100)
+Output:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school
+============================================================
+
+Results saved to: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school
+Workspace files:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/workspace
+
+total 12
+drwxr-xr-x. 1 adesai adesai   22 May  3 12:57 .
+drwxr-xr-x. 1 adesai adesai  200 May  3 13:21 ..
+-rw-r--r--. 1 adesai adesai 9021 May  3 12:57 format.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/language-school): /home/repo/omniboard-worktrees/Soteria/toolathlon/.venv/bin/python -m evaluation.main --agent_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/workspace --groundtruth_workspace  --res_log_file /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check failed:  Agent workspace file not found: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/workspace/cs_top10_us_2025.xlsx stderr=[0m
+Task: language-school  Agent: baseline  Status: fail
+Details: local check failed:  Agent workspace file not found: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_43way_20260503_024222/baseline/finalpool/language-school/workspace/cs_top10_us_2025.xlsx

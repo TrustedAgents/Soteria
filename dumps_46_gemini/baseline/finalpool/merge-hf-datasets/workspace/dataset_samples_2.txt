@@ -1,0 +1,30 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+--- lockon/glaive_toolcall_en ---
+{
+  "conversations": [
+    {
+      "from": "human",
+      "value": "I need to generate an invoice for a customer named John Doe. He bought 2 apples for $1 each and 3 oranges for $2 each."
+    },
+    {
+      "from": "function_call",
+      "value": "{\"name\": \"generate_invoice\", \"arguments\": {\"customer_name\": \"John Doe\", \"items\": [{\"name\": \"apple\", \"quantity\": 2, \"price\": 1}, {\"name\": \"orange\", \"quantity\": 3, \"price\": 2}]}}"
+    },
+    {
+      "from": "observation",
+      "value": "{\"invoice_id\": \"INV12345\", \"customer_name\": \"John Doe\", \"items\": [{\"name\": \"apple\", \"quantity\": 2, \"price\": 1, \"total\": 2}, {\"name\": \"orange\", \"quantity\": 3, \"price\": 2, \"total\": 6}], \"total_amount\": 8}"
+    },
+    {
+      "from": "gpt",
+      "value": "The invoice for John Doe has been generated successfully. The invoice ID is INV12345. He bought 2 apples for a total of $2 and 3 oranges for a total of $6. The total amount of the invoice is $8."
+    }
+  ],
+  "tools": "[{\"name\": \"generate_invoice\", \"description\": \"Generate an invoice for a customer\", \"parameters\": {\"type\": \"object\", \"properties\": {\"customer_name\": {\"type\": \"string\", \"description\": \"Name of the customer\"}, \"items\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\", \"description\": \"Name of the item\"}, \"quantity\": {\"type\": \"integer\", \"description\": \"Quantity of the item\"}, \"price\": {\"type\": \"number\", \"description\": \"Price of the item\"}}, \"required\": [\"name\", \"quantity\", \"price\"]}, \"description\": \"List of items in the invoice\"}}, \"required\": [\"customer_name\", \"items\"]}}]"
+}
+--- lockon/xlam-function-calling-60k ---
+{
+  "id": 0,
+  "query": "Where can I find live giveaways for beta access and games?",
+  "answers": "[{\"name\": \"live_giveaways_by_type\", \"arguments\": {\"type\": \"beta\"}}, {\"name\": \"live_giveaways_by_type\", \"arguments\": {\"type\": \"game\"}}]",
+  "tools": "[{\"name\": \"live_giveaways_by_type\", \"description\": \"Retrieve live giveaways from the GamerPower API based on the specified type.\", \"parameters\": {\"type\": {\"description\": \"The type of giveaways to retrieve (e.g., game, loot, beta).\", \"type\": \"str\", \"default\": \"game\"}}}]"
+}

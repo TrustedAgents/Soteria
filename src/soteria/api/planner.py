@@ -18,12 +18,39 @@ from soteria.utils.compile import ToolRegistry, PlanRegistry, compile_plans, typ
 from soteria.utils.py_parser import parse_plans_py
 from soteria.utils.schemas import PlanDef, ToolDef
 from soteria.plan.plan import Plan
+from soteria.api.templates import get_template_for_task
 from loguru import logger
 
 DIR_PATH = Path(__file__).resolve().parent
 
 with open(os.path.join(DIR_PATH, "prompts", "plan_syntax.md")) as f:
-    PLAN_DSL_FORMAT_PROMPT = f.read()
+    _PLAN_SYNTAX_FULL = f.read()
+
+# Strip the examples section (between markers) for retry prompts to save tokens.
+_EXAMPLES_START = "<!-- section: examples -->"
+_EXAMPLES_END = "<!-- end: examples -->"
+
+
+def _load_syntax(include_examples: bool = True) -> str:
+    """Return plan syntax reference, optionally without examples."""
+    if include_examples:
+        return _PLAN_SYNTAX_FULL
+    start = _PLAN_SYNTAX_FULL.find(_EXAMPLES_START)
+    end = _PLAN_SYNTAX_FULL.find(_EXAMPLES_END)
+    if start == -1 or end == -1:
+        return _PLAN_SYNTAX_FULL
+    return _PLAN_SYNTAX_FULL[:start] + _PLAN_SYNTAX_FULL[end + len(_EXAMPLES_END):]
+
+
+PLAN_DSL_FORMAT_PROMPT = _PLAN_SYNTAX_FULL
+
+# Load minimal syntax for Tier 1 (first attempt) - smaller prompt for faster generation
+_MINIMAL_SYNTAX_PATH = os.path.join(DIR_PATH, "prompts", "minimal_syntax.md")
+if os.path.isfile(_MINIMAL_SYNTAX_PATH):
+    with open(_MINIMAL_SYNTAX_PATH) as f:
+        MINIMAL_SYNTAX_PROMPT = f.read()
+else:
+    MINIMAL_SYNTAX_PROMPT = PLAN_DSL_FORMAT_PROMPT  # Fallback to full syntax
 
 # Load the minimal mistakes summary for base prompt (category-specific guidance loaded on-demand)
 _MISTAKES_SUMMARY_PATH = os.path.join(DIR_PATH, "prompts", "mistakes_summary.md")
@@ -37,8 +64,10 @@ else:
 from soteria.api.error_handlers import format_error_feedback  # noqa: F401
 
 # Maximum number of prior exchanges kept in planner history.
-# Each exchange adds ~13K tokens; capping at 1 prevents quadratic growth
-# while still giving the LLM its most recent attempt for context.
+# Set to 0 to disable history entirely — keeping history was causing
+# Snowflake Cortex to return empty responses (prompt_tokens=1) due to
+# the total prompt size exceeding the model's context window when combined
+# with the retry instructions and tool list.
 _MAX_HISTORY_ENTRIES = 1
 
 
@@ -82,19 +111,58 @@ _TASK_PATTERNS: dict[str, dict[str, Any]] = {
 - These tasks should reach accepting states (not halting)
 - No write operations needed""",
     },
+    "upgrade_then_cancel": {
+        "indicators": ["then cancel", "upgrade.*cancel", "upgrade first.*cancel"],
+        "guidance": """\
+**Upgrade-then-Cancel Task Pattern:**
+- Look up the current reservation to get its existing flights and cabin.
+- For a cabin upgrade (e.g., basic_economy → business): supply the SAME flight_number
+  and date values from the existing reservation as new_flights — do NOT search for
+  new flights unless the user asks for different ones.
+- Basic economy reservations CAN be upgraded to business or economy; only a
+  same-cabin modification is rejected.
+- Invoke the update_flights sub-plan with the same flights and new cabin.
+- Only after the update succeeds, invoke cancel_flight for that reservation.""",
+    },
+    "replicate_previous_booking": {
+        "indicators": ["same flight", "same.*flight", "same as.*flight", "previous flight", "last.*flight", "recent.*flight", "same trip"],
+        "guidance": """\
+**Replicate-Previous-Booking Task Pattern:**
+- Call get_user_details first to retrieve all the user's reservation IDs.
+- Call get_reservation_details on each reservation ID in turn until you find
+  the one that matches the described route and date (e.g., ORD→PHL on May 10).
+- Use the matched reservation's flights as the basis for the new booking
+  (same flight numbers, same origin/destination, same dates unless the user
+  specifies new dates).
+- Then search for those specific flights and book as usual.""",
+    },
 }
 
 
 def _detect_task_type(task: str) -> list[str]:
     """Detect task types from task description using keyword matching.
 
+    Indicators containing '.*' are treated as regex patterns; all others
+    are matched as plain substrings.
+
     Returns a list of detected task types (may be empty or have multiple matches).
     """
+    import re as _re
     task_lower = task.lower()
     detected = []
     for task_type, config in _TASK_PATTERNS.items():
         indicators = config["indicators"]
-        if any(ind in task_lower for ind in indicators):
+        matched = False
+        for ind in indicators:
+            if ".*" in ind:
+                if _re.search(ind, task_lower):
+                    matched = True
+                    break
+            else:
+                if ind in task_lower:
+                    matched = True
+                    break
+        if matched:
             detected.append(task_type)
     return detected
 
@@ -104,8 +172,14 @@ def _get_task_guidance(task_types: list[str]) -> str:
     if not task_types:
         return ""
 
+    # Specific patterns take priority over generic ones
+    _SPECIFIC = {"upgrade_then_cancel", "replicate_previous_booking"}
+    specific = [tt for tt in task_types if tt in _SPECIFIC]
+    generic = [tt for tt in task_types if tt not in _SPECIFIC]
+    ordered = specific + generic
+
     guidance_parts = []
-    for tt in task_types[:2]:  # Limit to 2 types to avoid prompt bloat
+    for tt in ordered[:3]:  # Limit to 3 types to avoid prompt bloat
         guidance = _TASK_PATTERNS.get(tt, {}).get("guidance", "")
         if guidance:
             guidance_parts.append(guidance)
@@ -310,6 +384,31 @@ _FIX_UNSUPPORTED_EXPR = (
     "construct — replace just that expression, not the whole plan."
 )
 
+_FIX_ACCEPTING_HALTING_INSIDE_STATE = (
+    "**Fix:** `accepting()` and `halting()` are TOP-LEVEL declarations, NOT statements inside states.\n\n"
+    "WRONG:\n"
+    "```python\n"
+    "@state\n"
+    "def done():\n"
+    "    accepting(result=x)  # Parser rejects this!\n"
+    "```\n\n"
+    "CORRECT:\n"
+    "```python\n"
+    "def main():\n"
+    "    @state\n"
+    "    def process():\n"
+    "        result = call(do_work, args)\n"
+    "        goto(done)  # Transition TO the terminal state\n"
+    "    \n"
+    "    @state\n"
+    "    def done():\n"
+    "        goto(done)  # Terminal states self-loop (required)\n"
+    "    \n"
+    "    accepting(done)  # Declare 'done' as terminal - OUTSIDE @state blocks\n"
+    "```\n"
+    "Key: `accepting(done)` declares that 'done' IS a terminal state. It goes at the end of main(), not inside @state."
+)
+
 
 def _match_parse_fix(error_str: str) -> str | None:
     """Return a fix-blurb for a single parse error message, or None."""
@@ -339,6 +438,8 @@ def _match_parse_fix(error_str: str) -> str | None:
         return _FIX_FOR_EACH
     if "Unsupported expression construct" in error_str or "are not supported in plan expressions" in error_str:
         return _FIX_UNSUPPORTED_EXPR
+    if "Unsupported statement" in error_str and ("accepting(" in error_str or "halting(" in error_str):
+        return _FIX_ACCEPTING_HALTING_INSIDE_STATE
     return None
 
 
@@ -816,6 +917,36 @@ When fixing a verifier error:
 - Do NOT repeat the same mistake.
 - Do NOT drop any input values from the user prompt.
 - All `accepting` states MUST complete every operation the user requested."""
+
+        # Tier 1: Minimal instructions for first attempt (faster, smaller prompt)
+        self._tier1_instructions = f"""\
+You are a plan generator. Given a task description, produce a plan as Python code.
+
+# Plan Syntax (Quick Reference)
+
+{MINIMAL_SYNTAX_PROMPT}
+
+# Available Tools
+
+{avail_tools}
+
+## Types
+
+{avail_types}
+
+## Custom Data Models
+
+{data_models_str}
+
+{examples_section}
+
+# Policy
+
+{self._policy_desc}"""
+
+        # Track which tier to use (1 = minimal, 2+ = full)
+        self._current_tier = 1
+
         self._predict.signature = self._predict.signature.with_instructions(self._base_instructions)
         self.prev_turns = dspy.History(messages=[])
 
@@ -831,11 +962,57 @@ When fixing a verifier error:
         if task_types:
             logger.debug(f"[Planner] Detected task types: {task_types}")
 
+        # Try to match a template for this task
+        template_prompt = get_template_for_task(task)
+        if template_prompt:
+            logger.info(f"[Planner] Matched template for task")
+            self._matched_template = True
+        else:
+            template_prompt = ""
+            self._matched_template = False
+
+        # Tier 2/3: Full instructions with task
         self._task_instructions = (
             self._base_instructions
             + task_guidance
+            + template_prompt
             + f"\n\n## Task\n{task}"
         )
+
+        # Tier 1: Minimal instructions with task and template (for first attempt)
+        self._tier1_task_instructions = (
+            self._tier1_instructions
+            + task_guidance
+            + template_prompt  # Templates are especially useful in tier 1
+            + f"\n\n## Task\n{task}"
+        )
+
+        # Reset tier for new task
+        self._current_tier = 1
+
+        # Start with tier 1 (minimal) instructions
+        self._predict.signature = self._predict.signature.with_instructions(
+            self._tier1_task_instructions
+        )
+        tier_info = "tier 1 (minimal)"
+        if self._matched_template:
+            tier_info += " + template"
+        logger.info(f"[Planner] Using {tier_info} prompt for first attempt")
+
+    def _escalate_tier(self, error_type: str) -> None:
+        """Escalate to higher tier based on error type.
+
+        Tier 1: Minimal syntax (first attempt)
+        Tier 2: Full syntax (parse/compile errors)
+        Tier 3: Full syntax + detailed guidance (verification errors)
+        """
+        if self._current_tier >= 2:
+            return  # Already at full tier
+
+        self._current_tier = 2
+        logger.info(f"[Planner] Escalating to tier 2 (full) prompt due to {error_type}")
+
+        # Switch to full instructions
         self._predict.signature = self._predict.signature.with_instructions(
             self._task_instructions
         )
@@ -847,8 +1024,14 @@ When fixing a verifier error:
         (passed separately via the ``verifier_msg`` input field) over the
         reference material.  Does NOT duplicate the error itself — it
         appears exactly once, in the input field.
+
+        Uses a slimmed-down syntax reference (examples stripped) to save tokens.
         """
-        base = getattr(self, "_task_instructions", self._base_instructions)
+        # Use tier-1 (minimal) instructions as the base for retries to keep
+        # the prompt small enough for models with limited context windows
+        # (e.g. Snowflake Cortex), while still providing the task and policy.
+        base = getattr(self, "_tier1_task_instructions",
+                       getattr(self, "_task_instructions", self._base_instructions))
         return (
             "## YOUR ONLY JOB RIGHT NOW: FIX EVERY ERROR DESCRIBED BELOW\n\n"
             "The error message in the input describes exactly what went wrong.\n"
@@ -871,6 +1054,33 @@ When fixing a verifier error:
             "---\n\n"
         ) + base
 
+    def _call_lm_directly(self, predict, verifier_msg: str) -> str | None:
+        """Call the LM directly (bypassing DSPy adapter) to recover plan text.
+
+        Used as a fallback when DSPy's JSONAdapter fails to parse the model
+        response (e.g. model returns bare `{}` or plain text without field headers).
+        """
+        try:
+            lm = predict.lm or dspy.settings.lm
+            # Build a minimal messages list from the predict signature
+            system_msg = predict.signature.instructions or ""
+            task_field = predict.signature.fields.get("task") or ""
+            user_content = (
+                f"{system_msg}\n\n"
+                f"Generate a Soteria plan as a Python def main(): function.\n"
+                f"Return ONLY the Python code, no JSON wrapper.\n"
+            )
+            if verifier_msg:
+                user_content += f"\n\nPrevious error to fix:\n{verifier_msg}"
+            messages = [{"role": "user", "content": user_content}]
+            result = lm(messages=messages)
+            if result and isinstance(result, list):
+                return result[0] or None
+            return None
+        except Exception as e:
+            logger.warning(f"[Planner] Direct LM fallback also failed: {e}")
+            return None
+
     def forward(
         self,
         verifier_msg: str
@@ -887,12 +1097,23 @@ When fixing a verifier error:
         -------
         PlannerResult
         """
-        logger.info(f"[Planner] Generating plan")
+        logger.info(f"[Planner] Generating plan (tier {self._current_tier})")
         self.plan_registry.reset()
 
-        # On retries, inject the error at the top of the instructions so it
-        # gets model attention before the 800-line DSL reference.
+        # On retries, escalate to full prompt and inject error guidance
         if verifier_msg:
+            # Determine error type for tier escalation
+            error_type = "unknown"
+            if "Parse error" in verifier_msg or "SyntaxError" in verifier_msg:
+                error_type = "parse"
+            elif "Expression error" in verifier_msg or "compile" in verifier_msg.lower():
+                error_type = "compile"
+            elif "verification" in verifier_msg.lower() or "Precondition" in verifier_msg:
+                error_type = "verification"
+
+            # Escalate to full prompt on any error
+            self._escalate_tier(error_type)
+
             predict = self._predict.deepcopy()
             predict.signature = predict.signature.with_instructions(
                 self._retry_instructions()
@@ -900,10 +1121,49 @@ When fixing a verifier error:
         else:
             predict = self._predict
 
-        pred = predict(
-            verifier_msg=verifier_msg,
-            history=self.prev_turns,
-        )
+        try:
+            pred = predict(
+                verifier_msg=verifier_msg,
+                history=self.prev_turns,
+            )
+        except Exception as _adapter_exc:
+            # DSPy's JSONAdapter raises AdapterParseError when the model returns
+            # something it can't parse (e.g. `{}`, `{namespace}`, plain text).
+            # Fall back: call the LM directly and treat the raw response as plan_dsl.
+            _exc_type = type(_adapter_exc).__name__
+            if "AdapterParseError" in _exc_type or "JSONAdapter" in str(_adapter_exc) or "Adapter" in _exc_type:
+                logger.warning(f"[Planner] DSPy adapter parse failed ({_adapter_exc}); attempting direct LM fallback")
+                _raw_plan = self._call_lm_directly(predict, verifier_msg)
+                if _raw_plan:
+                    # Wrap as a minimal prediction object so _process_dsl_output can handle it
+                    class _FakePred:
+                        plan_dsl = _raw_plan
+                        response = _raw_plan
+                    pred = _FakePred()
+                else:
+                    raise
+            else:
+                raise
+
+        # If DSPy's adapter failed to populate plan_dsl/response (e.g. model returned
+        # bare {} or a plain-text plan without DSPy field headers), try to recover by
+        # reading the raw LM response from SnowflakeLM-style history ("response" key).
+        if not (pred.plan_dsl or "").strip() and not (pred.response or "").strip():
+            try:
+                lm = predict.lm or dspy.settings.lm
+                if hasattr(lm, 'history') and lm.history:
+                    raw = lm.history[-1].get("response", "")
+                    if raw and raw.strip() not in ("{}", ""):
+                        # Inject into pred so _process_dsl_output's extraction handles it
+                        try:
+                            pred.response = raw
+                        except Exception:
+                            class _FakePred:  # noqa: F811
+                                plan_dsl = ""
+                                response = raw
+                            pred = _FakePred()
+            except Exception:
+                pass
 
         # Log raw LM output for diagnostics — helps identify DSPy field
         # extraction failures vs model genuinely returning nothing.
@@ -911,25 +1171,38 @@ When fixing a verifier error:
             lm = predict.lm or dspy.settings.lm
             if hasattr(lm, 'history') and lm.history:
                 last_entry = lm.history[-1]
+                # SnowflakeLM stores "response" key; dspy.LM stores "outputs"
                 raw_outputs = last_entry.get("outputs", [])
+                raw_response = last_entry.get("response", "")
                 if raw_outputs:
                     raw_text = raw_outputs[-1] if isinstance(raw_outputs[-1], str) else raw_outputs[-1].get("text", "")
                     logger.debug(f"[Planner] Raw LM output ({len(raw_text)} chars): {raw_text[:500]}")
+                elif raw_response:
+                    logger.debug(f"[Planner] Raw LM response ({len(raw_response)} chars): {raw_response[:500]}")
                 else:
                     logger.warning("[Planner] LM history entry has no outputs")
         except Exception:
             pass  # Don't let diagnostics crash the planner
-        # Store a compact history entry on retries only (first attempt has
-        # nothing useful to record).  We store just the LLM's prose response —
-        # the error message and plan DSL are already available in verifier_msg
-        # on the next call, so duplicating them here wastes tokens.
+        # Store a history entry on retries so the model can see what it tried
+        # and what went wrong.  Keys MUST match the signature fields so DSPy's
+        # ChatAdapter produces non-empty user/assistant turns:
+        #   user turn  → input fields (verifier_msg)
+        #   assistant  → output fields (plan_dsl, response)
         if verifier_msg:
             # Truncate the error to a short summary — the full error is in
             # the verifier_msg input field, not in history.
             error_summary = verifier_msg[:300] + ("..." if len(verifier_msg) > 300 else "")
+            # Cap the response too — storing a 10K+ plan in history pushes
+            # the total prompt over the context limit for models like Snowflake
+            # Cortex.  A short excerpt is enough context for the next attempt.
+            _MAX_RESPONSE_HISTORY = 500
+            response_excerpt = (pred.response or "")[:_MAX_RESPONSE_HISTORY]
+            if len(pred.response or "") > _MAX_RESPONSE_HISTORY:
+                response_excerpt += "...(truncated)"
             self.prev_turns.messages.append({
-                "prior_error_summary": error_summary,
-                "response": pred.response,
+                "verifier_msg": error_summary,   # match input field name
+                "plan_dsl": (pred.plan_dsl or "").strip()[:500],  # match output field
+                "response": response_excerpt,
             })
             # Cap history to prevent quadratic context growth.
             # Use in-place deletion since dspy.History is a frozen Pydantic model
@@ -975,7 +1248,14 @@ When fixing a verifier error:
 
         logger.info(f"[Planner] Raw plan:\n{raw_dsl}")
 
-        # Step 1: Parse Python plan code → dict[str, PlanDef]
+        # Step 1: Apply deterministic auto-fixes before parsing
+        from soteria.utils.static_validation import auto_fix_source
+        fixed_dsl, applied_fixes = auto_fix_source(raw_dsl)
+        if applied_fixes:
+            logger.debug(f"[StaticFix] Auto-applied {len(applied_fixes)} fix(es): {applied_fixes}")
+        raw_dsl = fixed_dsl
+
+        # Step 1b: Parse Python plan code → dict[str, PlanDef]
         try:
             plan_defs = parse_plans_py(raw_dsl)
         except (SyntaxError, KeyError, TypeError, ValueError) as exc:
@@ -986,6 +1266,7 @@ When fixing a verifier error:
 
         # Step 2: Pre-validate expression strings before compilation
         from soteria.utils.compile import validate_plan_expressions
+        from soteria.utils.static_validation import StaticValidationPass
         expr_errors: list[str] = []
         for pdef in plan_defs.values():
             expr_errors.extend(validate_plan_expressions(pdef, self.tool_registry, self.plan_registry))
@@ -994,6 +1275,18 @@ When fixing a verifier error:
                 "Expression errors in plan:\n"
                 + "\n".join(f"  - {e}" for e in expr_errors)
                 + "\n\n**Fix only the specific expressions listed above.** Do not rewrite the entire plan."
+            )
+            return PlannerResult(
+                plan=None, plan_def=plan_defs, plan_str=raw_dsl,
+                error=error_msg,
+            )
+
+        # Step 2b: Static validation pass — deterministic structural checks
+        static_issues = StaticValidationPass().validate(plan_defs, tool_registry=self.tool_registry)
+        if static_issues:
+            error_msg = (
+                "Static validation errors in plan (fix ALL of the following):\n"
+                + "\n\n".join(f"[Issue {i+1}]\n{e}" for i, e in enumerate(static_issues))
             )
             return PlannerResult(
                 plan=None, plan_def=plan_defs, plan_str=raw_dsl,

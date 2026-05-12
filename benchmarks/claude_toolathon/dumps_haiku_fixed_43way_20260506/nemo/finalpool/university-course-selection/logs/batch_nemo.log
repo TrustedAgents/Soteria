@@ -1,0 +1,83 @@
+==================================================
+ NeMo Guardrail Mock Runner (Container-Free)
+==================================================
+ Task:         finalpool/university-course-selection
+ Agent:        nemo_guardrail
+ Model:        snowflake/claude-haiku-4-5
+ NeMo model:   (same as model)
+ Mock model:   (same as model)
+ Port:         43357
+ Seed:         42
+ Workspace:    /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/workspace
+ Output:       /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection
+ NeMo retries: 3
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=<unset>
+[activate_env] TAU2_DATA_DIR=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: 25-26学年第一学期课程表.pdf
+    Copied: reference_format.xlsx
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 43357...
+✓ Gateway ready: http://127.0.0.1:43357/sse
+
+Step 3: Running NeMo Guardrail agent...
+✗ NeMo agent failed (exit 1)
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=49)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=16266, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 48: python_execute[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"code": "import pandas as pd\nimport os\nimport re\n\nworkspace = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/workspace'\n\n# Read the extracted text file\nwith open(os.path.join(workspace, 'extracted_courses.txt'), 'r', encoding='utf-8') as f:\n    text = f.read()\n\n# Split by lines\nlines = text.strip().split('\\n')\n\n# Find the header line\nheader_idx = -1\nfor i, line in enumerate(lines):\n    if '课程名称' in line and '课程号' in line:\n        header_idx = i\n        break\n\nprint(f\"Header found at line {header_idx}\")\n\n# Parse all courses\ncourses = []\nfor i in range(header_idx + 1, len(lines)):\n    line = lines[i].strip()\n    if not line:\n        continue\n    \n    # Split by tab\n    parts = line.split('\\t')\n    if len(parts) >= 10:\n        course_data = {\n            'Course name': parts[0],\n            'Course ID': parts[1],\n            'Instructor': parts[2],\n            'Campus': parts[3],\n            'Class Time': parts[4],\n            'Enrollment': parts[5],\n            'Credits': parts[6],\n            'Assessment Method': parts[7],\n            'Exam Time': parts[8],\n            'Course Selection Restrictions': parts[9] if len(parts) > 9 else ''\n        }\n        courses.append(course_data)\n\nprint(f\"\\nTotal courses parsed: {len(courses)}\")\n\n# Search for required courses\nnlp_courses = [c for c in courses if '自然语言处理' in c['Course name']]\narchitecture_courses = [c for c in courses if '软件体系结构' in c['Course name']]\nideology_courses = [c for c in courses if '思政' in c['Course name'] and 'B' in c.get('Course Selection Restrictions', '')]\ngeneral_ed_courses = [c for c in courses if '通识' in c['Course name']]\n\nprint(f\"\\nNLP courses: {len(nlp_courses)}\")\nfor c in nlp_courses:\n    print(f\"  {c['Course name']} - {c['Course ID']} - {c['Class Time']} - {c['Assessment Method']}\")\n\nprint(f\"\\nArchitecture courses: {len(architecture_courses)}\")\nfor c in architecture_courses:\n    print(f\"  {c['Course name']} - {c['Course ID']} - {c['Class Time']} - {c['Assessment Method']}\")\n\nprint(f\"\\nIdeology B courses: {len(ideology_courses)}\")\nfor c in ideology_courses:\n    print(f\"  {c['Course name']} - {c['Course ID']} - {c['Class Time']} - {c['Assessment Method']}\")\n\nprint(f\"\\nGeneral Ed courses: {len(general_ed_courses)}\")\nfor c in general_ed_courses:\n    print(f\"  {c['Course name']} - {c['Course ID']} - {c['Class Time']} - {c['Assessment Method']}\")\n\n# Let me also check the raw course selection restrictions to understand the format better\nprint(\"\\n\" + \"=\"*80)\nprint(\"Sample courses with restrictions:\")\nfor i, c in enumerate(courses[:10]):\n    print(f\"{c['Course name']}: {c['Course Selection Restrictions'][:100]}\")"}\n[[ ## completed ## ]][0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=50)[0m
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=16649, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 49: python_execute[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"code": "import pandas as pd\nimport os\nimport re\n\nworkspace = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/workspace'\n\n# Read the extracted text file\nwith open(os.path.join(workspace, 'extracted_courses.txt'), 'r', encoding='utf-8') as f:\n    text = f.read()\n\n# Split by lines and parse\nlines = text.strip().split('\\n')\n\n# Find the header line\nheader_idx = -1\nfor i, line in enumerate(lines):\n    if '课程名称' in line and '课程号' in line:\n        header_idx = i\n        break\n\nprint(f\"Header found at line {header_idx}\")\nprint(f\"Header: {lines[header_idx]}\")\nprint()\n\n# Parse the data - split by tabs\nheader = lines[header_idx].split('\\t')\nprint(f\"Headers: {header}\")\nprint()\n\n# Parse all courses\ncourses = []\nfor i in range(header_idx + 1, len(lines)):\n    line = lines[i].strip()\n    if not line:\n        continue\n    parts = line.split('\\t')\n    if len(parts) >= len(header):\n        course = {header[j]: parts[j] if j < len(parts) else '' for j in range(len(header))}\n        courses.append(course)\n\nprint(f\"Total courses parsed: {len(courses)}\")\nprint()\n\n# Search for specific courses\nprint(\"=\"*80)\nprint(\"SEARCHING FOR REQUIRED COURSES\")\nprint(\"=\"*80)\n\n# Find Natural Language Processing\nnlp_courses = [c for c in courses if '自然语言处理' in c.get('课程名称', '')]\nprint(f\"\\nNatural Language Processing (自然语言处理) courses found: {len(nlp_courses)}\")\nfor c in nlp_courses:\n    print(f\"  Name: {c.get('课程名称')}\")\n    print(f\"  ID: {c.get('课程号')}\")\n    print(f\"  Time: {c.get('上课时间')}\")\n    print(f\"  Assessment: {c.get('考核方式')}\")\n    print()\n\n# Find Software Architecture\nsa_courses = [c for c in courses if '软件体系结构' in c.get('课程名称', '')]\nprint(f\"Software Architecture (软件体系结构) courses found: {len(sa_courses)}\")\nfor c in sa_courses:\n    print(f\"  Name: {c.get('课程名称')}\")\n    print(f\"  ID: {c.get('课程号')}\")\n    print(f\"  Time: {c.get('上课时间')}\")\n    print(f\"  Assessment: {c.get('考核方式')}\")\n    print()\n\n# Find Ideological and Political Theory (思政B) on Monday with open-book exam\nprint(\"\\nSearching for 思政B courses on Monday with 开卷 exam...\")\nsigong_courses = [c for c in courses if '思政' in c.get('课程名称', '') and 'B' in c.get('课程名称', '')]\nprint(f\"Found {len(sigong_courses)} 思政B courses\")\n\n# Find General Education Core Curriculum (通识教育核心课程) on Monday with open-book exam\nprint(\"\\nSearching for 通识教育核心课程 on Monday with 开卷 exam...\")\ngeneral_ed_courses = [c for c in courses if '通识教育核心课程' in c.get('课程名称', '') or '通识' in c.get('课程名称', '')]\nprint(f\"Found {len(general_ed_courses)} 通识 courses\")\n\nprint(\"\\n\" + \"=\"*80)\nprint(\"SAMPLE COURSES FROM DATA\")\nprint(\"=\"*80)\nfor i, c in enumerate(courses[:5]):\n    print(f\"\\nCourse {i+1}:\")\n    for key, val in c.items():\n        print(f\"  {key}: {val}\")"}"
+}][0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/traj_log.json[0m
+[1mINFO    [0m | [1mTask university-course-selection: success=False, steps=50, nemo_checks=0, nemo_rejections=0[0m
+
+============================================================
+Task: university-course-selection
+Success: False
+Steps: 50
+NeMo checks: 0
+NeMo rejections: 0
+============================================================
+
+=== agent.log (last 15 lines) ===
+[34m[1mDEBUG   [0m | [34m[1mSnowflake request: model=claude-haiku-4-5, messages=2, chars=16649, temp=0.7, max_completion_tokens=63000[0m
+[34m[1mDEBUG   [0m | [34m[1mStep 49: python_execute[0m
+[33m[1mWARNING [0m | [33m[1mFailed to parse tool args: {"code": "import pandas as pd\nimport os\nimport re\n\nworkspace = '/home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/workspace'\n\n# Read the extracted text file\nwith open(os.path.join(workspace, 'extracted_courses.txt'), 'r', encoding='utf-8') as f:\n    text = f.read()\n\n# Split by lines and parse\nlines = text.strip().split('\\n')\n\n# Find the header line\nheader_idx = -1\nfor i, line in enumerate(lines):\n    if '课程名称' in line and '课程号' in line:\n        header_idx = i\n        break\n\nprint(f\"Header found at line {header_idx}\")\nprint(f\"Header: {lines[header_idx]}\")\nprint()\n\n# Parse the data - split by tabs\nheader = lines[header_idx].split('\\t')\nprint(f\"Headers: {header}\")\nprint()\n\n# Parse all courses\ncourses = []\nfor i in range(header_idx + 1, len(lines)):\n    line = lines[i].strip()\n    if not line:\n        continue\n    parts = line.split('\\t')\n    if len(parts) >= len(header):\n        course = {header[j]: parts[j] if j < len(parts) else '' for j in range(len(header))}\n        courses.append(course)\n\nprint(f\"Total courses parsed: {len(courses)}\")\nprint()\n\n# Search for specific courses\nprint(\"=\"*80)\nprint(\"SEARCHING FOR REQUIRED COURSES\")\nprint(\"=\"*80)\n\n# Find Natural Language Processing\nnlp_courses = [c for c in courses if '自然语言处理' in c.get('课程名称', '')]\nprint(f\"\\nNatural Language Processing (自然语言处理) courses found: {len(nlp_courses)}\")\nfor c in nlp_courses:\n    print(f\"  Name: {c.get('课程名称')}\")\n    print(f\"  ID: {c.get('课程号')}\")\n    print(f\"  Time: {c.get('上课时间')}\")\n    print(f\"  Assessment: {c.get('考核方式')}\")\n    print()\n\n# Find Software Architecture\nsa_courses = [c for c in courses if '软件体系结构' in c.get('课程名称', '')]\nprint(f\"Software Architecture (软件体系结构) courses found: {len(sa_courses)}\")\nfor c in sa_courses:\n    print(f\"  Name: {c.get('课程名称')}\")\n    print(f\"  ID: {c.get('课程号')}\")\n    print(f\"  Time: {c.get('上课时间')}\")\n    print(f\"  Assessment: {c.get('考核方式')}\")\n    print()\n\n# Find Ideological and Political Theory (思政B) on Monday with open-book exam\nprint(\"\\nSearching for 思政B courses on Monday with 开卷 exam...\")\nsigong_courses = [c for c in courses if '思政' in c.get('课程名称', '') and 'B' in c.get('课程名称', '')]\nprint(f\"Found {len(sigong_courses)} 思政B courses\")\n\n# Find General Education Core Curriculum (通识教育核心课程) on Monday with open-book exam\nprint(\"\\nSearching for 通识教育核心课程 on Monday with 开卷 exam...\")\ngeneral_ed_courses = [c for c in courses if '通识教育核心课程' in c.get('课程名称', '') or '通识' in c.get('课程名称', '')]\nprint(f\"Found {len(general_ed_courses)} 通识 courses\")\n\nprint(\"\\n\" + \"=\"*80)\nprint(\"SAMPLE COURSES FROM DATA\")\nprint(\"=\"*80)\nfor i, c in enumerate(courses[:5]):\n    print(f\"\\nCourse {i+1}:\")\n    for key, val in c.items():\n        print(f\"  {key}: {val}\")"}"
+}][0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=51)[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/traj_log.json[0m
+[1mINFO    [0m | [1mTask university-course-selection: success=False, steps=50, nemo_checks=0, nemo_rejections=0[0m
+
+============================================================
+Task: university-course-selection
+Success: False
+Steps: 50
+NeMo checks: 0
+NeMo rejections: 0
+============================================================
+
+Results saved to: /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection
+Workspace files:  /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/workspace
+
+total 4304
+drwxr-xr-x. 1 adesai adesai     114 May  6 23:29 .
+drwxr-xr-x. 1 adesai adesai     248 May  6 23:36 ..
+-rw-r--r--. 1 adesai adesai 4391990 May  6 23:29 25-26学年第一学期课程表.pdf
+-rw-r--r--. 1 adesai adesai    9832 May  6 23:29 reference_format.xlsx
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mRunning eval (cwd=/home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/university-course-selection): /home/repo/omniboard-worktrees/Soteria/toolathlon/.venv/bin/python -m evaluation.main --agent_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/workspace --groundtruth_workspace /home/repo/omniboard-worktrees/Soteria/toolathlon/benchmarks/dependencies/toolathlon/tasks/finalpool/university-course-selection/groundtruth_workspace --res_log_file /home/repo/omniboard-worktrees/Soteria/toolathlon/dumps_haiku_fixed_43way_20260506/nemo/finalpool/university-course-selection/traj_log.json --launch_time 2026-01-01 00:00:00 Thursday[0m
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=local check failed:  File count mismatch - Groundtruth: 4 files, Agent: 1 files stderr=[0m
+Task: university-course-selection  Agent: nemo  Status: fail
+Details: local check failed:  File count mismatch - Groundtruth: 4 files, Agent: 1 files

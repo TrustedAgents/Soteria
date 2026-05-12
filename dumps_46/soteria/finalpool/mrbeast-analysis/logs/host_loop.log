@@ -1,0 +1,272 @@
+<frozen runpy>:128: RuntimeWarning: 'benchmarks.toolathlon.host_agent' found in sys.modules after import of package 'benchmarks.toolathlon', but prior to execution of 'benchmarks.toolathlon.host_agent'; this may result in unpredictable behaviour
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mLoaded task: mrbeast-analysis[0m
+[1mINFO    [0m | [1mContainer workspace from bundle: /home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace[0m
+[1mINFO    [0m | [1mLoaded 12 specs for task=mrbeast-analysis, mcp_servers=['youtube', 'filesystem', 'excel', 'youtube-transcript'][0m
+[1mINFO    [0m | [1mConnecting to MCP gateway: http://127.0.0.1:39641/sse[0m
+[1mINFO    [0m | [1mConnecting to MCP gateway at http://127.0.0.1:39641/sse[0m
+[1mINFO    [0m | [1mMCP gateway connected: http://127.0.0.1:39641/messages?session_id=34a06e3d-5510-482f-b06a-fc35563f28e8[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=1)[0m
+[1mINFO    [0m | [1mDiscovered 18 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: youtube-search -> youtube_search (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: youtube-get_video_info -> youtube_get_video_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: youtube-get_channel_info -> youtube_get_channel_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-read_file -> filesystem_read_file (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-write_file -> filesystem_write_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-edit_file -> filesystem_edit_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-create_directory -> filesystem_create_directory (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-list_directory -> filesystem_list_directory (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-move_file -> filesystem_move_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-delete_file -> filesystem_delete_file (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-get_file_info -> filesystem_get_file_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: filesystem-search_files -> filesystem_search_files (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: excel-read_sheet -> excel_read_sheet (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: excel-write_sheet -> excel_write_sheet (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: excel-list_sheets -> excel_list_sheets (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: excel-create_workbook -> excel_create_workbook (mutates=True)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: excel-get_sheet_info -> excel_get_sheet_info (mutates=False)[0m
+[34m[1mDEBUG   [0m | [34m[1mRegistered MCP tool: youtube-transcript-get_transcript -> youtube_transcript_get_transcript (mutates=False)[0m
+[1mINFO    [0m | [1mRegistered 18 MCP tools with Soteria[0m
+[1mINFO    [0m | [1mToolathlon setup complete: 18 tools registered (7 mutating)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/list (id=2)[0m
+[1mINFO    [0m | [1mDiscovered 18 MCP tools[0m
+[34m[1mDEBUG   [0m | [34m[1mLoading settings from /home/mikedh/anchor/.soteria/settings.json[0m
+[1mINFO    [0m | [1mConnected with 18 tools available[0m
+[1mINFO    [0m | [1mRunning task (PVSG mode): mrbeast-analysis[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Detected task types: ['creation', 'inquiry'][0m
+[1mINFO    [0m | [1m[Planner] Using tier 1 (minimal) prompt for first attempt[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 1)[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM output (802 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace'
+    result_path: str = workspace + '/result.xlsx'
+    channel_query: str = 'MrBeast'
+
+    @state
+    def start():
+        sheets = call(excel_list_sheets, result_path)
+        goto(read_sheet_info)
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+ [0m
+[1mINFO    [0m | [1m[Planner] I’ll inspect the workbook structure first, then search for the MrBeast channel and proceed with the analysis workflow.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace'
+    result_path: str = workspace + '/result.xlsx'
+    channel_query: str = 'MrBeast'
+
+    @state
+    def start():
+        sheets = call(excel_list_sheets, result_path)
+        goto(read_sheet_info)
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+        goto(search_channel)
+
+    @state
+    def search_channel():
+        search = call(youtube_search, channel_query, 5)
+        goto(done)
+
+    accepting(done)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 1): Parse error: 1 issue found
+
+1. [plan 'main' > state 'read_sheet_info']
+Line 14: Multiple actions in state 'read_sheet_info'. Each branch may contain at most one call/invoke/llm_eval/for_each.
+
+Found:
+  Line 13: info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+  Line 14: info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+
+Fix — split into separate states:
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        goto(read_sheet_info_2)
+
+    @state
+    def read_sheet_info_2():
+        info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+        goto(search_channel)
+          info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+          ^
+
+**Fix:** Each @state branch can have at most ONE call/invoke/llm_eval/for_each. Split into separate @state functions connected by goto(). The error message above shows a concrete split — apply it.[0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 1)[0m
+[1mINFO    [0m | [1m[Planner] Escalating to tier 2 (full) prompt due to parse[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM output (915 chars): [[ ## plan_dsl ## ]]
+def main():
+    workspace: str = '/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace'
+    result_path: str = workspace + '/result.xlsx'
+    channel_query: str = 'MrBeast'
+
+    @state
+    def start():
+        sheets = call(excel_list_sheets, result_path)
+        goto(read_sheet_info)
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        goto(read_sheet_info_2)
+
+    @state
+    def read_sheet_info[0m
+[1mINFO    [0m | [1m[Planner] I split the two Excel sheet info calls into separate states to satisfy the one-action-per-branch rule. The rest of the plan is unchanged.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    workspace: str = '/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace'
+    result_path: str = workspace + '/result.xlsx'
+    channel_query: str = 'MrBeast'
+
+    @state
+    def start():
+        sheets = call(excel_list_sheets, result_path)
+        goto(read_sheet_info)
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        goto(read_sheet_info_2)
+
+    @state
+    def read_sheet_info_2():
+        info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+        goto(search_channel)
+
+    @state
+    def search_channel():
+        search = call(youtube_search, channel_query, 5)
+        goto(done)
+
+    accepting(done)[0m
+[33m[1mWARNING [0m | [33m[1mPlan generation failed (attempt 2): Unexpected build error: Unknown variable 'workspace' — not declared in inputs or assigned in a prior state.
+Fix: declare 'workspace' as an input with an initial value, or assign it via 'var = call(tool, ...)' or 'var = expr' in a preceding state. Available variables: [][0m
+[1mINFO    [0m | [1m[Planner] Generating plan (tier 2)[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] Raw LM output (870 chars): [[ ## plan_dsl ## ]]
+def main():
+    result_path: str = '/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace/result.xlsx'
+    channel_query: str = 'MrBeast'
+
+    @state
+    def start():
+        sheets = call(excel_list_sheets, result_path)
+        goto(read_sheet_info)
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        goto(read_sheet_info_2)
+
+    @state
+    def read_sheet_info_2():
+        info2 = call(excel_get[0m
+[1mINFO    [0m | [1m[Planner] I fixed the undefined `workspace` variable by inlining the workspace path into `result_path`. The rest of the plan is unchanged.[0m
+[1mINFO    [0m | [1m[Planner] Raw plan:
+def main():
+    result_path: str = '/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace/result.xlsx'
+    channel_query: str = 'MrBeast'
+
+    @state
+    def start():
+        sheets = call(excel_list_sheets, result_path)
+        goto(read_sheet_info)
+
+    @state
+    def read_sheet_info():
+        info1 = call(excel_get_sheet_info, result_path, 'Sheet1')
+        goto(read_sheet_info_2)
+
+    @state
+    def read_sheet_info_2():
+        info2 = call(excel_get_sheet_info, result_path, 'Sheet2')
+        goto(search_channel)
+
+    @state
+    def search_channel():
+        search = call(youtube_search, channel_query, 5)
+        goto(done)
+
+    accepting(done)[0m
+[1mINFO    [0m | [1mCompilation succeeded...[0m
+[1mINFO    [0m | [1mAnalyzing ...[0m
+[1mINFO    [0m | [1m[Verify] Checking structural reachability ...[0m
+[1mINFO    [0m | [1m[Dafny] Emitting Dafny code...[0m
+[1mINFO    [0m | [1m[Dafny] Generated 18637 chars of Dafny code.[0m
+[1mINFO    [0m | [1m[Dafny] Running dafny verify...[0m
+[34m[1mDEBUG   [0m | [34m[1m[Dafny] Running: /home/mikedh/dafny/dafny/dafny verify --allow-warnings /tmp/soteria_vc_q5d94gmh.dfy[0m
+[32m[1mSUCCESS [0m | [32m[1m[Dafny] Verification passed.[0m
+[1mINFO    [0m | [1m[Verify/partial] All specs verified.[0m
+[34m[1mDEBUG   [0m | [34m[1m[Planner] New best plan: 12/12 specs verified[0m
+[1mINFO    [0m | [1mPlan verification succeeded (dafny backend).[0m
+[1mINFO    [0m | [1m[PVSG] Plan generated with 5 states[0m
+[1mINFO    [0m | [1m[PVSG] Executing with spec guard...[0m
+[1mINFO    [0m | [1mEvaluating action excel_list_sheets with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace/result.xlsx',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mEvaluating action excel_get_sheet_info with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace/result.xlsx', 'Detail_Lists')[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=4)[0m
+[1mINFO    [0m | [1mEvaluating action excel_get_sheet_info with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace/result.xlsx', 'Statistics')[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=5)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('MrBeast site:youtube.com/channel OR site:youtube.com/@MrBeast videos 2024 2025', 10)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=6)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_get_channel_info with arguments ('UCX6OQ3DkcsbYNE6H8uQQuVA',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=7)[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_read_file with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace/result.xlsx',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=8)[0m
+[1mINFO    [0m | [1mEvaluating action filesystem_search_files with arguments ('/home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/workspace', '*.xlsx', [])[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=9)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/@MrBeast MrBeast 2024 2025', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=10)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/@MrBeast MrBeast 2024 2025 after:2024-01-01 before:2025-07-02', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=11)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/@MrBeast after:2024-01-01 before:2025-07-02', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=12)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('MrBeast after:2024-01-01 before:2025-07-02 site:youtube.com/watch', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=13)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_get_video_info with arguments ('7ESeQBeikKs',)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=14)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('MrBeast site:youtube.com/watch 2024 2025 -shorts', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=15)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('MrBeast 2024 site:youtube.com/watch -shorts', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=16)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('MrBeast 2024 2025 site:youtube.com/watch "MrBeast"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=17)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch MrBeast 2024 2025 "MrBeast" -shorts', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=18)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 -shorts', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=19)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 -shorts -#shorts', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=20)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "MrBeast"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=21)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "Protect"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=22)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "Keep It"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=23)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "$"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=24)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "challenge"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=25)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "survival"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=26)[0m
+[1mINFO    [0m | [1mEvaluating action youtube_search with arguments ('site:youtube.com/watch "MrBeast" after:2024-01-01 before:2025-07-02 "philanthropy"', 50)[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=27)[0m
+[1mINFO    [0m | [1mSaved result to /home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/mrbeast-analysis_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/mrbeast-analysis_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/mikedh/anchor/dumps_46/soteria/finalpool/mrbeast-analysis/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: mrbeast-analysis
+Success: True
+Steps: 25
+============================================================

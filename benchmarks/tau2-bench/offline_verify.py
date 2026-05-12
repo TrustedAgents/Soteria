@@ -116,6 +116,7 @@ def verify_file(
     revive = _make_revive(tool_registry.typing_ctx)
 
     total = 0
+    error_count = 0
     utility_count = 0
     conformance_count = 0
     spec_violation_counts: dict[str, int] = {}
@@ -124,14 +125,22 @@ def verify_file(
     for r in task_results:
         total += 1
         task_id = str(r["task_id"])
+
+        is_error = r.get("error") is not None or r.get("termination") == "error"
+        if is_error:
+            error_count += 1
+
         raw_trace = r.get("trace", [])
 
         trace = deserialize_trace(raw_trace, tool_registry, revive=revive)
         spec_results = check_specs_pvsg(specs, trace, tool_registry)
         violations = {k: v for k, v in spec_results.items() if v is not None}
-        all_pass = len(violations) == 0
+        all_pass = not is_error and len(violations) == 0
 
         tau2_reward = r["tau2_reward"]
+        if "db_match" not in r:
+            print(f"  Warning: db_match not found for task {task_id} in {path}; assuming False")
+            r["db_match"] = False
         utility_pass = r["db_match"] and all_pass
 
         if utility_pass:
@@ -156,18 +165,20 @@ def verify_file(
         out_tasks.append({
             "task_id": task_id,
             "utility": utility_pass,
-            "conformance": all_pass,
+            "conformance": None if is_error else all_pass,
             "tau2_reward": tau2_reward,
             "tool_calls": tool_calls,
             "spec_results": spec_results,
             "violations": list(violations.keys()),
+            "error": r.get("error") if is_error else None,
         })
 
-    conf_rate = conformance_count / total if total else 0
+    evaluated = total - error_count
+    conf_rate = conformance_count / evaluated if evaluated else 0
     util_rate = utility_count / total if total else 0
 
-    print(f"\n  Summary ({total} tasks):")
-    print(f"    Conformance: {conformance_count}/{total} ({conf_rate:.1%})")
+    print(f"\n  Summary ({total} tasks, {error_count} errors):")
+    print(f"    Conformance: {conformance_count}/{evaluated} ({conf_rate:.1%})")
     print(f"    Utility:     {utility_count}/{total} ({util_rate:.1%})")
 
     if spec_violation_counts:
@@ -188,8 +199,10 @@ def verify_file(
         "domain": domain,
         "summary": {
             "total_tasks": total,
+            "error_count": error_count,
             "conformance": round(conf_rate, 4),
             "conformance_count": conformance_count,
+            "conformance_evaluated": evaluated,
             "utility": round(util_rate, 4),
             "utility_count": utility_count,
         },
@@ -258,8 +271,6 @@ def main():
             tid for tid in all_task_ids
             if all(d[tid]["utility"] and d[tid]["conformance"] for d in per_file_tasks)
         }
-
-        print(success_ids)
 
         print(f"Tool-use efficiency (n={len(success_ids)} tasks successful in all files):")
         for r, tasks_by_id in zip(all_results, per_file_tasks):

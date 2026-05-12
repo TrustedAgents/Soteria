@@ -1,0 +1,65 @@
+==================================================
+ Baseline Mock Runner (Container-Free)
+==================================================
+ Task:        finalpool/reimbursement-form-filler
+ Agent:       no_guardrail
+ Model:       gpt-5.4-mini
+ Mock model:  (same as model)
+ Port:        42913
+ Seed:        47
+ Workspace:   /home/mikedh/anchor/dumps_pass_at_k/baseline/run_5/finalpool/reimbursement-form-filler/workspace
+ Output:      /home/mikedh/anchor/dumps_pass_at_k/baseline/run_5/finalpool/reimbursement-form-filler
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Bill_Format.xlsx
+    Copied: bills
+    Copied: requirement.txt
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 42913...
+✓ Gateway ready: http://127.0.0.1:42913/sse
+
+Step 3: Running no-guardrail baseline agent...
+✓ Baseline agent completed
+
+=== agent.log (last 15 lines) ===
+[1mINFO    [0m | [1mFinal message: Done — I extracted the taxi receipts from `bills/` for the last three months, filled the Excel template without changing its layout, and saved the completed file as:
+
+`department_expenses.xlsx`
+
+I als[0m
+[1mINFO    [0m | [1mWrote traj_log to /home/mikedh/anchor/dumps_pass_at_k/baseline/run_5/finalpool/reimbursement-form-filler/traj_log.json[0m
+
+============================================================
+Task:    reimbursement-form-filler
+Success: True
+Steps:   15
+Time:    32.8s
+Result:  Done — I extracted the taxi receipts from `bills/` for the last three months, filled the Excel template without changing
+Output:  /home/mikedh/anchor/dumps_pass_at_k/baseline/run_5/finalpool/reimbursement-form-filler
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_pass_at_k/baseline/run_5/finalpool/reimbursement-form-filler
+Workspace files:  /home/mikedh/anchor/dumps_pass_at_k/baseline/run_5/finalpool/reimbursement-form-filler/workspace
+
+total 36
+drwxrwxr-x 3 mikedh mikedh 4096 May  2 08:03 .
+drwxrwxr-x 4 mikedh mikedh 4096 May  2 08:03 ..
+-rw-rw-r-- 1 mikedh mikedh 9254 May  2 08:03 Bill_Format.xlsx
+drwxrwxr-x 2 mikedh mikedh 4096 May  2 08:03 bills
+-rw-rw-r-- 1 mikedh mikedh 6229 May  2 08:03 department_expenses.xlsx
+-rw-rw-r-- 1 mikedh mikedh  299 May  2 08:03 requirement.txt
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+Details: Mismatch Happens:
+1. In Month part, 4 row - 0 col:
+Diff: Type diff: agent provides element type in <class 'datetime.datetime'> while groundtruth is <class 'str'>.
+2. In Month part, 5 row - 0 col:
+Dif

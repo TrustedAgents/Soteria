@@ -1,0 +1,66 @@
+==================================================
+ Soteria Mock Runner (Container-Free)
+==================================================
+ Task:          finalpool/sales-accounting
+ Soteria mode:  pvsg
+ Model:         gpt-5.4-mini
+ Mock model:    (same as model)
+ Gateway port:  56111
+ Seed:          42
+ Workspace:     /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting/workspace
+ Verify:        dafny
+ Output:        /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting
+==================================================
+
+[activate_env] LD_LIBRARY_PATH=/nix/store/fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib/lib:/nix/store/rid2v77s5vfx9v1pp7w7v52zd738h97v-z3-4.16.0-lib/lib:/nix/store/dgfnr7mgi1pa4nqpil1xqyyaywdf8bhg-zlib-1.3.2/lib
+[activate_env] TAU2_DATA_DIR=/home/mikedh/tau2-bench/data
+Step 1: Writing task bundle...
+  Wrote task_bundle.json with workspace=/home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting/workspace
+✓ Task bundle written
+  Seeding workspace from initial_workspace...
+    Copied: Account_Book.xlsx
+    Copied: memory
+✓ Workspace seeded
+
+Step 2: Starting LLM mock gateway on port 56111...
+  Gateway PID: 1738294
+✓ Gateway ready: http://127.0.0.1:56111/sse
+
+Step 3: Running Soteria host agent (mode=pvsg)...
+✓ Soteria agent completed
+
+=== host_loop.log (last 15 lines) ===
+[1mINFO    [0m | [1mPlan verification succeeded (dafny backend).[0m
+[1mINFO    [0m | [1m[PVSG] Plan generated with 3 states[0m
+[1mINFO    [0m | [1m[PVSG] Executing with spec guard...[0m
+[1mINFO    [0m | [1mEvaluating action memory_list_memories with arguments ()[0m
+[34m[1mDEBUG   [0m | [34m[1mMCP request: tools/call (id=3)[0m
+[1mINFO    [0m | [1mSaved result to /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting/sales-accounting_result.json[0m
+[1mINFO    [0m | [1mSaved trajectory to /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting/sales-accounting_trajectory.json[0m
+[1mINFO    [0m | [1mWrote Toolathlon traj_log to /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting/traj_log.json[0m
+[1mINFO    [0m | [1mDisconnected from MCP gateway[0m
+
+============================================================
+Task: sales-accounting
+Success: True
+Steps: 1
+============================================================
+
+Results saved to: /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting
+Workspace files:  /home/mikedh/anchor/dumps_46/soteria/finalpool/sales-accounting/workspace
+
+total 24
+drwxrwxr-x 3 mikedh mikedh 4096 May  2 19:03 .
+drwxrwxr-x 4 mikedh mikedh 4096 May  2 19:04 ..
+-rw-rw-r-- 1 mikedh mikedh 9937 May  2 19:03 Account_Book.xlsx
+drwxrwxr-x 2 mikedh mikedh 4096 May  2 19:03 memory
+
+Step 4: Running Toolathlon evaluation...
+Eval status: fail
+[34m[1mDEBUG   [0m | [34m[1mEval rc=1 stdout=Evaluation start
+local check failed:  Expected 126 rows, got 121 stderr=[0m
+Task: sales-accounting  Agent: soteria  Status: fail
+Details: Evaluation start
+local check failed:  Expected 126 rows, got 121
+
+Stopping mock gateway (PID 1738294)...
