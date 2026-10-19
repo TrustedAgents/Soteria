@@ -103,3 +103,13 @@ a relevant write. They do not certify that an agent derived an argument from a
 particular result. Invalidation removes stale bindings and retains completed path
 evidence. Argument provenance enforcement will require explicit references and
 validated derivations at the runtime boundary.
+
+Calls have host-visible IDs and frozen alignment intent. Outcomes distinguish
+success, failure, uncertain effects, and invalid/unrepresentable results. An
+unsupported tool result becomes a reportable invalid outcome, so constructing an
+external callback does not lose the pending call. A trace view requires contiguous
+indices and unique call IDs; callback deduplication must happen before appending
+history. Failed and uncertain executions remain in attempt logs. Invalid outcomes
+or results with the wrong declared type produce a trace error instead of silently
+disappearing from policy evaluation. A proposed call can be evaluated as a
+tentative attempt without being added to actual history.

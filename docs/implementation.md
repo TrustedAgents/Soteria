@@ -15,6 +15,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.
 - [x] Pure frontier expansion, matching, result bindings, and observation invalidation.
 - [ ] Transactional frontier event tracking and independent trace-based regression oracle.
+- [x] Immutable call events, explicit outcomes, and typed finite trace views.
 - [ ] Runtime policies and session call tickets, including external execution.
 - [ ] Dafny obligation generation, execution, and complete coverage reports.
 - [ ] End-to-end contact example with positive and negative verifier checks.
