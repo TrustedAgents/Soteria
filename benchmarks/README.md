@@ -1,0 +1,38 @@
+# Guidance payload comparison
+
+Run from the repository root with Soteria installed and Dafny 4.10 available:
+
+```sh
+python -m benchmarks.guidance_payload --output benchmarks/results/guidance_payload.json
+```
+
+The paired runs use the same batch-audit application, corrected runtime,
+policies, decision script, rendering budget, and six-turn limit. Each pair must
+produce identical actual tool traces and completion outcomes. Verified plans
+use the real Dafny backend. The test suite substitutes a labeled test runner to
+validate the accounting independently of solver availability.
+
+Four cases run with both empty and 32 KiB evidence fields: successful execution,
+a rejected call followed by recovery, disapproval preventing completion, and an
+invalid plan followed by repair. Every case requests one explicit evidence page.
+The report retains every attempt, including the unsuccessful ones. It counts
+input and output payloads for every scripted exchange, including proposals,
+repairs, and retrieval replies, using `ceil(UTF-8 bytes / 4)`.
+
+The compact layout sends bounded guidance/deltas and the current feedback page.
+The comparison layout sends the full task, source plan, actual history, current
+guidance, and feedback. Both use the same action references. Complete evidence
+remains inside the runtime in both cases; policies and contracts check full values.
+
+This measures payload volume for prescribed traces. The script has fixture
+knowledge and does not call a model or learn from either prompt layout. Its
+success rate is a runtime outcome check, not model-quality evidence. Real system
+prompts, retained conversation, SDK/tool schemas, caching, and reasoning tokens
+are outside this experiment. Consequently its numbers must not be presented as
+measured billable-token savings or expected real-agent success rates.
+
+For a real-model study, implement `DecisionProvider` using the intended host
+conversation strategy and report full provider usage in `DecisionResponse`.
+Run matched tasks under both layouts, including all planning and repair calls,
+and summarize all attempts with `soteria.telemetry.summarize`. Missing usage
+stays explicit; estimated and reported usage must not be combined into one ratio.
