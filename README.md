@@ -67,6 +67,9 @@ authorization. Oversized guidance returns explicit references; use
 `session.retrieve(reference, cursor=cursor, path=(...))` for selected fields or
 explicit pages. Pass a `TokenBudget` with the model's tokenizer for an exact
 rendering budget; the default uses a documented byte-based estimate.
+Decision actions include their description and result type within that budget,
+with a reference to the complete specification. They require an explicit result
+submission; selecting a tool action cannot supply a decision value.
 
 The optional `soteria.agent.Agent` provides a bounded reference loop around these
 same interfaces. Supply a `DecisionProvider` that returns typed decisions and

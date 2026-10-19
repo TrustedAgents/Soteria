@@ -4,6 +4,7 @@ from soteria.guidance.machine import TrackingError
 from soteria.guidance.options import ActionIndex, next_options
 from soteria.guidance.rendering import GuidanceRenderer
 from soteria.guidance.tracker import TrackingCoverage
+from soteria.language.types import type_data
 from soteria.language.values import freeze
 from soteria.runtime.decisions import DecisionBinding
 from soteria.runtime.events import CallRequest
@@ -60,6 +61,8 @@ class GuidanceController:
                             if action.option.decision is None
                             else {
                                 "decision": action.option.decision.id,
+                                "description": action.option.decision.description,
+                                "result_type": type_data(action.option.decision.result),
                                 "specification_ref": f"decision:{action.option.decision.id}",
                             }
                         ),

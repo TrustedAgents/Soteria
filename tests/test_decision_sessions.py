@@ -32,6 +32,8 @@ def test_guided_decisions_validate_results_and_expose_full_specification_on_dema
     view = apply_guidance(None, guidance)
     action = view["actions"][0]
     assert action["decision"] == SPEC.id and "tool" not in action
+    assert action["description"] == SPEC.description and action["result_type"] == "int"
+    assert guidance.tokens <= 1024
     fetched = run.retrieve(action["specification_ref"], cursor=guidance.cursor)
     assert fetched.data["value"]["description"] == SPEC.description
     with pytest.raises(TrackingError, match="decision binding"):
