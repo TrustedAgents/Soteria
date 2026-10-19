@@ -8,6 +8,7 @@ from soteria.guidance.retrieval import RetrievedValue
 from soteria.language.names import require_id, require_name
 from soteria.language.plans import PlanDefinition
 from soteria.language.values import FrozenMap, Value, dumps, freeze
+from soteria.planning import PlanPatch
 from soteria.runtime.events import Alignment
 from soteria.telemetry import TokenUsage
 
@@ -76,11 +77,42 @@ class Replan:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectPlan:
+    plan_id: str
+    bindings: FrozenMap = FrozenMap()
+
+    def __post_init__(self):
+        require_id(self.plan_id)
+        bindings = freeze(self.bindings)
+        if not isinstance(bindings, FrozenMap):
+            raise TypeError("Plan bindings must form a record")
+        object.__setattr__(self, "bindings", bindings)
+
+
+@dataclass(frozen=True, slots=True)
+class RepairPlan:
+    patch: PlanPatch
+
+    def __post_init__(self):
+        if not isinstance(self.patch, PlanPatch):
+            raise TypeError("Focused repair requires a PlanPatch")
+
+
+@dataclass(frozen=True, slots=True)
 class Finish:
     pass
 
 
-type Decision = SelectAction | SubmitDecision | ProposeCall | Retrieve | Replan | Finish
+type Decision = (
+    SelectAction
+    | SubmitDecision
+    | ProposeCall
+    | Retrieve
+    | Replan
+    | SelectPlan
+    | RepairPlan
+    | Finish
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +122,17 @@ class DecisionResponse:
 
     def __post_init__(self):
         if not isinstance(
-            self.decision, (SelectAction, SubmitDecision, ProposeCall, Retrieve, Replan, Finish)
+            self.decision,
+            (
+                SelectAction,
+                SubmitDecision,
+                ProposeCall,
+                Retrieve,
+                Replan,
+                SelectPlan,
+                RepairPlan,
+                Finish,
+            ),
         ):
             raise TypeError("A provider must return a supported structured decision")
         if self.usage is not None and not isinstance(self.usage, TokenUsage):

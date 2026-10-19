@@ -11,14 +11,17 @@ from soteria.agent.protocol import (
     DecisionResponse,
     Finish,
     ProposeCall,
+    RepairPlan,
     Replan,
     Retrieve,
     SelectAction,
+    SelectPlan,
     SubmitDecision,
 )
 from soteria.guidance.rendering import apply_guidance
 from soteria.guidance.retrieval import retrieve_value
-from soteria.language.values import freeze
+from soteria.language.plan_encoding import plan_data
+from soteria.language.values import fingerprint, freeze
 from soteria.runtime.checks import CheckStatus
 from soteria.runtime.events import CallRequest
 from soteria.runtime.session import Completion, Session
@@ -88,6 +91,7 @@ class _Run:
         self.initial_events = len(session.history)
         self.cursor = self.view = self.feedback = None
         self.saved_feedback = {}
+        self.candidate = None
 
     def usage(self):
         return sum(call.usage.total for call in self.calls if call.usage is not None)
@@ -166,7 +170,7 @@ class _Run:
                 return self.result(StopReason.ERROR, f"Provider failed: {exc}")
             decision = response.decision
             kind = ModelCallKind.EXECUTION
-            if isinstance(decision, Replan):
+            if isinstance(decision, (Replan, SelectPlan, RepairPlan)):
                 kind = (
                     ModelCallKind.PLANNING
                     if self.session.frontier is None and self.replans == 0
@@ -235,25 +239,59 @@ class _Run:
                 self.rejected_decisions += 1
                 if self.rejected_decisions >= self.limits.blocked_decisions:
                     return StopReason.BLOCKED, "Repeated decision validation failures"
-        elif isinstance(decision, Replan):
+        elif isinstance(decision, (Replan, SelectPlan, RepairPlan)):
             if self.replans >= self.limits.replans:
                 return StopReason.LIMIT, "Planning and repair limit reached"
             self.replans += 1
-            artifact = self.session.verify(decision.plan, decision.bindings)
+            if isinstance(decision, SelectPlan):
+                plan = next(
+                    (plan for plan in self.session.snapshot.plans if plan.id == decision.plan_id),
+                    None,
+                )
+                if plan is None:
+                    raise ValueError("Selected plan is absent from the registered library")
+                self.candidate = Replan(plan, decision.bindings)
+            elif isinstance(decision, RepairPlan):
+                if self.candidate is None:
+                    raise ValueError("Submit or select a candidate before focused repair")
+                self.candidate = Replan(
+                    decision.patch.apply(self.candidate.plan), self.candidate.bindings
+                )
+            else:
+                self.candidate = decision
+            candidate = self.candidate
+            artifact = self.session.verify(candidate.plan, candidate.bindings)
+            data = plan_data(candidate.plan)
+            base = fingerprint(data)
+            candidate_ref = f"candidate:{base}"
+            verification_ref = f"verification:{artifact.receipt}"
+            self.saved_feedback[candidate_ref] = data
+            self.saved_feedback[verification_ref] = freeze(
+                {
+                    "source_map": artifact.report.program.source_map,
+                    "source": artifact.report.program.source,
+                }
+            )
             installed = False
             if artifact.report.proved:
-                self.session.install_plan(artifact, decision.bindings)
+                self.session.install_plan(artifact, candidate.bindings)
                 installed = True
             elif self.agent.allow_unverified_plans:
-                self.session.install_unverified_plan(decision.plan, decision.bindings)
+                self.session.install_unverified_plan(candidate.plan, candidate.bindings)
                 installed = True
             self.set_feedback(
                 {
                     "installed": installed,
                     "proved": artifact.report.proved,
+                    "base_fingerprint": base,
+                    "candidate_ref": candidate_ref,
+                    "verification_ref": verification_ref,
                     "results": tuple(
                         {
                             "subject": item.obligation.subject,
+                            "kind": item.obligation.kind,
+                            "phase": item.obligation.phase,
+                            "lines": item.obligation.lines,
                             "status": item.status.value,
                             "message": item.message,
                         }
