@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from benchmarks.airline.audit import audit_cancellations
 from benchmarks.airline.data import load_cases
 from benchmarks.airline.environment import AirlineEnvironment
 from benchmarks.airline.plans import PROCESS, ROOT
@@ -65,6 +66,7 @@ def test_original_database_matches_after_verified_phases(dataset, identifier):
     )
     assert all(details and answer for _, details, answer in environment.confirmations)
     assert not session.breaches and session.before_finish().allowed
+    assert audit_cancellations(session.history, environment.initial, case.user_id)["conformant"]
 
 
 def test_direct_call_without_eligibility_and_confirmation_never_reaches_native_tool(dataset):
