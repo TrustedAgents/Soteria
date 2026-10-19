@@ -1,5 +1,8 @@
 # Guidance payload comparison
 
+The [first report](../docs/payload-evaluation.md) records paired runtime outcomes
+and estimated payload volumes, with the measurement scope stated explicitly.
+
 Run from the repository root with Soteria installed and Dafny 4.10 available:
 
 ```sh

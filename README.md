@@ -70,6 +70,10 @@ replans, honors runtime blocks, and checks completion without an extra model cal
 `soteria.telemetry.summarize` reports total tokens per conformant completion across
 all attempts, including failures, and keeps estimates separate from reported usage.
 
+The [controlled payload comparison](docs/payload-evaluation.md) records compact
+and full-context exchanges under identical scripted task attempts. It measures
+estimated payload volume; it does not claim real-model cost or quality improvements.
+
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:
 
