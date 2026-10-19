@@ -54,14 +54,24 @@ type Value = None | bool | int | str | tuple[Value, ...] | FrozenMap
 
 def freeze(value: object) -> Value:
     """Copy external values into the supported, deeply immutable representation."""
+    return _freeze(value, set())
+
+
+def _freeze(value: object, active: set[int]) -> Value:
     if value is None or type(value) in (bool, int, str):
         return value
     if isinstance(value, FrozenMap):
         return value
-    if isinstance(value, Mapping):
-        return FrozenMap(tuple(value.items()))
-    if type(value) in (tuple, list):
-        return tuple(freeze(item) for item in value)
+    if isinstance(value, Mapping) or type(value) in (tuple, list):
+        if id(value) in active:
+            raise UnsupportedValue("Cyclic values are not supported")
+        active.add(id(value))
+        try:
+            if isinstance(value, Mapping):
+                return FrozenMap(tuple((key, _freeze(item, active)) for key, item in value.items()))
+            return tuple(_freeze(item, active) for item in value)
+        finally:
+            active.remove(id(value))
     raise UnsupportedValue(f"Unsupported value type: {type(value).__name__}")
 
 

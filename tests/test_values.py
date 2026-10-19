@@ -94,3 +94,18 @@ def test_schema_does_not_retain_mutable_field_pairs():
 def test_serializer_cannot_bypass_value_validation():
     with pytest.raises(UnsupportedValue):
         dumps(1.5)
+
+
+def test_cycles_are_reported_as_unsupported_values():
+    record = {}
+    sequence = [record]
+    record["back"] = sequence
+    with pytest.raises(UnsupportedValue, match="Cyclic"):
+        freeze(record)
+
+
+def test_shared_but_acyclic_host_values_are_copied():
+    shared = [1, 2]
+    value = freeze({"a": shared, "b": shared})
+    shared.clear()
+    assert value == freeze({"a": [1, 2], "b": [1, 2]})
