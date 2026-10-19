@@ -77,7 +77,19 @@ def test_safe_overlapping_choices_are_universal(runner):
         ),
         ChoiceMode.NONDETERMINISTIC,
     )
-    program = generate_plan(snapshot(), value, TASK.id, {})
+    policy = Policy(
+        "app.branch_logs",
+        "Each branch uses its own complete log",
+        (
+            Specification(
+                "app.branch_logs.spec",
+                Quantifier(
+                    QuantifierKind.ALL, "row", Field(Variable("attempts"), SAFE.id), literal(True)
+                ),
+            ),
+        ),
+    )
+    program = generate_plan(snapshot((policy,)), value, TASK.id, {})
     report = runner.verify(program)
     assert report.proved, report.diagnostics
     assert program.assumptions[0].subject == SAFE.id

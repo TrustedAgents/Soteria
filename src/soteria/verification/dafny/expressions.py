@@ -129,32 +129,68 @@ class ExpressionEncoder:
         )
 
     def encode(
-        self, expr: Expr, schema: Mapping[str, Type], names: Mapping[str, str]
+        self,
+        expr: Expr,
+        schema: Mapping[str, Type],
+        names: Mapping[str, str],
+        *,
+        sequence_lengths: Mapping[Expr, int] | None = None,
     ) -> EncodedExpression:
         try:
             infer_type(expr, schema)
-            return self._encode(expr, schema, names)
+            self._terms = 0
+            return self._encode(expr, schema, names, sequence_lengths or {})
         except (TypeError, KeyError) as exc:
             raise TranslationError(str(exc)) from exc
 
-    def _encode(self, expr, schema, names) -> EncodedExpression:
+    def _encode(self, expr, schema, names, lengths) -> EncodedExpression:
+        self._terms += 1
+        if self._terms > 4096:
+            raise TranslationError("Expression expansion limit exceeded")
         if isinstance(expr, Literal):
             return EncodedExpression(self.value(expr.value, expr.type))
         if isinstance(expr, Variable):
             return EncodedExpression(names[expr.name])
         if isinstance(expr, Field):
-            record = self._encode(expr.record, schema, names)
+            record = self._encode(expr.record, schema, names, lengths)
             return EncodedExpression(
                 self.field(record.text, infer_type(expr.record, schema), expr.name), record.defined
             )
         if isinstance(expr, Quantifier):
-            source = self._encode(expr.source, schema, names)
+            source = self._encode(expr.source, schema, names, lengths)
+            if expr.source in lengths:
+                size = lengths[expr.source]
+                if type(size) is not int or size < 0 or size > 4096:
+                    raise TranslationError("Invalid or excessive finite quantifier expansion")
+                predicates = tuple(
+                    self._encode(
+                        expr.predicate,
+                        {**schema, expr.variable: infer_type(expr.source, schema).element},
+                        {**names, expr.variable: f"({source.text})[{index}]"},
+                        lengths,
+                    )
+                    for index in range(size)
+                )
+                universal = expr.kind == QuantifierKind.ALL
+                relation = " && " if universal else " || "
+                text = relation.join(f"({part.text})" for part in predicates) or (
+                    "true" if universal else "false"
+                )
+                defined = conjunction(
+                    [
+                        source.defined,
+                        f"|{source.text}| == {size}",
+                        *(part.defined for part in predicates),
+                    ]
+                )
+                return EncodedExpression(text, defined)
             index = f"q{self._counter}"
             self._counter += 1
             predicate = self._encode(
                 expr.predicate,
                 {**schema, expr.variable: infer_type(expr.source, schema).element},
                 {**names, expr.variable: f"({source.text})[{index}]"},
+                lengths,
             )
             bounds = f"0 <= {index} < |{source.text}|"
             universal = expr.kind == QuantifierKind.ALL
@@ -179,7 +215,7 @@ class ExpressionEncoder:
             return EncodedExpression(text, defined)
         if not isinstance(expr, Operation):
             raise TranslationError(f"Unsupported expression: {type(expr).__name__}")
-        operands = tuple(self._encode(part, schema, names) for part in expr.operands)
+        operands = tuple(self._encode(part, schema, names, lengths) for part in expr.operands)
         defined = [part.defined for part in operands]
         a = operands[0].text
         op = expr.operator

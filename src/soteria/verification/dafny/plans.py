@@ -15,7 +15,7 @@ from soteria.verification.dafny.expressions import ExpressionEncoder, Translatio
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "1"
+BACKEND_VERSION = "2"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):
@@ -116,13 +116,13 @@ class _PlanEncoder:
         item = self.obligations[key]
         self.obligations[key] = replace(item, lines=item.lines + (len(self.lines),))
 
-    def expression(self, expr, schema, names, key):
-        encoded = self.encoder.encode(expr, schema, names)
+    def expression(self, expr, schema, names, key, lengths=None):
+        encoded = self.encoder.encode(expr, schema, names, sequence_lengths=lengths)
         self.assertion(encoded.defined, key)
         return encoded.text
 
-    def condition(self, expr, schema, names, key):
-        self.assertion(self.expression(expr, schema, names, key), key)
+    def condition(self, expr, schema, names, key, lengths=None):
+        self.assertion(self.expression(expr, schema, names, key, lengths), key)
 
     def policies_at(self, phase):
         for policy in self.policies:
@@ -133,6 +133,7 @@ class _PlanEncoder:
                         self.trace.schema,
                         self.trace.names,
                         self.obligation("policy", spec.id, phase.value),
+                        self.trace.sequence_lengths,
                     )
 
     def generate(self):
@@ -238,6 +239,13 @@ class _PlanEncoder:
         self.line("}")
 
     def transition(self, transition: Transition):
+        counts = self.trace.counts.copy()
+        try:
+            self._transition(transition)
+        finally:
+            self.trace.counts = counts
+
+    def _transition(self, transition: Transition):
         if transition.action is not None:
             self.call(transition)
         for update in transition.updates:

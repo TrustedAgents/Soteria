@@ -186,6 +186,13 @@ The proof is for concrete task inputs and initial history; arbitrary deviations
 and tool termination are outside its claim. Runtime checks still apply to every
 actual action and can block execution despite a conditional static proof.
 
+Quantifiers over trace logs of known length are expanded over every row. The
+translator asserts the actual length before using this specialization; incorrect
+length hints cannot hide omitted rows. Lengths are maintained separately for each
+control-flow alternative and for attempted versus successful calls. Other finite
+sequences retain quantified Dafny formulas. Expression expansion has an explicit
+4,096-term limit and never truncates a formula to fit.
+
 Every requested specification/phase appears in the manifest. A phase with no
 modeled checkpoint is explicitly described as vacuous; a required finish witness
 for an absent tool is still emitted and fails. An expansion or nesting limit
