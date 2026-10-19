@@ -7,9 +7,10 @@ from soteria.language.decoding import record, sequence
 from soteria.language.encoding import LANGUAGE_VERSION
 from soteria.language.names import require_name
 from soteria.language.values import FrozenMap, dumps, freeze, loads
+from soteria.runtime.decisions import progress_data
 from soteria.runtime.events import event_data, request_data
 
-CHECKPOINT_FORMAT = "soteria.session.v1"
+CHECKPOINT_FORMAT = "soteria.session.v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +62,8 @@ def _configuration_data(config):
         "bindings": config.bindings,
         "observations": config.observations,
         "path": tuple(
-            {"transition": step.transition, "call": step.call_id} for step in config.path
+            {"transition": step.transition, "call": step.call_id, "decision": step.decision_id}
+            for step in config.path
         ),
     }
 
@@ -93,7 +95,7 @@ def session_state_data(session):
                 "deferred": tuple(
                     {
                         "configuration": _configuration_data(item.configuration),
-                        "events": tuple(event_data(event) for event in item.events),
+                        "events": tuple(progress_data(event) for event in item.events),
                     }
                     for item in frontier.deferred
                 ),

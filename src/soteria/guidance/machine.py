@@ -9,9 +9,16 @@ from types import MappingProxyType
 from soteria.interfaces.tools import ToolDefinition
 from soteria.language.expressions import Expr, dependencies, evaluate
 from soteria.language.names import require_name
-from soteria.language.plans import PlanDefinition, Terminal, Transition, evaluate_guards
+from soteria.language.plans import (
+    Call,
+    Decide,
+    PlanDefinition,
+    Terminal,
+    Transition,
+    evaluate_guards,
+)
 from soteria.language.types import conforms
-from soteria.language.validation import validate_plan
+from soteria.language.validation import validate_decisions, validate_plan
 from soteria.language.values import FrozenMap, Value, freeze, value_equal, value_key
 
 
@@ -25,11 +32,16 @@ class TrackingError(ValueError):
 class Step:
     transition: str
     call_id: str | None = None
+    decision_id: str | None = None
 
     def __post_init__(self) -> None:
         require_name(self.transition)
         if self.call_id is not None:
             require_name(self.call_id)
+        if self.decision_id is not None:
+            require_name(self.decision_id)
+        if self.call_id is not None and self.decision_id is not None:
+            raise ValueError("A step cannot be both a tool call and a decision")
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +93,7 @@ class PlanMachine:
         analysis = validate_plan(plan, tools)
         self.plan = plan
         self.tools = MappingProxyType(dict(tools))
+        self.decisions = MappingProxyType(validate_decisions((plan,)))
         self.schema = MappingProxyType(dict(analysis.schema))
         self.states = MappingProxyType({state.id: state for state in plan.states})
         self.transitions = MappingProxyType(
@@ -153,6 +166,27 @@ class PlanMachine:
         args = freeze(arguments)
         if tool is None or not conforms(args, tool.parameters):
             raise TrackingError("call_schema", f"Unknown tool or invalid arguments: {tool_id}")
+        return self._match(frontier, tool_id, args, Call)
+
+    def match_decision(self, frontier, binding) -> Matches:
+        spec = self.decisions.get(binding.decision)
+        if (
+            spec is None
+            or not conforms(binding.arguments, spec.parameters)
+            or not conforms(binding.result, spec.result)
+        ):
+            raise TrackingError("decision_schema", "Unknown decision or invalid inputs/output")
+        schema = {"args": spec.parameters, "result": spec.result}
+        scope = {"args": binding.arguments, "result": binding.result}
+        for expr in (spec.contract.requires, spec.contract.ensures):
+            check = evaluate(expr, scope, schema)
+            if not check.is_true:
+                raise TrackingError(
+                    "decision_contract", check.error or "Decision conditions are not satisfied"
+                )
+        return self._match(frontier, binding.decision, binding.arguments, Decide)
+
+    def _match(self, frontier, identifier, args, action_type):
         candidates = []
         unresolved: dict[tuple, Configuration] = {}
         for config in frontier:
@@ -175,7 +209,11 @@ class PlanMachine:
                                 raise
                             unresolved[config.key] = config
                     continue
-                if action.tool != tool_id:
+                if not isinstance(action, action_type):
+                    continue
+                if (
+                    action.tool if isinstance(action, Call) else action.specification.id
+                ) != identifier:
                     continue
                 values = {
                     arg.name: evaluate(arg.value, config.bindings, self.schema)
@@ -212,6 +250,16 @@ class PlanMachine:
                     "tool_contract", check.error or "Tool contract is not satisfied"
                 )
         return self._successor(candidate.configuration, transition, value, call_id)
+
+    def advance_decision(self, candidate, binding):
+        if candidate not in self.match_decision((candidate.configuration,), binding).candidates:
+            raise TrackingError("decision_alignment", "Decision does not match this candidate")
+        return self._successor(
+            candidate.configuration,
+            self.transitions[candidate.transition],
+            binding.result,
+            decision_id=binding.id,
+        )
 
     def accepted(self, config: Configuration) -> Value:
         state = self.states[config.state]
@@ -281,12 +329,23 @@ class PlanMachine:
         transition: Transition,
         result: Value = None,
         call_id: str | None = None,
+        decision_id: str | None = None,
     ) -> Configuration:
         values = dict(config.bindings)
         observations = dict(config.observations)
         if transition.action is not None and transition.action.bind is not None:
             values[transition.action.bind] = result
-            observations[transition.action.bind] = (call_id,)
+            if decision_id is None:
+                observations[transition.action.bind] = (call_id,)
+            else:
+                inputs = set().union(
+                    *(dependencies(arg.value) for arg in transition.action.arguments)
+                )
+                observations[transition.action.bind] = tuple(
+                    sorted(
+                        {source for name in inputs for source in config.observations.get(name, ())}
+                    )
+                )
         for update in transition.updates:
             value = self._value(update.value, FrozenMap(tuple(values.items())))
             sources = set().union(
@@ -302,5 +361,5 @@ class PlanMachine:
             transition.target,
             FrozenMap(tuple(values.items())),
             FrozenMap(tuple(observations.items())),
-            config.path + (Step(transition.id, call_id),),
+            config.path + (Step(transition.id, call_id, decision_id),),
         )

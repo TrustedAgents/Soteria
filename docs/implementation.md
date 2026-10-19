@@ -23,6 +23,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.
 - [x] Pure frontier expansion, matching, result bindings, and observation invalidation.
 - [x] Transactional frontier events, duplicate callbacks, deviations, and explicit tracking coverage.
+- [x] Validated decision progress with all matching alternatives, deduplication, and input freshness.
 - [x] Independent whole-path oracle for flat-plan tracking (3,000 generated trace prefixes).
 - [x] Immutable call events, explicit outcomes, and typed finite trace views.
 - [x] Phase-specific runtime policy and contract checks with explicit coverage statuses.

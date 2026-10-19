@@ -8,6 +8,7 @@ from enum import Enum
 from soteria.guidance.machine import Configuration, Matches, PlanMachine, TrackingError
 from soteria.language.plans import Terminal
 from soteria.language.values import Value, fingerprint
+from soteria.runtime.decisions import DecisionBinding, decision_binding_data
 from soteria.runtime.events import Alignment, CallEvent, CallRequest, OutcomeStatus, event_data
 
 
@@ -20,7 +21,7 @@ class TrackingCoverage(str, Enum):
 @dataclass(frozen=True, slots=True)
 class DeferredAlignment:
     configuration: Configuration
-    events: tuple[CallEvent, ...]
+    events: tuple[CallEvent | DecisionBinding, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +65,7 @@ class FrontierTracker:
         self.machine = machine
         self._history: list[CallEvent] = []
         self._seen: dict[str, str] = {}
+        self._seen_decisions: dict[str, str] = {}
         self._observation_resources: dict[str, tuple[str, ...]] = {}
         for event in history:
             self._record(event)
@@ -155,6 +157,49 @@ class FrontierTracker:
 
     def acceptances(self) -> tuple[Acceptance, ...]:
         return self.completion().witnesses
+
+    def record_decision(self, binding: DecisionBinding) -> FrontierState:
+        """Reject invalid values transactionally; advance every established match."""
+        if not isinstance(binding, DecisionBinding):
+            raise TypeError("Expected an explicit DecisionBinding")
+        digest = fingerprint(decision_binding_data(binding))
+        if binding.id in self._seen_decisions:
+            if self._seen_decisions[binding.id] != digest:
+                raise TrackingError(
+                    "conflicting_decision", "Decision ID was already recorded with different data"
+                )
+            return self.state
+        if self.state.coverage != TrackingCoverage.EXACT:
+            raise TrackingError("coverage", "Decision requires exact frontier coverage")
+        matches = self.machine.match_decision(self.state.configurations, binding)
+        if not matches.candidates:
+            raise TrackingError("decision_alignment", "No enabled decision matches these arguments")
+        self._seen_decisions[binding.id] = digest
+        try:
+            frontier = self.machine.close(
+                tuple(
+                    self.machine.advance_decision(candidate, binding)
+                    for candidate in matches.candidates
+                )
+            )
+            deferred = tuple(
+                replace(item, events=item.events + (binding,)) for item in self.state.deferred
+            ) + tuple(DeferredAlignment(config, (binding,)) for config in matches.unresolved)
+            if len(frontier) + len(deferred) > self.machine.limit:
+                raise TrackingError(
+                    "limit", "Confirmed and unresolved configurations exceeded the frontier limit"
+                )
+            self.state = FrontierState(self.state.revision + 1, frontier, deferred)
+        except Exception as exc:
+            self.state = replace(
+                self.state,
+                revision=self.state.revision + 1,
+                coverage=TrackingCoverage.INCOMPLETE
+                if isinstance(exc, TrackingError) and exc.code == "limit"
+                else TrackingCoverage.ERROR,
+                issue=f"{type(exc).__name__}: {exc}",
+            )
+        return self.state
 
     def completion(self) -> CompletionCandidates:
         if self.state.coverage != TrackingCoverage.EXACT:

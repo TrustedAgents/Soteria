@@ -6,6 +6,7 @@ from soteria.language.expressions import Operation, Operator, Record, Variable, 
 from soteria.language.plans import (
     Binding,
     Call,
+    Decide,
     ForEach,
     Invoke,
     PlanDefinition,
@@ -18,7 +19,7 @@ from soteria.language.types import Primitive, RecordType, SequenceType
 from soteria.language.validation import validate_library, validate_plan
 from soteria.language.values import freeze
 
-COMPILER_VERSION = "2"
+COMPILER_VERSION = "3"
 
 
 class CompilationError(ValueError):
@@ -247,14 +248,14 @@ class _Compiler:
                         plan, state.id, transition, environment, invocation, target, updates
                     )
                     action, updates = None, ()
-                elif isinstance(action, Call):
-                    action = Call(
-                        action.tool,
-                        tuple(
+                elif isinstance(action, (Call, Decide)):
+                    action = replace(
+                        action,
+                        arguments=tuple(
                             Binding(item.name, self.expr(item.value, environment))
                             for item in action.arguments
                         ),
-                        None if action.bind is None else environment[action.bind],
+                        bind=None if action.bind is None else environment[action.bind],
                     )
                 edges.append(Transition(edge_id, target, guard, action, updates))
             self.add(
