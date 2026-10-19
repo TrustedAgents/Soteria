@@ -6,6 +6,8 @@ from soteria.language.plans import (
     Binding,
     Call,
     ChoiceMode,
+    Decide,
+    DecisionSpec,
     ForEach,
     Invoke,
     PlanContract,
@@ -24,6 +26,40 @@ def _bindings(items: tuple[Binding, ...]) -> Value:
     )
 
 
+def decision_data(spec: DecisionSpec) -> Value:
+    return freeze(
+        {
+            "id": spec.id,
+            "parameters": type_data(spec.parameters),
+            "result": type_data(spec.result),
+            "requires": expression_data(spec.contract.requires),
+            "ensures": expression_data(spec.contract.ensures),
+            "description": spec.description,
+        }
+    )
+
+
+def _action_data(action):
+    if action is None:
+        return None
+    common = {"arguments": _bindings(action.arguments), "bind": action.bind}
+    if isinstance(action, Call):
+        return {**common, "kind": "call", "tool": action.tool}
+    if isinstance(action, Decide):
+        return {**common, "kind": "decide", "specification": decision_data(action.specification)}
+    if isinstance(action, ForEach):
+        return {
+            **common,
+            "kind": "foreach",
+            "plan": action.plan,
+            "collection": expression_data(action.collection),
+            "item": action.item,
+            "index": action.index,
+            "max_items": action.max_items,
+        }
+    return {**common, "kind": "invoke", "plan": action.plan}
+
+
 def plan_data(plan: PlanDefinition) -> Value:
     states = []
     for state in plan.states:
@@ -36,32 +72,7 @@ def plan_data(plan: PlanDefinition) -> Value:
                     "target": transition.target,
                     "guard": expression_data(transition.guard),
                     "updates": _bindings(transition.updates),
-                    "action": None
-                    if action is None
-                    else {
-                        "kind": "call"
-                        if isinstance(action, Call)
-                        else "foreach"
-                        if isinstance(action, ForEach)
-                        else "invoke",
-                        **(
-                            {"tool": action.tool}
-                            if isinstance(action, Call)
-                            else {"plan": action.plan}
-                        ),
-                        "arguments": _bindings(action.arguments),
-                        "bind": action.bind,
-                        **(
-                            {
-                                "collection": expression_data(action.collection),
-                                "item": action.item,
-                                "index": action.index,
-                                "max_items": action.max_items,
-                            }
-                            if isinstance(action, ForEach)
-                            else {}
-                        ),
-                    },
+                    "action": _action_data(action),
                 }
             )
         states.append(
@@ -110,6 +121,23 @@ def _action_from_data(value):
     if kind == "invoke":
         record(value, "kind plan arguments bind", "invocation")
         return Invoke(value["plan"], _bindings_from_data(value["arguments"]), value["bind"])
+    if kind == "decide":
+        record(value, "kind specification arguments bind", "decision")
+        spec = record(
+            value["specification"],
+            "id parameters result requires ensures description",
+            "decision specification",
+        )
+        definition = DecisionSpec(
+            spec["id"],
+            type_from_data(spec["parameters"]),
+            type_from_data(spec["result"]),
+            PlanContract(
+                expression_from_data(spec["requires"]), expression_from_data(spec["ensures"])
+            ),
+            spec["description"],
+        )
+        return Decide(definition, _bindings_from_data(value["arguments"]), value["bind"])
     if kind == "foreach":
         record(value, "kind plan arguments bind collection item index max_items", "iteration")
         return ForEach(

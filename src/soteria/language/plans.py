@@ -101,18 +101,31 @@ class ForEach:
 
 
 @dataclass(frozen=True, slots=True)
+class Decide:
+    specification: DecisionSpec
+    arguments: tuple[Binding, ...] = ()
+    bind: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.specification, DecisionSpec):
+            raise TypeError("Decisions require an explicit typed specification")
+        normalized = Invoke(self.specification.id, self.arguments, self.bind)
+        object.__setattr__(self, "arguments", normalized.arguments)
+
+
+@dataclass(frozen=True, slots=True)
 class Transition:
     id: str
     target: str
     guard: Expr = field(default_factory=lambda: literal(True))
-    action: Call | Invoke | ForEach | None = None
+    action: Call | Invoke | ForEach | Decide | None = None
     updates: tuple[Binding, ...] = ()
 
     def __post_init__(self) -> None:
         require_name(self.id)
         require_name(self.target)
         require_expr(self.guard)
-        if self.action is not None and not isinstance(self.action, (Call, Invoke, ForEach)):
+        if self.action is not None and not isinstance(self.action, (Call, Invoke, ForEach, Decide)):
             raise TypeError("Unsupported plan action")
         updates = tuple(self.updates)
         if any(not isinstance(update, Binding) for update in updates):
@@ -155,6 +168,31 @@ class State:
 class PlanContract:
     requires: Expr = field(default_factory=lambda: literal(True))
     ensures: Expr = field(default_factory=lambda: literal(True))
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionSpec:
+    """Plan-owned opaque computation; only its checked output guarantees are trusted."""
+
+    id: str
+    parameters: RecordType
+    result: Type
+    contract: PlanContract = field(default_factory=PlanContract)
+    description: str = ""
+
+    def __post_init__(self):
+        require_id(self.id)
+        if not isinstance(self.parameters, RecordType):
+            raise TypeError("Decision parameters must form a record")
+        require_type(self.result)
+        if not isinstance(self.contract, PlanContract) or type(self.description) is not str:
+            raise TypeError("Decision contract and description must use public types")
+        for expr, schema in (
+            (self.contract.requires, {"args": self.parameters}),
+            (self.contract.ensures, {"args": self.parameters, "result": self.result}),
+        ):
+            if infer_type(expr, schema) != Primitive.BOOL:
+                raise TypeError("Decision contract conditions must be boolean")
 
 
 @dataclass(frozen=True, slots=True)

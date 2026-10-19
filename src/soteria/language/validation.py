@@ -8,7 +8,15 @@ from graphlib import CycleError, TopologicalSorter
 
 from soteria.interfaces.tools import ToolDefinition
 from soteria.language.expressions import Expr, dependencies, infer_type
-from soteria.language.plans import Call, ForEach, Invoke, PlanDefinition, Terminal
+from soteria.language.plans import (
+    Call,
+    Decide,
+    DecisionSpec,
+    ForEach,
+    Invoke,
+    PlanDefinition,
+    Terminal,
+)
 from soteria.language.types import Primitive, SequenceType, Type
 
 
@@ -46,6 +54,7 @@ def validate_plan(
     """
     diagnostics: list[Diagnostic] = []
     plans = {} if plans is None else plans
+    validate_decisions((plan,))
 
     def error(code: str, message: str, state: str = "", transition: str = "") -> None:
         diagnostics.append(Diagnostic(code, message, state, transition))
@@ -165,6 +174,13 @@ def validate_plan(
                         ToolDefinition,
                     )
                     kind = "tool"
+                elif isinstance(action, Decide):
+                    definition, identifier, expected = (
+                        action.specification,
+                        action.specification.id,
+                        DecisionSpec,
+                    )
+                    kind = "decision"
                 else:
                     definition, identifier, expected = (
                         plans.get(action.plan),
@@ -237,6 +253,7 @@ def validate_library(
                 (Diagnostic("plan_identity", "Library IDs must match their definitions"),)
             )
         validate_plan(plan, tools, plans)
+    validate_decisions(plans.values())
     dependencies = {
         identifier: tuple(
             sorted(
@@ -256,3 +273,25 @@ def validate_library(
         raise PlanValidationError(
             (Diagnostic("recursive_subplan", "Subplan dependencies must be acyclic"),)
         ) from exc
+
+
+def validate_decisions(plans):
+    definitions = {}
+    for plan in plans:
+        for state in plan.states:
+            for edge in state.transitions:
+                if isinstance(edge.action, Decide):
+                    spec = edge.action.specification
+                    if spec.id in definitions and definitions[spec.id] != spec:
+                        raise PlanValidationError(
+                            (
+                                Diagnostic(
+                                    "decision_identity",
+                                    f"Conflicting decision specifications: {spec.id}",
+                                    state.id,
+                                    edge.id,
+                                ),
+                            )
+                        )
+                    definitions[spec.id] = spec
+    return definitions

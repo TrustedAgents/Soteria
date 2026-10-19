@@ -12,6 +12,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Independent ToolCatalog, PlanLibrary, PolicySet, and TaskType declarations.
 - [x] Frozen extension composition, applicability checks, and configuration fingerprints.
 - [x] Immutable plan representation and explicit nondeterministic choice.
+- [x] Plan-owned decision specifications with typed inputs, outputs, and checked conditions.
 - [x] Plan graph, type, and variable-availability validation.
 - [x] Typed subplan invocations and acyclic cross-library dependency validation.
 - [x] Scoped subplan compilation with invocation contracts and preserved original arguments.
