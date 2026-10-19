@@ -15,7 +15,7 @@ from soteria.language.names import require_id, require_name
 from soteria.language.plan_encoding import plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import Primitive, TypeDefinition, type_data
-from soteria.language.validation import validate_plan
+from soteria.language.validation import validate_library
 from soteria.language.values import Value, fingerprint, freeze
 
 
@@ -146,8 +146,7 @@ def load_configuration(
         raise ConfigurationError("At least one task type is required")
 
     tool_map = definitions["tools"]
-    for plan in definitions["plans"].values():
-        validate_plan(plan, tool_map)
+    validate_library(definitions["plans"], tool_map)
     for policy in definitions["policies"].values():
         unknown = set(policy.task_types) - definitions["tasks"].keys()
         if unknown:

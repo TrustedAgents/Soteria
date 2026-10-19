@@ -298,3 +298,10 @@ Scoped expression substitution replaces free variables simultaneously and rename
 quantifier binders to avoid capturing inserted variables or shadowing the caller's
 schema. This supports passing computed argument records between plan scopes while
 preserving the meaning of predicates and leaving source definitions immutable.
+
+`Invoke` names a registered subplan separately from a tool call. Structural checks
+validate its arguments and return binding against the declared plan signature.
+Libraries may depend on one another, but recursive dependency cycles are rejected
+before execution. Registration remains a declaration, not a proof of the subplan's
+contract. Hierarchical execution additionally requires scoped compilation and
+contract checks at invocation boundaries.

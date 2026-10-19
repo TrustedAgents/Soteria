@@ -1,7 +1,7 @@
 """Canonical plan identity independent of provider objects and solver state."""
 
 from soteria.language.encoding import LANGUAGE_VERSION, expression_data
-from soteria.language.plans import Binding, PlanDefinition
+from soteria.language.plans import Binding, Call, PlanDefinition
 from soteria.language.types import type_data
 from soteria.language.values import Value, freeze
 
@@ -27,8 +27,12 @@ def plan_data(plan: PlanDefinition) -> Value:
                     "action": None
                     if action is None
                     else {
-                        "kind": "call",
-                        "tool": action.tool,
+                        "kind": "call" if isinstance(action, Call) else "invoke",
+                        **(
+                            {"tool": action.tool}
+                            if isinstance(action, Call)
+                            else {"plan": action.plan}
+                        ),
                         "arguments": _bindings(action.arguments),
                         "bind": action.bind,
                     },

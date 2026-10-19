@@ -58,18 +58,36 @@ class Call:
 
 
 @dataclass(frozen=True, slots=True)
+class Invoke:
+    plan: str
+    arguments: tuple[Binding, ...] = ()
+    bind: str | None = None
+
+    def __post_init__(self):
+        require_id(self.plan)
+        arguments = tuple(self.arguments)
+        if any(not isinstance(arg, Binding) for arg in arguments):
+            raise TypeError("Subplan arguments must be bindings")
+        if len({arg.name for arg in arguments}) != len(arguments):
+            raise ValueError("Duplicate subplan argument")
+        if self.bind is not None:
+            require_name(self.bind)
+        object.__setattr__(self, "arguments", tuple(sorted(arguments, key=lambda item: item.name)))
+
+
+@dataclass(frozen=True, slots=True)
 class Transition:
     id: str
     target: str
     guard: Expr = field(default_factory=lambda: literal(True))
-    action: Call | None = None
+    action: Call | Invoke | None = None
     updates: tuple[Binding, ...] = ()
 
     def __post_init__(self) -> None:
         require_name(self.id)
         require_name(self.target)
         require_expr(self.guard)
-        if self.action is not None and not isinstance(self.action, Call):
+        if self.action is not None and not isinstance(self.action, (Call, Invoke)):
             raise TypeError("Unsupported plan action")
         updates = tuple(self.updates)
         if any(not isinstance(update, Binding) for update in updates):

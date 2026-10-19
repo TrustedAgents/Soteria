@@ -8,7 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 
 from soteria.interfaces.tools import ToolDefinition
 from soteria.language.expressions import Expr, dependencies, infer_type
-from soteria.language.plans import PlanDefinition, Terminal
+from soteria.language.plans import Call, Invoke, PlanDefinition, Terminal
 from soteria.language.types import Primitive, Type
 
 
@@ -33,7 +33,11 @@ class PlanAnalysis:
     available: tuple[tuple[str, frozenset[str]], ...]
 
 
-def validate_plan(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> PlanAnalysis:
+def validate_plan(
+    plan: PlanDefinition,
+    tools: Mapping[str, ToolDefinition],
+    plans: Mapping[str, PlanDefinition] | None = None,
+) -> PlanAnalysis:
     """Reject invalid graphs, signatures, and uses lacking a definition on every path.
 
     This is structural validity, not a proof of guards, contracts, or policies.
@@ -41,6 +45,7 @@ def validate_plan(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> 
     could establish that a particular guard is infeasible.
     """
     diagnostics: list[Diagnostic] = []
+    plans = {} if plans is None else plans
 
     def error(code: str, message: str, state: str = "", transition: str = "") -> None:
         diagnostics.append(Diagnostic(code, message, state, transition))
@@ -126,16 +131,29 @@ def validate_plan(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> 
             after = defined.copy()
             action = transition.action
             if action is not None:
-                tool = tools.get(action.tool)
-                if not isinstance(tool, ToolDefinition) or tool.id != action.tool:
-                    error("unknown_tool", f"Unknown tool: {action.tool}", name, transition.id)
+                if isinstance(action, Call):
+                    definition, identifier, expected = (
+                        tools.get(action.tool),
+                        action.tool,
+                        ToolDefinition,
+                    )
+                    kind = "tool"
                 else:
-                    parameters = dict(tool.parameters.fields)
+                    definition, identifier, expected = (
+                        plans.get(action.plan),
+                        action.plan,
+                        PlanDefinition,
+                    )
+                    kind = "subplan"
+                if not isinstance(definition, expected) or definition.id != identifier:
+                    error(f"unknown_{kind}", f"Unknown {kind}: {identifier}", name, transition.id)
+                else:
+                    parameters = dict(definition.parameters.fields)
                     arguments = {arg.name: arg.value for arg in action.arguments}
                     if parameters.keys() != arguments.keys():
                         error(
                             "call_signature",
-                            "Tool arguments do not match its schema",
+                            f"{kind.capitalize()} arguments do not match its schema",
                             name,
                             transition.id,
                         )
@@ -149,7 +167,7 @@ def validate_plan(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> 
                                 name,
                                 transition.id,
                             )
-                        elif locals_[action.bind] != tool.result:
+                        elif locals_[action.bind] != definition.result:
                             error(
                                 "type_mismatch",
                                 "Result binding has the wrong type",
@@ -170,3 +188,33 @@ def validate_plan(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> 
     if diagnostics:
         raise PlanValidationError(tuple(diagnostics))
     return PlanAnalysis(order, tuple(sorted(schema.items())), tuple(sorted(available_at.items())))
+
+
+def validate_library(
+    plans: Mapping[str, PlanDefinition], tools: Mapping[str, ToolDefinition]
+) -> tuple[str, ...]:
+    for identifier, plan in plans.items():
+        if not isinstance(plan, PlanDefinition) or plan.id != identifier:
+            raise PlanValidationError(
+                (Diagnostic("plan_identity", "Library IDs must match their definitions"),)
+            )
+        validate_plan(plan, tools, plans)
+    dependencies = {
+        identifier: tuple(
+            sorted(
+                {
+                    transition.action.plan
+                    for state in plan.states
+                    for transition in state.transitions
+                    if isinstance(transition.action, Invoke)
+                }
+            )
+        )
+        for identifier, plan in sorted(plans.items())
+    }
+    try:
+        return tuple(TopologicalSorter(dependencies).static_order())
+    except CycleError as exc:
+        raise PlanValidationError(
+            (Diagnostic("recursive_subplan", "Subplan dependencies must be acyclic"),)
+        ) from exc
