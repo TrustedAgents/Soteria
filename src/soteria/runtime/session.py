@@ -1,0 +1,293 @@
+"""Serialized, mediated sessions shared by local and external tool execution."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import wraps
+from threading import RLock
+from uuid import uuid4
+
+from soteria.guidance.machine import PlanMachine, TrackingError
+from soteria.guidance.tracker import (
+    Acceptance,
+    FrontierState,
+    FrontierTracker,
+    PreparedCall,
+    TrackingCoverage,
+)
+from soteria.interfaces.configuration import ConfigurationSnapshot
+from soteria.interfaces.policies import CheckPhase
+from soteria.language.plans import PlanDefinition
+from soteria.language.types import conforms
+from soteria.language.values import FrozenMap, fingerprint, freeze
+from soteria.runtime.checks import (
+    CheckResult,
+    CheckStatus,
+    check_outcome,
+    check_policies,
+    check_precondition,
+)
+from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome, event_data
+
+
+class SessionError(ValueError):
+    pass
+
+
+def _serialized(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return call
+
+
+@dataclass(frozen=True, slots=True)
+class CallTicket:
+    id: str
+    session_id: str
+    request: CallRequest
+    index: int
+    plan_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class Authorization:
+    ticket: CallTicket | None
+    checks: tuple[CheckResult, ...]
+
+    @property
+    def allowed(self) -> bool:
+        return self.ticket is not None
+
+
+@dataclass(frozen=True, slots=True)
+class CallFeedback:
+    event: CallEvent
+    checks: tuple[CheckResult, ...]
+    frontier: FrontierState
+
+
+@dataclass(frozen=True, slots=True)
+class Completion:
+    plan_accepted: bool
+    policies_satisfied: bool
+    checks: tuple[CheckResult, ...]
+    witness: Acceptance | None
+
+    @property
+    def allowed(self) -> bool:
+        return (
+            self.plan_accepted
+            and self.policies_satisfied
+            and not any(c.blocks for c in self.checks)
+        )
+
+
+class Session:
+    def __init__(
+        self,
+        snapshot: ConfigurationSnapshot,
+        task_type: str,
+        context: object = None,
+        *,
+        frontier_limit: int = 1024,
+    ):
+        if type(frontier_limit) is not int or frontier_limit < 1:
+            raise ValueError("Frontier limit must be a positive integer")
+        self._lock = RLock()
+        self._frontier_limit = frontier_limit
+        self._snapshot = snapshot
+        self._task_type = task_type
+        self._context = freeze({} if context is None else context)
+        task = snapshot.task(task_type)
+        if not conforms(self._context, task.context):
+            raise SessionError("Task context does not match its declared schema")
+        self._id = uuid4().hex
+        self._tools = {tool.id: tool for tool in snapshot.tools}
+        self._history: list[CallEvent] = []
+        self._tracker: FrontierTracker | None = None
+        self._plan_revision = 0
+        self._pending: tuple[CallTicket, PreparedCall] | None = None
+        self._completed: dict[str, tuple[CallTicket, str, CallFeedback]] = {}
+        self._breaches: list[CheckResult] = []
+        self._uncertain: list[CheckResult] = []
+
+    @property
+    def snapshot(self) -> ConfigurationSnapshot:
+        return self._snapshot
+
+    @property
+    def context(self) -> FrozenMap:
+        return self._context
+
+    @property
+    @_serialized
+    def history(self) -> tuple[CallEvent, ...]:
+        return tuple(self._history)
+
+    @property
+    @_serialized
+    def frontier(self) -> FrontierState | None:
+        return None if self._tracker is None else self._tracker.state
+
+    @_serialized
+    def install_unverified_plan(self, plan: PlanDefinition, bindings: object) -> None:
+        """Explicitly admit structurally valid guidance without claiming a static proof.
+
+        Every actual call remains subject to runtime contracts and policies. A
+        later verified-artifact admission API will validate proof fingerprints.
+        """
+        if self._pending is not None:
+            raise SessionError("Cannot replace a plan while a call is pending")
+        tracker = FrontierTracker(
+            PlanMachine(plan, self._tools, limit=self._frontier_limit),
+            bindings,
+            history=self.history,
+        )
+        self._tracker = tracker
+        self._plan_revision += 1
+
+    @_serialized
+    def before_call(self, request: CallRequest) -> Authorization:
+        if not isinstance(request, CallRequest):
+            raise TypeError("Expected a CallRequest")
+        checks = []
+        if self._pending is not None:
+            checks.append(
+                CheckResult("session.pending", CheckStatus.PENDING, "A call is already pending")
+            )
+        if self._tracker is None:
+            checks.append(
+                CheckResult(
+                    "plan.missing", CheckStatus.UNCHECKABLE, "Install a plan before dispatch"
+                )
+            )
+        elif self._tracker.state.coverage != TrackingCoverage.EXACT:
+            checks.append(
+                CheckResult("plan.tracking", CheckStatus.UNCHECKABLE, self._tracker.state.issue)
+            )
+        if any(event.request.id == request.id for event in self._history):
+            checks.append(
+                CheckResult("call.duplicate", CheckStatus.ERROR, "Call ID was already executed")
+            )
+        checks.extend(self._breaches)
+        tool = self._tools.get(request.tool)
+        if tool is None:
+            checks.append(CheckResult("call.tool", CheckStatus.ERROR, "Tool is not registered"))
+        else:
+            checks.append(check_precondition(tool, request.arguments))
+            if tool.effects.writes:
+                checks.extend(self._uncertain)
+        if any(check.blocks for check in checks):
+            return Authorization(None, tuple(checks))
+        checks.extend(
+            check_policies(
+                self._snapshot,
+                self._task_type,
+                self._context,
+                self.history,
+                CheckPhase.BEFORE_CALL,
+                pending=request,
+            )
+        )
+        if any(check.blocks for check in checks):
+            return Authorization(None, tuple(checks))
+        try:
+            prepared = self._tracker.prepare(request)
+        except TrackingError as exc:
+            return Authorization(
+                None, tuple(checks) + (CheckResult("plan.alignment", CheckStatus.ERROR, str(exc)),)
+            )
+        ticket = CallTicket(
+            uuid4().hex, self._id, request, len(self._history) + 1, self._plan_revision
+        )
+        self._pending = ticket, prepared
+        return Authorization(ticket, tuple(checks))
+
+    @_serialized
+    def after_call(self, ticket: CallTicket, outcome: ToolOutcome) -> CallFeedback:
+        if not isinstance(ticket, CallTicket) or not isinstance(outcome, ToolOutcome):
+            raise TypeError("Expected a CallTicket and ToolOutcome")
+        event = CallEvent(ticket.index, ticket.request, outcome)
+        digest = fingerprint(event_data(event))
+        previous = self._completed.get(ticket.id)
+        if previous is not None:
+            if previous[0] != ticket or previous[1] != digest:
+                raise SessionError("Conflicting duplicate callback")
+            return previous[2]
+        if self._pending is None or ticket != self._pending[0] or ticket.session_id != self._id:
+            raise SessionError("Unknown or mismatched call ticket")
+        _, prepared = self._pending
+        self._history.append(event)
+        tool = self._tools[ticket.request.tool]
+        checks: list[CheckResult] = []
+        breaches: list[CheckResult] = []
+        try:
+            checks.extend(check_outcome(tool, ticket.request.arguments, outcome))
+            checks.extend(
+                check_policies(
+                    self._snapshot,
+                    self._task_type,
+                    self._context,
+                    self.history,
+                    CheckPhase.AFTER_CALL,
+                )
+            )
+            breaches.extend(check for check in checks if check.blocks)
+            self._tracker.commit(prepared, event)
+            if self._tracker.state.coverage != TrackingCoverage.EXACT:
+                checks.append(
+                    CheckResult("plan.tracking", CheckStatus.ERROR, self._tracker.state.issue)
+                )
+        except Exception as exc:
+            failure = CheckResult(
+                "session.processing", CheckStatus.ERROR, f"{type(exc).__name__}: {exc}"
+            )
+            checks.append(failure)
+            breaches.append(failure)
+        finally:
+            self._pending = None
+        self._breaches.extend(breaches)
+        if outcome.status == OutcomeStatus.UNCERTAIN and tool.effects.writes:
+            uncertainty = CheckResult(
+                f"{ticket.request.id}.effects",
+                CheckStatus.UNCHECKABLE,
+                "Effects are uncertain; further writes and completion require reconciliation",
+            )
+            self._uncertain.append(uncertainty)
+            checks.append(uncertainty)
+        feedback = CallFeedback(event, tuple(checks), self._tracker.state)
+        self._completed[ticket.id] = ticket, digest, feedback
+        return feedback
+
+    @_serialized
+    def before_finish(self) -> Completion:
+        checks = list(self._breaches) + list(self._uncertain)
+        if self._pending is not None:
+            checks.append(
+                CheckResult("session.pending", CheckStatus.PENDING, "A tool outcome is pending")
+            )
+        checks.extend(
+            check_policies(
+                self._snapshot, self._task_type, self._context, self.history, CheckPhase.FINISH
+            )
+        )
+        policies_satisfied = not any(check.blocks for check in checks)
+        candidates = None if self._tracker is None else self._tracker.completion()
+        witness = (
+            candidates.witnesses[0] if candidates is not None and candidates.witnesses else None
+        )
+        if witness is None:
+            detail = (
+                "; ".join(candidates.issues) if candidates is not None else "No plan is installed"
+            )
+            checks.append(
+                CheckResult(
+                    "plan.acceptance",
+                    CheckStatus.PENDING,
+                    detail or "No accepting execution is established",
+                )
+            )
+        return Completion(witness is not None, policies_satisfied, tuple(checks), witness)

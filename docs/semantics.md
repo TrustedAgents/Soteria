@@ -134,3 +134,19 @@ schemas are checked even when contracts are constant true. Every applicable
 formula is reevaluated at each declared phase: passing a before-call check never
 removes a required result check. A failed tool call activates no successful-return
 postcondition, but its attempt still participates in policy checks.
+
+Sessions serialize authorization and callback processing, including calls from
+multiple host threads. A ticket binds a session, exact request, history position,
+and plan revision. Only one call may be pending; plan replacement waits for its
+outcome. Duplicate callbacks return the original feedback and cannot append history
+or advance again. Contract and policy violations observed after execution remain
+visible across plan replacement. A tracking limit can be recovered by installing
+new guidance without erasing actual history or policy breaches. Uncertain writes
+block further writes and completion while allowing policy-permitted read-only
+inspection. There is no automatic retry of uncertain writes.
+
+The current `install_unverified_plan` API explicitly admits structurally checked
+guidance with runtime enforcement. It makes no static proof claim. Verified
+artifact admission will be added with the Dafny backend. Completion reports plan
+acceptance separately from policy satisfaction and denies completion while a call
+is pending, a required check is unresolved, or an actual violation remains.
