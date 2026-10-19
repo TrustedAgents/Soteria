@@ -17,6 +17,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Scoped subplan compilation with invocation contracts and preserved original arguments.
 - [x] Finite iteration declarations with scoped occurrence bindings and explicit bounds.
 - [x] Shared finite iteration compilation, distinct duplicate occurrences, and whole-collection bounds.
+- [x] Dafny and session integration for finite iteration, including bound violations.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.
 - [x] Pure frontier expansion, matching, result bindings, and observation invalidation.
 - [x] Transactional frontier events, duplicate callbacks, deviations, and explicit tracking coverage.
