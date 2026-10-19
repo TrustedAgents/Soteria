@@ -23,6 +23,14 @@ in the input messages; the top-level `instructions` field alone was rejected in
 the initial live run.
 [OpenAI structured output guide](https://developers.openai.com/api/docs/guides/structured-outputs)
 
+Responses can contain several assistant messages. The adapter decodes final
+messages separately, ignores explicitly marked commentary, and coalesces repeated
+identical commands into one decision. Conflicting commands, absent final messages,
+refusals, and incomplete messages fail without execution. Equality preserves
+distinct JSON booleans and integers. Message text and phases remain in the
+benchmark report for diagnosis; all emitted tokens still count toward usage.
+[OpenAI assistant message phases](https://developers.openai.com/api/docs/guides/deployment-checklist#set-up-the-assistant-phase-parameter)
+
 Usage comes from the returned response, including all input, all output, and the
 cached-input subset. It does not count visible text as a substitute for output
 usage: generated reasoning and other non-visible tokens can contribute to that

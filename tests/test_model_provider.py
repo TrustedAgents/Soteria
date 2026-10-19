@@ -5,8 +5,17 @@ from test_agent_runner import session
 
 from benchmarks.model_provider import ResponsesProvider, compact_prompt, decode_decision
 from soteria.agent import Agent, StopReason
-from soteria.agent.protocol import Finish, ModelResponseError, Retrieve, SelectAction
+from soteria.agent.protocol import AgentLimits, Finish, ModelResponseError, Retrieve, SelectAction
 from soteria.telemetry import TokenUsage
+
+
+def message(text, *, phase="final_answer", status="completed"):
+    return NS(
+        type="message",
+        phase=phase,
+        status=status,
+        content=[NS(type="output_text", text=text)],
+    )
 
 
 class Client:
@@ -17,7 +26,7 @@ class Client:
                     "id": "test-response",
                     "model": "test-model",
                     "status": "completed",
-                    "output": [],
+                    "output": [message(overrides.get("output_text", '{"finish":true}'))],
                     "output_text": '{"finish":true}',
                     "usage": NS(
                         input_tokens=100,
@@ -81,7 +90,7 @@ def test_json_mode_instruction_is_in_input_once_and_separate_from_observed_data(
         {"status": "incomplete"},
         {"output_text": "invalid"},
         {"output_text": '{"finish":true,"ignored":"field"}'},
-        {"output": [NS(type="message", content=[NS(type="refusal")])]},
+        {"output": [NS(type="message", status="completed", content=[NS(type="refusal")])]},
     ],
 )
 def test_unusable_responses_retain_usage_in_failed_agent_attempt(overrides):
@@ -136,3 +145,52 @@ def test_valid_retrieval_and_action_commands():
 def test_stateless_prompt_sends_reconstructed_view_without_stale_delta():
     prompt = compact_prompt(NS(task_type="test", view={"actions": []}, feedback=None))
     assert '"view":{"actions":[]}' in prompt and '"guidance"' not in prompt
+
+
+def test_identical_final_messages_authorize_only_one_actual_call():
+    engine, run, _ = session()
+    client = Client(
+        output=[message('{"select_action":"a1"}'), message('{ "select_action": "a1" }')]
+    )
+    provider = ResponsesProvider(client, "test-model")
+    result = Agent(engine, provider, limits=AgentLimits(turns=1)).run(run)
+    assert len(run.history) == 1 and result.metrics.tool_calls == 1
+    assert len(result.metrics.model_calls) == 1
+    assert result.metrics.model_calls[0].usage == TokenUsage(100, 70, 60)
+    assert len(provider.responses[0]["messages"]) == 2
+
+
+def test_commentary_is_not_a_decision_and_legacy_unphased_output_is_supported():
+    provider = ResponsesProvider(
+        Client(
+            output=[
+                message("Not a command", phase="commentary"),
+                message('{"finish":true}', phase=None),
+            ]
+        ),
+        "test-model",
+        render=lambda obs: "current",
+    )
+    assert isinstance(provider.decide(NS(remaining_model_tokens=200)).decision, Finish)
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [message('{"finish":true}'), message('{"select_action":"a1"}')],
+        [
+            message('{"submit_decision":"a1","result":false}'),
+            message('{"submit_decision":"a1","result":0}'),
+        ],
+        [message('{"finish":true}', phase="commentary")],
+        [message('{"finish":true}', status="incomplete")],
+        [message('{"finish":true}', phase="unknown")],
+        [NS(type="message", content=[])],
+        [],
+    ],
+)
+def test_ambiguous_or_missing_final_decisions_preserve_usage_without_execution(messages):
+    engine, run, _ = session()
+    result = Agent(engine, ResponsesProvider(Client(output=messages), "test-model")).run(run)
+    assert result.reason == StopReason.ERROR and run.history == ()
+    assert result.metrics.model_calls[0].usage == TokenUsage(100, 70, 60)

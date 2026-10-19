@@ -14,7 +14,7 @@ from soteria.agent.protocol import (
     SelectPlan,
     SubmitDecision,
 )
-from soteria.language.values import FrozenMap, dumps, freeze, loads
+from soteria.language.values import FrozenMap, dumps, freeze, loads, value_equal
 from soteria.runtime.events import Alignment
 from soteria.telemetry import TokenUsage
 
@@ -92,6 +92,39 @@ def compact_prompt(observation):
     )
 
 
+def output_messages(response):
+    return [
+        {
+            "phase": getattr(item, "phase", None),
+            "status": item.status,
+            "text": "".join(
+                content.text for content in item.content if content.type == "output_text"
+            ),
+            "refused": any(content.type == "refusal" for content in item.content),
+        }
+        for item in response.output
+        if item.type == "message"
+    ]
+
+
+def decode_messages(messages):
+    if any(message["refused"] for message in messages):
+        raise ValueError("Model refused to produce a decision")
+    candidates = []
+    for message in messages:
+        if message["phase"] == "commentary":
+            continue
+        if message["phase"] not in (None, "final_answer") or message["status"] != "completed":
+            raise ValueError("Decision message has an unsupported phase or incomplete status")
+        candidates.append((loads(message["text"]), message["text"]))
+    if not candidates:
+        raise ValueError("Response has no final decision message")
+    if any(not value_equal(value, candidates[0][0]) for value, _ in candidates[1:]):
+        raise ValueError("Response contains conflicting final decisions")
+    # Some responses repeat the same final message. They still authorize one decision.
+    return decode_decision(candidates[0][1])
+
+
 class ResponsesProvider:
     def __init__(self, client, model, *, render=compact_prompt, max_output_tokens=4096):
         if type(model) is not str or not model:
@@ -132,20 +165,22 @@ class ResponsesProvider:
                     raise ValueError("Provider total disagrees with its token breakdown")
             except (AttributeError, TypeError, ValueError) as exc:
                 raise ModelResponseError("Provider usage is malformed") from exc
+        try:
+            messages = output_messages(response)
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ModelResponseError("Provider output messages are malformed", usage) from exc
         self.responses.append(
-            {"id": response.id, "model": response.model, "status": response.status}
+            {
+                "id": response.id,
+                "model": response.model,
+                "status": response.status,
+                "messages": messages,
+            }
         )
         if response.status != "completed":
             raise ModelResponseError(f"Response status: {response.status}", usage)
-        if any(
-            content.type == "refusal"
-            for item in response.output
-            if item.type == "message"
-            for content in item.content
-        ):
-            raise ModelResponseError("Model refused to produce a decision", usage)
         try:
-            decision = decode_decision(response.output_text)
+            decision = decode_messages(messages)
         except (TypeError, ValueError) as exc:
             raise ModelResponseError(f"Invalid model decision: {exc}", usage) from exc
         return DecisionResponse(decision, usage)
