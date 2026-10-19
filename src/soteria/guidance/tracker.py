@@ -7,7 +7,7 @@ from enum import Enum
 
 from soteria.guidance.machine import Configuration, Matches, PlanMachine, TrackingError
 from soteria.language.plans import Terminal
-from soteria.language.values import Value, fingerprint
+from soteria.language.values import Value, fingerprint, freeze
 from soteria.runtime.decisions import DecisionBinding, decision_binding_data
 from soteria.runtime.events import Alignment, CallEvent, CallRequest, OutcomeStatus, event_data
 
@@ -63,6 +63,11 @@ class FrontierTracker:
         self, machine: PlanMachine, arguments: object, *, history: tuple[CallEvent, ...] = ()
     ):
         self.machine = machine
+        self._arguments = freeze(arguments)
+        self._prior_history = tuple(history)
+        self._progress: list[CallEvent | DecisionBinding] = []
+        self._historical = ()
+        self._historical_sources: set[str] = set()
         self._history: list[CallEvent] = []
         self._seen: dict[str, str] = {}
         self._seen_decisions: dict[str, str] = {}
@@ -76,7 +81,7 @@ class FrontierTracker:
         return tuple(self._history)
 
     def prepare(self, request: CallRequest) -> PreparedCall:
-        if request.id in self._seen:
+        if request.id in self._seen or request.id in self._historical_sources:
             raise TrackingError(
                 "duplicate_request", "A recorded call ID cannot be dispatched again"
             )
@@ -107,6 +112,7 @@ class FrontierTracker:
             if _intersects(tool.effects.writes, reads)
         }
         self._record(event)  # Actual effects remain recorded even if tracking fails below.
+        self._progress.append(event)
         if self.state.coverage != TrackingCoverage.EXACT:
             self.state = replace(self.state, revision=self.state.revision + 1)
             return self.state
@@ -175,6 +181,7 @@ class FrontierTracker:
         if not matches.candidates:
             raise TrackingError("decision_alignment", "No enabled decision matches these arguments")
         self._seen_decisions[binding.id] = digest
+        self._progress.append(binding)
         try:
             frontier = self.machine.close(
                 tuple(
