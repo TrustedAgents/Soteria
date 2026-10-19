@@ -9,7 +9,9 @@ The port fixes three original tau2 airline cases before any model runs:
 | 42 | Resolve itinerary conflicts while preserving bookings for other passengers | Cancel `FDZ0T5` and `HSR97W` only |
 
 The loader reads the original `tasks.json`, `db.json`, and `policy.md` and records
-their SHA-256 digests. It extracts user identity from the user instructions, never
+their SHA-256 digests, along with source digests for the native tool and database
+classes and the frozen Soteria configuration fingerprint. It extracts user
+identity from the user instructions, never
 from expected actions. Expected cancellations and required inspections remain
 private to grading. The executor uses the original `AirlineTools` and its full
 in-memory database, including the original refund effects. Each attempt starts

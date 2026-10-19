@@ -1,5 +1,7 @@
 """Separate executor bindings around the original tau2 in-memory environment."""
 
+import hashlib
+import inspect
 import json
 from pathlib import Path
 
@@ -115,4 +117,12 @@ class AirlineEnvironment:
             "confirmation_details_present": all(
                 bool(details) and answer for _, details, answer in self.confirmations
             ),
+        }
+
+    def implementation_manifest(self):
+        return {
+            f"{definition.__module__}.{definition.__qualname__}": hashlib.sha256(
+                Path(inspect.getfile(definition)).read_bytes()
+            ).hexdigest()
+            for definition in (type(self.native), type(self.native.db))
         }

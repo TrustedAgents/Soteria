@@ -56,6 +56,7 @@ def run_attempt(case, data_dir, layout, provider_factory, *, attempt_id, limits=
             "This execution study uses host-supplied verified phases, with no model replanning"
         )
     environment = AirlineEnvironment.load(data_dir, confirm=lambda details: True)
+    native_manifest = environment.implementation_manifest()
     engine = environment.engine(dafny=dafny)
     session = engine.start_session(TASK.id, case.context)
     renderer = PromptRenderer(session, layout)
@@ -167,6 +168,8 @@ def run_attempt(case, data_dir, layout, provider_factory, *, attempt_id, limits=
         "messages": messages,
         "verification": verification,
         "model_responses": getattr(provider, "responses", ()),
+        "configuration_fingerprint": session.snapshot.fingerprint,
+        "native_implementation_sha256": native_manifest,
         "planning_calls": sum(call.kind == ModelCallKind.PLANNING for call in calls),
         "repair_calls": sum(call.kind == ModelCallKind.REPAIR for call in calls),
         "actual_history": [thaw(event_data(event)) for event in session.history],
