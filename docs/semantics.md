@@ -229,3 +229,12 @@ unknown guards never become suggestions, and enabled pure routing is closed
 before rendering. Short action references retain the full arguments internally;
 they are stable while current and are never recycled after removal. A suggestion
 is not authorization: selecting it still requires the normal before-call checks.
+
+Guidance rendering uses a host-supplied token counter or the documented estimate
+`ceil(UTF-8 bytes / 4)`. Every returned envelope fits its budget. Large arguments
+become explicit references; a large action set becomes a counted index with a
+retrieval reference. Both layouts set `needs_expansion` rather than silently
+omitting required context. A budget too small for status metadata raises an
+explicit error. Deltas name the exact prior rendered cursor, including its layout;
+different budget layouts have different cursors. An evicted or unknown cursor
+receives a fresh snapshot. These counts describe prompt material, not API usage.
