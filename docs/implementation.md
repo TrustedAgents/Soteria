@@ -1,0 +1,36 @@
+# Implementation checkpoints
+
+Each completed component receives a focused commit after tests and review. This
+list records delivered behavior; the larger design remains in [PLAN.md](../PLAN.md).
+No component may report unsupported or unimplemented checks as successful.
+
+- [x] Repository baseline, package layout, development commands, and review workflow.
+- [ ] Immutable values, structural types, canonical serialization, and diagnostics.
+- [ ] Typed expressions with explicit unknown/error semantics.
+- [ ] Tool contracts and declarative extension interfaces with frozen composition.
+- [ ] Plan representation, validation, and explicit nondeterministic choice.
+- [ ] Frontier interpreter and independent trace-based regression oracle.
+- [ ] Runtime policies and session call tickets, including external execution.
+- [ ] Dafny obligation generation, execution, and complete coverage reports.
+- [ ] End-to-end contact example with positive and negative verifier checks.
+- [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.
+- [ ] Restricted Python parser and public authoring examples.
+- [ ] Session replay, restoration, pending-call handling, and plan replacement.
+- [ ] Bounded guidance, evidence retrieval, and token accounting.
+- [ ] Tool adapters, pluggable `agent/`, and bounded planning/repair.
+- [ ] Independent examples, differential tests, and efficiency evaluation.
+
+The first working slice uses a contact lookup followed by alternative email or SMS
+routes. The same lookup observation may advance both configurations; actual tool
+execution and policy history remain singular. Follow-up coverage includes repeated
+calls, unknown guards, blocked/failed calls, duplicates, and alternative acceptance.
+
+The first expression fragment uses exact integers, booleans, strings, unit values,
+records, and finite sequences. Floating point, arbitrary Python execution, and
+unregistered expression extensions are rejected. Every added construct must have
+matching concrete and Dafny semantics before receiving a proof claim.
+
+Tests run against independent expectations or trace enumeration where correctness
+matters. Component reviews check unsupported cases, mutation boundaries, event
+identity, and preservation of obligations, as applicable. Numerical token savings
+will be reported only after measurement with the same corrected runtime.
