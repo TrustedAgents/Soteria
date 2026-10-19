@@ -159,3 +159,13 @@ generated record fields and symbols; string literals are escaped as Unicode
 scalars, and unsupported surrogate literals produce a translation error.
 Concrete-result agreement and error rejection are checked against real Dafny
 when `SOTERIA_DAFNY` or a `dafny` executable is available.
+
+Verification reports preserve the source, complete obligation manifest, explicit
+assumptions, premise fingerprints, backend version, timing, and diagnostics. The
+initial runner targets Dafny 4.10 and permits diagnostic warnings while requiring
+a successful exit and passing structured results for every generated method.
+Missing logs, omitted methods, and unsupported versions are errors. A failed or
+timed-out proof is unknown, not a validated counterexample. Unsupported obligations
+remain in the report even if every supported assertion verifies. For now, a failed
+verification unit conservatively leaves all its supported obligations unknown;
+the runner does not infer individual success from the absence of an error message.
