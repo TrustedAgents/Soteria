@@ -39,6 +39,15 @@ class Client:
 
     def create(self, **request):
         self.requests.append(request)
+        if request["text"]["format"]["type"] == "json_object":
+            messages = request["input"]
+            contents = (
+                [messages]
+                if isinstance(messages, str)
+                else [message["content"] for message in messages]
+            )
+            if not any("json" in content.lower() for content in contents):
+                raise ValueError("JSON mode requires a JSON instruction in the input messages")
         return self.response
 
 
@@ -52,7 +61,18 @@ def test_all_reported_output_including_reasoning_and_cached_subset_is_preserved(
     assert request["max_output_tokens"] == 200
     assert request["truncation"] == "disabled" and request["store"] is False
     assert client.options == [{"max_retries": 0}]
-    assert request["input"] == "current" and "previous_response_id" not in request
+    assert "previous_response_id" not in request
+
+
+def test_json_mode_instruction_is_in_input_once_and_separate_from_observed_data():
+    client = Client()
+    provider = ResponsesProvider(client, "test-model", render=lambda obs: "current")
+    provider.decide(NS(remaining_model_tokens=200))
+    request = client.requests[0]
+    instructions, data = request["input"]
+    assert instructions["role"] == "developer" and "JSON" in instructions["content"]
+    assert data == {"role": "user", "content": "current"}
+    assert "instructions" not in request
 
 
 @pytest.mark.parametrize(

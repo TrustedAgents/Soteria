@@ -109,8 +109,11 @@ class ResponsesProvider:
             raise ValueError("No model token allowance remains")
         response = self.client.responses.create(
             model=self.model,
-            instructions=INSTRUCTIONS,
-            input=self.render(observation),
+            # JSON mode requires its instruction in the input messages.
+            input=[
+                {"role": "developer", "content": INSTRUCTIONS},
+                {"role": "user", "content": self.render(observation)},
+            ],
             text={"format": {"type": "json_object"}},
             max_output_tokens=min(self.max_output_tokens, remaining)
             if remaining is not None

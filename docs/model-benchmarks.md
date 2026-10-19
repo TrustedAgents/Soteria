@@ -17,6 +17,10 @@ again is not implicit. Both layouts must use the same conversation strategy.
 The adapter uses JSON mode and validates the command locally, rejecting unknown,
 duplicate, or extra fields. JSON mode itself does not enforce a command schema;
 incomplete responses and refusals require handling.
+The JSON instruction is sent once as a developer input message, separately from
+the rendered user data. The API's JSON-mode validation requires the instruction
+in the input messages; the top-level `instructions` field alone was rejected in
+the initial live run.
 [OpenAI structured output guide](https://developers.openai.com/api/docs/guides/structured-outputs)
 
 Usage comes from the returned response, including all input, all output, and the
