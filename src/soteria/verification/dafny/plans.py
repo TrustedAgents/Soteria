@@ -11,12 +11,13 @@ from soteria.language.plans import ChoiceMode, Decide, PlanDefinition, State, Te
 from soteria.language.types import conforms
 from soteria.language.validation import validate_plan
 from soteria.language.values import fingerprint, freeze
+from soteria.runtime.checks import CheckStatus, check_outcome, check_policies, check_precondition
 from soteria.runtime.events import CallEvent, event_data
 from soteria.verification.dafny.expressions import ExpressionEncoder, TranslationError
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "4"
+BACKEND_VERSION = "5"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):
@@ -98,6 +99,7 @@ class _PlanEncoder:
         )
         self.premises = verification_premises(snapshot, plan, task_type, bindings, context, history)
         self.bindings = bindings
+        self.context, self.history = context, history
         self.limit, self.expansions, self.counter = limit, 0, 0
         self.lines: list[str] = []
         self.location = plan.entry
@@ -174,6 +176,7 @@ class _PlanEncoder:
             self.line(f"var {self.names[name]}: {e.type_name(typ)} := {e.default(typ)};")
         for line in self.trace.initialization:
             self.line(line)
+        self.check_history()
         self.condition(
             plan.contract.requires,
             {"args": plan.parameters},
@@ -209,6 +212,49 @@ class _PlanEncoder:
         return VerificationProgram(
             header + "\n".join(self.lines) + "\n}\n", obligations, assumptions, self.premises
         )
+
+    def check_history(self):
+        """Preserve past prefix breaches even when the new plan has no future calls."""
+
+        def record(checks, kind, phase):
+            for check in checks:
+                if not check.required_now:
+                    continue
+                supported = check.status in (CheckStatus.SATISFIED, CheckStatus.VIOLATED)
+                key = self.obligation(
+                    kind,
+                    check.id,
+                    phase,
+                    unsupported="" if supported else check.message or check.status.value,
+                )
+                if supported:
+                    self.assertion(
+                        "true" if check.status == CheckStatus.SATISFIED else "false", key
+                    )
+
+        for offset, event in enumerate(self.history):
+            tool = self.tools[event.request.tool]
+            record(
+                (check_precondition(tool, event.request.arguments),),
+                "history_contract",
+                f"{event.index}:before_call",
+            )
+            record(
+                check_outcome(tool, event.request.arguments, event.outcome),
+                "history_contract",
+                f"{event.index}:after_call",
+            )
+            for phase, prefix, pending in (
+                (CheckPhase.BEFORE_CALL, self.history[:offset], event.request),
+                (CheckPhase.AFTER_CALL, self.history[: offset + 1], None),
+            ):
+                record(
+                    check_policies(
+                        self.snapshot, self.task_type, self.context, prefix, phase, pending=pending
+                    ),
+                    "history_policy",
+                    f"{event.index}:{phase.value}",
+                )
 
     def state(self, state: State):
         previous, self.location = self.location, state.id
