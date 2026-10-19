@@ -64,13 +64,13 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Budgeted task-relevant subplan interfaces with explicit body expansion references.
 - [x] Shared bounded compilation cache keyed by exact definitions and semantic versions.
 - [x] Library plan selection and focused state repairs with complete reverification and usage accounting.
+- [x] Parser file/span metadata preserved through canonical plans, scoped compilation, and verifier assertion maps.
 - [x] Independent source-path differential tests covering hierarchy, nested iteration, decisions, halts, scoped bindings, and witnesses.
 - [x] Reproducible scripted payload evaluation using the same corrected runtime and all attempted tasks.
 
 Release work still open from `PLAN.md` (the component checklist alone does not
 establish that the full plan is complete):
 
-- [ ] Carry parser file/span metadata through verification diagnostics; current maps identify source states and invocation scopes.
 - [ ] Complete performance evidence: tracking time/memory, configuration deduplication, and distinct rendered actions alongside token and outcome accounting.
 - [ ] Port a fixed subset of the existing benchmark tasks to the new interfaces and run paired real-model attempts with full provider usage. The current scripted payload study establishes rendering overhead and runtime outcome parity only.
 

@@ -63,7 +63,7 @@ def test_focused_repair_rechecks_all_obligations_and_preserves_usage_accounting(
     patch = PlanPatch(fingerprint(plan_data(invalid)), (state,))
     result = Agent(engine, Provider([Replan(invalid, INPUTS), RepairPlan(patch)])).run(run)
     assert result.reason == StopReason.COMPLETE, result.message
-    assert run.proof_applicable and run.plan == INSPECT
+    assert run.proof_applicable and run.plan.states == INSPECT.states
     assert [call.kind for call in result.metrics.model_calls] == [
         ModelCallKind.PLANNING,
         ModelCallKind.REPAIR,

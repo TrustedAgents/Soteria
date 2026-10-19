@@ -14,9 +14,10 @@ from soteria.language.expressions import (
     literal,
     require_expr,
 )
+from soteria.language.locations import source_locations
 from soteria.language.names import require_id, require_name
 from soteria.language.types import Primitive, RecordType, Type, require_type
-from soteria.language.values import Value
+from soteria.language.values import FrozenMap, Value
 
 
 class ChoiceMode(str, Enum):
@@ -205,6 +206,7 @@ class PlanDefinition:
     result: Type = Primitive.UNIT
     contract: PlanContract = field(default_factory=PlanContract)
     version: str = "1"
+    source_map: FrozenMap = FrozenMap()
 
     def __post_init__(self) -> None:
         require_id(self.id)
@@ -221,6 +223,9 @@ class PlanDefinition:
         if any(not isinstance(state, State) for state in states):
             raise TypeError("Plan states must use the plan language")
         object.__setattr__(self, "states", states)
+        object.__setattr__(
+            self, "source_map", source_locations(self.source_map, {state.id for state in states})
+        )
         pre_schema = {"args": self.parameters}
         post_schema = {**pre_schema, "result": self.result}
         for expr, schema in (

@@ -86,7 +86,13 @@ def generate_plan(
         program = builder.generate()
         return replace(
             program,
-            source_map=freeze({**dict(compiled.source_map), "assertions": builder.assertion_map}),
+            source_map=freeze(
+                {
+                    **dict(compiled.source_map),
+                    "assertions": builder.assertion_map,
+                    "history_assertions": builder.history_assertion_map,
+                }
+            ),
         )
     except CompilationError as exc:
         raise TranslationError(str(exc)) from exc
@@ -114,6 +120,7 @@ class _PlanEncoder:
         self.lines: list[str] = []
         self.location = plan.entry
         self.assertion_states = []
+        self.history_assertions = []
         self.indent = 1
         self.obligations: dict[tuple[str, str, str], Obligation] = {}
         self.assumptions: dict[tuple[str, str], Assumption] = {}
@@ -203,6 +210,9 @@ class _PlanEncoder:
         self.assertion_map = freeze(
             {str(line + offset): state for line, state in self.assertion_states}
         )
+        self.history_assertion_map = freeze(
+            {str(line + offset): source for line, source in self.history_assertions}
+        )
         obligations = tuple(
             replace(item, lines=tuple(line + offset for line in item.lines))
             for item in self.obligations.values()
@@ -240,6 +250,19 @@ class _PlanEncoder:
                 if supported:
                     self.assertion(
                         "true" if check.status == CheckStatus.SATISFIED else "false", key
+                    )
+                    self.assertion_states.pop()  # A past event has no location in this candidate.
+                    self.history_assertions.append(
+                        (
+                            len(self.lines),
+                            {
+                                "index": event.index,
+                                "call": event.request.id,
+                                "phase": phase.split(":", 1)[1],
+                                "kind": kind,
+                                "subject": check.id,
+                            },
+                        )
                     )
 
         for offset, event in enumerate(self.history):

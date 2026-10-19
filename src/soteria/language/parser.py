@@ -1,7 +1,7 @@
 """Restricted Python plan authoring, compiled directly into immutable graphs."""
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from soteria.language.expressions import infer_type, literal
 from soteria.language.plans import (
@@ -326,4 +326,4 @@ class _Parser:
             for identifier, node in self.nodes.items()
             if identifier in state_ids
         }
-        return ParsedPlan(plan, freeze(locations))
+        return ParsedPlan(replace(plan, source_map=freeze(locations)), freeze(locations))

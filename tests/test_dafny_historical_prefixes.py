@@ -40,6 +40,9 @@ def test_replanning_to_pure_acceptance_cannot_erase_a_before_only_prefix_breach(
         for item in program.obligations
     )
     assert not runner.verify(program).proved
+    assert program.source_map["history_assertions"]
+    assert all(item["call"] == "bad" for item in program.source_map["history_assertions"].values())
+    assert not set(program.source_map["history_assertions"]) & set(program.source_map["assertions"])
 
 
 def test_a_later_success_cannot_hide_an_earlier_after_call_breach(runner):

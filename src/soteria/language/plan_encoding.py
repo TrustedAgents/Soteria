@@ -90,6 +90,7 @@ def plan_data(plan: PlanDefinition) -> Value:
             "language_version": LANGUAGE_VERSION,
             "id": plan.id,
             "version": plan.version,
+            "source_map": plan.source_map,
             "entry": plan.entry,
             "parameters": type_data(plan.parameters),
             "variables": type_data(plan.variables),
@@ -156,7 +157,7 @@ def plan_from_data(value: Value) -> PlanDefinition:
     """Decode language objects; structural validation and proof admission are separate."""
     record(
         value,
-        "language_version id version entry parameters variables result requires ensures states",
+        "language_version id version entry parameters variables result requires ensures states source_map",
         "plan",
     )
     if value["language_version"] != LANGUAGE_VERSION:
@@ -197,4 +198,5 @@ def plan_from_data(value: Value) -> PlanDefinition:
             expression_from_data(value["requires"]), expression_from_data(value["ensures"])
         ),
         value["version"],
+        value["source_map"],
     )

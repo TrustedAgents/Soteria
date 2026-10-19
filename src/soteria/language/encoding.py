@@ -15,7 +15,7 @@ from soteria.language.expressions import (
 from soteria.language.types import type_data, type_from_data
 from soteria.language.values import FrozenMap, Value, freeze
 
-LANGUAGE_VERSION = "5"
+LANGUAGE_VERSION = "6"
 
 
 def expression_data(expr: Expr) -> Value:

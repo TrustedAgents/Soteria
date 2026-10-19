@@ -17,9 +17,9 @@ from soteria.language.plans import (
 from soteria.language.substitution import names, substitute
 from soteria.language.types import Primitive, RecordType, SequenceType
 from soteria.language.validation import validate_library, validate_plan
-from soteria.language.values import freeze
+from soteria.language.values import FrozenMap, freeze
 
-COMPILER_VERSION = "3"
+COMPILER_VERSION = "4"
 
 
 class CompilationError(ValueError):
@@ -33,6 +33,7 @@ class StateOrigin:
     source_state: str
     invocation: tuple[str, ...] = ()
     boundary: str = ""
+    span: FrozenMap = FrozenMap()
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,7 @@ class CompiledPlan:
                         "source_state": item.source_state,
                         "invocation": item.invocation,
                         "boundary": item.boundary,
+                        "span": item.span,
                     }
                     for item in self.origins
                 },
@@ -172,7 +174,16 @@ class _Compiler:
         if len(self.states) >= self.limit:
             raise CompilationError("Compiled state limit exceeded; no partial graph is admitted")
         self.states.append(state)
-        self.origins.append(StateOrigin(state.id, plan.id, source, invocation, boundary))
+        self.origins.append(
+            StateOrigin(
+                state.id,
+                plan.id,
+                source,
+                invocation,
+                boundary,
+                plan.source_map.get(source, FrozenMap()),
+            )
+        )
 
     def compile(self):
         environment = {
@@ -194,6 +205,7 @@ class _Compiler:
             self.root,
             states=tuple(state for state in self.states if state.id in reachable),
             variables=RecordType(tuple(self.variables.items())),
+            source_map=FrozenMap(),  # Generated states use the explicit origins above.
         )
         return CompiledPlan(
             plan,

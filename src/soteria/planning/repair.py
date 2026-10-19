@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from soteria.language.names import require_name
 from soteria.language.plan_encoding import plan_data
 from soteria.language.plans import PlanDefinition, State
-from soteria.language.values import fingerprint
+from soteria.language.values import fingerprint, freeze
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,5 +30,9 @@ class PlanPatch:
             raise ValueError("A focused patch may replace only existing states")
         # Graph/type checking and every proof obligation remain the admission path's job.
         return replace(
-            plan, states=tuple(replacements.get(state.id, state) for state in plan.states)
+            plan,
+            states=tuple(replacements.get(state.id, state) for state in plan.states),
+            source_map=freeze(
+                {name: span for name, span in plan.source_map.items() if name not in replacements}
+            ),
         )

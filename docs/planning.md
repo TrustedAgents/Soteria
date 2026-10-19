@@ -18,6 +18,8 @@ selecting or submitting a candidate. The patch replaces only the named existing
 states in that exact candidate. It preserves other states, variables, signatures,
 and contracts. A stale fingerprint, duplicate state, or unknown state is rejected.
 Use a full `Replan` when new variables, states, or interfaces are needed.
+Edited states lose their prior source-span metadata rather than attributing newly
+supplied code to an old source location.
 
 Every patched candidate undergoes complete structural validation and verification
 before admission. The agent's shared planning/repair budget counts attempts,
@@ -25,6 +27,13 @@ including rejected patches; model usage remains charged. Verification feedback
 includes the candidate fingerprint, a stable candidate reference, obligation
 identities/phases/lines, and a reference for the full generated source and source
 map. These payloads use the same explicit budgeted retrieval as other feedback.
+Parsed plans retain filename and start/end positions through canonical encoding;
+the verifier's assertion map leads to scoped source states and their spans.
+Generated boundaries and hand-built states without locations remain explicitly
+unlocated. Source metadata is included in artifact identity so cached diagnostics
+cannot refer to an earlier file layout.
+Checks of earlier history prefixes map separately to their original call IDs,
+indices, and phases; they are not attributed to a source line in the new candidate.
 Failed verification does not install the candidate unless the host explicitly
 enabled the structurally valid unverified-guidance path.
 
