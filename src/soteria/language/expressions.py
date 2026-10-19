@@ -77,11 +77,32 @@ class Operation:
         object.__setattr__(self, "operands", operands)
 
 
-type Expr = Literal | Variable | Field | Operation
+class QuantifierKind(str, Enum):
+    ALL = "all"
+    ANY = "any"
+
+
+@dataclass(frozen=True, slots=True)
+class Quantifier:
+    kind: QuantifierKind
+    variable: str
+    source: Expr
+    predicate: Expr
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, QuantifierKind):
+            raise TypeError("Unknown quantifier")
+        if type(self.variable) is not str or not self.variable:
+            raise ValueError("Quantifier variable must be a nonempty string")
+        require_expr(self.source)
+        require_expr(self.predicate)
+
+
+type Expr = Literal | Variable | Field | Operation | Quantifier
 
 
 def require_expr(expr: object) -> None:
-    if not isinstance(expr, (Literal, Variable, Field, Operation)):
+    if not isinstance(expr, (Literal, Variable, Field, Operation, Quantifier)):
         raise TypeError(f"Unsupported expression: {type(expr).__name__}")
 
 
@@ -113,6 +134,15 @@ def infer_type(expr: Expr, schema: Mapping[str, Type]) -> Type:
         if not isinstance(record_type, RecordType) or expr.name not in dict(record_type.fields):
             raise TypeError(f"Unknown record field: {expr.name}")
         return dict(record_type.fields)[expr.name]
+    if isinstance(expr, Quantifier):
+        if expr.variable in schema:
+            raise TypeError(f"Quantifier variable shadows a declaration: {expr.variable}")
+        source = infer_type(expr.source, schema)
+        if not isinstance(source, SequenceType):
+            raise TypeError("Quantifier source must be a finite sequence")
+        if infer_type(expr.predicate, {**schema, expr.variable: source.element}) != Primitive.BOOL:
+            raise TypeError("Quantifier predicate must be boolean")
+        return Primitive.BOOL
 
     types = tuple(infer_type(operand, schema) for operand in expr.operands)
     op = expr.operator
@@ -139,6 +169,8 @@ def dependencies(expr: Expr) -> frozenset[str]:
         return frozenset((expr.name,))
     if isinstance(expr, Field):
         return dependencies(expr.record)
+    if isinstance(expr, Quantifier):
+        return dependencies(expr.source) | (dependencies(expr.predicate) - {expr.variable})
     return frozenset().union(*(dependencies(operand) for operand in expr.operands))
 
 
@@ -187,6 +219,21 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
     if isinstance(expr, Field):
         record = _evaluate(expr.record, bindings, schema)
         return Evaluation(value=record.value[expr.name]) if record.known else record
+    if isinstance(expr, Quantifier):
+        source = _evaluate(expr.source, bindings, schema)
+        if not source.known:
+            return source
+        source_type = infer_type(expr.source, schema)
+        predicate_schema = {**schema, expr.variable: source_type.element}
+        results = tuple(
+            _evaluate(expr.predicate, {**bindings, expr.variable: item}, predicate_schema)
+            for item in source.value
+        )
+        decisive = expr.kind == QuantifierKind.ANY
+        if any(result.known and result.value is decisive for result in results):
+            return Evaluation(value=decisive)
+        missing = frozenset().union(*(result.missing for result in results))
+        return Evaluation(missing=missing) if missing else Evaluation(value=not decisive)
 
     results = tuple(_evaluate(operand, bindings, schema) for operand in expr.operands)
     missing = frozenset().union(*(result.missing for result in results))

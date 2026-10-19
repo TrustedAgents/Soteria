@@ -54,3 +54,12 @@ incoming transition participates separately, even when two edges have the same
 source and destination. Guard infeasibility is not used to excuse missing
 definitions at this stage. Validation is independent of policy presence and
 does not establish a proof of contracts or policies.
+
+Finite `ALL` and `ANY` quantifiers bind a fresh variable over a typed sequence.
+Predicates must be boolean; shadowing an existing declaration is rejected.
+`ANY` over an empty sequence is false, and `ALL` over an empty sequence is true.
+Correlated nested quantifiers can relate action arguments and sequence indices,
+so a later action cannot use an unrelated or later observation as a prerequisite.
+Missing predicate evidence follows the same three-valued logic as boolean
+operations. All evaluated predicate instances must be defined, even when another
+instance supplies a decisive witness. Quantifiers execute no user callbacks.

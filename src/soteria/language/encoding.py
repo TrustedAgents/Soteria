@@ -6,6 +6,8 @@ from soteria.language.expressions import (
     Literal,
     Operation,
     Operator,
+    Quantifier,
+    QuantifierKind,
     Variable,
     require_expr,
 )
@@ -23,6 +25,16 @@ def expression_data(expr: Expr) -> Value:
         return freeze({"kind": "variable", "name": expr.name})
     if isinstance(expr, Field):
         return freeze({"kind": "field", "record": expression_data(expr.record), "name": expr.name})
+    if isinstance(expr, Quantifier):
+        return freeze(
+            {
+                "kind": "quantifier",
+                "quantifier": expr.kind.value,
+                "variable": expr.variable,
+                "source": expression_data(expr.source),
+                "predicate": expression_data(expr.predicate),
+            }
+        )
     return freeze(
         {
             "kind": "operation",
@@ -42,6 +54,19 @@ def expression_from_data(value: Value) -> Expr:
         return Variable(value["name"])
     if kind == "field" and set(value) == {"kind", "record", "name"}:
         return Field(expression_from_data(value["record"]), value["name"])
+    if kind == "quantifier" and set(value) == {
+        "kind",
+        "quantifier",
+        "variable",
+        "source",
+        "predicate",
+    }:
+        return Quantifier(
+            QuantifierKind(value["quantifier"]),
+            value["variable"],
+            expression_from_data(value["source"]),
+            expression_from_data(value["predicate"]),
+        )
     if kind == "operation" and set(value) == {"kind", "operator", "operands"}:
         if type(value["operands"]) is not tuple:
             raise ValueError("Operands must be a sequence")

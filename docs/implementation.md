@@ -11,6 +11,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [ ] Independent extension interfaces with frozen composition.
 - [x] Immutable plan representation and explicit nondeterministic choice.
 - [x] Plan graph, type, and variable-availability validation.
+- [x] Finite quantified expressions for trace specifications, including missing witnesses.
 - [ ] Frontier interpreter and independent trace-based regression oracle.
 - [ ] Runtime policies and session call tickets, including external execution.
 - [ ] Dafny obligation generation, execution, and complete coverage reports.
