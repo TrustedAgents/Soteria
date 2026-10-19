@@ -46,6 +46,7 @@ class ExpressionEncoder:
     def __init__(self):
         self._records: dict[RecordType, str] = {}
         self._counter = 0
+        self._counts = False
 
     def type_name(self, typ: Type) -> str:
         if isinstance(typ, Primitive):
@@ -73,6 +74,11 @@ class ExpressionEncoder:
                 f"f{i}: {self.type_name(field)}" for i, (_, field) in enumerate(typ.fields)
             )
             lines.append(f"datatype {name} = {name}({fields})")
+        if self._counts:
+            lines.append(
+                "function {:fuel 16} CountTrue(xs: seq<bool>): nat decreases |xs| "
+                "{ if |xs| == 0 then 0 else (if xs[0] then 1 else 0) + CountTrue(xs[1..]) }"
+            )
         return "\n".join(lines)
 
     def construct(self, typ: RecordType, fields: Mapping[str, str]) -> str:
@@ -187,6 +193,10 @@ class ExpressionEncoder:
                 text = relation.join(f"({part.text})" for part in predicates) or (
                     "true" if universal else "false"
                 )
+                if expr.kind == QuantifierKind.COUNT:
+                    text = (
+                        " + ".join(f"(if {part.text} then 1 else 0)" for part in predicates) or "0"
+                    )
                 defined = conjunction(
                     [
                         source.defined,
@@ -213,6 +223,12 @@ class ExpressionEncoder:
                 if predicate.defined == "true"
                 else f"(forall {binder} :: ({bounds}) ==> ({predicate.defined}))"
             )
+            if expr.kind == QuantifierKind.COUNT:
+                self._counts = True
+                return EncodedExpression(
+                    f"CountTrue(seq(|{source.text}|, ({index}: int) requires {bounds} => ({predicate.text})))",
+                    conjunction([source.defined, predicate_defined]),
+                )
             if expr.variable not in dependencies(expr.predicate):
                 relation = "==>" if universal else "&&"
                 text = f"(|{source.text}| > 0) {relation} ({predicate.text})"

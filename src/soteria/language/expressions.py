@@ -97,6 +97,7 @@ class Operation:
 class QuantifierKind(str, Enum):
     ALL = "all"
     ANY = "any"
+    COUNT = "count"
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +162,7 @@ def infer_type(expr: Expr, schema: Mapping[str, Type]) -> Type:
             raise TypeError("Quantifier source must be a finite sequence")
         if infer_type(expr.predicate, {**schema, expr.variable: source.element}) != Primitive.BOOL:
             raise TypeError("Quantifier predicate must be boolean")
-        return Primitive.BOOL
+        return Primitive.INT if expr.kind == QuantifierKind.COUNT else Primitive.BOOL
 
     types = tuple(infer_type(operand, schema) for operand in expr.operands)
     op = expr.operator
@@ -262,6 +263,13 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
             _evaluate(expr.predicate, {**bindings, expr.variable: item}, predicate_schema)
             for item in source.value
         )
+        if expr.kind == QuantifierKind.COUNT:
+            missing = frozenset().union(*(result.missing for result in results))
+            return (
+                Evaluation(missing=missing)
+                if missing
+                else Evaluation(value=sum(result.value is True for result in results))
+            )
         decisive = expr.kind == QuantifierKind.ANY
         if any(result.known and result.value is decisive for result in results):
             return Evaluation(value=decisive)

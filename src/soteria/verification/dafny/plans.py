@@ -17,7 +17,7 @@ from soteria.verification.dafny.expressions import ExpressionEncoder, Translatio
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "5"
+BACKEND_VERSION = "6"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):

@@ -119,7 +119,7 @@ def expression(node, expected=None):
         return result
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
         if (
-            node.func.id in ("all", "any")
+            node.func.id in ("all", "any", "count")
             and len(node.args) == 1
             and isinstance(node.args[0], ast.GeneratorExp)
         ):
@@ -132,7 +132,7 @@ def expression(node, expected=None):
                     "Quantifier filters, unpacking, and async iteration are unsupported", node
                 )
             return Quantifier(
-                QuantifierKind.ALL if node.func.id == "all" else QuantifierKind.ANY,
+                QuantifierKind(node.func.id),
                 binding.target.id,
                 expression(binding.iter),
                 expression(generator.elt),
