@@ -50,7 +50,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Hierarchical session admission with shared compilation and auditable source mappings.
 - [x] Public `Soteria` entry point and end-to-end contact example with positive and negative checks.
 - [x] Hierarchical subplans, finite iteration, and explicit decision bindings.
-- [ ] Restricted Python parser and public authoring examples.
+- [x] Restricted Python parser and public authoring examples.
 - [x] Session replay, restoration, pending-call handling, and plan replacement.
 - [x] Bounded guidance, evidence retrieval, and token accounting across all task attempts.
 - [x] Tool adapters, pluggable `agent/`, and bounded planning/repair.

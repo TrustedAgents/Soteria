@@ -45,6 +45,11 @@ completion = session.before_finish()
 # Report task completion only when completion.allowed is true.
 ```
 
+The [extension authoring guide](docs/authoring.md) describes the public interfaces
+and restricted Python syntax. `python -m examples.batch_audit` runs a second
+application with separate extension modules, bounded iteration over duplicate
+items, full-history policies, and checkpoint replay.
+
 The host must mediate every relevant tool call and honor rejected authorizations.
 Tool contracts are assumptions in the static proof and are checked again at
 runtime. `install_unverified_plan` is a separate, explicit admission path for

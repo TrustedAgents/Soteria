@@ -7,7 +7,7 @@ from soteria.interfaces.configuration import (
     load_configuration,
 )
 from soteria.interfaces.plans import PlanContract, PlanDefinition, PlanLibrary
-from soteria.interfaces.policies import CheckPhase, Policy, PolicySet, Specification
+from soteria.interfaces.policies import CheckPhase, Policy, PolicySet, Specification, trace_schema
 from soteria.interfaces.tasks import TaskType
 from soteria.interfaces.tools import (
     Effects,
@@ -18,12 +18,20 @@ from soteria.interfaces.tools import (
     ToolExecutor,
 )
 from soteria.language.types import Primitive, RecordType, SequenceType, TypeDefinition
+from soteria.runtime.checkpoints import SessionCheckpoint
+from soteria.runtime.decisions import DecisionBinding
+from soteria.runtime.events import Alignment, CallRequest, OutcomeStatus, ToolOutcome
+from soteria.runtime.session import Session, SessionError
 
 __all__ = [
+    "Alignment",
+    "CallRequest",
     "CheckPhase",
     "ConfigurationError",
     "ConfigurationSnapshot",
     "Effects",
+    "DecisionBinding",
+    "OutcomeStatus",
     "PlanContract",
     "PlanDefinition",
     "PlanLibrary",
@@ -33,6 +41,9 @@ __all__ = [
     "RecordType",
     "SequenceType",
     "Soteria",
+    "Session",
+    "SessionCheckpoint",
+    "SessionError",
     "Specification",
     "TaskType",
     "ToolBinding",
@@ -40,6 +51,8 @@ __all__ = [
     "ToolContract",
     "ToolDefinition",
     "ToolExecutor",
+    "ToolOutcome",
     "TypeDefinition",
     "load_configuration",
+    "trace_schema",
 ]
