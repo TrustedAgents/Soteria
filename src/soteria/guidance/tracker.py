@@ -162,7 +162,10 @@ class FrontierTracker:
         witnesses = []
         issues = []
         for config in self.state.configurations:
-            if self.machine.states[config.state].terminal == Terminal.ACCEPT:
+            state = self.machine.states[config.state]
+            if state.terminal == Terminal.ERROR:
+                issues.append(f"{config.state}: integrity: {state.failure}")
+            elif state.terminal == Terminal.ACCEPT:
                 try:
                     witnesses.append(Acceptance(config, self.machine.accepted(config)))
                 except TrackingError as exc:

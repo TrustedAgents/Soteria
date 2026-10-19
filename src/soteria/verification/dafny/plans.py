@@ -184,6 +184,8 @@ class _PlanEncoder:
         if self.expansions > self.limit:
             raise TranslationError("Plan expansion limit exceeded; no partial program is verified")
         if state.terminal is not None:
+            if state.terminal == Terminal.ERROR:
+                self.assertion("false", self.obligation("plan_integrity", state.id))
             if state.terminal == Terminal.ACCEPT:
                 key = self.obligation("plan_postcondition", self.plan.id)
                 output = self.expression(state.output, self.schema, self.names, key)

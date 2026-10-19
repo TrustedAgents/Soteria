@@ -79,6 +79,7 @@ class Completion:
     policies_satisfied: bool
     checks: tuple[CheckResult, ...]
     witness: Acceptance | None
+    path_issues: tuple[str, ...] = ()
 
     @property
     def allowed(self) -> bool:
@@ -399,4 +400,10 @@ class Session:
                     detail or "No accepting execution is established",
                 )
             )
-        return Completion(witness is not None, policies_satisfied, tuple(checks), witness)
+        return Completion(
+            witness is not None,
+            policies_satisfied,
+            tuple(checks),
+            witness,
+            () if candidates is None else candidates.issues,
+        )

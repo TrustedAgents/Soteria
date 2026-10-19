@@ -27,6 +27,7 @@ class ChoiceMode(str, Enum):
 class Terminal(str, Enum):
     ACCEPT = "accept"
     HALT = "halt"
+    ERROR = "error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,7 @@ class State:
     mode: ChoiceMode = ChoiceMode.ORDERED
     terminal: Terminal | None = None
     output: Expr | None = None
+    failure: str = ""
 
     def __post_init__(self) -> None:
         require_name(self.id)
@@ -121,6 +123,8 @@ class State:
             require_expr(self.output)
         elif self.output is not None:
             raise ValueError("Only accepting states declare an output")
+        if type(self.failure) is not str or bool(self.failure) != (self.terminal == Terminal.ERROR):
+            raise ValueError("An integrity-error terminal requires a nonempty failure reason")
 
 
 @dataclass(frozen=True, slots=True)

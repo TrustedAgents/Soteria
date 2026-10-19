@@ -67,6 +67,7 @@ class GuidanceController:
                     if check.blocks
                 ),
                 "recent_event": recent_event,
+                "path_issues": completion.path_issues,
                 "needs_expansion": False,
             }
         )

@@ -45,6 +45,7 @@ def plan_data(plan: PlanDefinition) -> Value:
                 "transitions": transitions,
                 "terminal": state.terminal.value if state.terminal else None,
                 "output": expression_data(state.output) if state.output is not None else None,
+                "failure": state.failure,
             }
         )
     return freeze(

@@ -207,6 +207,8 @@ class PlanMachine:
 
     def accepted(self, config: Configuration) -> Value:
         state = self.states[config.state]
+        if state.terminal == Terminal.ERROR:
+            raise TrackingError("integrity", state.failure)
         if state.terminal != Terminal.ACCEPT:
             raise TrackingError("not_accepting", "Configuration is not accepting")
         output = self._value(state.output, config.bindings)

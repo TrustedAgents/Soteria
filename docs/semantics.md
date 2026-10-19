@@ -305,3 +305,11 @@ Libraries may depend on one another, but recursive dependency cycles are rejecte
 before execution. Registration remains a declaration, not a proof of the subplan's
 contract. Hierarchical execution additionally requires scoped compilation and
 contract checks at invocation boundaries.
+
+Language version 3 distinguishes accepting, normal-halt, and integrity-error
+terminals. An integrity error cannot return from a subplan or witness completion,
+and an enabled error path prevents a universal static proof. At runtime, a rejected
+interpretation remains visible in completion's `path_issues`; a distinct fully
+evidenced accepting witness may still complete if all actual-history obligations
+hold. Path rejection is separate from an actual tool or policy breach, which
+continues to block the entire session.
