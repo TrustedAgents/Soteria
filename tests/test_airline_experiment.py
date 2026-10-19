@@ -77,6 +77,9 @@ def test_paired_driver_uses_identical_runtime_and_counts_all_phases(dataset):  #
         )
         assert metrics.completed and metrics.conformant, row["messages"]
         assert row["independent_audit"]["conformant"]
+        assert row["task_context"] == case.context
+        assert row["configuration"]["tools"]
+        assert row["verification"][0]["bindings"] == case.context
         assert len(row["verification"]) == 8
         assert row["planning_calls"] == row["repair_calls"] == 0
         outcomes.append((metrics.tool_calls, metrics.blocks, row["grading"]))

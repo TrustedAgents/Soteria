@@ -6,6 +6,7 @@ from time import perf_counter_ns
 from soteria.agent import Agent, StopReason
 from soteria.agent.protocol import AgentLimits
 from soteria.guidance.rendering import TokenBudget
+from soteria.interfaces.configuration import configuration_data
 from soteria.language.types import conforms
 from soteria.language.values import fingerprint, freeze, thaw
 from soteria.runtime.events import event_data
@@ -76,6 +77,8 @@ def run_attempt(case, data_dir, layout, provider_factory, *, attempt_id, limits=
             {
                 "plan": plan.id,
                 "bindings_fingerprint": fingerprint(freeze(bindings)),
+                "bindings": thaw(freeze(bindings)),
+                "history_length": len(session.history),
                 "duration_ns": perf_counter_ns() - started,
                 "proved": artifact.report.proved,
                 "diagnostics": artifact.report.diagnostics,
@@ -168,6 +171,9 @@ def run_attempt(case, data_dir, layout, provider_factory, *, attempt_id, limits=
         "messages": messages,
         "verification": verification,
         "model_responses": getattr(provider, "responses", ()),
+        "model_exchanges": getattr(provider, "exchanges", ()),
+        "task_context": case.context,
+        "configuration": thaw(configuration_data(session.snapshot)),
         "configuration_fingerprint": session.snapshot.fingerprint,
         "native_implementation_sha256": native_manifest,
         "planning_calls": sum(call.kind == ModelCallKind.PLANNING for call in calls),

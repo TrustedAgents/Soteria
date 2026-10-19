@@ -137,12 +137,13 @@ class ResponsesProvider:
         self.client = client.with_options(max_retries=0)
         self.model, self.render, self.max_output_tokens = model, render, max_output_tokens
         self.responses = []
+        self.exchanges = []
 
     def decide(self, observation):
         remaining = observation.remaining_model_tokens
         if remaining is not None and remaining <= 0:
             raise ValueError("No model token allowance remains")
-        response = self.client.responses.create(
+        request = dict(
             model=self.model,
             # JSON mode requires its instruction in the input messages.
             input=[
@@ -156,6 +157,17 @@ class ResponsesProvider:
             store=False,
             truncation="disabled",
         )
+        # Preserve the exact rendered input once, before any request can fail.
+        # This contains API parameters only, never client headers or credentials.
+        exchange = {"request": request, "response": None, "error": None}
+        self.exchanges.append(exchange)
+        try:
+            response = self.client.responses.create(**request)
+        except Exception as exc:
+            exchange["error"] = {"type": type(exc).__name__}
+            raise
+        if hasattr(response, "model_dump"):
+            exchange["response"] = response.model_dump(mode="json")
         raw = response.usage
         usage = None
         if raw is not None:

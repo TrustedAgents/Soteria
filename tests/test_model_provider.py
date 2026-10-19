@@ -82,6 +82,31 @@ def test_json_mode_instruction_is_in_input_once_and_separate_from_observed_data(
     assert instructions["role"] == "developer" and "JSON" in instructions["content"]
     assert data == {"role": "user", "content": "current"}
     assert "instructions" not in request
+    assert provider.exchanges[0]["request"] == request
+
+
+def test_failed_requests_keep_exact_input_without_serializing_client_credentials():
+    class FailingClient(Client):
+        api_key = "fixture-secret"
+
+        def create(self, **request):
+            raise RuntimeError("fixture-secret")
+
+    provider = ResponsesProvider(FailingClient(), "test-model", render=lambda obs: "saved prompt")
+    with pytest.raises(RuntimeError):
+        provider.decide(NS(remaining_model_tokens=200))
+    assert provider.exchanges[0]["request"]["input"][1]["content"] == "saved prompt"
+    assert provider.exchanges[0]["error"] == {"type": "RuntimeError"}
+    assert "fixture-secret" not in str(provider.exchanges)
+
+
+def test_raw_provider_response_is_saved_before_decoding_can_fail():
+    client = Client(output_text="invalid")
+    client.response.model_dump = lambda **kwargs: {"id": "raw-response", "output": ["invalid"]}
+    provider = ResponsesProvider(client, "test-model", render=lambda obs: "saved prompt")
+    with pytest.raises(ModelResponseError):
+        provider.decide(NS(remaining_model_tokens=200))
+    assert provider.exchanges[0]["response"]["output"] == ["invalid"]
 
 
 @pytest.mark.parametrize(
