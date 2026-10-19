@@ -45,7 +45,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Session guidance, current action selection, and stable actual-event retrieval.
 - [x] Session decision validation, guided binding references, and decision journal replay.
 - [x] Provider-independent agent decision interfaces and explicit effort limits.
-- [ ] Session snapshots and deferred-alignment reconciliation.
+- [ ] Checked historical evidence and deferred-alignment reconciliation.
+- [ ] Explicit derivation provenance beyond current observation/freshness dependencies.
 - [x] Dafny generation and complete coverage reports for flat and hierarchical acyclic plans.
 - [x] Universal Dafny decision-output modeling with explicit runtime-checked assumptions.
 - [x] Hierarchical session admission with shared compilation and auditable source mappings.
@@ -56,7 +57,9 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Bounded guidance, evidence retrieval, and token accounting across all task attempts.
 - [x] Tool adapters, pluggable `agent/`, and bounded planning/repair.
 - [x] Agent decision submissions by reference with separate rejection limits and token accounting.
-- [ ] Independent examples, differential tests, and efficiency evaluation.
+- [x] Independent modular batch-audit example with duplicate occurrences and global completion checks.
+- [ ] Differential tests covering hierarchy, iteration, and decisions.
+- [ ] Reproducible efficiency evaluation using the same corrected runtime and all attempted tasks.
 
 The first working slice uses a contact lookup followed by alternative email or SMS
 routes. The same lookup observation may advance both configurations; actual tool

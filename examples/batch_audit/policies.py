@@ -12,7 +12,7 @@ INPUT_RULE = parse_expression(
 FINISH_RULE = parse_expression(
     'len(results["audit.inspect"]) == len(task.items) '
     'and all(call.result.approved for call in results["audit.inspect"]) '
-    'and all(all(a.index == b.index or a.args.occurrence != b.args.occurrence '
+    "and all(all(a.index == b.index or a.args.occurrence != b.args.occurrence "
     'for b in results["audit.inspect"]) for a in results["audit.inspect"])',
     SCHEMA,
 )
