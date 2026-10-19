@@ -355,3 +355,26 @@ The collection and returned aggregate retain ordinary observation dependencies.
 Writes that invalidate their source evidence can leave iteration unresolved;
 snapshotting a value does not certify that the world it describes is unchanged.
 The full history still records already completed occurrences.
+
+## Checkpoints and replay
+
+`session.checkpoint()` captures immutable, versioned data with the complete
+frontier, deferred historical alignments, actual history, pending ticket,
+violations, unresolved effects, and admission/authorization/outcome journal.
+`engine.restore_session(checkpoint, task_type=...)` requires the same pinned
+configuration, task type, language/compiler versions, and frontier resource limit.
+It rebuilds the session through the normal admission and call hooks, then checks
+the entire reconstructed semantic state against the saved state. Saved proof
+flags do not grant authority: verified admissions are reverified at their original
+history prefixes, using the exact proof cache where available.
+
+Replay never dispatches a tool. A pending ticket remains pending, accepts its
+original external callback, and blocks another dispatch; completed callbacks
+remain idempotent. Guidance cursors are invalidated on restoration. A new plan
+still starts with new progress while retaining all actual history and obligations.
+
+Checkpoints contain evidence and must come from host-trusted storage. Structural
+validation and equality checks detect inconsistent data, not a fabricated history
+rewritten consistently by an attacker. Hosts must transfer exclusive ownership
+before resuming: this in-process interface supplies neither distributed leases
+nor an exactly-once guarantee for external tool effects.

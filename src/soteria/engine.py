@@ -7,7 +7,9 @@ from soteria.interfaces.configuration import (
     load_configuration,
 )
 from soteria.interfaces.tools import ToolExecutor
+from soteria.runtime.checkpoints import SessionCheckpoint
 from soteria.runtime.events import CallRequest
+from soteria.runtime.replay import replay_session
 from soteria.runtime.session import Session
 from soteria.verification.dafny.runner import DafnyRunner
 from soteria.verification.service import VerificationService
@@ -55,3 +57,12 @@ class Soteria:
         if self._executor is None:
             raise ConfigurationError("No local executor is configured; use the external call hooks")
         return self._executor.execute(session, request)
+
+    def restore_session(self, checkpoint: SessionCheckpoint, *, task_type: str) -> Session:
+        return replay_session(
+            self._snapshot,
+            checkpoint,
+            task_type=task_type,
+            frontier_limit=self._frontier_limit,
+            verification=self._verification,
+        )

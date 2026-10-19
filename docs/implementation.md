@@ -27,6 +27,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Phase-specific runtime policy and contract checks with explicit coverage statuses.
 - [x] Serialized session tickets, external callbacks, completion gating, and preservation of breaches.
 - [x] Versioned checkpoint capture and journals of plan admission, authorization, and outcomes.
+- [x] Replay and restoration with exact-state comparison, pending callbacks, and proof readmission.
 - [x] Dafny structural types and expressions with explicit strict-evaluation prerequisites.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
 - [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
@@ -43,7 +44,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Public `Soteria` entry point and end-to-end contact example with positive and negative checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.
 - [ ] Restricted Python parser and public authoring examples.
-- [ ] Session replay, restoration, pending-call handling, and plan replacement.
+- [x] Session replay, restoration, pending-call handling, and plan replacement.
 - [x] Bounded guidance, evidence retrieval, and token accounting across all task attempts.
 - [x] Tool adapters, pluggable `agent/`, and bounded planning/repair.
 - [ ] Independent examples, differential tests, and efficiency evaluation.
