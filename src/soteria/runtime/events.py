@@ -7,7 +7,7 @@ from enum import Enum
 
 from soteria.language.decoding import record
 from soteria.language.names import require_id, require_name
-from soteria.language.values import FrozenMap, UnsupportedValue, Value, freeze
+from soteria.language.values import FrozenMap, UnsupportedValue, Value, freeze, freeze_evidence
 
 
 class Alignment(str, Enum):
@@ -34,7 +34,7 @@ class CallRequest:
         require_id(self.tool)
         if not isinstance(self.alignment, Alignment):
             raise TypeError("Unknown alignment intent")
-        arguments = freeze(self.arguments)
+        arguments = freeze_evidence(self.arguments)
         if not isinstance(arguments, FrozenMap):
             raise TypeError("Tool arguments must form a record")
         object.__setattr__(self, "arguments", arguments)
@@ -52,7 +52,7 @@ class ToolOutcome:
         if type(self.message) is not str:
             raise TypeError("Outcome message must be a string")
         try:
-            value = freeze(self.result)
+            value = freeze_evidence(self.result)
         except (UnsupportedValue, RecursionError) as exc:
             # Preserve a reportable outcome when an external result cannot be modeled.
             # In particular, do not lose the pending call by throwing during callback construction.

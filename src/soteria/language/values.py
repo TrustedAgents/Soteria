@@ -113,3 +113,29 @@ def loads(source: str) -> Value:
 
 def fingerprint(value: Value) -> str:
     return hashlib.sha256(dumps(value).encode("utf-8")).hexdigest()
+
+
+def freeze_evidence(value: object) -> Value:
+    """Check external payloads can be recorded before any dispatch or callback.
+
+    Leave room for event/checkpoint envelopes within the serializer's nesting
+    limit. Python may also impose an integer-to-decimal conversion limit; it is
+    an explicit unsupported payload, never an exception after external effects.
+    """
+    try:
+        frozen = freeze(value)
+        pending = [(frozen, 0)]
+        while pending:
+            item, depth = pending.pop()
+            if depth > 128:
+                raise UnsupportedValue("Evidence nesting exceeds the supported depth of 128")
+            if isinstance(item, FrozenMap):
+                pending.extend((child, depth + 1) for _, child in item.entries)
+            elif type(item) is tuple:
+                pending.extend((child, depth + 1) for child in item)
+        dumps(frozen)
+        return frozen
+    except UnsupportedValue:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise UnsupportedValue(f"Evidence cannot be canonically serialized: {exc}") from exc

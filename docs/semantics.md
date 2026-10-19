@@ -406,3 +406,10 @@ Those conditions are explicit assumptions checked before runtime use; the proof
 does not guarantee that an opaque computation terminates or produces a valid
 answer. A weak specification establishes only its stated guarantees. Neither
 equal values nor an agent explanation certify derivation or a fact about the world.
+
+External evidence must fit canonical serialization, with a maximum nesting depth
+of 128 and the Python process's integer-to-decimal conversion limit. Requests
+that cannot be recorded are rejected before dispatch. Unrepresentable tool
+outputs become explicit `INVALID` outcomes so the actual call is still recorded,
+its pending ticket is cleared, and completion remains blocked. These are resource
+and representation limits, not successful interpretations of truncated evidence.
