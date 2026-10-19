@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from threading import RLock
 from uuid import uuid4
@@ -24,7 +24,7 @@ from soteria.language.compilation import CompiledPlan, compile_plan
 from soteria.language.plan_encoding import decision_data, plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
-from soteria.language.values import FrozenMap, fingerprint, freeze
+from soteria.language.values import FrozenMap, fingerprint, freeze, value_equal
 from soteria.runtime.checkpoints import SessionCheckpoint, capture_checkpoint, ticket_data
 from soteria.runtime.checks import (
     CheckResult,
@@ -34,7 +34,16 @@ from soteria.runtime.checks import (
     check_precondition,
 )
 from soteria.runtime.decisions import DecisionBinding, decision_binding_data
-from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome, event_data
+from soteria.runtime.events import (
+    Alignment,
+    CallEvent,
+    CallRequest,
+    OutcomeStatus,
+    ToolOutcome,
+    event_data,
+)
+from soteria.runtime.evidence import EvidenceError, resolve_evidence
+from soteria.runtime.provenance import EvidenceExpression
 from soteria.verification.service import PlanArtifact, VerificationService
 
 
@@ -219,6 +228,18 @@ class Session:
         return self._guidance.request(action_id, call_id, cursor)
 
     @_serialized
+    def derive_call(
+        self,
+        call_id: str,
+        tool: str,
+        recipe: EvidenceExpression,
+        alignment: Alignment = Alignment.AUTO,
+    ) -> CallRequest:
+        """Construct arguments from evidence; authorization rechecks current freshness."""
+        resolved = resolve_evidence(recipe, self._tools, self.history)
+        return CallRequest(call_id, tool, resolved.value, alignment, recipe)
+
+    @_serialized
     def decision_binding(
         self, action_id: str, binding_id: str, result: object, cursor: str
     ) -> DecisionBinding:
@@ -338,6 +359,15 @@ class Session:
         if not isinstance(request, CallRequest):
             raise TypeError("Expected a CallRequest")
         checks = []
+        if request.derivation is not None:
+            try:
+                resolved = resolve_evidence(request.derivation, self._tools, self.history)
+                if not value_equal(resolved.value, request.arguments):
+                    raise EvidenceError("Supplied arguments differ from their derivation")
+                # Dispatch the materialized value, rather than trusting a claimed source label.
+                request = replace(request, arguments=resolved.value)
+            except EvidenceError as exc:
+                checks.append(CheckResult("call.derivation", CheckStatus.UNCHECKABLE, str(exc)))
         if self._pending is not None:
             checks.append(
                 CheckResult("session.pending", CheckStatus.PENDING, "A call is already pending")

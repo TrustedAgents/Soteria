@@ -76,6 +76,7 @@ class MediatedExecutor:
         authorization = session.before_call(request)
         if not authorization.allowed:
             return ExecutionResult(authorization, None)
+        request = authorization.ticket.request
         try:
             returned = self._executor.execute(request.tool, thaw(request.arguments))
             outcome = (

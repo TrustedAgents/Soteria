@@ -8,6 +8,7 @@ from enum import Enum
 from soteria.language.decoding import record
 from soteria.language.names import require_id, require_name
 from soteria.language.values import FrozenMap, UnsupportedValue, Value, freeze, freeze_evidence
+from soteria.runtime.provenance import EvidenceExpression, evidence_data, evidence_from_data
 
 
 class Alignment(str, Enum):
@@ -28,12 +29,15 @@ class CallRequest:
     tool: str
     arguments: FrozenMap
     alignment: Alignment = Alignment.AUTO
+    derivation: EvidenceExpression | None = None
 
     def __post_init__(self) -> None:
         require_name(self.id)
         require_id(self.tool)
         if not isinstance(self.alignment, Alignment):
             raise TypeError("Unknown alignment intent")
+        if self.derivation is not None and not isinstance(self.derivation, EvidenceExpression):
+            raise TypeError("Call derivation must be an EvidenceExpression")
         arguments = freeze_evidence(self.arguments)
         if not isinstance(arguments, FrozenMap):
             raise TypeError("Tool arguments must form a record")
@@ -82,6 +86,7 @@ def request_data(request: CallRequest) -> Value:
             "tool": request.tool,
             "arguments": request.arguments,
             "alignment": request.alignment.value,
+            "derivation": None if request.derivation is None else evidence_data(request.derivation),
         }
     )
 
@@ -101,9 +106,13 @@ def event_data(event: CallEvent) -> Value:
 
 
 def request_from_data(value: Value) -> CallRequest:
-    record(value, "id tool arguments alignment", "call request")
+    record(value, "id tool arguments alignment derivation", "call request")
     return CallRequest(
-        value["id"], value["tool"], value["arguments"], Alignment(value["alignment"])
+        value["id"],
+        value["tool"],
+        value["arguments"],
+        Alignment(value["alignment"]),
+        None if value["derivation"] is None else evidence_from_data(value["derivation"]),
     )
 
 

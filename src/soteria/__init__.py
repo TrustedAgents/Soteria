@@ -21,6 +21,7 @@ from soteria.language.types import Primitive, RecordType, SequenceType, TypeDefi
 from soteria.runtime.checkpoints import SessionCheckpoint
 from soteria.runtime.decisions import DecisionBinding
 from soteria.runtime.events import Alignment, CallRequest, OutcomeStatus, ToolOutcome
+from soteria.runtime.provenance import EvidenceExpression, ResultReference
 from soteria.runtime.session import Session, SessionError
 
 __all__ = [
@@ -30,6 +31,7 @@ __all__ = [
     "ConfigurationError",
     "ConfigurationSnapshot",
     "Effects",
+    "EvidenceExpression",
     "DecisionBinding",
     "OutcomeStatus",
     "PlanContract",
@@ -39,6 +41,7 @@ __all__ = [
     "PolicySet",
     "Primitive",
     "RecordType",
+    "ResultReference",
     "SequenceType",
     "Soteria",
     "Session",

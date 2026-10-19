@@ -92,7 +92,7 @@ class GuidanceController:
         option = self.index.get(identifier)
         if option.decision is not None:
             raise TrackingError("action_kind", "This action requires a decision binding")
-        return CallRequest(call_id, option.tool, option.arguments)
+        return CallRequest(call_id, option.tool, option.arguments, derivation=option.derivation)
 
     def decision_binding(self, identifier, binding_id, result, cursor):
         self.require_current(cursor)

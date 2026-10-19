@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 
 from soteria.guidance.machine import Configuration, PlanMachine, TrackingError
-from soteria.language.expressions import evaluate
+from soteria.language.expressions import Record, evaluate
 from soteria.language.plans import Call, DecisionSpec, evaluate_guards
 from soteria.language.values import FrozenMap, freeze, value_key
+from soteria.runtime.provenance import EvidenceExpression, evidence_data
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,13 +17,18 @@ class ActionOption:
     routes: tuple[tuple[str, str], ...]
     alternatives: int
     decision: DecisionSpec | None = None
+    derivation: EvidenceExpression | None = None
 
     @property
     def key(self):
-        return (
+        identity = (
             ("tool", self.tool, value_key(self.arguments))
             if self.decision is None
             else ("decision", self.decision.id, value_key(self.arguments))
+        )
+        return (
+            *identity,
+            value_key(None if self.derivation is None else evidence_data(self.derivation)),
         )
 
 
@@ -90,12 +96,11 @@ def next_options(machine: PlanMachine, frontier: tuple[Configuration, ...]) -> O
                 continue
             args = freeze({name: value.value for name, value in values.items()})
             spec = None if isinstance(action, Call) else action.specification
-            key = (
-                ("tool", action.tool, value_key(args))
-                if spec is None
-                else ("decision", spec.id, value_key(args))
+            recipe = machine.derivation(
+                Record(tuple((arg.name, arg.value) for arg in action.arguments)), config
             )
-            group = groups.setdefault(key, [args, [], 0, spec])
+            key = ActionOption(action.tool if spec is None else None, args, (), 0, spec, recipe).key
+            group = groups.setdefault(key, [args, [], 0, spec, recipe])
             group[1].append((state.id, transition.id))
             group[2] += 1
     return Options(
@@ -106,8 +111,9 @@ def next_options(machine: PlanMachine, frontier: tuple[Configuration, ...]) -> O
                 tuple(sorted(set(group[1]))),
                 group[2],
                 group[3],
+                group[4],
             )
-            for (kind, identifier, _), group in sorted(groups.items())
+            for (kind, identifier, _, _), group in sorted(groups.items())
         ),
         tuple(sorted(unresolved, key=lambda item: (item.state, item.transition, item.missing))),
     )
