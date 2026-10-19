@@ -17,7 +17,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Transactional frontier events, duplicate callbacks, deviations, and explicit tracking coverage.
 - [x] Independent whole-path oracle for flat-plan tracking (3,000 generated trace prefixes).
 - [x] Immutable call events, explicit outcomes, and typed finite trace views.
-- [ ] Runtime policies and session call tickets, including external execution.
+- [x] Phase-specific runtime policy and contract checks with explicit coverage statuses.
+- [ ] Session call tickets and common enforcement lifecycle, including external execution.
 - [ ] Dafny obligation generation, execution, and complete coverage reports.
 - [ ] End-to-end contact example with positive and negative verifier checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.

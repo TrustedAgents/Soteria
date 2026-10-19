@@ -125,3 +125,12 @@ completion. Tracking errors and resource limits retain the actual event, expose
 coverage, and prevent plan acceptance. Failed accepting postconditions remain
 visible as completion diagnostics. Replacing a tracker can retain prior history
 without treating old calls as new plan progress.
+
+The common check layer reports satisfied, violated, pending, uncheckable, and
+error outcomes. A check scheduled for another phase is pending and explicitly
+not required at the current phase; an active unknown/error blocks authorization.
+Unformalized applicable policies remain uncheckable. Tool argument and result
+schemas are checked even when contracts are constant true. Every applicable
+formula is reevaluated at each declared phase: passing a before-call check never
+removes a required result check. A failed tool call activates no successful-return
+postcondition, but its attempt still participates in policy checks.
