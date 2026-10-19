@@ -20,6 +20,7 @@ from soteria.guidance.tracker import (
 )
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase
+from soteria.language.compilation import CompiledPlan, compile_plan
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap, fingerprint, freeze
@@ -121,6 +122,8 @@ class Session:
         self._tools = {tool.id: tool for tool in snapshot.tools}
         self._history: list[CallEvent] = []
         self._tracker: FrontierTracker | None = None
+        self._compiled: CompiledPlan | None = None
+        self._source_plan: PlanDefinition | None = None
         self._plan_revision = 0
         self._pending: tuple[CallTicket, PreparedCall] | None = None
         self._completed: dict[str, tuple[CallTicket, str, CallFeedback]] = {}
@@ -158,6 +161,16 @@ class Session:
     @_serialized
     def frontier(self) -> FrontierState | None:
         return None if self._tracker is None else self._tracker.state
+
+    @property
+    @_serialized
+    def compilation(self) -> CompiledPlan | None:
+        return self._compiled
+
+    @property
+    @_serialized
+    def plan(self) -> PlanDefinition | None:
+        return self._source_plan
 
     def _guidance_view(self):
         return self._guidance.build(
@@ -242,12 +255,19 @@ class Session:
         """
         if self._pending is not None:
             raise SessionError("Cannot replace a plan while a call is pending")
+        compiled = compile_plan(plan, self._tools, {item.id: item for item in self._snapshot.plans})
         tracker = FrontierTracker(
-            PlanMachine(plan, self._tools, limit=self._frontier_limit),
+            PlanMachine(
+                compiled.plan,
+                self._tools,
+                limit=self._frontier_limit,
+                argument_snapshots=compiled.argument_snapshots,
+            ),
             bindings,
             history=self.history,
         )
         self._tracker = tracker
+        self._compiled, self._source_plan = compiled, plan
         self._plan_revision += 1
         self._view_revision += 1
         self._artifact = None

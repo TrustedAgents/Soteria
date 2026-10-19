@@ -327,3 +327,11 @@ These compiler-created snapshots remain available after a write invalidates the
 world observations from which an argument was derived. Ordinary variable bindings
 still expire normally, so retaining contract inputs does not refresh stale guards.
 Source plans cannot designate arbitrary variables as invocation snapshots.
+
+Verification and session admission use the same scoped compiler. Artifacts remain
+bound to the original candidate, immutable library definitions, and compiler
+version. Reports include maps from generated assertions to control states and
+from those states to source scopes and contract boundaries. Sessions expose their
+original `plan` and immutable `compilation` for inspection. Inlining checks complete
+subplan bodies against the same global trace; it neither assumes unproved subplan
+contracts nor creates separate copies of actual execution history.

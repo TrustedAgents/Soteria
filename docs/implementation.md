@@ -33,7 +33,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Session guidance, current action selection, and stable actual-event retrieval.
 - [x] Provider-independent agent decision interfaces and explicit effort limits.
 - [ ] Session snapshots and deferred-alignment reconciliation.
-- [x] Dafny obligation generation, execution, and complete coverage reports for flat acyclic plans.
+- [x] Dafny generation and complete coverage reports for flat and hierarchical acyclic plans.
+- [x] Hierarchical session admission with shared compilation and auditable source mappings.
 - [x] Public `Soteria` entry point and end-to-end contact example with positive and negative checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.
 - [ ] Restricted Python parser and public authoring examples.

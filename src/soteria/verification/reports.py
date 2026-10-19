@@ -38,9 +38,11 @@ class VerificationProgram:
     assumptions: tuple[Assumption, ...]
     premises: FrozenMap
     symbols: tuple[str, ...] = ("VerifyPlan",)
+    source_map: FrozenMap = FrozenMap()
 
     def __post_init__(self):
         object.__setattr__(self, "premises", freeze(self.premises))
+        object.__setattr__(self, "source_map", freeze(self.source_map))
         for field in ("obligations", "assumptions", "symbols"):
             object.__setattr__(self, field, tuple(getattr(self, field)))
         ids = [item.id for item in self.obligations]
@@ -57,6 +59,7 @@ class VerificationProgram:
                     "source": self.source,
                     "premises": self.premises,
                     "symbols": self.symbols,
+                    "source_map": self.source_map,
                     "obligations": tuple(
                         {
                             "id": item.id,

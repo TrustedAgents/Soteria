@@ -15,6 +15,7 @@ from soteria.language.plans import (
 from soteria.language.substitution import names, substitute
 from soteria.language.types import RecordType
 from soteria.language.validation import validate_library, validate_plan
+from soteria.language.values import freeze
 
 COMPILER_VERSION = "1"
 
@@ -38,6 +39,7 @@ class Scope:
     plan: str
     variables: tuple[tuple[str, str], ...]
     return_variable: str | None = None
+    argument_snapshot: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +48,36 @@ class CompiledPlan:
     origins: tuple[StateOrigin, ...]
     scopes: tuple[Scope, ...]
     argument_snapshots: tuple[str, ...] = ()
+
+    @property
+    def source_map(self):
+        return freeze(
+            {
+                "states": {
+                    item.state: {
+                        "plan": item.plan,
+                        "source_state": item.source_state,
+                        "invocation": item.invocation,
+                        "boundary": item.boundary,
+                    }
+                    for item in self.origins
+                },
+                "transitions": {
+                    edge.id: state.id for state in self.plan.states for edge in state.transitions
+                },
+                "scopes": tuple(
+                    {
+                        "invocation": scope.invocation,
+                        "plan": scope.plan,
+                        "variables": dict(scope.variables),
+                        "return_variable": scope.return_variable,
+                        "argument_snapshot": scope.argument_snapshot,
+                    }
+                    for scope in self.scopes
+                ),
+                "argument_snapshots": self.argument_snapshots,
+            }
+        )
 
     def origin(self, state: str) -> StateOrigin:
         for item in self.origins:
@@ -252,15 +284,21 @@ class _Compiler:
             for state in sorted(child.states, key=lambda item: item.id)
         }
         returned = self.local(child.result)
-        self.scopes.append(
-            Scope(invocation, child.id, tuple(sorted(environment.items())), returned)
-        )
         initialize, precondition, postcondition = (self.fresh("state") for _ in range(3))
         argument_value = Record(
             tuple((name, Variable(environment[name])) for name, _ in child.parameters.fields)
         )
         argument_snapshot = self.local(child.parameters)
         self.snapshots.append(argument_snapshot)
+        self.scopes.append(
+            Scope(
+                invocation,
+                child.id,
+                tuple(sorted(environment.items())),
+                returned,
+                argument_snapshot,
+            )
+        )
         arguments = Variable(argument_snapshot)
         requires = substitute(
             child.contract.requires, {"args": arguments}, avoid=frozenset(self.reserved)

@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase
+from soteria.language.compilation import COMPILER_VERSION, CompilationError, compile_plan
 from soteria.language.encoding import LANGUAGE_VERSION
 from soteria.language.plan_encoding import plan_data
 from soteria.language.plans import ChoiceMode, PlanDefinition, State, Terminal, Transition
@@ -15,7 +16,7 @@ from soteria.verification.dafny.expressions import ExpressionEncoder, Translatio
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "2"
+BACKEND_VERSION = "3"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):
@@ -29,6 +30,7 @@ def verification_premises(snapshot, plan, task_type, bindings, context, history)
             "history": fingerprint(freeze(tuple(event_data(event) for event in history))),
             "language": LANGUAGE_VERSION,
             "backend": BACKEND_VERSION,
+            "compiler": COMPILER_VERSION,
         }
     )
 
@@ -58,9 +60,25 @@ def generate_plan(
     )
     if not conforms(bindings, plan.parameters):
         raise TranslationError("Plan bindings do not match its declared parameters")
-    builder = _PlanEncoder(snapshot, plan, task_type, bindings, context, history, expansion_limit)
     try:
-        return builder.generate()
+        compiled = compile_plan(
+            plan,
+            {tool.id: tool for tool in snapshot.tools},
+            {item.id: item for item in snapshot.plans},
+        )
+        builder = _PlanEncoder(
+            snapshot, compiled.plan, task_type, bindings, context, history, expansion_limit
+        )
+        builder.premises = verification_premises(
+            snapshot, plan, task_type, bindings, context, history
+        )
+        program = builder.generate()
+        return replace(
+            program,
+            source_map=freeze({**dict(compiled.source_map), "assertions": builder.assertion_map}),
+        )
+    except CompilationError as exc:
+        raise TranslationError(str(exc)) from exc
     except RecursionError as exc:
         raise TranslationError(
             "Translation nesting limit exceeded; no partial program is verified"
@@ -82,6 +100,8 @@ class _PlanEncoder:
         self.bindings = bindings
         self.limit, self.expansions, self.counter = limit, 0, 0
         self.lines: list[str] = []
+        self.location = plan.entry
+        self.assertion_states = []
         self.indent = 1
         self.obligations: dict[tuple[str, str, str], Obligation] = {}
         self.assumptions: dict[str, Assumption] = {}
@@ -113,6 +133,7 @@ class _PlanEncoder:
 
     def assertion(self, text, key):
         self.line(f"assert {text};")
+        self.assertion_states.append((len(self.lines), self.location))
         item = self.obligations[key]
         self.obligations[key] = replace(item, lines=item.lines + (len(self.lines),))
 
@@ -159,6 +180,9 @@ class _PlanEncoder:
             + "ghost method VerifyPlan() {\n"
         )
         offset = header.count("\n")
+        self.assertion_map = freeze(
+            {str(line + offset): state for line, state in self.assertion_states}
+        )
         obligations = tuple(
             replace(item, lines=tuple(line + offset for line in item.lines))
             for item in self.obligations.values()
@@ -180,6 +204,13 @@ class _PlanEncoder:
         )
 
     def state(self, state: State):
+        previous, self.location = self.location, state.id
+        try:
+            self._state(state)
+        finally:
+            self.location = previous
+
+    def _state(self, state: State):
         self.expansions += 1
         if self.expansions > self.limit:
             raise TranslationError("Plan expansion limit exceeded; no partial program is verified")
