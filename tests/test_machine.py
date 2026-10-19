@@ -192,3 +192,22 @@ def test_pure_update_with_stale_input_remains_unresolved():
     frontier = machine.close(machine.invalidate((config,), {"read"}))
     assert frontier[0].state == "copy"
     assert machine.match(frontier, LOOKUP.id, {"id": 7}).unresolved
+
+
+def test_invalid_pure_update_is_an_error_not_missing_evidence():
+    from soteria.language.expressions import Operation, Operator
+    from soteria.language.types import SequenceType
+
+    invalid = Operation(Operator.AT, (literal((), SequenceType(Primitive.INT)), literal(0)))
+    plan = PlanDefinition(
+        "sample.invalid_update",
+        "start",
+        (
+            State("start", (Transition("copy", "done", updates=(Binding("x", invalid),)),)),
+            State("done", terminal=Terminal.ACCEPT),
+        ),
+        variables=RecordType((("x", Primitive.INT),)),
+    )
+    with pytest.raises(TrackingError) as caught:
+        PlanMachine(plan, {}).start({})
+    assert caught.value.code == "expression_error"

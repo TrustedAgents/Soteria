@@ -259,10 +259,10 @@ class PlanMachine:
 
     def _value(self, expr: Expr, bindings: FrozenMap) -> Value:
         result = evaluate(expr, bindings, self.schema)
+        if result.error:
+            raise TrackingError("expression_error", result.error)
         if not result.known:
-            raise TrackingError(
-                "unresolved", result.error or f"Missing evidence: {sorted(result.missing)}"
-            )
+            raise TrackingError("unresolved", f"Missing evidence: {sorted(result.missing)}")
         return result.value
 
     def _successor(
