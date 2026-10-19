@@ -255,3 +255,12 @@ Foreign-session cursors cannot resolve actions. `retrieve` resolves current acti
 or snapshot references with their cursor, while `event:<call_id>` references remain
 valid across plan replacement. An event is historical evidence, not a promise of
 freshness or a certified argument derivation.
+
+Usage accounting distinguishes planning, execution, and repair model calls. Input
+counts include cached input, which is reported separately without being counted
+twice. Efficiency divides tokens from **all attempted tasks** by completed,
+conformant tasks and reports success rate and per-attempt totals alongside that
+ratio. Missing usage remains missing; it cannot become a zero-cost call. A ratio
+is unavailable with no conformant completions, incomplete usage, or a mixture of
+estimated and provider-reported counts. Retrievals, blocks, violations, actual
+tool calls, frontier peaks, and incomplete tracking events are separate metrics.
