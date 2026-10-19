@@ -20,12 +20,14 @@ from soteria.guidance.tracker import (
     TrackingCoverage,
 )
 from soteria.interfaces.configuration import ConfigurationSnapshot
-from soteria.interfaces.policies import CheckPhase
+from soteria.interfaces.policies import CheckPhase, policy_data
+from soteria.interfaces.tools import tool_data
 from soteria.language.compilation import CompiledPlan, compile_plan
 from soteria.language.plan_encoding import decision_data, plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap, fingerprint, freeze, value_equal
+from soteria.planning.catalog import plan_interface, planning_catalog
 from soteria.runtime.checkpoints import SessionCheckpoint, capture_checkpoint, ticket_data
 from soteria.runtime.checks import (
     CheckResult,
@@ -281,6 +283,32 @@ class Session:
             raise TypeError("Retrieval requires a TokenBudget or positive integer")
         if reference == "task":
             value = self._context
+        elif reference == "plans":
+            value = planning_catalog(self.snapshot, self.task_type)
+        elif reference == "policies":
+            value = freeze(
+                tuple(
+                    {
+                        "id": policy.id,
+                        "rule": policy.rule,
+                        "specifications": tuple(spec.id for spec in policy.specifications),
+                        "definition_ref": f"policy:{policy.id}",
+                    }
+                    for policy in self.snapshot.applicable_policies(self.task_type)
+                )
+            )
+        elif reference.startswith(("plan:", "plan-interface:", "policy:", "tool:")):
+            kind, identifier = reference.split(":", 1)
+            definitions, encode = {
+                "plan": (self.snapshot.plans, plan_data),
+                "plan-interface": (self.snapshot.plans, plan_interface),
+                "policy": (self.snapshot.applicable_policies(self.task_type), policy_data),
+                "tool": (self.snapshot.tools, tool_data),
+            }[kind]
+            definition = next((item for item in definitions if item.id == identifier), None)
+            if definition is None:
+                raise SessionError("Definition reference is absent from this task configuration")
+            value = encode(definition)
         elif reference.startswith("event:"):
             call_id = reference[len("event:") :]
             event = next((event for event in self._history if event.request.id == call_id), None)
