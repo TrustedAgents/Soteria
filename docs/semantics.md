@@ -335,3 +335,23 @@ from those states to source scopes and contract boundaries. Sessions expose thei
 original `plan` and immutable `compilation` for inspection. Inlining checks complete
 subplan bodies against the same global trace; it neither assumes unproved subplan
 contracts nor creates separate copies of actual execution history.
+## Finite iteration
+
+`ForEach` invokes a registered body over a typed sequence in order. Its item and
+zero-based index names are scoped to body arguments and cannot shadow plan
+variables. Each occurrence has its own invocation identity, including duplicate
+values. A body result is appended only after successful return and checked
+postconditions. The caller receives the result sequence and transition updates
+only after the entire collection returns; a halted body never returns a prefix.
+
+The compiler snapshots the collection value and unrolls the declared `max_items`
+bound into the same acyclic graph used by runtime tracking and Dafny. Before any
+body executes, a checked boundary requires the collection length to fit the
+bound. Exceeding it is an integrity failure, not successful prefix processing.
+Zero is permitted for empty collections. Compilation and frontier resource limits
+remain explicit failures without partial admission.
+
+The collection and returned aggregate retain ordinary observation dependencies.
+Writes that invalidate their source evidence can leave iteration unresolved;
+snapshotting a value does not certify that the world it describes is unchanged.
+The full history still records already completed occurrences.

@@ -2,10 +2,11 @@
 
 from dataclasses import dataclass, replace
 
-from soteria.language.expressions import Record, Variable
+from soteria.language.expressions import Operation, Operator, Record, Variable, infer_type, literal
 from soteria.language.plans import (
     Binding,
     Call,
+    ForEach,
     Invoke,
     PlanDefinition,
     State,
@@ -13,11 +14,11 @@ from soteria.language.plans import (
     Transition,
 )
 from soteria.language.substitution import names, substitute
-from soteria.language.types import RecordType
+from soteria.language.types import Primitive, RecordType, SequenceType
 from soteria.language.validation import validate_library, validate_plan
 from soteria.language.values import freeze
 
-COMPILER_VERSION = "1"
+COMPILER_VERSION = "2"
 
 
 class CompilationError(ValueError):
@@ -120,6 +121,8 @@ def _expressions(plan):
             for binding in transition.updates:
                 yield binding.value
             if transition.action is not None:
+                if isinstance(transition.action, ForEach):
+                    yield transition.action.collection
                 for binding in transition.action.arguments:
                     yield binding.value
 
@@ -133,6 +136,10 @@ class _Compiler:
         self.reserved = set(dict(root.parameters.fields)) | set(self.variables)
         for plan in (root, *library.values()):
             self.reserved.update(name for name, _ in plan.parameters.fields + plan.variables.fields)
+            for state in plan.states:
+                for edge in state.transitions:
+                    if isinstance(edge.action, ForEach):
+                        self.reserved.update((edge.action.item, edge.action.index))
             for expr in _expressions(plan):
                 self.reserved.update(names(expr))
         self.used_states = {state.id for state in root.states}
@@ -230,7 +237,12 @@ class _Compiler:
                 )
                 target, action = locations[transition.target], transition.action
                 guard = self.expr(transition.guard, environment)
-                if isinstance(action, Invoke):
+                if isinstance(action, ForEach):
+                    target = self.iterate(
+                        plan, state.id, transition, environment, invocation, target, updates
+                    )
+                    action, updates = None, ()
+                elif isinstance(action, Invoke):
                     target = self.invoke(
                         plan, state.id, transition, environment, invocation, target, updates
                     )
@@ -338,4 +350,106 @@ class _Compiler:
             postcondition, ensures, target, returned_updates, child, invocation, "ensures"
         )
         self.inline(child, environment, locations, invocation, returned, postcondition)
+        return initialize
+
+    def iterate(self, parent, source_state, transition, caller, invocation, target, updates):
+        action = transition.action
+        if action.max_items > self.limit:
+            raise CompilationError("Iteration bound exceeds compiled state limit")
+        invocation = invocation + (transition.id,)
+        collection = self.expr(action.collection, caller)
+        collection_type = infer_type(
+            collection, {**dict(self.root.parameters.fields), **self.variables}
+        )
+        source = self.local(collection_type)
+        item, index = self.local(collection_type.element), self.local(Primitive.INT)
+        loop_caller = {**caller, action.item: item, action.index: index}
+        returned, aggregate = None, None
+        initialize_updates = (Binding(source, collection),)
+        finish_updates = updates
+        body_updates = ()
+        if action.bind is not None:
+            result_type = self.library[action.plan].result
+            returned, aggregate = self.local(result_type), self.local(SequenceType(result_type))
+            loop_caller[returned] = returned
+            initialize_updates += (Binding(aggregate, literal((), SequenceType(result_type))),)
+            body_updates = (
+                Binding(
+                    aggregate,
+                    Operation(
+                        Operator.CONCAT,
+                        (
+                            Variable(aggregate),
+                            Operation(Operator.SINGLETON, (Variable(returned),)),
+                        ),
+                    ),
+                ),
+            )
+            finish_updates = (Binding(caller[action.bind], Variable(aggregate)),) + updates
+        initialize, bound, finish = (self.fresh("state") for _ in range(3))
+        checks = tuple(self.fresh("state") for _ in range(action.max_items)) + (finish,)
+        length = Operation(Operator.LENGTH, (Variable(source),))
+        self.add(
+            State(initialize, (Transition(self.fresh("edge"), bound, updates=initialize_updates),)),
+            parent,
+            source_state,
+            invocation,
+            "collection",
+        )
+        self.boundary(
+            bound,
+            Operation(Operator.LE, (length, literal(action.max_items))),
+            checks[0],
+            (),
+            parent,
+            invocation,
+            "iteration_bound",
+        )
+        self.add(
+            State(finish, (Transition(self.fresh("edge"), target, updates=finish_updates),)),
+            parent,
+            source_state,
+            invocation,
+            "iteration_return",
+        )
+        for position in range(action.max_items):
+            occurrence = f"occurrence_{position}"
+            body_transition = Transition(
+                occurrence,
+                checks[position + 1],
+                action=Invoke(action.plan, action.arguments, returned),
+            )
+            entry = self.invoke(
+                parent,
+                source_state,
+                body_transition,
+                loop_caller,
+                invocation,
+                checks[position + 1],
+                body_updates,
+            )
+            self.add(
+                State(
+                    checks[position],
+                    (
+                        Transition(
+                            self.fresh("edge"),
+                            entry,
+                            Operation(Operator.LT, (literal(position), length)),
+                            updates=(
+                                Binding(
+                                    item,
+                                    Operation(Operator.AT, (Variable(source), literal(position))),
+                                ),
+                                Binding(index, literal(position)),
+                            ),
+                        ),
+                        Transition(self.fresh("edge"), finish),
+                    ),
+                ),
+                parent,
+                source_state,
+                invocation + (occurrence,),
+                "iteration",
+            )
         return initialize
