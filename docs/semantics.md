@@ -238,3 +238,10 @@ omitting required context. A budget too small for status metadata raises an
 explicit error. Deltas name the exact prior rendered cursor, including its layout;
 different budget layouts have different cursors. An evicted or unknown cursor
 receives a fresh snapshot. These counts describe prompt material, not API usage.
+
+Evidence retrieval selects exact record fields or sequence occurrences. Explicit
+pages report their offsets, total size, and next offset; duplicate values retain
+separate positions. Oversized requests return expansion metadata without a value
+or a next-page cursor, so a client cannot mistake an undelivered page for progress.
+Full immutable evidence remains available to semantic checks regardless of what
+was rendered. Invalid paths and budgets too small for metadata fail explicitly.
