@@ -1,0 +1,224 @@
+"""Closed expression language with explicit missing evidence and errors."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+
+from soteria.language.types import Primitive, RecordType, SequenceType, Type, conforms, require_type
+from soteria.language.values import Value, freeze, value_equal
+
+
+@dataclass(frozen=True, slots=True)
+class Literal:
+    value: Value
+    type: Type
+
+    def __post_init__(self) -> None:
+        require_type(self.type)
+        value = freeze(self.value)
+        if not conforms(value, self.type):
+            raise TypeError("Literal does not conform to its declared type")
+        object.__setattr__(self, "value", value)
+
+
+@dataclass(frozen=True, slots=True)
+class Variable:
+    name: str
+
+    def __post_init__(self) -> None:
+        if type(self.name) is not str or not self.name:
+            raise ValueError("Variable name must be a nonempty string")
+
+
+@dataclass(frozen=True, slots=True)
+class Field:
+    record: Expr
+    name: str
+
+    def __post_init__(self) -> None:
+        require_expr(self.record)
+        if type(self.name) is not str or not self.name:
+            raise ValueError("Field name must be a nonempty string")
+
+
+class Operator(str, Enum):
+    NOT = "not"
+    AND = "and"
+    OR = "or"
+    EQ = "eq"
+    NE = "ne"
+    LT = "lt"
+    LE = "le"
+    GT = "gt"
+    GE = "ge"
+    ADD = "add"
+    SUB = "sub"
+    MUL = "mul"
+    LENGTH = "length"
+    AT = "at"
+
+
+@dataclass(frozen=True, slots=True)
+class Operation:
+    operator: Operator
+    operands: tuple[Expr, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.operator, Operator):
+            raise TypeError("Operator must belong to the supported language")
+        operands = tuple(self.operands)
+        arity = 1 if self.operator in (Operator.NOT, Operator.LENGTH) else 2
+        if len(operands) != arity:
+            raise ValueError(f"{self.operator.value} requires {arity} operands")
+        for expr in operands:
+            require_expr(expr)
+        object.__setattr__(self, "operands", operands)
+
+
+type Expr = Literal | Variable | Field | Operation
+
+
+def require_expr(expr: object) -> None:
+    if not isinstance(expr, (Literal, Variable, Field, Operation)):
+        raise TypeError(f"Unsupported expression: {type(expr).__name__}")
+
+
+def literal(value: object, typ: Type | None = None) -> Literal:
+    """Convenience constructor; collections require an explicit structural type."""
+    if typ is None:
+        typ = {
+            bool: Primitive.BOOL,
+            int: Primitive.INT,
+            str: Primitive.STRING,
+            type(None): Primitive.UNIT,
+        }.get(type(value))
+        if typ is None:
+            raise TypeError("A collection literal requires an explicit type")
+    return Literal(freeze(value), typ)
+
+
+def infer_type(expr: Expr, schema: Mapping[str, Type]) -> Type:
+    require_expr(expr)
+    if isinstance(expr, Literal):
+        return expr.type
+    if isinstance(expr, Variable):
+        if expr.name not in schema:
+            raise TypeError(f"Undeclared variable: {expr.name}")
+        require_type(schema[expr.name])
+        return schema[expr.name]
+    if isinstance(expr, Field):
+        record_type = infer_type(expr.record, schema)
+        if not isinstance(record_type, RecordType) or expr.name not in dict(record_type.fields):
+            raise TypeError(f"Unknown record field: {expr.name}")
+        return dict(record_type.fields)[expr.name]
+
+    types = tuple(infer_type(operand, schema) for operand in expr.operands)
+    op = expr.operator
+    if op in (Operator.EQ, Operator.NE) and types[0] == types[1]:
+        return Primitive.BOOL
+    if op in (Operator.NOT, Operator.AND, Operator.OR) and all(t == Primitive.BOOL for t in types):
+        return Primitive.BOOL
+    if op in (Operator.LT, Operator.LE, Operator.GT, Operator.GE) and types == (Primitive.INT,) * 2:
+        return Primitive.BOOL
+    if op in (Operator.ADD, Operator.SUB, Operator.MUL) and types == (Primitive.INT,) * 2:
+        return Primitive.INT
+    if op == Operator.LENGTH and isinstance(types[0], SequenceType):
+        return Primitive.INT
+    if op == Operator.AT and isinstance(types[0], SequenceType) and types[1] == Primitive.INT:
+        return types[0].element
+    raise TypeError(f"Invalid operand types for {op.value}: {types!r}")
+
+
+def dependencies(expr: Expr) -> frozenset[str]:
+    require_expr(expr)
+    if isinstance(expr, Literal):
+        return frozenset()
+    if isinstance(expr, Variable):
+        return frozenset((expr.name,))
+    if isinstance(expr, Field):
+        return dependencies(expr.record)
+    return frozenset().union(*(dependencies(operand) for operand in expr.operands))
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    value: Value = None
+    missing: frozenset[str] = frozenset()
+    error: str | None = None
+
+    @property
+    def known(self) -> bool:
+        return not self.missing and self.error is None
+
+    @property
+    def is_true(self) -> bool:
+        return self.known and self.value is True
+
+    def __bool__(self) -> bool:
+        raise TypeError("Inspect Evaluation.known, .is_true, .missing, or .error explicitly")
+
+
+def evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Type]) -> Evaluation:
+    """Evaluate a typed expression; missing values and errors never become approval.
+
+    Operators evaluate all operands. Errors remain errors even in ``false AND e``.
+    Missing evidence uses three-valued boolean logic: ``false AND unknown`` is
+    false and ``true OR unknown`` is true. Missing is distinct from a unit value.
+    """
+    try:
+        infer_type(expr, schema)
+        return _evaluate(expr, bindings, schema)
+    except (TypeError, ValueError, KeyError, IndexError) as exc:
+        return Evaluation(error=str(exc))
+
+
+def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Type]) -> Evaluation:
+    if isinstance(expr, Literal):
+        return Evaluation(value=expr.value)
+    if isinstance(expr, Variable):
+        if expr.name not in bindings:
+            return Evaluation(missing=frozenset((expr.name,)))
+        value = freeze(bindings[expr.name])
+        if not conforms(value, schema[expr.name]):
+            raise TypeError(f"Binding does not conform to declared type: {expr.name}")
+        return Evaluation(value=value)
+    if isinstance(expr, Field):
+        record = _evaluate(expr.record, bindings, schema)
+        return Evaluation(value=record.value[expr.name]) if record.known else record
+
+    results = tuple(_evaluate(operand, bindings, schema) for operand in expr.operands)
+    missing = frozenset().union(*(result.missing for result in results))
+    op = expr.operator
+    if op == Operator.AND and any(result.known and result.value is False for result in results):
+        return Evaluation(value=False)
+    if op == Operator.OR and any(result.is_true for result in results):
+        return Evaluation(value=True)
+    if missing:
+        return Evaluation(missing=missing)
+    values = tuple(result.value for result in results)
+    a = values[0]
+    if op == Operator.NOT:
+        return Evaluation(value=not a)
+    if op == Operator.LENGTH:
+        return Evaluation(value=len(a))
+    b = values[1]
+    if op == Operator.AT:
+        if b < 0 or b >= len(a):
+            raise IndexError("Sequence index out of bounds")
+        return Evaluation(value=a[b])
+    operations = {
+        Operator.AND: lambda: a and b,
+        Operator.OR: lambda: a or b,
+        Operator.EQ: lambda: value_equal(a, b),
+        Operator.NE: lambda: not value_equal(a, b),
+        Operator.LT: lambda: a < b,
+        Operator.LE: lambda: a <= b,
+        Operator.GT: lambda: a > b,
+        Operator.GE: lambda: a >= b,
+        Operator.ADD: lambda: a + b,
+        Operator.SUB: lambda: a - b,
+        Operator.MUL: lambda: a * b,
+    }
+    return Evaluation(value=operations[op]())

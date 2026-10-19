@@ -1,0 +1,28 @@
+# Executable semantic fragment
+
+The initial value types are exact integers, booleans, strings, unit (`None`),
+finite sequences, and records with exactly their declared fields. Tool inputs
+and outputs are copied into deeply immutable values. Matching uses typed equality:
+`true` and integer `1` are different values, including inside collections.
+
+Expressions are literal values, declared variables, record field access, and
+closed operations: boolean `not/and/or`, typed equality/inequality, integer
+comparison and arithmetic (`+`, `-`, `*`), sequence length, and sequence indexing.
+Negative and out-of-range indices are errors. Collection literals declare their
+types explicitly. Unknown constructs and mixed operand types are errors.
+
+Expression evaluation returns a value, a set of missing variable names, or an
+error. Missing evidence is distinct from a unit value. Boolean operations use
+three-valued logic: `false AND unknown` is false; `true OR unknown` is true;
+other unresolved combinations remain unknown. All operands are checked and
+evaluated, so a malformed operand or bounds error is never hidden by a boolean
+shortcut. Dafny emission must check operand definedness before using the result.
+
+Only a known boolean `true` establishes a guard or condition. Python object
+truthiness is disabled on evaluation results. Static validation declares variable
+types before execution; a declared but unavailable variable is missing evidence,
+whereas an undeclared variable is a language error.
+
+Runtime values do not encode branch choice, provenance, or proof status. Those
+remain explicit in session configurations, evidence references, and verification
+reports. A value being equal to a prior result is not evidence of derivation.
