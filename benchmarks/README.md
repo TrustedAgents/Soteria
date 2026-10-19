@@ -1,4 +1,13 @@
-# Guidance payload comparison
+# Benchmark studies
+
+The [frontier profile](../docs/frontier-performance.md) measures exact runtime
+tracking, grouping, pruning, and merging independently of model calls:
+
+```sh
+python -m benchmarks.frontier_profile --output benchmarks/results/frontier_profile.json
+```
+
+## Guidance payload comparison
 
 The [first report](../docs/payload-evaluation.md) records paired runtime outcomes
 and estimated payload volumes, with the measurement scope stated explicitly.

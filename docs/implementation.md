@@ -71,7 +71,7 @@ No component may report unsupported or unimplemented checks as successful.
 Release work still open from `PLAN.md` (the component checklist alone does not
 establish that the full plan is complete):
 
-- [ ] Complete performance evidence: tracking time/memory, configuration deduplication, and distinct rendered actions alongside token and outcome accounting.
+- [x] Measured frontier performance: tracking time/memory, configuration deduplication, and distinct rendered actions, with separate paired payload and outcome accounting. See [measurement scope and results](frontier-performance.md).
 - [ ] Port a fixed subset of the existing benchmark tasks to the new interfaces and run paired real-model attempts with full provider usage. The current scripted payload study establishes rendering overhead and runtime outcome parity only.
 
 The first working slice uses a contact lookup followed by alternative email or SMS
