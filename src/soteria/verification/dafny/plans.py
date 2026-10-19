@@ -45,6 +45,7 @@ def generate_plan(
     history: tuple[CallEvent, ...] = (),
     *,
     expansion_limit: int = 4096,
+    compilation_cache=None,
 ) -> VerificationProgram:
     """Generate a proof for exact task inputs/history and every enabled plan path.
 
@@ -62,10 +63,19 @@ def generate_plan(
     if not conforms(bindings, plan.parameters):
         raise TranslationError("Plan bindings do not match its declared parameters")
     try:
-        compiled = compile_plan(
-            plan,
-            {tool.id: tool for tool in snapshot.tools},
-            {item.id: item for item in snapshot.plans},
+        if (
+            compilation_cache is not None
+            and compilation_cache.snapshot.fingerprint != snapshot.fingerprint
+        ):
+            raise TranslationError("Compilation cache uses a different configuration")
+        compiled = (
+            compilation_cache.compile(plan)
+            if compilation_cache is not None
+            else compile_plan(
+                plan,
+                {tool.id: tool for tool in snapshot.tools},
+                {item.id: item for item in snapshot.plans},
+            )
         )
         builder = _PlanEncoder(
             snapshot, compiled.plan, task_type, bindings, context, history, expansion_limit

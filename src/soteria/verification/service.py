@@ -7,6 +7,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from soteria.interfaces.configuration import ConfigurationSnapshot
+from soteria.language.cache import CompilationCache
 from soteria.language.plans import PlanDefinition
 from soteria.language.validation import PlanValidationError
 from soteria.language.values import freeze
@@ -58,6 +59,7 @@ class VerificationService:
         self._cache: OrderedDict[str, PlanArtifact] = OrderedDict()
         self._issued: WeakValueDictionary[str, PlanArtifact] = WeakValueDictionary()
         self._lock = RLock()
+        self.compilation = CompilationCache(snapshot, size=cache_size)
 
     def verify(self, plan, task_type, bindings, context, history=()) -> PlanArtifact:
         bindings, context, history = freeze(bindings), freeze(context), tuple(history)
@@ -70,6 +72,7 @@ class VerificationService:
                 context,
                 history,
                 expansion_limit=self.expansion_limit,
+                compilation_cache=self.compilation,
             )
         except (TranslationError, PlanValidationError) as exc:
             return self._generation_failure(plan, task_type, bindings, context, history, exc)

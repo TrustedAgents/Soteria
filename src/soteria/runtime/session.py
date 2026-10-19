@@ -22,7 +22,7 @@ from soteria.guidance.tracker import (
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase, policy_data
 from soteria.interfaces.tools import tool_data
-from soteria.language.compilation import CompiledPlan, compile_plan
+from soteria.language.compilation import CompiledPlan
 from soteria.language.plan_encoding import decision_data, plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
@@ -373,7 +373,7 @@ class Session:
         if self._pending is not None:
             raise SessionError("Cannot replace a plan while a call is pending")
         bindings = freeze(bindings)
-        compiled = compile_plan(plan, self._tools, {item.id: item for item in self._snapshot.plans})
+        compiled = self._verification.compilation.compile(plan)
         tracker = FrontierTracker(
             PlanMachine(
                 compiled.plan,
