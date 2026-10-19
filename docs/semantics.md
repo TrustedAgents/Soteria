@@ -150,3 +150,12 @@ guidance with runtime enforcement. It makes no static proof claim. Verified
 artifact admission will be added with the Dafny backend. Completion reports plan
 acceptance separately from policy satisfaction and denies completion while a call
 is pending, a required check is unresolved, or an actual violation remains.
+
+The Dafny expression translator emits both a value and its evaluation
+prerequisites. Index bounds for every strict operand must be established even
+inside a false conjunction or an existential predicate with another witness.
+Quantifier prerequisites cover every source element. User identifiers become
+generated record fields and symbols; string literals are escaped as Unicode
+scalars, and unsupported surrogate literals produce a translation error.
+Concrete-result agreement and error rejection are checked against real Dafny
+when `SOTERIA_DAFNY` or a `dafny` executable is available.
