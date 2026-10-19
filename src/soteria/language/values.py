@@ -1,0 +1,105 @@
+"""Immutable JSON-shaped evidence with type-sensitive equality.
+
+No mutable tool result is retained. In particular, Python's ``True == 1`` must
+not make differently typed tool arguments or configurations match.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+
+
+class UnsupportedValue(ValueError):
+    """A value cannot be represented by the supported language."""
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FrozenMap(Mapping[str, "Value"]):
+    entries: tuple[tuple[str, Value], ...] = ()
+
+    def __post_init__(self) -> None:
+        entries = tuple(self.entries)
+        if any(type(key) is not str for key, _ in entries):
+            raise UnsupportedValue("Record keys must be strings")
+        if len({key for key, _ in entries}) != len(entries):
+            raise UnsupportedValue("Duplicate record key")
+        object.__setattr__(
+            self, "entries", tuple(sorted((key, freeze(value)) for key, value in entries))
+        )
+
+    def __getitem__(self, key: str) -> Value:
+        for name, value in self.entries:
+            if name == key:
+                return value
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return (key for key, _ in self.entries)
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FrozenMap) and value_key(self) == value_key(other)
+
+    def __hash__(self) -> int:
+        return hash(value_key(self))
+
+
+type Value = None | bool | int | str | tuple[Value, ...] | FrozenMap
+
+
+def freeze(value: object) -> Value:
+    """Copy external values into the supported, deeply immutable representation."""
+    if value is None or type(value) in (bool, int, str):
+        return value
+    if isinstance(value, FrozenMap):
+        return value
+    if isinstance(value, Mapping):
+        return FrozenMap(tuple(value.items()))
+    if type(value) in (tuple, list):
+        return tuple(freeze(item) for item in value)
+    raise UnsupportedValue(f"Unsupported value type: {type(value).__name__}")
+
+
+def thaw(value: Value) -> object:
+    """Return a fresh JSON-shaped copy for a tool or serializer."""
+    if isinstance(value, FrozenMap):
+        return {key: thaw(item) for key, item in value.entries}
+    if type(value) is tuple:
+        return [thaw(item) for item in value]
+    return value
+
+
+def value_key(value: Value) -> tuple:
+    """A recursively typed identity suitable for matching and deduplication."""
+    if isinstance(value, FrozenMap):
+        return ("record", tuple((key, value_key(item)) for key, item in value.entries))
+    if type(value) is tuple:
+        return ("sequence", tuple(value_key(item) for item in value))
+    if value is None or type(value) in (bool, int, str):
+        return (type(value).__name__, value)
+    raise UnsupportedValue(f"Not a frozen value: {type(value).__name__}")
+
+
+def value_equal(left: Value, right: Value) -> bool:
+    return value_key(left) == value_key(right)
+
+
+def dumps(value: Value) -> str:
+    value_key(value)  # Reject values outside the canonical representation.
+    return json.dumps(thaw(value), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def loads(source: str) -> Value:
+    def record(pairs: list[tuple[str, object]]) -> FrozenMap:
+        return FrozenMap(tuple(pairs))
+
+    return freeze(json.loads(source, object_pairs_hook=record))
+
+
+def fingerprint(value: Value) -> str:
+    return hashlib.sha256(dumps(value).encode("utf-8")).hexdigest()

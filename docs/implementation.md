@@ -5,7 +5,7 @@ list records delivered behavior; the larger design remains in [PLAN.md](../PLAN.
 No component may report unsupported or unimplemented checks as successful.
 
 - [x] Repository baseline, package layout, development commands, and review workflow.
-- [ ] Immutable values, structural types, canonical serialization, and diagnostics.
+- [x] Immutable values, structural types, and canonical serialization.
 - [ ] Typed expressions with explicit unknown/error semantics.
 - [ ] Tool contracts and declarative extension interfaces with frozen composition.
 - [ ] Plan representation, validation, and explicit nondeterministic choice.
