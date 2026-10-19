@@ -183,6 +183,8 @@ def load_configuration(
                     try:
                         if infer_type(spec.formula, schema) != Primitive.BOOL:
                             raise TypeError("Policy formulas must be boolean")
+                        for source in spec.argument_sources:
+                            source.validate(tool_map)
                     except (TypeError, ValueError) as exc:
                         raise ConfigurationError(
                             f"Specification {spec.id} for task {task.id}: {exc}"

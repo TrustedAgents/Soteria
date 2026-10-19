@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
+from soteria.interfaces.provenance import ArgumentSource
 from soteria.interfaces.tools import ToolDefinition
 from soteria.language.encoding import expression_data
 from soteria.language.expressions import Expr, require_expr
@@ -31,6 +32,7 @@ class Specification:
         CheckPhase.FINISH,
     )
     message: str = ""
+    argument_sources: tuple[ArgumentSource, ...] = ()
 
     def __post_init__(self) -> None:
         require_id(self.id)
@@ -43,6 +45,10 @@ class Specification:
         )
         if type(self.message) is not str:
             raise TypeError("Specification message must be a string")
+        sources = tuple(self.argument_sources)
+        if any(not isinstance(source, ArgumentSource) for source in sources):
+            raise TypeError("Argument sources must use ArgumentSource")
+        object.__setattr__(self, "argument_sources", sources)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +138,7 @@ def policy_data(policy: Policy) -> Value:
                     "formula": expression_data(spec.formula),
                     "phases": tuple(phase.value for phase in spec.phases),
                     "message": spec.message,
+                    "argument_sources": tuple(source.to_data() for source in spec.argument_sources),
                 }
                 for spec in policy.specifications
             ),

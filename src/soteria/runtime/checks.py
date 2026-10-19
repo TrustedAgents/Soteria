@@ -12,6 +12,7 @@ from soteria.language.expressions import Evaluation, evaluate
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap
 from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome
+from soteria.runtime.provenance_checks import check_argument_sources
 from soteria.runtime.trace import TraceError, trace_bindings
 
 
@@ -136,11 +137,12 @@ def check_policies(
             elif error:
                 checks.append(CheckResult(spec.id, CheckStatus.ERROR, error))
             else:
-                checks.append(
-                    _result(
-                        spec.id,
-                        evaluate(spec.formula, bindings, schema),
-                        spec.message or policy.rule,
-                    )
+                result = _result(
+                    spec.id,
+                    evaluate(spec.formula, bindings, schema),
+                    spec.message or policy.rule,
                 )
+                if result.status == CheckStatus.SATISFIED and spec.argument_sources:
+                    result = check_argument_sources(spec, tools, events, pending)
+                checks.append(result)
     return tuple(checks)

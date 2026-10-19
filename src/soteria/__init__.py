@@ -8,6 +8,7 @@ from soteria.interfaces.configuration import (
 )
 from soteria.interfaces.plans import PlanContract, PlanDefinition, PlanLibrary
 from soteria.interfaces.policies import CheckPhase, Policy, PolicySet, Specification, trace_schema
+from soteria.interfaces.provenance import ArgumentSource
 from soteria.interfaces.tasks import TaskType
 from soteria.interfaces.tools import (
     Effects,
@@ -26,6 +27,7 @@ from soteria.runtime.session import Session, SessionError
 
 __all__ = [
     "Alignment",
+    "ArgumentSource",
     "CallRequest",
     "CheckPhase",
     "ConfigurationError",

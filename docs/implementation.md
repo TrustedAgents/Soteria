@@ -46,7 +46,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Session decision validation, guided binding references, and decision journal replay.
 - [x] Provider-independent agent decision interfaces and explicit effort limits.
 - [ ] Checked historical evidence and deferred-alignment reconciliation.
-- [ ] Explicit derivation provenance beyond current observation/freshness dependencies.
+- [x] Explicit checked derivations, result-field origins, provenance-aware merging, and runtime requirements.
 - [x] Dafny generation and complete coverage reports for flat and hierarchical acyclic plans.
 - [x] Universal Dafny decision-output modeling with explicit runtime-checked assumptions.
 - [x] Hierarchical session admission with shared compilation and auditable source mappings.

@@ -118,7 +118,14 @@ class _PlanEncoder:
                 )
             for spec in policy.specifications:
                 for phase in spec.phases:
-                    self.obligation("policy", spec.id, phase.value)
+                    self.obligation(
+                        "policy",
+                        spec.id,
+                        phase.value,
+                        unsupported="Argument derivation is runtime checked; Dafny lineage encoding is unsupported"
+                        if spec.argument_sources
+                        else "",
+                    )
 
     def obligation(self, kind, subject, phase="", unsupported=""):
         key = kind, subject, phase
