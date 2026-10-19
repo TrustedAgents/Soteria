@@ -78,7 +78,13 @@ package, and Dafny 4.10 available. Configure `OPENAI_API_KEY` in the local
 environment. `LITELLM_LOCAL_MODEL_COST_MAP=True` prevents tau2's eager imports
 from trying to refresh an unrelated model price map.
 
+If the key is stored in `~/.config/soteria/openai.env` as an exported environment
+variable, load that file in the terminal that launches the benchmark. The command
+does not load credential files automatically. It also requires working outbound
+HTTPS and DNS for `api.openai.com`; offline tests do not establish API access.
+
 ```sh
+source ~/.config/soteria/openai.env
 LITELLM_LOCAL_MODEL_COST_MAP=True python -m benchmarks.airline \
   --data-dir ../anchor/benchmarks/dependencies/tau2-bench/data/tau2/domains/airline \
   --model gpt-5.4-mini --tokens 50000 --repeats 1 \

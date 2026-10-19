@@ -84,8 +84,8 @@ and full-context exchanges under identical scripted task attempts. It measures
 estimated payload volume; it does not claim real-model cost or quality improvements.
 The [frontier profile](docs/frontier-performance.md) records measured tracking
 costs and grouped prompt sizes. A [paired airline task harness](docs/airline-evaluation.md)
-is available for real-model evaluation, with its task adaptations and remaining
-credential requirement stated explicitly.
+is available for real-model evaluation, with its task adaptations and execution
+requirements stated explicitly.
 
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:

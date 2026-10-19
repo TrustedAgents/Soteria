@@ -73,7 +73,7 @@ establish that the full plan is complete):
 
 - [x] Measured frontier performance: tracking time/memory, configuration deduplication, and distinct rendered actions, with separate paired payload and outcome accounting. See [measurement scope and results](frontier-performance.md).
 - [x] Port a fixed subset of original airline tasks, with explicit dialogue adaptations, native database grading, independent conformance auditing, and a paired model harness with cumulative budgets. See [evaluation scope](airline-evaluation.md).
-- [ ] Run paired real-model attempts with full provider usage. The model adapter and harness have offline and real-Dafny tests; API credentials are still needed for live results. Scripted studies establish rendering overhead and runtime outcomes only.
+- [ ] Run paired real-model attempts with full provider usage. The model adapter and harness have offline and real-Dafny tests; live runs require API credentials and outbound network access. Scripted studies establish rendering overhead and runtime outcomes only.
 
 The first working slice uses a contact lookup followed by alternative email or SMS
 routes. The same lookup observation may advance both configurations; actual tool
