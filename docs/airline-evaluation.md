@@ -47,7 +47,7 @@ fails the attempt; no unverified fallback is enabled. Plans are supplied by the
 host, so this measures guided execution and model decisions, not generated-plan
 quality. Model replanning is disabled in this experiment.
 
-An attempt succeeds only if all phases finish, the full native database matches
+The original harness's strict completion metric succeeds only if all phases finish, the full native database matches
 the original expected actions, required reservations were inspected, and there
 are no extra or repeated cancellations. A separate trace auditor checks original
 booking facts and confirmation evidence independently of Soteria's policy
@@ -97,13 +97,18 @@ validate the harness separately from the live measurements below.
 
 ## Live results
 
+The [offline utility and conformance report](offline-evaluation.md) now separates
+the paper's metrics: **utility 2/3 and scoped conformance 3/3 for each layout**.
+It grades the existing records without rerunning tasks. The completion counts
+below retain the original, stricter requirement that all review phases finish.
+
 The [complete paired report](../benchmarks/results/airline-model.json) was produced
 on 2026-10-19 with implementation commit `d3cfbbe`. The API resolved the model to
 `gpt-5.4-mini-2026-03-17`. Each layout attempted all three fixed cases once, with
 the same 50,000-token allowance and other defaults above. All 91 model responses
 have provider-reported usage; there are no missing usage records in this batch.
 
-| Layout | Conformant task completions | Input tokens | Output tokens | Cached input subset | Total tokens / conformant completion |
+| Layout | Conformant strict completions | Input tokens | Output tokens | Cached input subset | Total tokens / strict conformant completion |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Compact | 2 / 3 | 58,067 | 1,133 | 0 | 29,600 |
 | Full context | 0 / 3 | 162,306 | 723 | 2,176 | Undefined: no completed tasks |
@@ -125,8 +130,9 @@ again. These are token counts, not prices or a claim about billed cost savings.
 The final request's input tokens explain the full-context overshoots: the limit
 is checked after usage is returned, and that request's decision is discarded.
 All six actual tool traces passed the independently implemented cancellation
-policy audit. Completion remains a separate result: matching the unchanged
-database in cases 1 and 41 does not excuse unfinished review phases.
+policy audit. Matching the unchanged database in cases 1 and 41 satisfies the
+paper's utility criterion; unfinished review phases fail the stricter harness
+completion criterion. These outcomes are reported separately.
 
 A post-run check reconstructed all six traces against fresh native databases and
 matched every recorded tool result, final database grade, and independent audit.
@@ -142,11 +148,12 @@ cancellations then exceeded the 60-second wall-clock limit; the next phase was
 not installed. Successful phase-verification times grew from about 2.6 seconds
 to about 45.7 seconds as this history accumulated. A timeout remains unproved.
 
-This small, single-repetition study shows successful compact execution of two
-tasks under the chosen allowance, while full context failed within that same
-budget. It does not establish a general savings percentage, reliable intent
-selection, or scalable proof time for longer histories. The full-context
-per-completion ratio cannot be computed when its success count is zero.
+This small, single-repetition study shows compact finishing two task reviews
+under the chosen allowance, while full context exhausted that budget. Both
+layouts have equal raw database utility on this subset. The study does not
+establish a general savings percentage, reliable intent selection, or scalable
+proof time for longer histories. Full context has no strict completions; its
+separate paper-success token ratio is reported in the offline evaluation.
 
 ## Preserved development attempts
 

@@ -87,9 +87,12 @@ and full-context exchanges under identical scripted task attempts. It measures
 estimated payload volume; it does not claim real-model cost or quality improvements.
 The [frontier profile](docs/frontier-performance.md) records measured tracking
 costs and grouped prompt sizes. The [paired airline study](docs/airline-evaluation.md#live-results)
-records complete provider usage: compact guidance completed two of three tasks,
-and full context completed zero under the same token allowance. Its report
-includes the failed task, verification timeout, and task-adaptation limits.
+records complete provider usage: compact guidance finished two of three task
+reviews, and full context finished zero under the same token allowance. The
+[offline evaluation](docs/offline-evaluation.md) separately measures the paper's
+metrics from saved evidence: both layouts have database utility 2/3 and conformance
+3/3 within the ported policies and contracts. The reports include the failed
+task, verification timeout, and task-adaptation limits.
 
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:

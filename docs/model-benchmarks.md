@@ -31,6 +31,12 @@ distinct JSON booleans and integers. Message text and phases remain in the
 benchmark report for diagnosis; all emitted tokens still count toward usage.
 [OpenAI assistant message phases](https://developers.openai.com/api/docs/guides/deployment-checklist#set-up-the-assistant-phase-parameter)
 
+The adapter now retains exact request parameters and rendered prompts before the
+request, plus raw response objects before decoding. Failed requests retain the
+request and exception type without serializing client credentials or error text.
+These records are saved as `model_exchanges` for offline analysis. Historical
+capture gaps are documented in the [offline evidence report](offline-evaluation.md).
+
 Usage comes from the returned response, including all input, all output, and the
 cached-input subset. It does not count visible text as a substitute for output
 usage: generated reasoning and other non-visible tokens can contribute to that

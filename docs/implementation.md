@@ -73,7 +73,8 @@ establish that the full plan is complete):
 
 - [x] Measured frontier performance: tracking time/memory, configuration deduplication, and distinct rendered actions, with separate paired payload and outcome accounting. See [measurement scope and results](frontier-performance.md).
 - [x] Port a fixed subset of original airline tasks, with explicit dialogue adaptations, native database grading, independent conformance auditing, and a paired model harness with cumulative budgets. See [evaluation scope](airline-evaluation.md).
-- [x] Run paired real-model attempts with full provider usage. The final six-attempt batch completed two of three tasks with compact guidance and zero with full context under the same allowance. All modeled-policy audits passed; the failed cancellation task and verification timeout remain explicit. See [results, limitations, and preserved earlier failures](airline-evaluation.md#live-results).
+- [x] Run paired real-model attempts with full provider usage. The final six-attempt batch met strict completion in two of three tasks with compact guidance and zero with full context under the same allowance. Both layouts had database utility 2/3 and ported conformance 3/3. The failed cancellation task and verification timeout remain explicit. See [results, limitations, and preserved earlier failures](airline-evaluation.md#live-results).
+- [x] Archive measured configurations, trajectories, dataset and source snapshots; separately grade utility, conformance and success offline without rerunning tasks. Preserve original completion metrics and document historical capture gaps. See [offline evaluation](offline-evaluation.md).
 
 The first working slice uses a contact lookup followed by alternative email or SMS
 routes. The same lookup observation may advance both configurations; actual tool
@@ -90,10 +91,16 @@ matters. Component reviews check unsupported cases, mutation boundaries, event
 identity, and preservation of obligations, as applicable. Numerical token savings
 will be reported only after measurement with the same corrected runtime.
 
-Final validation on 2026-10-19: **504 tests passed**, with Dafny 4.10 and the
+Implementation validation before the offline-evaluation additions on 2026-10-19:
+**504 tests passed**, with Dafny 4.10 and the
 original airline data enabled and no skipped tests. Ruff checks and formatting
 passed for all 182 Python files; Python 3.12 compilation passed. The final live
 batch used implementation `d3cfbbe`; its six traces were replayed against fresh
 native databases and its reported usage totals were independently recomputed.
 This validates the implemented scope; model intent errors and accumulated-history
 verification limits remain documented limitations, not successful task outcomes.
+
+The subsequent archival and offline-grading changes passed **48 targeted tests**
+across provider capture, the experiment driver, independent audit, and offline
+evaluation. No live benchmark tasks were rerun. Offline regrading reproduces the
+saved score report and verifies that the archived original report is unchanged.

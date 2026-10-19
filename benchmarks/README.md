@@ -49,6 +49,8 @@ The [airline port and run instructions](../docs/airline-evaluation.md) define a
 fixed three-task comparison with original database grading and explicit dialogue
 adaptations. The [optional model adapter](../docs/model-benchmarks.md) reports full
 response usage, including unusable responses. It adds no SDK dependency to the
-library. Live results remain pending; the offline harness tests are not evidence
-of model success rates. Missing usage stays explicit, and estimated and reported
-usage are never combined into one ratio.
+library. The [live results](../docs/airline-evaluation.md) retain every measured
+attempt. The [offline evaluator and evidence bundle](../docs/offline-evaluation.md)
+measure utility and conformance separately from saved trajectories, without
+rerunning tasks. Missing usage stays explicit, and estimated and reported usage
+are never combined into one ratio.
