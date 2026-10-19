@@ -50,7 +50,7 @@ def test_timeout_is_unknown_not_disproved(monkeypatch):
     def run(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], 1)
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("soteria.verification.dafny.runner._run", run)
     report = DafnyRunner("fake", timeout_seconds=1).verify(program())
     assert report.results[0].status == ProofStatus.UNKNOWN
     assert not report.proved

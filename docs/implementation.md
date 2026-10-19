@@ -35,6 +35,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Replay and restoration with exact-state comparison, pending callbacks, and proof readmission.
 - [x] Dafny structural types and expressions with explicit strict-evaluation prerequisites.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
+- [x] POSIX verifier process-group cleanup on timeouts and cancellation.
 - [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
 - [x] Verified-artifact admission with exact premises and bounded proof caching.
 - [x] Local executor bindings and dispatch through the common external-call lifecycle.

@@ -4,6 +4,7 @@ import csv
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +16,36 @@ from soteria.verification.reports import (
     VerificationProgram,
     VerificationReport,
 )
+
+
+def _run(command, timeout):
+    """Bound the verifier and its solver process group, including pipe cleanup."""
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=os.name == "posix",
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            # Do not wait indefinitely if an unrelated descendant retained a pipe.
+            process.stdout.close()
+            process.stderr.close()
+            process.wait(timeout=1)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 class DafnyRunner:
@@ -31,10 +62,8 @@ class DafnyRunner:
         diagnostic = "Dafny executable is unavailable"
         if self.executable:
             try:
-                version_result = subprocess.run(
+                version_result = _run(
                     [self.executable, "--version"],
-                    capture_output=True,
-                    text=True,
                     timeout=min(10, self.timeout_seconds),
                 )
                 version = version_result.stdout.strip()
@@ -46,7 +75,7 @@ class DafnyRunner:
                     source = Path(directory, "plan.dfy")
                     log = Path(directory, "proof.csv")
                     source.write_text(program.source, encoding="utf-8")
-                    result = subprocess.run(
+                    result = _run(
                         [
                             self.executable,
                             "verify",
@@ -59,8 +88,6 @@ class DafnyRunner:
                             "--log-format",
                             f"csv;LogFileName={log}",
                         ],
-                        capture_output=True,
-                        text=True,
                         timeout=self.timeout_seconds,
                     )
                     diagnostic = result.stdout + result.stderr
