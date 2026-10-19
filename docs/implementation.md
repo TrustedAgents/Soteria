@@ -73,7 +73,7 @@ establish that the full plan is complete):
 
 - [x] Measured frontier performance: tracking time/memory, configuration deduplication, and distinct rendered actions, with separate paired payload and outcome accounting. See [measurement scope and results](frontier-performance.md).
 - [x] Port a fixed subset of original airline tasks, with explicit dialogue adaptations, native database grading, independent conformance auditing, and a paired model harness with cumulative budgets. See [evaluation scope](airline-evaluation.md).
-- [ ] Run paired real-model attempts with full provider usage. The model adapter and harness have offline and real-Dafny tests; live runs require API credentials and outbound network access. Scripted studies establish rendering overhead and runtime outcomes only.
+- [x] Run paired real-model attempts with full provider usage. The final six-attempt batch completed two of three tasks with compact guidance and zero with full context under the same allowance. All modeled-policy audits passed; the failed cancellation task and verification timeout remain explicit. See [results, limitations, and preserved earlier failures](airline-evaluation.md#live-results).
 
 The first working slice uses a contact lookup followed by alternative email or SMS
 routes. The same lookup observation may advance both configurations; actual tool
@@ -89,3 +89,11 @@ Tests run against independent expectations or trace enumeration where correctnes
 matters. Component reviews check unsupported cases, mutation boundaries, event
 identity, and preservation of obligations, as applicable. Numerical token savings
 will be reported only after measurement with the same corrected runtime.
+
+Final validation on 2026-10-19: **504 tests passed**, with Dafny 4.10 and the
+original airline data enabled and no skipped tests. Ruff checks and formatting
+passed for all 182 Python files; Python 3.12 compilation passed. The final live
+batch used implementation `d3cfbbe`; its six traces were replayed against fresh
+native databases and its reported usage totals were independently recomputed.
+This validates the implemented scope; model intent errors and accumulated-history
+verification limits remain documented limitations, not successful task outcomes.

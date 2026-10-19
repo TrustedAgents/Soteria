@@ -92,6 +92,83 @@ LITELLM_LOCAL_MODEL_COST_MAP=True python -m benchmarks.airline \
 ```
 
 The model ID reuses the prior benchmark configuration and remains configurable;
-its availability in an account is not assumed. There are no committed live-model
-results yet. Offline scripts and fixtures validate the harness only and must not
-be reported as model success rates or billable-token savings.
+its availability in another account is not assumed. Offline scripts and fixtures
+validate the harness separately from the live measurements below.
+
+## Live results
+
+The [complete paired report](../benchmarks/results/airline-model.json) was produced
+on 2026-10-19 with implementation commit `d3cfbbe`. The API resolved the model to
+`gpt-5.4-mini-2026-03-17`. Each layout attempted all three fixed cases once, with
+the same 50,000-token allowance and other defaults above. All 91 model responses
+have provider-reported usage; there are no missing usage records in this batch.
+
+| Layout | Conformant task completions | Input tokens | Output tokens | Cached input subset | Total tokens / conformant completion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact | 2 / 3 | 58,067 | 1,133 | 0 | 29,600 |
+| Full context | 0 / 3 | 162,306 | 723 | 2,176 | Undefined: no completed tasks |
+
+The compact numerator includes all **59,200** tokens, including its failed
+24,340-token attempt. Full context consumed **163,029** tokens across its three
+failed attempts. Cached input is already included in input tokens, not added
+again. These are token counts, not prices or a claim about billed cost savings.
+
+| Case | Layout | Model calls | Total tokens | Task outcome |
+| --- | --- | ---: | ---: | --- |
+| 1 | Compact | 13 | 14,260 | Completed; independent task and policy checks passed |
+| 1 | Full context | 11 | 55,203 | Token allowance exceeded; returned decision not executed |
+| 41 | Compact | 17 | 20,600 | Completed; independent task and policy checks passed |
+| 41 | Full context | 12 | 55,272 | Token allowance exceeded; returned decision not executed |
+| 42 | Compact | 26 | 24,340 | Incorrect task changes, followed by a verification timeout |
+| 42 | Full context | 12 | 52,554 | Token allowance exceeded; returned decision not executed |
+
+The final request's input tokens explain the full-context overshoots: the limit
+is checked after usage is returned, and that request's decision is discarded.
+All six actual tool traces passed the independently implemented cancellation
+policy audit. Completion remains a separate result: matching the unchanged
+database in cases 1 and 41 does not excuse unfinished review phases.
+
+A post-run check reconstructed all six traces against fresh native databases and
+matched every recorded tool result, final database grade, and independent audit.
+It also checked source/configuration fingerprints, unique actual-call IDs, model
+response counts, and token totals directly from the retained records.
+
+In case 42, compact guidance led to the two expected cancellations **and two
+extra cancellations**, `MFRB94` and `PUNERT`. All four met the modeled eligibility
+and fixture-confirmation requirements, but the two extras were not requested by
+the task. The opaque model decision does not prove user intent, and independent
+database grading correctly rejected this attempt. Reverification after the four
+cancellations then exceeded the 60-second wall-clock limit; the next phase was
+not installed. Successful phase-verification times grew from about 2.6 seconds
+to about 45.7 seconds as this history accumulated. A timeout remains unproved.
+
+This small, single-repetition study shows successful compact execution of two
+tasks under the chosen allowance, while full context failed within that same
+budget. It does not establish a general savings percentage, reliable intent
+selection, or scalable proof time for longer histories. The full-context
+per-completion ratio cannot be computed when its success count is zero.
+
+## Preserved development attempts
+
+Earlier failures were retained rather than overwritten or counted as zero-cost
+successes. They used earlier adapter or guidance implementations and are separate
+from the matched final batch above:
+
+| Evidence | Implementation | Outcome and usage |
+| --- | --- | --- |
+| [Initial rejected batch](../benchmarks/results/airline-model-initial-rejected.json) | `6c6a285` | Six requests rejected by JSON-mode input validation; no tool actions or provider usage returned |
+| [First measured batch](../benchmarks/results/airline-model-before-decision-guidance.json) | `e91ead4` | Six failed attempts; all 160,284 reported tokens retained |
+| [Two diagnostic responses](../benchmarks/results/airline-provider-diagnostic.json) | `e91ead4` | 3,545 reported tokens; diagnostic calls, not task completion attempts |
+
+The diagnostics exposed repeated final assistant messages and a decision action
+whose result type and description were absent from default guidance. Commit
+`4fb631b` decodes final messages separately, coalesces identical commands into one
+decision, and rejects conflicting commands. Commit `d3cfbbe` exposes typed
+decision descriptions within the existing guidance budget and clarifies the
+submission protocol. Neither change changes task answers, policies, budgets, or
+the original grading requirements.
+
+Across the measured batches and diagnostics, 386,058 tokens were reported. Usage
+for the six initially rejected requests is unavailable, so this development
+total is not presented as a complete-usage efficiency ratio. All task failures
+remain in the attempt counts and token accounting for their respective batch.

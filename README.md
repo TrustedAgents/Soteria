@@ -1,6 +1,6 @@
 # Soteria
 
-Soteria is being implemented as an embeddable library for Dafny plan verification,
+Soteria is an embeddable library for Dafny plan verification,
 plan-guided execution, and runtime enforcement of tool contracts and policies.
 Applications supply independent tool catalogs, plan libraries, policy sets, and
 task types. Existing agents retain their reasoning loops and tool selection.
@@ -86,9 +86,10 @@ The [controlled payload comparison](docs/payload-evaluation.md) records compact
 and full-context exchanges under identical scripted task attempts. It measures
 estimated payload volume; it does not claim real-model cost or quality improvements.
 The [frontier profile](docs/frontier-performance.md) records measured tracking
-costs and grouped prompt sizes. A [paired airline task harness](docs/airline-evaluation.md)
-is available for real-model evaluation, with its task adaptations and execution
-requirements stated explicitly.
+costs and grouped prompt sizes. The [paired airline study](docs/airline-evaluation.md#live-results)
+records complete provider usage: compact guidance completed two of three tasks,
+and full context completed zero under the same token allowance. Its report
+includes the failed task, verification timeout, and task-adaptation limits.
 
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:

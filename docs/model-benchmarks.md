@@ -46,5 +46,6 @@ cap. The agent counts the full response and executes no returned decision if
 that response exceeded the attempt limit. Requests disable silent truncation.
 Credentials are read by the host-created SDK client, never saved in reports.
 
-The adapter has offline tests using response fixtures. No real-model result is
-claimed until paired attempts have been run and their complete usage retained.
+The adapter has offline regression tests for request formatting, message phases,
+duplicate commands, and usage preservation. The [paired airline results](airline-evaluation.md#live-results)
+retain every attempt's usage and distinguish task success from policy conformance.
