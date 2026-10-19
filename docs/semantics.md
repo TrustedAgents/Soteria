@@ -26,3 +26,14 @@ whereas an undeclared variable is a language error.
 Runtime values do not encode branch choice, provenance, or proof status. Those
 remain explicit in session configurations, evidence references, and verification
 reports. A value being equal to a prior result is not evidence of derivation.
+
+Tool contracts refer to the input record as `args` and, in postconditions only,
+to the output as `result`. Conditions must be boolean and are type-checked when
+the tool is declared. Tool definitions contain no executable client or function.
+An executor receives a separate mutable copy of the authorized arguments.
+
+Effect metadata names resource groups read or written by a tool. The default is
+unknown/all resources (`*`), so omitting metadata cannot promise purity. Explicit
+empty groups describe no reads or writes. Resource groups are conservative: a
+write can invalidate observations of an entire group until more precise resource
+identities are supported.

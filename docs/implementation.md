@@ -7,7 +7,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Repository baseline, package layout, development commands, and review workflow.
 - [x] Immutable values, structural types, and canonical serialization.
 - [x] Typed expressions with explicit unknown/error semantics.
-- [ ] Tool contracts and declarative extension interfaces with frozen composition.
+- [x] Tool declarations, typed contracts, effect metadata, and canonical expression encoding.
+- [ ] Independent extension interfaces with frozen composition.
 - [ ] Plan representation, validation, and explicit nondeterministic choice.
 - [ ] Frontier interpreter and independent trace-based regression oracle.
 - [ ] Runtime policies and session call tickets, including external execution.
