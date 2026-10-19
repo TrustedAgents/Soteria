@@ -43,8 +43,12 @@ prompts, retained conversation, SDK/tool schemas, caching, and reasoning tokens
 are outside this experiment. Consequently its numbers must not be presented as
 measured billable-token savings or expected real-agent success rates.
 
-For a real-model study, implement `DecisionProvider` using the intended host
-conversation strategy and report full provider usage in `DecisionResponse`.
-Run matched tasks under both layouts, including all planning and repair calls,
-and summarize all attempts with `soteria.telemetry.summarize`. Missing usage
-stays explicit; estimated and reported usage must not be combined into one ratio.
+## Real-model task ports
+
+The [airline port and run instructions](../docs/airline-evaluation.md) define a
+fixed three-task comparison with original database grading and explicit dialogue
+adaptations. The [optional model adapter](../docs/model-benchmarks.md) reports full
+response usage, including unusable responses. It adds no SDK dependency to the
+library. Live results remain pending; the offline harness tests are not evidence
+of model success rates. Missing usage stays explicit, and estimated and reported
+usage are never combined into one ratio.

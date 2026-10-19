@@ -68,11 +68,12 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Independent source-path differential tests covering hierarchy, nested iteration, decisions, halts, scoped bindings, and witnesses.
 - [x] Reproducible scripted payload evaluation using the same corrected runtime and all attempted tasks.
 
-Release work still open from `PLAN.md` (the component checklist alone does not
+Release evidence checkpoints from `PLAN.md` (the component checklist alone does not
 establish that the full plan is complete):
 
 - [x] Measured frontier performance: tracking time/memory, configuration deduplication, and distinct rendered actions, with separate paired payload and outcome accounting. See [measurement scope and results](frontier-performance.md).
-- [ ] Port a fixed subset of the existing benchmark tasks to the new interfaces and run paired real-model attempts with full provider usage. The current scripted payload study establishes rendering overhead and runtime outcome parity only.
+- [x] Port a fixed subset of original airline tasks, with explicit dialogue adaptations, native database grading, independent conformance auditing, and a paired model harness with cumulative budgets. See [evaluation scope](airline-evaluation.md).
+- [ ] Run paired real-model attempts with full provider usage. The model adapter and harness have offline and real-Dafny tests; API credentials are still needed for live results. Scripted studies establish rendering overhead and runtime outcomes only.
 
 The first working slice uses a contact lookup followed by alternative email or SMS
 routes. The same lookup observation may advance both configurations; actual tool
