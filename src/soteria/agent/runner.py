@@ -14,6 +14,7 @@ from soteria.agent.protocol import (
     Replan,
     Retrieve,
     SelectAction,
+    SubmitDecision,
 )
 from soteria.guidance.rendering import apply_guidance
 from soteria.guidance.retrieval import retrieve_value
@@ -82,6 +83,7 @@ class _Run:
         self.limits = agent.limits
         self.calls = []
         self.replans = self.retrievals = self.blocks = self.peak = 0
+        self.rejected_decisions = 0
         self.incomplete = set()
         self.initial_events = len(session.history)
         self.cursor = self.view = self.feedback = None
@@ -112,6 +114,7 @@ class _Run:
             self.retrievals,
             self.peak,
             len(self.incomplete),
+            self.rejected_decisions,
         )
         return AgentResult(reason, completion, metrics, message)
 
@@ -216,6 +219,22 @@ class _Run:
                 self.feedback = self.session.retrieve(
                     decision.reference, self.limits.retrieval, cursor=self.cursor, **kwargs
                 )
+        elif isinstance(decision, SubmitDecision):
+            binding = self.session.decision_binding(
+                decision.action_id, uuid4().hex, decision.result, self.cursor
+            )
+            feedback = self.session.record_decision(binding)
+            self.set_feedback(
+                {
+                    "decision_accepted": feedback.accepted,
+                    "binding_ref": f"binding:{binding.id}" if feedback.accepted else None,
+                    "checks": _checks(feedback.checks),
+                }
+            )
+            if not feedback.accepted:
+                self.rejected_decisions += 1
+                if self.rejected_decisions >= self.limits.blocked_decisions:
+                    return StopReason.BLOCKED, "Repeated decision validation failures"
         elif isinstance(decision, Replan):
             if self.replans >= self.limits.replans:
                 return StopReason.LIMIT, "Planning and repair limit reached"

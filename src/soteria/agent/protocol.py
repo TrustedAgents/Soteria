@@ -7,7 +7,7 @@ from soteria.guidance.rendering import Guidance, TokenBudget
 from soteria.guidance.retrieval import RetrievedValue
 from soteria.language.names import require_id, require_name
 from soteria.language.plans import PlanDefinition
-from soteria.language.values import FrozenMap, dumps, freeze
+from soteria.language.values import FrozenMap, Value, dumps, freeze
 from soteria.runtime.events import Alignment
 from soteria.telemetry import TokenUsage
 
@@ -18,6 +18,16 @@ class SelectAction:
 
     def __post_init__(self):
         require_name(self.action_id)
+
+
+@dataclass(frozen=True, slots=True)
+class SubmitDecision:
+    action_id: str
+    result: Value
+
+    def __post_init__(self):
+        require_name(self.action_id)
+        object.__setattr__(self, "result", freeze(self.result))
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +80,7 @@ class Finish:
     pass
 
 
-type Decision = SelectAction | ProposeCall | Retrieve | Replan | Finish
+type Decision = SelectAction | SubmitDecision | ProposeCall | Retrieve | Replan | Finish
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +89,9 @@ class DecisionResponse:
     usage: TokenUsage | None = None
 
     def __post_init__(self):
-        if not isinstance(self.decision, (SelectAction, ProposeCall, Retrieve, Replan, Finish)):
+        if not isinstance(
+            self.decision, (SelectAction, SubmitDecision, ProposeCall, Retrieve, Replan, Finish)
+        ):
             raise TypeError("A provider must return a supported structured decision")
         if self.usage is not None and not isinstance(self.usage, TokenUsage):
             raise TypeError("Provider usage must be TokenUsage or explicitly unavailable")
@@ -127,9 +139,10 @@ class AgentLimits:
     guidance: TokenBudget = field(default_factory=lambda: TokenBudget(1024))
     retrieval: TokenBudget = field(default_factory=lambda: TokenBudget(1024))
     feedback: TokenBudget = field(default_factory=lambda: TokenBudget(512))
+    blocked_decisions: int = 3
 
     def __post_init__(self):
-        for name in ("turns", "replans", "retrievals", "blocked_calls"):
+        for name in ("turns", "replans", "retrievals", "blocked_calls", "blocked_decisions"):
             value = getattr(self, name)
             minimum = 0 if name in ("replans", "retrievals") else 1
             if type(value) is not int or value < minimum:

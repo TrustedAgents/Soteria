@@ -60,6 +60,7 @@ class AttemptMetrics:
     retrievals: int = 0
     peak_frontier: int = 0
     incomplete_coverage_events: int = 0
+    rejected_decisions: int = 0
 
     def __post_init__(self):
         if type(self.id) is not str or not self.id:
@@ -77,6 +78,7 @@ class AttemptMetrics:
             "retrievals",
             "peak_frontier",
             "incomplete_coverage_events",
+            "rejected_decisions",
         ):
             if type(getattr(self, name)) is not int or getattr(self, name) < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")

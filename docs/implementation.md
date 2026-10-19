@@ -51,6 +51,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Session replay, restoration, pending-call handling, and plan replacement.
 - [x] Bounded guidance, evidence retrieval, and token accounting across all task attempts.
 - [x] Tool adapters, pluggable `agent/`, and bounded planning/repair.
+- [x] Agent decision submissions by reference with separate rejection limits and token accounting.
 - [ ] Independent examples, differential tests, and efficiency evaluation.
 
 The first working slice uses a contact lookup followed by alternative email or SMS
