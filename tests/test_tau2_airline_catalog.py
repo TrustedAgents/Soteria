@@ -1,0 +1,78 @@
+from decimal import Decimal
+
+import pytest
+
+from benchmarks.tau2_airline.catalog import TOOLS
+from benchmarks.tau2_airline.normalization import arguments, cents, result
+from soteria.runtime.checks import check_outcome, check_precondition
+from soteria.runtime.events import OutcomeStatus, ToolOutcome
+
+
+def test_money_normalization_is_exact_and_rejects_unrepresentable_values():
+    assert cents(12.34) == 1234 and cents(Decimal("12.340")) == 1234
+    for value in ("NaN", "Infinity", "0.001"):
+        with pytest.raises(ValueError):
+            cents(value)
+
+
+def test_time_projection_uses_seconds_and_checks_native_observation():
+    args = arguments(
+        "hours_difference", {"date_from": "2024-05-14T15:00:01", "date_to": "2024-05-15T15:00:00"}
+    )
+    assert result("hours_difference", args, 86399 / 3600) == 86399
+    with pytest.raises(ValueError):
+        result("hours_difference", args, 24)
+
+
+def test_payment_types_and_keys_come_from_observed_profile():
+    args = arguments("get_user_details", {"user_id": "U"})
+    observed = result(
+        "get_user_details",
+        args,
+        {
+            "user_id": "U",
+            "membership": "regular",
+            "reservations": [],
+            "payment_methods": {
+                "arbitrary-id": {"id": "arbitrary-id", "source": "gift_card", "amount": 1.25}
+            },
+        },
+    )
+    assert observed["payment_methods"][0]["balance_cents"] == 125
+    assert observed["payment_methods"][0]["source"] == "gift_card"
+    assert not any(
+        check.blocks
+        for check in check_outcome(
+            TOOLS["get_user_details"], args, ToolOutcome(OutcomeStatus.SUCCESS, observed)
+        )
+    )
+
+
+def test_search_contract_rejects_wrong_route_and_keeps_flight_dates():
+    args = arguments(
+        "search_onestop_flight", {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"}
+    )
+    value = [
+        [
+            {"flight_number": "A", "origin": "SFO", "destination": "DEN"},
+            {"flight_number": "B", "origin": "DEN", "destination": "JFK"},
+        ]
+    ]
+    observed = result("search_onestop_flight", args, value)
+    assert observed["flights"][1]["date"] == "2024-05-16"
+    value[0][-1]["destination"] = "BOS"
+    invalid = result("search_onestop_flight", args, value)
+    assert any(
+        check.blocks
+        for check in check_outcome(
+            TOOLS["search_onestop_flight"], args, ToolOutcome(OutcomeStatus.SUCCESS, invalid)
+        )
+    )
+
+
+def test_schema_does_not_coerce_bool_to_money_or_drop_extra_arguments():
+    for values in ({"user_id": "U", "amount": True}, {"user_id": "U", "amount": 100, "ignored": 1}):
+        with pytest.raises(ValueError):
+            arguments("send_certificate", values)
+    args = arguments("send_certificate", {"user_id": "U", "amount": 0})
+    assert check_precondition(TOOLS["send_certificate"], args).blocks
