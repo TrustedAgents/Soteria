@@ -8,6 +8,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Immutable values, structural types, and canonical serialization.
 - [x] Typed expressions with explicit unknown/error semantics.
 - [x] Restricted Python expression parsing without evaluation or dynamic code.
+- [x] Declared type and action syntax for tools, subplans, decisions, and bounded iteration.
 - [x] Strict computed records and sequence construction with matching Dafny semantics.
 - [x] Tool declarations, typed contracts, effect metadata, and canonical expression encoding.
 - [x] Independent ToolCatalog, PlanLibrary, PolicySet, and TaskType declarations.
