@@ -165,3 +165,30 @@ def test_identical_successive_calls_need_separate_observations():
     done = machine.advance(second, 7, "two")
     assert [step.call_id for step in done.path] == ["one", "two"]
     assert machine.accepted(done) is None
+
+
+def test_pure_update_with_stale_input_remains_unresolved():
+    plan = PlanDefinition(
+        "sample.copy",
+        "start",
+        (
+            State(
+                "start",
+                (
+                    Transition(
+                        "read", "copy", action=Call(LOOKUP.id, (Binding("id", literal(7)),), "x")
+                    ),
+                ),
+            ),
+            State("copy", (Transition("copy", "done", updates=(Binding("y", Variable("x")),)),)),
+            State("done", terminal=Terminal.ACCEPT, output=Variable("y")),
+        ),
+        variables=RecordType((("x", Primitive.INT), ("y", Primitive.INT))),
+        result=Primitive.INT,
+    )
+    machine = PlanMachine(plan, TOOLS)
+    candidate = machine.match(machine.start({}), LOOKUP.id, {"id": 7}).candidates[0]
+    config = machine.advance(candidate, 7, "read")
+    frontier = machine.close(machine.invalidate((config,), {"read"}))
+    assert frontier[0].state == "copy"
+    assert machine.match(frontier, LOOKUP.id, {"id": 7}).unresolved

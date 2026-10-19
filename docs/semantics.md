@@ -113,3 +113,15 @@ history. Failed and uncertain executions remain in attempt logs. Invalid outcome
 or results with the wrong declared type produce a trace error instead of silently
 disappearing from policy evaluation. A proposed call can be evaluated as a
 tentative attempt without being added to actual history.
+
+Frontier preparation pins the request and current revision. Commitment accepts
+only the matching request/revision, records the actual event once, and advances
+all matching successors atomically. Identical callbacks are idempotent; conflicting
+duplicates and stale tickets are errors. Failed or uncertain outcomes do not
+complete steps. Explicit deviations retain control positions but still invalidate
+observations affected by writes. Unknown alignments retain their historical
+configuration and subsequent events for reconciliation; they cannot witness
+completion. Tracking errors and resource limits retain the actual event, expose
+coverage, and prevent plan acceptance. Failed accepting postconditions remain
+visible as completion diagnostics. Replacing a tracker can retain prior history
+without treating old calls as new plan progress.

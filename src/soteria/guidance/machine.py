@@ -125,7 +125,12 @@ class PlanMachine:
                 elif guard.is_true:
                     enabled = True
                     if transition.action is None:
-                        pending.append(self._successor(config, transition))
+                        try:
+                            pending.append(self._successor(config, transition))
+                        except TrackingError as exc:
+                            if exc.code != "unresolved":
+                                raise
+                            keep = True
                     else:
                         keep = True
             if not enabled and not keep:
@@ -154,6 +159,13 @@ class PlanMachine:
                 if action is None:
                     if not guard.known:
                         unresolved[config.key] = config
+                    else:
+                        try:
+                            self._successor(config, transition)
+                        except TrackingError as exc:
+                            if exc.code != "unresolved":
+                                raise
+                            unresolved[config.key] = config
                     continue
                 if action.tool != tool_id:
                     continue
