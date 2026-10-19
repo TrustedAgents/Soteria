@@ -28,6 +28,7 @@ from soteria.runtime.checks import (
     check_precondition,
 )
 from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome, event_data
+from soteria.verification.service import PlanArtifact, VerificationService
 
 
 class SessionError(ValueError):
@@ -93,12 +94,18 @@ class Session:
         context: object = None,
         *,
         frontier_limit: int = 1024,
+        verification: VerificationService | None = None,
     ):
         if type(frontier_limit) is not int or frontier_limit < 1:
             raise ValueError("Frontier limit must be a positive integer")
         self._lock = RLock()
         self._frontier_limit = frontier_limit
         self._snapshot = snapshot
+        self._verification = verification or VerificationService(snapshot)
+        if self._verification.snapshot.fingerprint != snapshot.fingerprint:
+            raise SessionError("Verification service uses a different configuration")
+        self._artifact: PlanArtifact | None = None
+        self._proof_applicable = False
         self._task_type = task_type
         self._context = freeze({} if context is None else context)
         task = snapshot.task(task_type)
@@ -133,11 +140,35 @@ class Session:
         return None if self._tracker is None else self._tracker.state
 
     @_serialized
+    def verify(self, plan: PlanDefinition, bindings: object = None) -> PlanArtifact:
+        if self._pending is not None:
+            raise SessionError("Cannot verify against history while a call is pending")
+        return self._verification.verify(
+            plan, self._task_type, {} if bindings is None else bindings, self._context, self.history
+        )
+
+    @property
+    @_serialized
+    def proof_applicable(self) -> bool:
+        """Whether execution has stayed within the installed conditional proof."""
+        return self._proof_applicable
+
+    @_serialized
+    def install_plan(self, artifact: PlanArtifact, bindings: object = None) -> None:
+        bindings = {} if bindings is None else bindings
+        self._verification.validate(
+            artifact, self._task_type, bindings, self._context, self.history
+        )
+        self.install_unverified_plan(artifact.plan, bindings)
+        self._artifact = artifact
+        self._proof_applicable = True
+
+    @_serialized
     def install_unverified_plan(self, plan: PlanDefinition, bindings: object) -> None:
         """Explicitly admit structurally valid guidance without claiming a static proof.
 
         Every actual call remains subject to runtime contracts and policies. A
-        later verified-artifact admission API will validate proof fingerprints.
+        verified-artifact admission API validates the proof's exact premises.
         """
         if self._pending is not None:
             raise SessionError("Cannot replace a plan while a call is pending")
@@ -148,6 +179,8 @@ class Session:
         )
         self._tracker = tracker
         self._plan_revision += 1
+        self._artifact = None
+        self._proof_applicable = False
 
     @_serialized
     def before_call(self, request: CallRequest) -> Authorization:
@@ -221,6 +254,8 @@ class Session:
             raise SessionError("Unknown or mismatched call ticket")
         _, prepared = self._pending
         self._history.append(event)
+        if outcome.status != OutcomeStatus.SUCCESS or not prepared.matches.candidates:
+            self._proof_applicable = False
         tool = self._tools[ticket.request.tool]
         checks: list[CheckResult] = []
         breaches: list[CheckResult] = []
@@ -250,6 +285,8 @@ class Session:
         finally:
             self._pending = None
         self._breaches.extend(breaches)
+        if breaches or self._tracker.state.coverage != TrackingCoverage.EXACT:
+            self._proof_applicable = False
         if outcome.status == OutcomeStatus.UNCERTAIN and tool.effects.writes:
             uncertainty = CheckResult(
                 f"{ticket.request.id}.effects",

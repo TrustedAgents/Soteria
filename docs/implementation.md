@@ -22,7 +22,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Dafny structural types and expressions with explicit strict-evaluation prerequisites.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
 - [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
-- [ ] Verified-artifact admission, session snapshots, and deferred-alignment reconciliation.
+- [x] Verified-artifact admission with exact premises and bounded proof caching.
+- [ ] Session snapshots and deferred-alignment reconciliation.
 - [x] Dafny obligation generation, execution, and complete coverage reports for flat acyclic plans.
 - [ ] End-to-end contact example with positive and negative verifier checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.

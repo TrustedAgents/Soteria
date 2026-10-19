@@ -145,9 +145,8 @@ new guidance without erasing actual history or policy breaches. Uncertain writes
 block further writes and completion while allowing policy-permitted read-only
 inspection. There is no automatic retry of uncertain writes.
 
-The current `install_unverified_plan` API explicitly admits structurally checked
-guidance with runtime enforcement. It makes no static proof claim. Verified
-artifact admission will be added with the Dafny backend. Completion reports plan
+The `install_unverified_plan` API explicitly admits structurally checked
+guidance with runtime enforcement. It makes no static proof claim. Completion reports plan
 acceptance separately from policy satisfaction and denies completion while a call
 is pending, a required check is unresolved, or an actual violation remains.
 
@@ -192,3 +191,17 @@ modeled checkpoint is explicitly described as vacuous; a required finish witness
 for an absent tool is still emitted and fails. An expansion or nesting limit
 aborts generation, never verifies a prefix. Generated source records the complete
 expansion count and configured cap; the cap does not truncate verified behavior.
+
+`session.verify(plan, bindings)` issues an artifact through its trusted verification
+service. `install_plan(artifact, bindings)` requires complete proof coverage and
+exact configuration, plan, task, input, context, history, language, and backend
+premises. A copied, altered, foreign, or stale artifact cannot establish admission
+authority. Receipts are process-local; importing serialized proof claims requires
+reverification. Complete successful proofs are cached by generated content and
+premises with a bounded cache; errors and unknown results remain retryable.
+
+The installed static proof is conditional on its modeled path. The session exposes
+`proof_applicable`, which becomes false after a deviation, failure, uncertainty,
+contract breach, or tracking error. Runtime enforcement continues independently.
+Reverification uses the full actual history and plan replacement preserves any
+actual violations. Explicit unverified admission always clears proof applicability.

@@ -110,7 +110,7 @@ Registration follows these rules:
 | --- | --- |
 | `Soteria(tools, plans, policies, task_types, executor=None)` | Load independent catalogs, libraries, policy sets, and task-type descriptors, validate their composition, and freeze the configuration with optional host-supplied execution. |
 | `engine.start_session(task_type, context=None)` | Resolve and pin the task type, applicable specifications, and configuration before admitting calls. The initial context defaults to empty. |
-| `session.verify(plan, context=None)` | Return the compiled artifact and explicit results for every requested obligation, bound to the configuration fingerprint, task type, and resolved specifications. Record any concrete proof premises for validation when installing the artifact. |
+| `session.verify(plan, bindings=None)` | Return the compiled artifact and explicit results for every requested obligation, bound to the configuration fingerprint, task type, resolved specifications, and pinned session context. Record concrete plan bindings and actual history as proof premises for validation when installing the artifact. |
 | `session.install_plan(artifact, bindings)` | Validate dependencies and assumptions, install new guidance, and preserve execution history and outstanding obligations. |
 | `session.guidance(budget, cursor)` | Return structured current guidance, including alternative next actions, unresolved evidence, and tracking coverage, with a compact snapshot or versioned update for the host. |
 | `session.before_call(request)` | Normalize and freeze arguments, check preconditions and applicable policies, and return a rejection or a ticket bound to the pending call, frontier revision, candidate transitions, and alignment intent. |
