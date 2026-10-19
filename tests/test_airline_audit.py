@@ -8,18 +8,19 @@ from soteria.runtime.events import CallEvent, OutcomeStatus
 
 class Row(NS):
     def model_dump(self):
-        return {"reservation_id": "R1", "user_id": self.user_id}
+        return json.loads(json.dumps(vars(self), default=vars))
 
 
 def audit_fixture():
     row = Row(
+        reservation_id="R1",
         user_id="U1",
         created_at="2024-05-01T00:00:00",
         cabin="business",
         status=None,
         flights=[NS(flight_number="F1", date="2024-05-16")],
     )
-    initial = NS(
+    initial = Row(
         reservations={"R1": row}, flights={"F1": NS(dates={"2024-05-16": NS(status="available")})}
     )
     confirmation = {

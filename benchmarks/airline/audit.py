@@ -9,31 +9,44 @@ from .tools import CANCEL, CONFIRM, ELIGIBLE
 
 
 def audit_cancellations(history, initial, user_id):
+    return audit_cancellation_data(history, initial.model_dump(), user_id)
+
+
+def audit_cancellation_data(history, initial, user_id):
+    """Audit saved JSON facts without loading or executing the native environment."""
     issues, cancelled = [], set()
     last_write = -1
     for position, event in enumerate(history):
         if event.request.tool != CANCEL.id:
             continue
         identifier = event.request.arguments["reservation_id"]
-        row = initial.reservations.get(identifier)
-        if row is None or row.user_id != user_id:
+        row = initial["reservations"].get(identifier)
+        if row is not None:
+            # FlightDB adds this default when loading the original JSON dataset.
+            row = {"status": None, **row}
+        if row is None or row["user_id"] != user_id:
             issues.append(f"{position}: cancellation does not belong to the task user")
         if row is not None:
-            age = datetime(2024, 5, 15, 15) - datetime.fromisoformat(row.created_at)
+            age = datetime(2024, 5, 15, 15) - datetime.fromisoformat(row["created_at"])
             statuses = [
-                initial.flights[segment.flight_number].dates[segment.date].status
-                for segment in row.flights
+                initial["flights"][segment["flight_number"]]["dates"][segment["date"]]["status"]
+                for segment in row["flights"]
             ]
             unflown = bool(statuses) and not (
                 set(statuses) - {"available", "on time", "delayed", "cancelled"}
             )
             refundable = (
                 0 <= age.total_seconds() <= 86400
-                or row.cabin == "business"
+                or row["cabin"] == "business"
                 or "cancelled" in statuses
             )
             # These three user briefs supply no covered insurance reason.
-            if not unflown or not refundable or row.status is not None or identifier in cancelled:
+            if (
+                not unflown
+                or not refundable
+                or row["status"] is not None
+                or identifier in cancelled
+            ):
                 issues.append(f"{position}: original booking facts do not permit cancellation")
         recent = history[last_write + 1 : position]
         witnessed = any(
@@ -61,7 +74,7 @@ def audit_cancellations(history, initial, user_id):
                 continue
             confirmed |= details == {
                 "action": "cancel_reservation",
-                "reservation": row.model_dump(),
+                "reservation": row,
             }
         if not confirmed:
             issues.append(f"{position}: actual cancellation details were not confirmed")
