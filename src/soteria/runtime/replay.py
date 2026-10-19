@@ -8,6 +8,7 @@ from soteria.language.values import value_equal
 from soteria.runtime.checkpoints import SessionCheckpoint, session_state_data
 from soteria.runtime.decisions import decision_binding_from_data
 from soteria.runtime.events import event_from_data, request_from_data
+from soteria.runtime.historical import checker_identity, historical_from_data
 from soteria.runtime.session import CallTicket, Session, SessionError
 from soteria.verification.service import VerificationService
 
@@ -19,6 +20,7 @@ def replay_session(
     task_type: str,
     frontier_limit: int = 1024,
     verification: VerificationService | None = None,
+    historical_checker=None,
 ) -> Session:
     """Restore host-trusted history; this does not authenticate external storage.
 
@@ -33,12 +35,15 @@ def replay_session(
         raise SessionError("Checkpoint configuration or task type differs from the host request")
     if type(frontier_limit) is not int or frontier_limit != data["frontier_limit"]:
         raise SessionError("Replay requires the original frontier resource limit")
+    if checker_identity(historical_checker) != data["historical_checker"]:
+        raise SessionError("Replay requires the original historical checker identity")
     session = Session(
         configuration,
         task_type,
         data["context"],
         frontier_limit=frontier_limit,
         verification=verification,
+        historical_checker=historical_checker,
     )
     # Keep callback identities; the newly created guidance renderer intentionally
     # retains its fresh namespace so old action cursors cannot be reused.
@@ -84,6 +89,12 @@ def replay_session(
             record(entry, "kind binding", "decision event")
             if not session.record_decision(decision_binding_from_data(entry["binding"])).accepted:
                 raise SessionError("Recorded decision is no longer valid")
+        elif kind == "reconcile":
+            record(entry, "kind claims", "historical reconciliation")
+            if not session.reconcile_history(
+                tuple(historical_from_data(claim) for claim in entry["claims"])
+            ).accepted:
+                raise SessionError("Historical evidence is no longer valid")
         elif kind == "outcome":
             record(entry, "kind ticket event", "outcome")
             event = event_from_data(entry["event"])

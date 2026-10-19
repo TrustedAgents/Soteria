@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from soteria.guidance.controller import GuidanceController
 from soteria.guidance.machine import PlanMachine, TrackingError
+from soteria.guidance.reconciliation import CheckedBinding, historical_target, replay_progress
 from soteria.guidance.rendering import Guidance, TokenBudget
 from soteria.guidance.retrieval import RetrievedValue, retrieve_value
 from soteria.guidance.tracker import (
@@ -43,6 +44,12 @@ from soteria.runtime.events import (
     event_data,
 )
 from soteria.runtime.evidence import EvidenceError, resolve_evidence
+from soteria.runtime.historical import (
+    HistoricalBinding,
+    HistoricalValidity,
+    checker_identity,
+    historical_data,
+)
 from soteria.runtime.provenance import EvidenceExpression
 from soteria.verification.service import PlanArtifact, VerificationService
 
@@ -94,6 +101,13 @@ class DecisionFeedback:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconciliationFeedback:
+    accepted: bool
+    checks: tuple[CheckResult, ...]
+    frontier: FrontierState | None
+
+
+@dataclass(frozen=True, slots=True)
 class Completion:
     plan_accepted: bool
     policies_satisfied: bool
@@ -119,11 +133,16 @@ class Session:
         *,
         frontier_limit: int = 1024,
         verification: VerificationService | None = None,
+        historical_checker=None,
     ):
         if type(frontier_limit) is not int or frontier_limit < 1:
             raise ValueError("Frontier limit must be a positive integer")
         self._lock = RLock()
         self._frontier_limit = frontier_limit
+        self._historical_checker = historical_checker
+        self._historical_checker_identity = checker_identity(historical_checker)
+        self._historical_bindings: list[FrozenMap] = []
+        self._historical_ids: dict[str, str] = {}
         self._snapshot = snapshot
         self._verification = verification or VerificationService(snapshot)
         if self._verification.snapshot.fingerprint != snapshot.fingerprint:
@@ -538,6 +557,90 @@ class Session:
         feedback = CallFeedback(event, tuple(checks), self._tracker.state)
         self._completed[ticket.id] = ticket, digest, feedback
         return feedback
+
+    @_serialized
+    def reconcile_history(self, claims) -> ReconciliationFeedback:
+        """Resolve missing past bindings without rewriting calls, policies, or breaches."""
+        claims = tuple(claims)
+        if not claims or any(not isinstance(claim, HistoricalBinding) for claim in claims):
+            raise TypeError("Reconciliation requires explicit HistoricalBindings")
+        if len({claim.id for claim in claims}) != len(claims):
+            raise ValueError("Historical binding IDs must be unique")
+        checked, records = [], []
+        try:
+            if self._pending is not None or self._tracker is None:
+                raise EvidenceError(
+                    "Reconciliation requires an installed plan with no pending call"
+                )
+            if self._tracker.state.coverage != TrackingCoverage.EXACT:
+                raise EvidenceError("Reconciliation requires exact tracking coverage")
+            if self._historical_checker is None:
+                raise EvidenceError("No host historical-evidence checker is configured")
+            if checker_identity(self._historical_checker) != self._historical_checker_identity:
+                raise EvidenceError("Historical checker identity changed during the session")
+            for claim in claims:
+                digest = fingerprint(historical_data(claim))
+                if claim.id in self._historical_ids:
+                    if self._historical_ids[claim.id] != digest:
+                        raise EvidenceError("Conflicting duplicate historical binding")
+                    continue
+                target = historical_target(self._tracker, claim)
+                resolved = resolve_evidence(
+                    claim.derivation, self._tools, self.history, fresh=False
+                )
+                validity = self._historical_checker.validate(
+                    claim,
+                    target,
+                    resolved,
+                    snapshot=self.snapshot,
+                    history=self.history,
+                )
+                if not isinstance(validity, HistoricalValidity):
+                    raise EvidenceError(
+                        "Checker did not establish the fact at the original call time"
+                    )
+                checked.append(CheckedBinding(claim, resolved.value, validity.reads))
+                records.append(
+                    freeze(
+                        {
+                            "claim": historical_data(claim),
+                            "value": resolved.value,
+                            "reads": validity.reads,
+                            "after_call_index": target.after_call_index,
+                            "plan_revision": self._plan_revision,
+                        }
+                    )
+                )
+            if not checked:
+                return ReconciliationFeedback(True, (), self.frontier)
+            replacement = replay_progress(self._tracker, self._tracker._historical + tuple(checked))
+        except Exception as exc:
+            return ReconciliationFeedback(
+                False,
+                (
+                    CheckResult(
+                        "history.reconciliation",
+                        CheckStatus.UNCHECKABLE,
+                        f"{type(exc).__name__}: {exc}",
+                    ),
+                ),
+                self.frontier,
+            )
+        self._tracker = replacement
+        self._historical_bindings.extend(records)
+        for binding in checked:
+            self._historical_ids[binding.claim.id] = fingerprint(historical_data(binding.claim))
+        self._journal.append(
+            freeze(
+                {
+                    "kind": "reconcile",
+                    "claims": tuple(historical_data(binding.claim) for binding in checked),
+                }
+            )
+        )
+        self._proof_applicable = False  # Past eligibility was outside the admitted proof premises.
+        self._view_revision += 1
+        return ReconciliationFeedback(True, (), self.frontier)
 
     @_serialized
     def before_finish(self) -> Completion:

@@ -10,7 +10,7 @@ from soteria.language.values import FrozenMap, dumps, freeze, loads
 from soteria.runtime.decisions import progress_data
 from soteria.runtime.events import event_data, request_data
 
-CHECKPOINT_FORMAT = "soteria.session.v3"
+CHECKPOINT_FORMAT = "soteria.session.v4"
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,7 +21,7 @@ class SessionCheckpoint:
         value = freeze(self.data)
         record(
             value,
-            "format configuration language compiler session task_type context frontier_limit journal state",
+            "format configuration language compiler session task_type context frontier_limit historical_checker journal state",
             "session checkpoint",
         )
         if (
@@ -87,6 +87,7 @@ def session_state_data(session):
             "view_revision": session._view_revision,
             "history": tuple(event_data(event) for event in session.history),
             "decisions": session.decision_bindings,
+            "historical": tuple(session._historical_bindings),
             "frontier": None
             if frontier is None
             else {
@@ -124,6 +125,7 @@ def capture_checkpoint(session):
                 "task_type": session.task_type,
                 "context": session.context,
                 "frontier_limit": session._frontier_limit,
+                "historical_checker": session._historical_checker_identity,
                 "journal": tuple(session._journal),
                 "state": session_state_data(session),
             }

@@ -22,6 +22,13 @@ from soteria.language.types import Primitive, RecordType, SequenceType, TypeDefi
 from soteria.runtime.checkpoints import SessionCheckpoint
 from soteria.runtime.decisions import DecisionBinding
 from soteria.runtime.events import Alignment, CallRequest, OutcomeStatus, ToolOutcome
+from soteria.runtime.historical import (
+    HistoricalBinding,
+    HistoricalEvidenceChecker,
+    HistoricalTarget,
+    HistoricalValidity,
+    configuration_id,
+)
 from soteria.runtime.provenance import EvidenceExpression, ResultReference
 from soteria.runtime.session import Session, SessionError
 
@@ -34,6 +41,10 @@ __all__ = [
     "ConfigurationSnapshot",
     "Effects",
     "EvidenceExpression",
+    "HistoricalBinding",
+    "HistoricalEvidenceChecker",
+    "HistoricalTarget",
+    "HistoricalValidity",
     "DecisionBinding",
     "OutcomeStatus",
     "PlanContract",
@@ -59,5 +70,6 @@ __all__ = [
     "ToolOutcome",
     "TypeDefinition",
     "load_configuration",
+    "configuration_id",
     "trace_schema",
 ]

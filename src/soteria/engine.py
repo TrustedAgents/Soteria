@@ -28,6 +28,7 @@ class Soteria:
         frontier_limit: int = 1024,
         proof_cache_size: int = 128,
         expansion_limit: int = 4096,
+        historical_checker=None,
     ):
         if type(frontier_limit) is not int or frontier_limit < 1:
             raise ValueError("Frontier limit must be a positive integer")
@@ -39,6 +40,7 @@ class Soteria:
         )
         self._executor = None if executor is None else MediatedExecutor(self._snapshot, executor)
         self._frontier_limit = frontier_limit
+        self._historical_checker = historical_checker
 
     @property
     def snapshot(self) -> ConfigurationSnapshot:
@@ -51,6 +53,7 @@ class Soteria:
             context,
             frontier_limit=self._frontier_limit,
             verification=self._verification,
+            historical_checker=self._historical_checker,
         )
 
     def execute(self, session: Session, request: CallRequest) -> ExecutionResult:
@@ -65,4 +68,5 @@ class Soteria:
             task_type=task_type,
             frontier_limit=self._frontier_limit,
             verification=self._verification,
+            historical_checker=self._historical_checker,
         )
