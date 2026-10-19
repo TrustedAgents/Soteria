@@ -78,3 +78,13 @@ otherwise it names specific task categories. Task types reference required
 policy sets and relevant plans and declare the schema of their immutable context.
 A policy may document a rule without a formal formula, but this does not create
 an enforcement guarantee; admission and coverage must expose that missing check.
+
+Configuration loading snapshots component declarations, validates plan structure
+and policy formulas, and resolves task references. Application-wide policies are
+always included; a task must explicitly reference every set containing policies
+declared applicable to that task. Conflicting definition IDs are rejected, while
+identical definitions can be shared. Canonical fingerprints include content,
+declared versions, task contexts, and the language version. Provider collection
+mutation cannot alter an existing snapshot, and changing content invalidates its
+fingerprint even if a version was not incremented. Registration does not verify
+plans or certify unformalized rules.
