@@ -95,14 +95,16 @@ it is not authorization to dispatch a tool. Advancing a candidate consumes one
 result and checks its tool contract, then applies sequential updates. Only a
 separate closure operation follows pure routing. This prevents one event from
 completing two identical successive calls. Equivalent configurations may share
-one auditable path, while different values or observation dependencies keep them
+one auditable path, while different values, derivations, or observation dependencies keep them
 separate. Resource limits raise an explicit incomplete-tracking error.
 
 Observation dependencies identify which returned values must be invalidated after
 a relevant write. They do not certify that an agent derived an argument from a
 particular result. Invalidation removes stale bindings and retains completed path
-evidence. Argument provenance enforcement will require explicit references and
-validated derivations at the runtime boundary.
+evidence. [Checked derivations](provenance.md) record specific result fields and
+typed computations separately from freshness. [Historical reconciliation](historical-evidence.md)
+requires host-checked evidence about the original event time and replays all
+frontiers under the same alignment convention.
 
 Calls have host-visible IDs and frozen alignment intent. Outcomes distinguish
 success, failure, uncertain effects, and invalid/unrepresentable results. An

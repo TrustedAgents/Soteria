@@ -50,6 +50,11 @@ and restricted Python syntax. `python -m examples.batch_audit` runs a second
 application with separate extension modules, bounded iteration over duplicate
 items, full-history policies, and checkpoint replay.
 
+`python -m examples.airline` runs modular reservation cancellation, with a shared
+catalog also used by a separate inspection task. `python -m examples.filesystem`
+writes into a temporary directory and requires readback after the final write.
+Both examples verify with Dafny and have negative policy and completion tests.
+
 The host must mediate every relevant tool call and honor rejected authorizations.
 Tool contracts are assumptions in the static proof and are checked again at
 runtime. `install_unverified_plan` is a separate, explicit admission path for
@@ -67,6 +72,10 @@ The optional `soteria.agent.Agent` provides a bounded reference loop around thes
 same interfaces. Supply a `DecisionProvider` that returns typed decisions and
 usage records; model SDKs and prompts remain in that adapter. The loop verifies
 replans, honors runtime blocks, and checks completion without an extra model call.
+It can [select registered plans and submit focused repairs](docs/planning.md)
+without retransmitting an entire plan body. [Argument provenance](docs/provenance.md)
+and [historical reconciliation](docs/historical-evidence.md) have explicit runtime
+interfaces and documented coverage limits.
 `soteria.telemetry.summarize` reports total tokens per conformant completion across
 all attempts, including failures, and keeps estimates separate from reported usage.
 
