@@ -13,7 +13,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Immutable plan representation and explicit nondeterministic choice.
 - [x] Plan graph, type, and variable-availability validation.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.
-- [ ] Frontier interpreter and independent trace-based regression oracle.
+- [x] Pure frontier expansion, matching, result bindings, and observation invalidation.
+- [ ] Transactional frontier event tracking and independent trace-based regression oracle.
 - [ ] Runtime policies and session call tickets, including external execution.
 - [ ] Dafny obligation generation, execution, and complete coverage reports.
 - [ ] End-to-end contact example with positive and negative verifier checks.

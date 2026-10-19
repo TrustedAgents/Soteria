@@ -88,3 +88,18 @@ declared versions, task contexts, and the language version. Provider collection
 mutation cannot alter an existing snapshot, and changing content invalidates its
 fingerprint even if a version was not incremented. Registration does not verify
 plans or certify unformalized rules.
+
+The flat-plan machine expands pure transitions without consuming tool events.
+Matching returns all eligible alternatives and unresolved alignments separately;
+it is not authorization to dispatch a tool. Advancing a candidate consumes one
+result and checks its tool contract, then applies sequential updates. Only a
+separate closure operation follows pure routing. This prevents one event from
+completing two identical successive calls. Equivalent configurations may share
+one auditable path, while different values or observation dependencies keep them
+separate. Resource limits raise an explicit incomplete-tracking error.
+
+Observation dependencies identify which returned values must be invalidated after
+a relevant write. They do not certify that an agent derived an argument from a
+particular result. Invalidation removes stale bindings and retains completed path
+evidence. Argument provenance enforcement will require explicit references and
+validated derivations at the runtime boundary.

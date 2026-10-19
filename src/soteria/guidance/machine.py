@@ -1,0 +1,280 @@
+"""Pure plan execution primitives; tool dispatch and policy history live elsewhere."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from soteria.interfaces.tools import ToolDefinition
+from soteria.language.expressions import Expr, dependencies, evaluate
+from soteria.language.names import require_name
+from soteria.language.plans import PlanDefinition, Terminal, Transition, evaluate_guards
+from soteria.language.types import conforms
+from soteria.language.validation import validate_plan
+from soteria.language.values import FrozenMap, Value, freeze, value_equal, value_key
+
+
+class TrackingError(ValueError):
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    transition: str
+    call_id: str | None = None
+
+    def __post_init__(self) -> None:
+        require_name(self.transition)
+        if self.call_id is not None:
+            require_name(self.call_id)
+
+
+@dataclass(frozen=True, slots=True)
+class Configuration:
+    state: str
+    bindings: FrozenMap
+    # Observation dependencies support invalidation, not proof of argument derivation.
+    observations: FrozenMap = FrozenMap()
+    path: tuple[Step, ...] = ()
+
+    def __post_init__(self) -> None:
+        for attr in ("bindings", "observations"):
+            frozen = freeze(getattr(self, attr))
+            if not isinstance(frozen, FrozenMap):
+                raise TypeError(f"Configuration {attr} must be a record")
+            object.__setattr__(self, attr, frozen)
+        object.__setattr__(self, "path", tuple(self.path))
+
+    @property
+    def key(self) -> tuple:
+        # A representative path is retained when equivalent configurations merge.
+        return self.state, value_key(self.bindings), value_key(self.observations)
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    configuration: Configuration
+    transition: str
+    arguments: FrozenMap
+
+
+@dataclass(frozen=True, slots=True)
+class Matches:
+    candidates: tuple[Candidate, ...]
+    unresolved: tuple[Configuration, ...]
+
+
+class PlanMachine:
+    def __init__(
+        self, plan: PlanDefinition, tools: Mapping[str, ToolDefinition], *, limit: int = 1024
+    ):
+        if type(limit) is not int or limit < 1:
+            raise ValueError("Frontier limit must be a positive integer")
+        analysis = validate_plan(plan, tools)
+        self.plan = plan
+        self.tools = MappingProxyType(dict(tools))
+        self.schema = MappingProxyType(dict(analysis.schema))
+        self.states = MappingProxyType({state.id: state for state in plan.states})
+        self.transitions = MappingProxyType(
+            {t.id: t for state in plan.states for t in state.transitions}
+        )
+        self.limit = limit
+
+    def start(self, arguments: object) -> tuple[Configuration, ...]:
+        args = freeze(arguments)
+        if not conforms(args, self.plan.parameters):
+            raise TrackingError("input_type", "Plan arguments do not match the parameter schema")
+        result = evaluate(
+            self.plan.contract.requires, {"args": args}, {"args": self.plan.parameters}
+        )
+        if not result.is_true:
+            raise TrackingError(
+                "precondition", result.error or "Plan precondition is not established"
+            )
+        return self.close((Configuration(self.plan.entry, args),))
+
+    def close(self, configurations: Iterable[Configuration]) -> tuple[Configuration, ...]:
+        """Expand every enabled pure path and retain observable or unresolved frontiers."""
+        pending = list(configurations)
+        seen: set[tuple] = set()
+        frontier: dict[tuple, Configuration] = {}
+        while pending:
+            config = pending.pop()
+            if config.key in seen:
+                continue
+            seen.add(config.key)
+            if len(seen) > self.limit:
+                raise TrackingError(
+                    "limit", "Frontier expansion exceeded its limit; tracking is incomplete"
+                )
+            state = self.states[config.state]
+            if state.terminal is not None:
+                frontier[config.key] = config
+                continue
+            guards = evaluate_guards(state, config.bindings, self.schema)
+            keep = False
+            enabled = False
+            for transition, guard in zip(state.transitions, guards, strict=True):
+                if guard.error:
+                    raise TrackingError("guard_error", guard.error)
+                if not guard.known:
+                    keep = True
+                elif guard.is_true:
+                    enabled = True
+                    if transition.action is None:
+                        pending.append(self._successor(config, transition))
+                    else:
+                        keep = True
+            if not enabled and not keep:
+                raise TrackingError("dead_end", f"No transition is enabled at {state.id}")
+            if keep:
+                frontier[config.key] = config
+        return tuple(frontier[key] for key in sorted(frontier))
+
+    def match(self, frontier: Iterable[Configuration], tool_id: str, arguments: object) -> Matches:
+        """Find possible alignments, not authorization to execute the requested tool."""
+        tool = self.tools.get(tool_id)
+        args = freeze(arguments)
+        if tool is None or not conforms(args, tool.parameters):
+            raise TrackingError("call_schema", f"Unknown tool or invalid arguments: {tool_id}")
+        candidates = []
+        unresolved: dict[tuple, Configuration] = {}
+        for config in frontier:
+            state = self.states[config.state]
+            guards = evaluate_guards(state, config.bindings, self.schema)
+            for transition, guard in zip(state.transitions, guards, strict=True):
+                if guard.error:
+                    raise TrackingError("guard_error", guard.error)
+                if guard.known and not guard.is_true:
+                    continue
+                action = transition.action
+                if action is None:
+                    if not guard.known:
+                        unresolved[config.key] = config
+                    continue
+                if action.tool != tool_id:
+                    continue
+                values = {
+                    arg.name: evaluate(arg.value, config.bindings, self.schema)
+                    for arg in action.arguments
+                }
+                errors = [value.error for value in values.values() if value.error]
+                if errors:
+                    raise TrackingError("argument_error", errors[0])
+                if any(
+                    value.known and not value_equal(value.value, args[name])
+                    for name, value in values.items()
+                ):
+                    continue
+                if not guard.known or any(not value.known for value in values.values()):
+                    unresolved[config.key] = config
+                else:
+                    candidates.append(Candidate(config, transition.id, args))
+        return Matches(tuple(candidates), tuple(unresolved[key] for key in sorted(unresolved)))
+
+    def advance(self, candidate: Candidate, result: object, call_id: str) -> Configuration:
+        """Consume exactly one successful call on one alternative, without routing ahead."""
+        require_name(call_id)
+        transition = self.transitions[candidate.transition]
+        tool = self.tools[transition.action.tool]
+        value = freeze(result)
+        if not conforms(value, tool.result):
+            raise TrackingError("result_type", "Tool result does not match its schema")
+        scope = {"args": candidate.arguments, "result": value}
+        schema = {"args": tool.parameters, "result": tool.result}
+        for expression in (tool.contract.requires, tool.contract.ensures):
+            check = evaluate(expression, scope, schema)
+            if not check.is_true:
+                raise TrackingError(
+                    "tool_contract", check.error or "Tool contract is not satisfied"
+                )
+        return self._successor(candidate.configuration, transition, value, call_id)
+
+    def accepted(self, config: Configuration) -> Value:
+        state = self.states[config.state]
+        if state.terminal != Terminal.ACCEPT:
+            raise TrackingError("not_accepting", "Configuration is not accepting")
+        output = self._value(state.output, config.bindings)
+        args = FrozenMap(
+            tuple((name, config.bindings[name]) for name, _ in self.plan.parameters.fields)
+        )
+        check = evaluate(
+            self.plan.contract.ensures,
+            {"args": args, "result": output},
+            {"args": self.plan.parameters, "result": self.plan.result},
+        )
+        if not check.is_true:
+            raise TrackingError(
+                "postcondition", check.error or "Plan postcondition is not established"
+            )
+        return output
+
+    def invalidate(
+        self, frontier: Iterable[Configuration], call_ids: set[str]
+    ) -> tuple[Configuration, ...]:
+        """Drop stale variable bindings while retaining completed path evidence."""
+        updated = []
+        for config in frontier:
+            stale = {
+                name
+                for name, sources in config.observations.items()
+                if call_ids.intersection(sources)
+            }
+            updated.append(
+                Configuration(
+                    config.state,
+                    FrozenMap(
+                        tuple(
+                            (name, value)
+                            for name, value in config.bindings.items()
+                            if name not in stale
+                        )
+                    ),
+                    FrozenMap(
+                        tuple(
+                            (name, value)
+                            for name, value in config.observations.items()
+                            if name not in stale
+                        )
+                    ),
+                    config.path,
+                )
+            )
+        return tuple(updated)
+
+    def _value(self, expr: Expr, bindings: FrozenMap) -> Value:
+        result = evaluate(expr, bindings, self.schema)
+        if not result.known:
+            raise TrackingError(
+                "unresolved", result.error or f"Missing evidence: {sorted(result.missing)}"
+            )
+        return result.value
+
+    def _successor(
+        self,
+        config: Configuration,
+        transition: Transition,
+        result: Value = None,
+        call_id: str | None = None,
+    ) -> Configuration:
+        values = dict(config.bindings)
+        observations = dict(config.observations)
+        if transition.action is not None and transition.action.bind is not None:
+            values[transition.action.bind] = result
+            observations[transition.action.bind] = (call_id,)
+        for update in transition.updates:
+            value = self._value(update.value, FrozenMap(tuple(values.items())))
+            sources = set().union(
+                *(set(observations.get(name, ())) for name in dependencies(update.value))
+            )
+            values[update.name] = value
+            observations[update.name] = tuple(sorted(sources))
+        return Configuration(
+            transition.target,
+            FrozenMap(tuple(values.items())),
+            FrozenMap(tuple(observations.items())),
+            config.path + (Step(transition.id, call_id),),
+        )
