@@ -6,6 +6,7 @@ from soteria.language.names import require_name
 from soteria.language.plan_encoding import plan_from_data
 from soteria.language.values import value_equal
 from soteria.runtime.checkpoints import SessionCheckpoint, session_state_data
+from soteria.runtime.decisions import decision_binding_from_data
 from soteria.runtime.events import event_from_data, request_from_data
 from soteria.runtime.session import CallTicket, Session, SessionError
 from soteria.verification.service import VerificationService
@@ -79,6 +80,10 @@ def replay_session(
             session._pending = ticket, session._pending[1]
             session._journal[-1] = entry
             tickets.add(ticket.id)
+        elif kind == "decision":
+            record(entry, "kind binding", "decision event")
+            if not session.record_decision(decision_binding_from_data(entry["binding"])).accepted:
+                raise SessionError("Recorded decision is no longer valid")
         elif kind == "outcome":
             record(entry, "kind ticket event", "outcome")
             event = event_from_data(entry["event"])
@@ -93,6 +98,8 @@ def replay_session(
             session.after_call(pending[0], event.outcome)
         else:
             raise SessionError("Unknown checkpoint journal entry")
-    if not value_equal(session_state_data(session), data["state"]):
+    if not value_equal(tuple(session._journal), data["journal"]) or not value_equal(
+        session_state_data(session), data["state"]
+    ):
         raise SessionError("Replayed state differs from the saved session state")
     return session

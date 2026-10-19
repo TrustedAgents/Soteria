@@ -85,6 +85,7 @@ def session_state_data(session):
             "plan_revision": session._plan_revision,
             "view_revision": session._view_revision,
             "history": tuple(event_data(event) for event in session.history),
+            "decisions": session.decision_bindings,
             "frontier": None
             if frontier is None
             else {

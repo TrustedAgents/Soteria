@@ -21,7 +21,7 @@ from soteria.guidance.tracker import (
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase
 from soteria.language.compilation import CompiledPlan, compile_plan
-from soteria.language.plan_encoding import plan_data
+from soteria.language.plan_encoding import decision_data, plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap, fingerprint, freeze
@@ -33,6 +33,7 @@ from soteria.runtime.checks import (
     check_policies,
     check_precondition,
 )
+from soteria.runtime.decisions import DecisionBinding, decision_binding_data
 from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome, event_data
 from soteria.verification.service import PlanArtifact, VerificationService
 
@@ -74,6 +75,13 @@ class CallFeedback:
     event: CallEvent
     checks: tuple[CheckResult, ...]
     frontier: FrontierState
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionFeedback:
+    accepted: bool
+    checks: tuple[CheckResult, ...]
+    frontier: FrontierState | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +132,8 @@ class Session:
         self._tools = {tool.id: tool for tool in snapshot.tools}
         self._history: list[CallEvent] = []
         self._journal: list[FrozenMap] = []
+        self._decision_bindings: list[FrozenMap] = []
+        self._decisions: dict[str, tuple[str, DecisionFeedback]] = {}
         self._tracker: FrontierTracker | None = None
         self._compiled: CompiledPlan | None = None
         self._source_plan: PlanDefinition | None = None
@@ -154,6 +164,11 @@ class Session:
     @_serialized
     def history(self) -> tuple[CallEvent, ...]:
         return tuple(self._history)
+
+    @property
+    @_serialized
+    def decision_bindings(self) -> tuple[FrozenMap, ...]:
+        return tuple(self._decision_bindings)
 
     @property
     @_serialized
@@ -204,6 +219,13 @@ class Session:
         return self._guidance.request(action_id, call_id, cursor)
 
     @_serialized
+    def decision_binding(
+        self, action_id: str, binding_id: str, result: object, cursor: str
+    ) -> DecisionBinding:
+        self._guidance_view()
+        return self._guidance.decision_binding(action_id, binding_id, result, cursor)
+
+    @_serialized
     def retrieve(
         self,
         reference: str,
@@ -225,6 +247,24 @@ class Session:
             if event is None:
                 raise SessionError("Evidence reference does not name a recorded call")
             value = event_data(event)
+        elif reference.startswith("binding:"):
+            identifier = reference[len("binding:") :]
+            value = next(
+                (item for item in self._decision_bindings if item["binding"]["id"] == identifier),
+                None,
+            )
+            if value is None:
+                raise SessionError("Evidence reference does not name a recorded decision")
+        elif reference.startswith("decision:"):
+            self._guidance_view()
+            self._guidance.require_current(cursor)
+            identifier = reference[len("decision:") :]
+            spec = (
+                None if self._tracker is None else self._tracker.machine.decisions.get(identifier)
+            )
+            if spec is None:
+                raise SessionError("Decision specification is not in the current plan")
+            value = decision_data(spec)
         else:
             self._guidance_view()
             value = self._guidance.resolve(reference, cursor)
@@ -351,6 +391,59 @@ class Session:
         self._view_revision += 1
         self._journal.append(freeze({"kind": "authorize", "ticket": ticket_data(ticket)}))
         return Authorization(ticket, tuple(checks))
+
+    @_serialized
+    def record_decision(self, binding: DecisionBinding) -> DecisionFeedback:
+        if not isinstance(binding, DecisionBinding):
+            raise TypeError("Expected an explicit DecisionBinding")
+        digest = fingerprint(decision_binding_data(binding))
+        previous = self._decisions.get(binding.id)
+        if previous is not None:
+            if previous[0] != digest:
+                raise SessionError("Conflicting duplicate decision binding")
+            return previous[1]
+        checks = list(self._breaches) + list(self._uncertain)
+        if self._pending is not None:
+            checks.append(
+                CheckResult("session.pending", CheckStatus.PENDING, "A tool outcome is pending")
+            )
+        if self._tracker is None:
+            checks.append(
+                CheckResult(
+                    "plan.missing",
+                    CheckStatus.UNCHECKABLE,
+                    "Install a plan before submitting decisions",
+                )
+            )
+        if any(check.blocks for check in checks):
+            return DecisionFeedback(False, tuple(checks), self.frontier)
+        try:
+            frontier = self._tracker.record_decision(binding)
+        except TrackingError as exc:
+            return DecisionFeedback(
+                False,
+                (CheckResult(f"decision.{exc.code}", CheckStatus.ERROR, str(exc)),),
+                self.frontier,
+            )
+        self._decision_bindings.append(
+            freeze(
+                {
+                    "plan_revision": self._plan_revision,
+                    "after_call_index": len(self._history),
+                    "binding": decision_binding_data(binding),
+                }
+            )
+        )
+        self._journal.append(
+            freeze({"kind": "decision", "binding": decision_binding_data(binding)})
+        )
+        self._view_revision += 1
+        if frontier.coverage != TrackingCoverage.EXACT:
+            self._proof_applicable = False
+            checks.append(CheckResult("plan.tracking", CheckStatus.ERROR, frontier.issue))
+        feedback = DecisionFeedback(True, tuple(checks), frontier)
+        self._decisions[binding.id] = digest, feedback
+        return feedback
 
     @_serialized
     def after_call(self, ticket: CallTicket, outcome: ToolOutcome) -> CallFeedback:

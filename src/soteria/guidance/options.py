@@ -4,21 +4,26 @@ from dataclasses import dataclass
 
 from soteria.guidance.machine import Configuration, PlanMachine, TrackingError
 from soteria.language.expressions import evaluate
-from soteria.language.plans import evaluate_guards
+from soteria.language.plans import Call, DecisionSpec, evaluate_guards
 from soteria.language.values import FrozenMap, freeze, value_key
 
 
 @dataclass(frozen=True, slots=True)
 class ActionOption:
-    tool: str
+    tool: str | None
     arguments: FrozenMap
     # Every matching route remains available for audit, even when rendered once.
     routes: tuple[tuple[str, str], ...]
     alternatives: int
+    decision: DecisionSpec | None = None
 
     @property
     def key(self):
-        return self.tool, value_key(self.arguments)
+        return (
+            ("tool", self.tool, value_key(self.arguments))
+            if self.decision is None
+            else ("decision", self.decision.id, value_key(self.arguments))
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,14 +89,25 @@ def next_options(machine: PlanMachine, frontier: tuple[Configuration, ...]) -> O
                 )
                 continue
             args = freeze({name: value.value for name, value in values.items()})
-            key = action.tool, value_key(args)
-            group = groups.setdefault(key, [args, [], 0])
+            spec = None if isinstance(action, Call) else action.specification
+            key = (
+                ("tool", action.tool, value_key(args))
+                if spec is None
+                else ("decision", spec.id, value_key(args))
+            )
+            group = groups.setdefault(key, [args, [], 0, spec])
             group[1].append((state.id, transition.id))
             group[2] += 1
     return Options(
         tuple(
-            ActionOption(tool, group[0], tuple(sorted(set(group[1]))), group[2])
-            for (tool, _), group in sorted(groups.items())
+            ActionOption(
+                identifier if kind == "tool" else None,
+                group[0],
+                tuple(sorted(set(group[1]))),
+                group[2],
+                group[3],
+            )
+            for (kind, identifier, _), group in sorted(groups.items())
         ),
         tuple(sorted(unresolved, key=lambda item: (item.state, item.transition, item.missing))),
     )

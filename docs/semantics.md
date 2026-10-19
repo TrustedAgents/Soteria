@@ -378,3 +378,31 @@ validation and equality checks detect inconsistent data, not a fabricated histor
 rewritten consistently by an attacker. Hosts must transfer exclusive ownership
 before resuming: this in-process interface supplies neither distributed leases
 nor an exactly-once guarantee for external tool effects.
+
+## Explicit decisions
+
+A plan-owned `DecisionSpec` declares typed input parameters, an output type, and
+pre/postconditions over `args` and `result`. `Decide` supplies its arguments and
+an optional result local. The same decision ID must have the same specification
+where used. Deterministic computations can use ordinary expression updates;
+opaque model computations require explicit `DecisionBinding` submission through
+`session.record_decision`.
+
+Inputs must match an enabled decision's complete typed arguments. Invalid types,
+failed conditions, unknown eligibility, and unmatched arguments do not advance
+the frontier. A validated value advances all matching alternatives once; repeated
+decision steps need distinct IDs, and exact duplicate submissions are idempotent.
+Unknown competing alignments remain deferred. Outputs inherit input observation
+dependencies for freshness. Pure routing and return contracts run afterward.
+
+Decision records and path identities are separate from actual tool events; they
+cannot invent attempts, successful calls, or external effects. Pending tool calls
+block new decisions. Guidance supplies compact action and specification references,
+and full specifications/results can be retrieved within a budget. Replay validates
+decisions in their original positions and restores duplicate handling.
+
+Dafny quantifies over every output satisfying the declared decision conditions.
+Those conditions are explicit assumptions checked before runtime use; the proof
+does not guarantee that an opaque computation terminates or produces a valid
+answer. A weak specification establishes only its stated guarantees. Neither
+equal values nor an agent explanation certify derivation or a fact about the world.

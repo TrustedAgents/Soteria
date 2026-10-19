@@ -5,6 +5,7 @@ from soteria.guidance.options import ActionIndex, next_options
 from soteria.guidance.rendering import GuidanceRenderer
 from soteria.guidance.tracker import TrackingCoverage
 from soteria.language.values import freeze
+from soteria.runtime.decisions import DecisionBinding
 from soteria.runtime.events import CallRequest
 
 
@@ -54,7 +55,14 @@ class GuidanceController:
                 "actions": tuple(
                     {
                         "id": action.id,
-                        "tool": action.option.tool,
+                        **(
+                            {"tool": action.option.tool}
+                            if action.option.decision is None
+                            else {
+                                "decision": action.option.decision.id,
+                                "specification_ref": f"decision:{action.option.decision.id}",
+                            }
+                        ),
                         "arguments": action.option.arguments,
                         "alternatives": action.option.alternatives,
                     }
@@ -82,7 +90,16 @@ class GuidanceController:
     def request(self, identifier, call_id, cursor):
         self.require_current(cursor)
         option = self.index.get(identifier)
+        if option.decision is not None:
+            raise TrackingError("action_kind", "This action requires a decision binding")
         return CallRequest(call_id, option.tool, option.arguments)
+
+    def decision_binding(self, identifier, binding_id, result, cursor):
+        self.require_current(cursor)
+        option = self.index.get(identifier)
+        if option.decision is None:
+            raise TrackingError("action_kind", "This action requires a tool call")
+        return DecisionBinding(binding_id, option.decision.id, option.arguments, result)
 
     def resolve(self, reference, cursor):
         self.require_current(cursor)
