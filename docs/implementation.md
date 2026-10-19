@@ -23,6 +23,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
 - [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
 - [x] Verified-artifact admission with exact premises and bounded proof caching.
+- [x] Local executor bindings and dispatch through the common external-call lifecycle.
 - [ ] Session snapshots and deferred-alignment reconciliation.
 - [x] Dafny obligation generation, execution, and complete coverage reports for flat acyclic plans.
 - [ ] End-to-end contact example with positive and negative verifier checks.

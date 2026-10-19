@@ -82,7 +82,22 @@ class ToolCatalog(Protocol):
     tools: tuple[ToolDefinition, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ToolBinding:
+    tool_id: str
+    parameters: RecordType
+    result: Type
+
+    def __post_init__(self):
+        require_id(self.tool_id)
+        if not isinstance(self.parameters, RecordType):
+            raise TypeError("Executor binding parameters must form a record")
+        require_type(self.result)
+
+
 class ToolExecutor(Protocol):
+    bindings: tuple[ToolBinding, ...]
+
     def execute(self, tool_id: str, arguments: dict[str, object]) -> object: ...
 
 

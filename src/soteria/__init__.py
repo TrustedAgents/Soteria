@@ -10,6 +10,7 @@ from soteria.interfaces.policies import CheckPhase, Policy, PolicySet, Specifica
 from soteria.interfaces.tasks import TaskType
 from soteria.interfaces.tools import (
     Effects,
+    ToolBinding,
     ToolCatalog,
     ToolContract,
     ToolDefinition,
@@ -32,6 +33,7 @@ __all__ = [
     "SequenceType",
     "Specification",
     "TaskType",
+    "ToolBinding",
     "ToolCatalog",
     "ToolContract",
     "ToolDefinition",

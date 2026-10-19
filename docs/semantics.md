@@ -205,3 +205,13 @@ The installed static proof is conditional on its modeled path. The session expos
 contract breach, or tracking error. Runtime enforcement continues independently.
 Reverification uses the full actual history and plan replacement preserves any
 actual violations. Explicit unverified admission always clears proof applicability.
+
+Local executors declare `ToolBinding` entries with exact tool IDs, parameter
+schemas, and result schemas. Missing, duplicate, additional, or incompatible
+bindings are configuration errors. `CallableExecutor` adapts ordinary Python
+functions; `MediatedExecutor` invokes the same session hooks used by an external
+host. A rejected call never dispatches. Mutable arguments are copied for the
+implementation, and results are frozen before entering history. Ordinary exceptions
+become uncertain outcomes; cancellation is recorded as uncertain before propagating.
+An adapter may use `ToolFailed` only for a known failed outcome. No path retries
+automatically or bypasses completion checks.
