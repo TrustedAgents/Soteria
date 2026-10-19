@@ -293,3 +293,8 @@ be hidden in an unused field. Concatenation preserves duplicate occurrences and
 requires equal element types. Concrete evaluation, canonical encoding, and Dafny
 translation agree on these constructs. The language version participates in
 configuration and proof fingerprints.
+
+Scoped expression substitution replaces free variables simultaneously and renames
+quantifier binders to avoid capturing inserted variables or shadowing the caller's
+schema. This supports passing computed argument records between plan scopes while
+preserving the meaning of predicates and leaving source definitions immutable.
