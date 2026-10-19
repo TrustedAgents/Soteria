@@ -245,3 +245,13 @@ separate positions. Oversized requests return expansion metadata without a value
 or a next-page cursor, so a client cannot mistake an undelivered page for progress.
 Full immutable evidence remains available to semantic checks regardless of what
 was rendered. Invalid paths and budgets too small for metadata fail explicitly.
+
+`session.guidance(budget, cursor)` connects these views to the live frontier and
+completion checks. `action_request(action_id, call_id, cursor)` resolves full typed
+arguments from a current proposal without asking the model to repeat them; the
+request still goes through authorization. Pending calls, committed outcomes, and
+plan replacement advance the guidance state and invalidate prior selections.
+Foreign-session cursors cannot resolve actions. `retrieve` resolves current action
+or snapshot references with their cursor, while `event:<call_id>` references remain
+valid across plan replacement. An event is historical evidence, not a promise of
+freshness or a certified argument derivation.

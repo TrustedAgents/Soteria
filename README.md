@@ -50,6 +50,14 @@ Tool contracts are assumptions in the static proof and are checked again at
 runtime. `install_unverified_plan` is a separate, explicit admission path for
 structurally valid guidance that has no full static proof.
 
+Agents can request `session.guidance(budget=1024, cursor=previous_cursor)` and
+select a proposed action with `session.action_request(action_id, call_id, cursor)`.
+The latter reconstructs full arguments internally and still needs normal
+authorization. Oversized guidance returns explicit references; use
+`session.retrieve(reference, cursor=cursor, path=(...))` for selected fields or
+explicit pages. Pass a `TokenBudget` with the model's tokenizer for an exact
+rendering budget; the default uses a documented byte-based estimate.
+
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:
 

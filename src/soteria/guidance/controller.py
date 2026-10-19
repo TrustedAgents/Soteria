@@ -1,0 +1,92 @@
+"""Session-owned views and references; callers serialize access with the session."""
+
+from soteria.guidance.machine import TrackingError
+from soteria.guidance.options import ActionIndex, next_options
+from soteria.guidance.rendering import GuidanceRenderer
+from soteria.guidance.tracker import TrackingCoverage
+from soteria.language.values import freeze
+from soteria.runtime.events import CallRequest
+
+
+class GuidanceController:
+    def __init__(self, namespace: str):
+        self.renderer = GuidanceRenderer(namespace)
+        self.index = ActionIndex()
+        self.full = None
+
+    def build(self, tracker, revision, pending, proof_applicable, completion, recent_event):
+        actions, unresolved = (), []
+        coverage = "unavailable" if tracker is None else tracker.state.coverage.value
+        issue = "No plan is installed" if tracker is None else tracker.state.issue
+        if tracker is not None:
+            for item in tracker.state.deferred:
+                unresolved.append(
+                    {
+                        "state": item.configuration.state,
+                        "events": len(item.events),
+                        "message": "Historical alignment is unresolved",
+                    }
+                )
+            if not pending and tracker.state.coverage == TrackingCoverage.EXACT:
+                try:
+                    options = next_options(tracker.machine, tracker.state.configurations)
+                    actions = options.actions
+                    unresolved.extend(
+                        {
+                            "state": item.state,
+                            "transition": item.transition,
+                            "missing": item.missing,
+                            "message": item.message,
+                        }
+                        for item in options.unresolved
+                    )
+                except TrackingError as exc:
+                    coverage, issue = "error", str(exc)
+        indexed = self.index.update(actions)
+        self.full = freeze(
+            {
+                "state": str(revision),
+                "coverage": coverage,
+                "issue": issue,
+                "pending": pending,
+                "finish_allowed": completion.allowed,
+                "proof_applicable": proof_applicable,
+                "actions": tuple(
+                    {
+                        "id": action.id,
+                        "tool": action.option.tool,
+                        "arguments": action.option.arguments,
+                        "alternatives": action.option.alternatives,
+                    }
+                    for action in indexed
+                ),
+                "unresolved": unresolved,
+                "checks": tuple(
+                    {"id": check.id, "status": check.status.value, "message": check.message}
+                    for check in completion.checks
+                    if check.blocks
+                ),
+                "recent_event": recent_event,
+                "needs_expansion": False,
+            }
+        )
+        return self.full
+
+    def require_current(self, cursor):
+        if self.full is None or self.renderer.state_for(cursor) != self.full["state"]:
+            raise TrackingError(
+                "stale_guidance", "Retrieve current guidance before resolving this reference"
+            )
+
+    def request(self, identifier, call_id, cursor):
+        self.require_current(cursor)
+        option = self.index.get(identifier)
+        return CallRequest(call_id, option.tool, option.arguments)
+
+    def resolve(self, reference, cursor):
+        self.require_current(cursor)
+        if reference == "snapshot":
+            return self.full
+        if reference == "actions":
+            return self.full["actions"]
+        return self.index.get(reference).arguments

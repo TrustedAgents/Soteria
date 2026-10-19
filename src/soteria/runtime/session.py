@@ -7,7 +7,10 @@ from functools import wraps
 from threading import RLock
 from uuid import uuid4
 
+from soteria.guidance.controller import GuidanceController
 from soteria.guidance.machine import PlanMachine, TrackingError
+from soteria.guidance.rendering import Guidance, TokenBudget
+from soteria.guidance.retrieval import RetrievedValue, retrieve_value
 from soteria.guidance.tracker import (
     Acceptance,
     FrontierState,
@@ -112,6 +115,8 @@ class Session:
         if not conforms(self._context, task.context):
             raise SessionError("Task context does not match its declared schema")
         self._id = uuid4().hex
+        self._view_revision = 0
+        self._guidance = GuidanceController(self._id)
         self._tools = {tool.id: tool for tool in snapshot.tools}
         self._history: list[CallEvent] = []
         self._tracker: FrontierTracker | None = None
@@ -138,6 +143,54 @@ class Session:
     @_serialized
     def frontier(self) -> FrontierState | None:
         return None if self._tracker is None else self._tracker.state
+
+    def _guidance_view(self):
+        return self._guidance.build(
+            self._tracker,
+            self._view_revision,
+            self._pending is not None,
+            self._proof_applicable,
+            self.before_finish(),
+            None if not self._history else f"event:{self._history[-1].request.id}",
+        )
+
+    @_serialized
+    def guidance(self, budget: TokenBudget | int = 1024, cursor: str | None = None) -> Guidance:
+        budget = TokenBudget(budget) if type(budget) is int else budget
+        if not isinstance(budget, TokenBudget):
+            raise TypeError("Guidance requires a TokenBudget or positive integer")
+        return self._guidance.renderer.render(self._guidance_view(), budget, cursor)
+
+    @_serialized
+    def action_request(self, action_id: str, call_id: str, cursor: str) -> CallRequest:
+        """Resolve a current proposal; the resulting request still needs authorization."""
+        self._guidance_view()
+        return self._guidance.request(action_id, call_id, cursor)
+
+    @_serialized
+    def retrieve(
+        self,
+        reference: str,
+        budget: TokenBudget | int = 1024,
+        *,
+        cursor: str | None = None,
+        path: tuple[str | int, ...] = (),
+        offset: int | None = None,
+        limit: int | None = None,
+    ) -> RetrievedValue:
+        budget = TokenBudget(budget) if type(budget) is int else budget
+        if not isinstance(budget, TokenBudget):
+            raise TypeError("Retrieval requires a TokenBudget or positive integer")
+        if reference.startswith("event:"):
+            call_id = reference[len("event:") :]
+            event = next((event for event in self._history if event.request.id == call_id), None)
+            if event is None:
+                raise SessionError("Evidence reference does not name a recorded call")
+            value = event_data(event)
+        else:
+            self._guidance_view()
+            value = self._guidance.resolve(reference, cursor)
+        return retrieve_value(reference, value, budget, path=path, offset=offset, limit=limit)
 
     @_serialized
     def verify(self, plan: PlanDefinition, bindings: object = None) -> PlanArtifact:
@@ -179,6 +232,7 @@ class Session:
         )
         self._tracker = tracker
         self._plan_revision += 1
+        self._view_revision += 1
         self._artifact = None
         self._proof_applicable = False
 
@@ -237,6 +291,7 @@ class Session:
             uuid4().hex, self._id, request, len(self._history) + 1, self._plan_revision
         )
         self._pending = ticket, prepared
+        self._view_revision += 1
         return Authorization(ticket, tuple(checks))
 
     @_serialized
@@ -254,6 +309,7 @@ class Session:
             raise SessionError("Unknown or mismatched call ticket")
         _, prepared = self._pending
         self._history.append(event)
+        self._view_revision += 1
         if outcome.status != OutcomeStatus.SUCCESS or not prepared.matches.candidates:
             self._proof_applicable = False
         tool = self._tools[ticket.request.tool]

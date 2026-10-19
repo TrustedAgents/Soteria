@@ -54,6 +54,10 @@ class GuidanceRenderer:
         self._counter = 0
         self._history: OrderedDict[str, FrozenMap] = OrderedDict()
 
+    def state_for(self, cursor: str | None) -> str | None:
+        view = self._history.get(cursor)
+        return None if view is None else view["state"]
+
     def render(self, full: FrozenMap, budget: TokenBudget, cursor: str | None = None) -> Guidance:
         """Return the most informative fitting layout; never trim semantic state.
 
