@@ -1,0 +1,38 @@
+# Real-model benchmark adapter
+
+`benchmarks.model_provider.ResponsesProvider` implements the public
+`DecisionProvider` interface without adding an SDK dependency to Soteria. Supply
+an OpenAI client and a model identifier. The adapter supports registered-plan
+selection, typed decisions, action references, explicit calls, retrieval, and
+completion. Free-form plan generation and state patches remain available through
+the agent protocol but are not exposed by this benchmark adapter.
+
+Each request sends a fresh rendered view and feedback. The default renderer uses
+the reconstructed current view rather than a delta whose base the model has not
+seen. It retains no conversation or previous-response chain. A benchmark can
+supply its task brief and full-context comparison through the same rendering
+callback. Retrieved pages remain available by reference; sending every past page
+again is not implicit. Both layouts must use the same conversation strategy.
+
+The adapter uses JSON mode and validates the command locally, rejecting unknown,
+duplicate, or extra fields. JSON mode itself does not enforce a command schema;
+incomplete responses and refusals require handling.
+[OpenAI structured output guide](https://developers.openai.com/api/docs/guides/structured-outputs)
+
+Usage comes from the returned response, including all input, all output, and the
+cached-input subset. It does not count visible text as a substitute for output
+usage: generated reasoning and other non-visible tokens can contribute to that
+total. [OpenAI token accounting guide](https://developers.openai.com/api/docs/guides/token-counting)
+Unusable responses retain their reported usage through `ModelResponseError`.
+Transport failures and absent usage stay unknown and prevent a fully accounted
+efficiency ratio. SDK retries are disabled; the harness must record every retry
+as a separate attempt if it chooses to retry.
+
+The output cap is at most the remaining attempt allowance. Input tokens are
+known after the response, so this is not a hard combined input/output spending
+cap. The agent counts the full response and executes no returned decision if
+that response exceeded the attempt limit. Requests disable silent truncation.
+Credentials are read by the host-created SDK client, never saved in reports.
+
+The adapter has offline tests using response fixtures. No real-model result is
+claimed until paired attempts have been run and their complete usage retained.

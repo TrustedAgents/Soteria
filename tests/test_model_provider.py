@@ -1,0 +1,118 @@
+from types import SimpleNamespace as NS
+
+import pytest
+from test_agent_runner import session
+
+from benchmarks.model_provider import ResponsesProvider, compact_prompt, decode_decision
+from soteria.agent import Agent, StopReason
+from soteria.agent.protocol import Finish, ModelResponseError, Retrieve, SelectAction
+from soteria.telemetry import TokenUsage
+
+
+class Client:
+    def __init__(self, **overrides):
+        self.response = NS(
+            **(
+                {
+                    "id": "test-response",
+                    "model": "test-model",
+                    "status": "completed",
+                    "output": [],
+                    "output_text": '{"finish":true}',
+                    "usage": NS(
+                        input_tokens=100,
+                        output_tokens=70,
+                        input_tokens_details=NS(cached_tokens=60),
+                        output_tokens_details=NS(reasoning_tokens=50),
+                        total_tokens=170,
+                    ),
+                }
+                | overrides
+            )
+        )
+        self.requests, self.options = [], []
+        self.responses = self
+
+    def with_options(self, **options):
+        self.options.append(options)
+        return self
+
+    def create(self, **request):
+        self.requests.append(request)
+        return self.response
+
+
+def test_all_reported_output_including_reasoning_and_cached_subset_is_preserved():
+    client = Client()
+    provider = ResponsesProvider(client, "test-model", render=lambda obs: "current")
+    response = provider.decide(NS(remaining_model_tokens=200))
+    assert isinstance(response.decision, Finish)
+    assert response.usage == TokenUsage(100, 70, 60)
+    request = client.requests[0]
+    assert request["max_output_tokens"] == 200
+    assert request["truncation"] == "disabled" and request["store"] is False
+    assert client.options == [{"max_retries": 0}]
+    assert request["input"] == "current" and "previous_response_id" not in request
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"status": "incomplete"},
+        {"output_text": "invalid"},
+        {"output_text": '{"finish":true,"ignored":"field"}'},
+        {"output": [NS(type="message", content=[NS(type="refusal")])]},
+    ],
+)
+def test_unusable_responses_retain_usage_in_failed_agent_attempt(overrides):
+    engine, run, sent = session()
+    client = Client(**overrides)
+    result = Agent(engine, ResponsesProvider(client, "test-model")).run(run)
+    assert result.reason == StopReason.ERROR
+    assert result.metrics.model_calls[0].usage == TokenUsage(100, 70, 60)
+    assert len(client.requests) == 1 and run.history == () and sent == []
+
+
+def test_absent_usage_is_explicit_and_prevents_agent_execution():
+    engine, run, _ = session()
+    result = Agent(engine, ResponsesProvider(Client(usage=None), "test-model")).run(run)
+    assert result.reason == StopReason.USAGE_UNAVAILABLE
+    assert result.metrics.model_calls[0].usage is None
+    assert not run.history
+
+
+def test_malformed_usage_is_not_replaced_with_an_estimate():
+    provider = ResponsesProvider(Client(usage=NS(input_tokens=100)), "test-model")
+    with pytest.raises(ModelResponseError) as caught:
+        provider.decide(NS(remaining_model_tokens=500, task_type="test", view={}, feedback=None))
+    assert caught.value.usage is None
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "[]",
+        '{"finish":1}',
+        '{"retrieve":"task","path":"abc"}',
+        '{"retrieve":"task","offset":true}',
+        '{"retrieve":"task","limit":0}',
+        '{"retrieve":"task","select_action":"a"}',
+        '{"select_plan":"p"}',
+        '{"select_action":"a","select_action":"b"}',
+    ],
+)
+def test_wire_decisions_reject_ambiguous_or_malformed_commands(source):
+    with pytest.raises((TypeError, ValueError)):
+        decode_decision(source)
+
+
+def test_valid_retrieval_and_action_commands():
+    assert decode_decision('{"select_action":"a"}') == SelectAction("a")
+    assert decode_decision('{"retrieve":"task","path":["items",0],"limit":1}') == Retrieve(
+        "task", ("items", 0), limit=1
+    )
+
+
+def test_stateless_prompt_sends_reconstructed_view_without_stale_delta():
+    prompt = compact_prompt(NS(task_type="test", view={"actions": []}, feedback=None))
+    assert '"view":{"actions":[]}' in prompt and '"guidance"' not in prompt
