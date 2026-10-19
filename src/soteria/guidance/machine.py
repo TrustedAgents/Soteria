@@ -20,6 +20,12 @@ from soteria.language.plans import (
 from soteria.language.types import conforms
 from soteria.language.validation import validate_decisions, validate_plan
 from soteria.language.values import FrozenMap, Value, freeze, value_equal, value_key
+from soteria.runtime.provenance import (
+    EvidenceExpression,
+    compose_evidence,
+    evidence_data,
+    evidence_from_data,
+)
 
 
 class TrackingError(ValueError):
@@ -51,9 +57,10 @@ class Configuration:
     # Observation dependencies support invalidation, not proof of argument derivation.
     observations: FrozenMap = FrozenMap()
     path: tuple[Step, ...] = ()
+    provenance: FrozenMap = FrozenMap()
 
     def __post_init__(self) -> None:
-        for attr in ("bindings", "observations"):
+        for attr in ("bindings", "observations", "provenance"):
             frozen = freeze(getattr(self, attr))
             if not isinstance(frozen, FrozenMap):
                 raise TypeError(f"Configuration {attr} must be a record")
@@ -63,7 +70,12 @@ class Configuration:
     @property
     def key(self) -> tuple:
         # A representative path is retained when equivalent configurations merge.
-        return self.state, value_key(self.bindings), value_key(self.observations)
+        return (
+            self.state,
+            value_key(self.bindings),
+            value_key(self.observations),
+            value_key(self.provenance),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +127,13 @@ class PlanMachine:
             raise TrackingError(
                 "precondition", result.error or "Plan precondition is not established"
             )
-        return self.close((Configuration(self.plan.entry, args),))
+        provenance = freeze(
+            {
+                name: evidence_data(EvidenceExpression.from_value(value, self.schema[name]))
+                for name, value in args.items()
+            }
+        )
+        return self.close((Configuration(self.plan.entry, args, provenance=provenance),))
 
     def close(self, configurations: Iterable[Configuration]) -> tuple[Configuration, ...]:
         """Expand every enabled pure path and retain observable or unresolved frontiers."""
@@ -311,6 +329,7 @@ class PlanMachine:
                         )
                     ),
                     config.path,
+                    config.provenance,
                 )
             )
         return tuple(updated)
@@ -323,6 +342,23 @@ class PlanMachine:
             raise TrackingError("unresolved", f"Missing evidence: {sorted(result.missing)}")
         return result.value
 
+    def derivation(self, expression: Expr, config: Configuration) -> EvidenceExpression:
+        recipes = {
+            name: evidence_from_data(config.provenance[name])
+            if name in config.provenance
+            else EvidenceExpression.from_value(config.bindings[name], self.schema[name])
+            for name in dependencies(expression)
+        }
+        recipe = compose_evidence(expression, recipes)
+        # Source-free computations have the same literal origin; preserve compact grouping.
+        if not recipe.sources:
+            from soteria.language.expressions import infer_type
+
+            return EvidenceExpression.from_value(
+                self._value(expression, config.bindings), infer_type(expression, self.schema)
+            )
+        return recipe
+
     def _successor(
         self,
         config: Configuration,
@@ -333,11 +369,19 @@ class PlanMachine:
     ) -> Configuration:
         values = dict(config.bindings)
         observations = dict(config.observations)
+        provenance = dict(config.provenance)
         if transition.action is not None and transition.action.bind is not None:
             values[transition.action.bind] = result
             if decision_id is None:
                 observations[transition.action.bind] = (call_id,)
+                provenance[transition.action.bind] = evidence_data(
+                    EvidenceExpression.from_result(call_id)
+                )
             else:
+                # A validated opaque answer does not certify tool-result derivation.
+                provenance[transition.action.bind] = evidence_data(
+                    EvidenceExpression.from_value(result, self.schema[transition.action.bind])
+                )
                 inputs = set().union(
                     *(dependencies(arg.value) for arg in transition.action.arguments)
                 )
@@ -348,6 +392,12 @@ class PlanMachine:
                 )
         for update in transition.updates:
             value = self._value(update.value, FrozenMap(tuple(values.items())))
+            provenance[update.name] = evidence_data(
+                self.derivation(
+                    update.value,
+                    Configuration(config.state, freeze(values), provenance=freeze(provenance)),
+                )
+            )
             sources = set().union(
                 *(set(observations.get(name, ())) for name in dependencies(update.value))
             )
@@ -362,4 +412,5 @@ class PlanMachine:
             FrozenMap(tuple(values.items())),
             FrozenMap(tuple(observations.items())),
             config.path + (Step(transition.id, call_id, decision_id),),
+            freeze(provenance),
         )

@@ -10,7 +10,7 @@ from soteria.language.values import FrozenMap, dumps, freeze, loads
 from soteria.runtime.decisions import progress_data
 from soteria.runtime.events import event_data, request_data
 
-CHECKPOINT_FORMAT = "soteria.session.v2"
+CHECKPOINT_FORMAT = "soteria.session.v3"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +61,7 @@ def _configuration_data(config):
         "state": config.state,
         "bindings": config.bindings,
         "observations": config.observations,
+        "provenance": config.provenance,
         "path": tuple(
             {"transition": step.transition, "call": step.call_id, "decision": step.decision_id}
             for step in config.path
