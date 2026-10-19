@@ -25,10 +25,13 @@ from soteria.agent.protocol import (
 )
 from soteria.authoring import Call, PlanDefinition, State, Terminal, Transition
 from soteria.guidance.rendering import TokenBudget, estimate_tokens
+from soteria.language.compilation import COMPILER_VERSION
+from soteria.language.encoding import LANGUAGE_VERSION
 from soteria.language.plan_encoding import plan_data
 from soteria.language.values import dumps, fingerprint, freeze
 from soteria.runtime.events import event_data
 from soteria.telemetry import TokenUsage, UsageSource, summarize
+from soteria.verification.dafny.plans import BACKEND_VERSION
 
 ITEM = {"id": "document", "text": "Inspect the selected document"}
 CONTEXT = {"items": (ITEM, ITEM)}
@@ -208,7 +211,12 @@ def evaluate(*, sizes=(0, 32768), dafny=None):
             "estimated_payload_tokens_per_conformant_completion": summary.tokens_per_conformant_completion,
         }
     return {
-        "benchmark_version": 1,
+        "benchmark_version": 2,
+        "runtime_versions": {
+            "language": LANGUAGE_VERSION,
+            "compiler": COMPILER_VERSION,
+            "dafny_backend": BACKEND_VERSION,
+        },
         "verification_backends": sorted(backends),
         "measurement": "Scripted payload volume; ceil(UTF-8 bytes / 4); no model API calls",
         "scope": "Excludes real system prompts, retained conversation, SDK/schema overhead, caching, and reasoning tokens. Not evidence of real-model cost or success-rate savings.",
