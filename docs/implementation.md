@@ -14,6 +14,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Immutable plan representation and explicit nondeterministic choice.
 - [x] Plan graph, type, and variable-availability validation.
 - [x] Typed subplan invocations and acyclic cross-library dependency validation.
+- [x] Scoped subplan compilation with invocation contracts and preserved original arguments.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.
 - [x] Pure frontier expansion, matching, result bindings, and observation invalidation.
 - [x] Transactional frontier events, duplicate callbacks, deviations, and explicit tracking coverage.

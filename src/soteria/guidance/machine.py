@@ -69,7 +69,12 @@ class Matches:
 
 class PlanMachine:
     def __init__(
-        self, plan: PlanDefinition, tools: Mapping[str, ToolDefinition], *, limit: int = 1024
+        self,
+        plan: PlanDefinition,
+        tools: Mapping[str, ToolDefinition],
+        *,
+        limit: int = 1024,
+        argument_snapshots: tuple[str, ...] = (),
     ):
         if type(limit) is not int or limit < 1:
             raise ValueError("Frontier limit must be a positive integer")
@@ -82,6 +87,9 @@ class PlanMachine:
             {t.id: t for state in plan.states for t in state.transitions}
         )
         self.limit = limit
+        self._argument_snapshots = frozenset(argument_snapshots)
+        if not self._argument_snapshots <= dict(plan.variables.fields).keys():
+            raise ValueError("Generated argument snapshots must name declared locals")
 
     def start(self, arguments: object) -> tuple[Configuration, ...]:
         args = freeze(arguments)
@@ -285,7 +293,11 @@ class PlanMachine:
                 *(set(observations.get(name, ())) for name in dependencies(update.value))
             )
             values[update.name] = value
-            observations[update.name] = tuple(sorted(sources))
+            # Invocation contracts refer to original arguments, not fresh world
+            # observations. Only the trusted compiler allocates these private names.
+            observations[update.name] = (
+                () if update.name in self._argument_snapshots else tuple(sorted(sources))
+            )
         return Configuration(
             transition.target,
             FrozenMap(tuple(values.items())),

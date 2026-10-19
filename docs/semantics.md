@@ -313,3 +313,17 @@ interpretation remains visible in completion's `path_issues`; a distinct fully
 evidenced accepting witness may still complete if all actual-history obligations
 hold. Path rejection is separate from an actual tool or policy breach, which
 continues to block the entire session.
+
+Scoped compilation inlines registered subplan bodies into distinct control and
+variable scopes for each call site. Origin records map compiled states back to
+their source plan, invocation path, and contract boundary. Entry and return
+contracts route failure to explicit integrity outcomes; a normal child halt does
+not return to its caller. A child that never returns can make a continuation
+graph-unreachable, but no guard alternative is discarded. Compilation limits
+reject the whole graph rather than admitting a prefix.
+
+Invocation contracts use a private immutable snapshot of the original arguments.
+These compiler-created snapshots remain available after a write invalidates the
+world observations from which an argument was derived. Ordinary variable bindings
+still expire normally, so retaining contract inputs does not refresh stale guards.
+Source plans cannot designate arbitrary variables as invocation snapshots.
