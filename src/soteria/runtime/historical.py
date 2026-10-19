@@ -43,6 +43,7 @@ class HistoricalBinding:
             raise ValueError("Historical target must name a positive progress ordinal")
         if not isinstance(self.derivation, EvidenceExpression) or not self.derivation.sources:
             raise ValueError("Historical evidence must refer to recorded tool results")
+        freeze_evidence(evidence_data(self.derivation))
         object.__setattr__(self, "receipt", freeze_evidence(self.receipt))
 
 

@@ -3,10 +3,12 @@ import sys
 import pytest
 from test_session import READ, session
 
+from soteria.authoring import Operation, Operator, Primitive, Record, literal
 from soteria.language.values import UnsupportedValue, freeze_evidence
 from soteria.runtime.checkpoints import SessionCheckpoint
 from soteria.runtime.decisions import DecisionBinding
 from soteria.runtime.events import CallRequest, OutcomeStatus, ToolOutcome
+from soteria.runtime.provenance import EvidenceExpression
 
 
 def test_integer_serialization_limit_cannot_strand_an_executed_call():
@@ -39,3 +41,17 @@ def test_depth_limit_also_applies_to_incrementally_built_frozen_payloads():
         freeze_evidence(value)
     outcome = ToolOutcome(OutcomeStatus.SUCCESS, value)
     assert outcome.status == OutcomeStatus.INVALID
+
+
+def test_small_argument_cannot_hide_unrecordable_intermediate_derivation():
+    original = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(640)
+        huge = literal(10**700, Primitive.INT)
+        recipe = EvidenceExpression(Record((("number", Operation(Operator.SUB, (huge, huge))),)))
+        # The computed argument is small, but recording its claimed construction
+        # would fail. Reject before a ticket or external effect can exist.
+        with pytest.raises(UnsupportedValue, match="serialized"):
+            CallRequest("before", READ.id, {"number": 0}, derivation=recipe)
+    finally:
+        sys.set_int_max_str_digits(original)

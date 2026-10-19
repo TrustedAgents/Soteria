@@ -38,6 +38,8 @@ class CallRequest:
             raise TypeError("Unknown alignment intent")
         if self.derivation is not None and not isinstance(self.derivation, EvidenceExpression):
             raise TypeError("Call derivation must be an EvidenceExpression")
+        if self.derivation is not None:
+            freeze_evidence(evidence_data(self.derivation))
         arguments = freeze_evidence(self.arguments)
         if not isinstance(arguments, FrozenMap):
             raise TypeError("Tool arguments must form a record")
