@@ -9,7 +9,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Typed expressions with explicit unknown/error semantics.
 - [x] Tool declarations, typed contracts, effect metadata, and canonical expression encoding.
 - [ ] Independent extension interfaces with frozen composition.
-- [ ] Plan representation, validation, and explicit nondeterministic choice.
+- [x] Immutable plan representation and explicit nondeterministic choice.
+- [ ] Plan graph, type, and variable-availability validation.
 - [ ] Frontier interpreter and independent trace-based regression oracle.
 - [ ] Runtime policies and session call tickets, including external execution.
 - [ ] Dafny obligation generation, execution, and complete coverage reports.

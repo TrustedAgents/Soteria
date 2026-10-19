@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from soteria.language.encoding import expression_data
 from soteria.language.expressions import Expr, infer_type, literal
+from soteria.language.names import require_id
 from soteria.language.types import (
     Primitive,
     RecordType,
@@ -17,13 +17,6 @@ from soteria.language.types import (
     type_data,
 )
 from soteria.language.values import Value, freeze
-
-
-def require_id(identifier: str) -> None:
-    if type(identifier) is not str or not re.fullmatch(
-        r"[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+", identifier
-    ):
-        raise ValueError(f"Expected a namespaced identifier: {identifier!r}")
 
 
 @dataclass(frozen=True, slots=True)

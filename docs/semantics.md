@@ -37,3 +37,11 @@ unknown/all resources (`*`), so omitting metadata cannot promise purity. Explici
 empty groups describe no reads or writes. Resource groups are conservative: a
 write can invalidate observations of an entire group until more precise resource
 identities are supported.
+
+Plan states explicitly select ordered or nondeterministic branch semantics.
+Ordered branches stop evaluating guards after a true condition; an earlier
+unknown or error cannot enable a later branch. Nondeterministic choices evaluate
+all their guards and retain every enabled alternative. This control-flow rule is
+separate from strict boolean expression evaluation inside an individual guard.
+Accepting states carry a typed result; halted states do not claim successful
+completion. Transition and state IDs remain stable within a plan revision.

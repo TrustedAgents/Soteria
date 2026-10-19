@@ -1,0 +1,169 @@
+"""Immutable plan graphs; nondeterministic choice is explicit in each state."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+
+from soteria.language.expressions import (
+    Evaluation,
+    Expr,
+    evaluate,
+    infer_type,
+    literal,
+    require_expr,
+)
+from soteria.language.names import require_id, require_name
+from soteria.language.types import Primitive, RecordType, Type, require_type
+from soteria.language.values import Value
+
+
+class ChoiceMode(str, Enum):
+    ORDERED = "ordered"
+    NONDETERMINISTIC = "nondeterministic"
+
+
+class Terminal(str, Enum):
+    ACCEPT = "accept"
+    HALT = "halt"
+
+
+@dataclass(frozen=True, slots=True)
+class Binding:
+    name: str
+    value: Expr
+
+    def __post_init__(self) -> None:
+        require_name(self.name)
+        require_expr(self.value)
+
+
+@dataclass(frozen=True, slots=True)
+class Call:
+    tool: str
+    arguments: tuple[Binding, ...] = ()
+    bind: str | None = None
+
+    def __post_init__(self) -> None:
+        require_id(self.tool)
+        arguments = tuple(self.arguments)
+        if any(not isinstance(arg, Binding) for arg in arguments):
+            raise TypeError("Call arguments must be bindings")
+        if len({arg.name for arg in arguments}) != len(arguments):
+            raise ValueError("Duplicate call argument")
+        if self.bind is not None:
+            require_name(self.bind)
+        object.__setattr__(self, "arguments", tuple(sorted(arguments, key=lambda item: item.name)))
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    id: str
+    target: str
+    guard: Expr = field(default_factory=lambda: literal(True))
+    action: Call | None = None
+    updates: tuple[Binding, ...] = ()
+
+    def __post_init__(self) -> None:
+        require_name(self.id)
+        require_name(self.target)
+        require_expr(self.guard)
+        if self.action is not None and not isinstance(self.action, Call):
+            raise TypeError("Unsupported plan action")
+        updates = tuple(self.updates)
+        if any(not isinstance(update, Binding) for update in updates):
+            raise TypeError("Transition updates must be bindings")
+        object.__setattr__(self, "updates", updates)
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    id: str
+    transitions: tuple[Transition, ...] = ()
+    mode: ChoiceMode = ChoiceMode.ORDERED
+    terminal: Terminal | None = None
+    output: Expr | None = None
+
+    def __post_init__(self) -> None:
+        require_name(self.id)
+        if not isinstance(self.mode, ChoiceMode):
+            raise TypeError("Unknown branch semantics")
+        if self.terminal is not None and not isinstance(self.terminal, Terminal):
+            raise TypeError("Unknown terminal outcome")
+        transitions = tuple(self.transitions)
+        if any(not isinstance(item, Transition) for item in transitions):
+            raise TypeError("State transitions must use the plan language")
+        object.__setattr__(self, "transitions", transitions)
+        if self.terminal is not None and transitions:
+            raise ValueError("Terminal states cannot have outgoing transitions")
+        if self.terminal == Terminal.ACCEPT:
+            if self.output is None:
+                object.__setattr__(self, "output", literal(None))
+            require_expr(self.output)
+        elif self.output is not None:
+            raise ValueError("Only accepting states declare an output")
+
+
+@dataclass(frozen=True, slots=True)
+class PlanContract:
+    requires: Expr = field(default_factory=lambda: literal(True))
+    ensures: Expr = field(default_factory=lambda: literal(True))
+
+
+@dataclass(frozen=True, slots=True)
+class PlanDefinition:
+    id: str
+    entry: str
+    states: tuple[State, ...]
+    parameters: RecordType = field(default_factory=RecordType)
+    variables: RecordType = field(default_factory=RecordType)
+    result: Type = Primitive.UNIT
+    contract: PlanContract = field(default_factory=PlanContract)
+    version: str = "1"
+
+    def __post_init__(self) -> None:
+        require_id(self.id)
+        require_name(self.entry)
+        require_name(self.version)
+        if not isinstance(self.parameters, RecordType) or not isinstance(
+            self.variables, RecordType
+        ):
+            raise TypeError("Plan parameters and variables must form records")
+        require_type(self.result)
+        if not isinstance(self.contract, PlanContract):
+            raise TypeError("Plan contract must use the public definition type")
+        states = tuple(self.states)
+        if any(not isinstance(state, State) for state in states):
+            raise TypeError("Plan states must use the plan language")
+        object.__setattr__(self, "states", states)
+        pre_schema = {"args": self.parameters}
+        post_schema = {**pre_schema, "result": self.result}
+        for expr, schema in (
+            (self.contract.requires, pre_schema),
+            (self.contract.ensures, post_schema),
+        ):
+            if infer_type(expr, schema) != Primitive.BOOL:
+                raise TypeError("Plan contract conditions must be boolean")
+
+
+def evaluate_guards(
+    state: State, bindings: Mapping[str, Value], schema: Mapping[str, Type]
+) -> tuple[Evaluation, ...]:
+    """Evaluate only reachable ordered guards, or every nondeterministic guard.
+
+    Boolean expression operations remain strict within each evaluated guard.
+    An unknown/error in an earlier guard cannot authorize a later ordered branch.
+    """
+    if state.mode == ChoiceMode.NONDETERMINISTIC:
+        return tuple(evaluate(item.guard, bindings, schema) for item in state.transitions)
+    results = []
+    blocked: Evaluation | None = None
+    for item in state.transitions:
+        result = blocked if blocked is not None else evaluate(item.guard, bindings, schema)
+        results.append(result)
+        if result.is_true:
+            blocked = Evaluation(value=False)
+        elif not result.known:
+            blocked = result
+    return tuple(results)
