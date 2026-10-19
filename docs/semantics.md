@@ -45,3 +45,12 @@ all their guards and retain every enabled alternative. This control-flow rule is
 separate from strict boolean expression evaluation inside an individual guard.
 Accepting states carry a typed result; halted states do not claim successful
 completion. Transition and state IDs remain stable within a plan revision.
+
+Validation rejects cycles, missing graph references, unreachable graph states,
+nonterminal dead ends, duplicate IDs, unknown tools, and mismatched signatures.
+Plan inputs are immutable; tool results and sequential updates bind declared
+locals. A variable must be defined on every graph path reaching its use. Each
+incoming transition participates separately, even when two edges have the same
+source and destination. Guard infeasibility is not used to excuse missing
+definitions at this stage. Validation is independent of policy presence and
+does not establish a proof of contracts or policies.

@@ -1,0 +1,172 @@
+"""Structural and type validation before any plan is verified or executed."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
+
+from soteria.interfaces.tools import ToolDefinition
+from soteria.language.expressions import Expr, dependencies, infer_type
+from soteria.language.plans import PlanDefinition, Terminal
+from soteria.language.types import Primitive, Type
+
+
+@dataclass(frozen=True, slots=True)
+class Diagnostic:
+    code: str
+    message: str
+    state: str = ""
+    transition: str = ""
+
+
+class PlanValidationError(ValueError):
+    def __init__(self, diagnostics: tuple[Diagnostic, ...]):
+        self.diagnostics = diagnostics
+        super().__init__("; ".join(f"{item.code}: {item.message}" for item in diagnostics))
+
+
+@dataclass(frozen=True, slots=True)
+class PlanAnalysis:
+    order: tuple[str, ...]
+    schema: tuple[tuple[str, Type], ...]
+    available: tuple[tuple[str, frozenset[str]], ...]
+
+
+def validate_plan(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> PlanAnalysis:
+    """Reject invalid graphs, signatures, and uses lacking a definition on every path.
+
+    This is structural validity, not a proof of guards, contracts, or policies.
+    All graph paths participate in definite assignment, even if a later verifier
+    could establish that a particular guard is infeasible.
+    """
+    diagnostics: list[Diagnostic] = []
+
+    def error(code: str, message: str, state: str = "", transition: str = "") -> None:
+        diagnostics.append(Diagnostic(code, message, state, transition))
+
+    states = {state.id: state for state in plan.states}
+    if len(states) != len(plan.states):
+        error("duplicate_state", "State IDs must be unique")
+    if plan.entry not in states:
+        error("missing_entry", f"Entry state does not exist: {plan.entry}")
+    predecessor_states: dict[str, set[str]] = {name: set() for name in states}
+    transition_ids: set[str] = set()
+    for state in plan.states:
+        if state.terminal is None and not state.transitions:
+            error("dead_end", "A nonterminal state needs an outgoing transition", state.id)
+        for transition in state.transitions:
+            if transition.id in transition_ids:
+                error(
+                    "duplicate_transition", "Transition IDs must be unique", state.id, transition.id
+                )
+            transition_ids.add(transition.id)
+            if transition.target not in states:
+                error(
+                    "missing_target", f"Unknown state: {transition.target}", state.id, transition.id
+                )
+            else:
+                predecessor_states[transition.target].add(state.id)
+    try:
+        canonical_graph = {name: tuple(sorted(predecessor_states[name])) for name in sorted(states)}
+        order = tuple(TopologicalSorter(canonical_graph).static_order())
+    except CycleError:
+        error("cycle", "Plan control flow must be acyclic")
+        order = ()
+    if diagnostics:
+        raise PlanValidationError(tuple(diagnostics))
+
+    reachable: set[str] = set()
+    pending = [plan.entry]
+    while pending:
+        name = pending.pop()
+        if name not in reachable:
+            reachable.add(name)
+            pending.extend(item.target for item in states[name].transitions)
+    for name in sorted(set(states) - reachable):
+        error("unreachable", "State has no path from the entry", name)
+    inputs = dict(plan.parameters.fields)
+    locals_ = dict(plan.variables.fields)
+    overlap = inputs.keys() & locals_.keys()
+    if overlap:
+        error("duplicate_variable", f"Inputs and local variables overlap: {sorted(overlap)}")
+    if diagnostics:
+        raise PlanValidationError(tuple(diagnostics))
+    schema = {**inputs, **locals_}
+    incoming: dict[str, list[frozenset[str]]] = {name: [] for name in states}
+    incoming[plan.entry].append(frozenset(inputs))
+    available_at: dict[str, frozenset[str]] = {}
+
+    def check(
+        expr: Expr, expected: Type, defined: set[str], state: str, transition: str = ""
+    ) -> None:
+        try:
+            actual = infer_type(expr, schema)
+            if actual != expected:
+                error("type_mismatch", f"Expected {expected!r}; got {actual!r}", state, transition)
+            missing = dependencies(expr) - defined
+            if missing:
+                error(
+                    "unbound_variable",
+                    f"Not defined on every path: {sorted(missing)}",
+                    state,
+                    transition,
+                )
+        except (TypeError, ValueError) as exc:
+            error("invalid_expression", str(exc), state, transition)
+
+    for name in order:
+        state = states[name]
+        defined = set.intersection(*(set(names) for names in incoming[name]))
+        available_at[name] = frozenset(defined)
+        if state.terminal == Terminal.ACCEPT:
+            check(state.output, plan.result, defined, name)
+        for transition in state.transitions:
+            check(transition.guard, Primitive.BOOL, defined, name, transition.id)
+            after = defined.copy()
+            action = transition.action
+            if action is not None:
+                tool = tools.get(action.tool)
+                if not isinstance(tool, ToolDefinition) or tool.id != action.tool:
+                    error("unknown_tool", f"Unknown tool: {action.tool}", name, transition.id)
+                else:
+                    parameters = dict(tool.parameters.fields)
+                    arguments = {arg.name: arg.value for arg in action.arguments}
+                    if parameters.keys() != arguments.keys():
+                        error(
+                            "call_signature",
+                            "Tool arguments do not match its schema",
+                            name,
+                            transition.id,
+                        )
+                    for arg_name in arguments.keys() & parameters.keys():
+                        check(arguments[arg_name], parameters[arg_name], after, name, transition.id)
+                    if action.bind is not None:
+                        if action.bind not in locals_:
+                            error(
+                                "invalid_binding",
+                                "Results must bind a declared local",
+                                name,
+                                transition.id,
+                            )
+                        elif locals_[action.bind] != tool.result:
+                            error(
+                                "type_mismatch",
+                                "Result binding has the wrong type",
+                                name,
+                                transition.id,
+                            )
+                        else:
+                            after.add(action.bind)
+            for update in transition.updates:
+                if update.name not in locals_:
+                    error(
+                        "invalid_binding", "Updates must bind a declared local", name, transition.id
+                    )
+                else:
+                    check(update.value, locals_[update.name], after, name, transition.id)
+                    after.add(update.name)
+            incoming[transition.target].append(frozenset(after))
+    if diagnostics:
+        raise PlanValidationError(tuple(diagnostics))
+    return PlanAnalysis(order, tuple(sorted(schema.items())), tuple(sorted(available_at.items())))
