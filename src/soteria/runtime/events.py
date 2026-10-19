@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from soteria.language.decoding import record
 from soteria.language.names import require_id, require_name
 from soteria.language.values import FrozenMap, UnsupportedValue, Value, freeze
 
@@ -96,4 +97,21 @@ def event_data(event: CallEvent) -> Value:
                 "message": event.outcome.message,
             },
         }
+    )
+
+
+def request_from_data(value: Value) -> CallRequest:
+    record(value, "id tool arguments alignment", "call request")
+    return CallRequest(
+        value["id"], value["tool"], value["arguments"], Alignment(value["alignment"])
+    )
+
+
+def event_from_data(value: Value) -> CallEvent:
+    record(value, "index request outcome", "call event")
+    outcome = record(value["outcome"], "status result message", "outcome")
+    return CallEvent(
+        value["index"],
+        request_from_data(value["request"]),
+        ToolOutcome(OutcomeStatus(outcome["status"]), outcome["result"], outcome["message"]),
     )

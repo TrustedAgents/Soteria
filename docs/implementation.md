@@ -16,6 +16,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Typed subplan invocations and acyclic cross-library dependency validation.
 - [x] Scoped subplan compilation with invocation contracts and preserved original arguments.
 - [x] Finite iteration declarations with scoped occurrence bindings and explicit bounds.
+- [x] Strict canonical decoding of plans and actual call events for data-only replay.
 - [x] Shared finite iteration compilation, distinct duplicate occurrences, and whole-collection bounds.
 - [x] Dafny and session integration for finite iteration, including bound violations.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.

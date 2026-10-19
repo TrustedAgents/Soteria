@@ -1,9 +1,21 @@
 """Canonical plan identity independent of provider objects and solver state."""
 
-from soteria.language.encoding import LANGUAGE_VERSION, expression_data
-from soteria.language.plans import Binding, Call, ForEach, PlanDefinition
-from soteria.language.types import type_data
-from soteria.language.values import Value, freeze
+from soteria.language.decoding import record, sequence
+from soteria.language.encoding import LANGUAGE_VERSION, expression_data, expression_from_data
+from soteria.language.plans import (
+    Binding,
+    Call,
+    ChoiceMode,
+    ForEach,
+    Invoke,
+    PlanContract,
+    PlanDefinition,
+    State,
+    Terminal,
+    Transition,
+)
+from soteria.language.types import type_data, type_from_data
+from soteria.language.values import FrozenMap, Value, freeze
 
 
 def _bindings(items: tuple[Binding, ...]) -> Value:
@@ -75,4 +87,86 @@ def plan_data(plan: PlanDefinition) -> Value:
             "ensures": expression_data(plan.contract.ensures),
             "states": sorted(states, key=lambda state: state["id"]),
         }
+    )
+
+
+def _bindings_from_data(value):
+    result = []
+    for binding in sequence(value, "Bindings"):
+        record(binding, "name value", "binding")
+        result.append(Binding(binding["name"], expression_from_data(binding["value"])))
+    return tuple(result)
+
+
+def _action_from_data(value):
+    if value is None:
+        return None
+    if not isinstance(value, FrozenMap):
+        raise ValueError("Action must be a record")
+    kind = value.get("kind")
+    if kind == "call":
+        record(value, "kind tool arguments bind", "call")
+        return Call(value["tool"], _bindings_from_data(value["arguments"]), value["bind"])
+    if kind == "invoke":
+        record(value, "kind plan arguments bind", "invocation")
+        return Invoke(value["plan"], _bindings_from_data(value["arguments"]), value["bind"])
+    if kind == "foreach":
+        record(value, "kind plan arguments bind collection item index max_items", "iteration")
+        return ForEach(
+            value["plan"],
+            expression_from_data(value["collection"]),
+            _bindings_from_data(value["arguments"]),
+            value["item"],
+            value["index"],
+            value["bind"],
+            value["max_items"],
+        )
+    raise ValueError("Unknown action encoding")
+
+
+def plan_from_data(value: Value) -> PlanDefinition:
+    """Decode language objects; structural validation and proof admission are separate."""
+    record(
+        value,
+        "language_version id version entry parameters variables result requires ensures states",
+        "plan",
+    )
+    if value["language_version"] != LANGUAGE_VERSION:
+        raise ValueError("Unsupported plan language version")
+    states = []
+    for state in sequence(value["states"], "States"):
+        record(state, "id mode transitions terminal output failure", "state")
+        transitions = []
+        for edge in sequence(state["transitions"], "Transitions"):
+            record(edge, "id target guard updates action", "transition")
+            transitions.append(
+                Transition(
+                    edge["id"],
+                    edge["target"],
+                    expression_from_data(edge["guard"]),
+                    _action_from_data(edge["action"]),
+                    _bindings_from_data(edge["updates"]),
+                )
+            )
+        states.append(
+            State(
+                state["id"],
+                tuple(transitions),
+                ChoiceMode(state["mode"]),
+                None if state["terminal"] is None else Terminal(state["terminal"]),
+                None if state["output"] is None else expression_from_data(state["output"]),
+                state["failure"],
+            )
+        )
+    return PlanDefinition(
+        value["id"],
+        value["entry"],
+        tuple(states),
+        type_from_data(value["parameters"]),
+        type_from_data(value["variables"]),
+        type_from_data(value["result"]),
+        PlanContract(
+            expression_from_data(value["requires"]), expression_from_data(value["ensures"])
+        ),
+        value["version"],
     )
