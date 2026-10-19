@@ -23,7 +23,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
 - [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
 - [ ] Verified-artifact admission, session snapshots, and deferred-alignment reconciliation.
-- [ ] Dafny obligation generation, execution, and complete coverage reports.
+- [x] Dafny obligation generation, execution, and complete coverage reports for flat acyclic plans.
 - [ ] End-to-end contact example with positive and negative verifier checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.
 - [ ] Restricted Python parser and public authoring examples.

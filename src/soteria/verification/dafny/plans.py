@@ -1,0 +1,292 @@
+"""Universal safety and nonblocking checks for the acyclic plan fragment."""
+
+from dataclasses import replace
+
+from soteria.interfaces.configuration import ConfigurationSnapshot
+from soteria.interfaces.policies import CheckPhase
+from soteria.language.encoding import LANGUAGE_VERSION
+from soteria.language.plan_encoding import plan_data
+from soteria.language.plans import ChoiceMode, PlanDefinition, State, Terminal, Transition
+from soteria.language.types import conforms
+from soteria.language.validation import validate_plan
+from soteria.language.values import fingerprint, freeze
+from soteria.runtime.events import CallEvent, event_data
+from soteria.verification.dafny.expressions import ExpressionEncoder, TranslationError
+from soteria.verification.dafny.traces import TraceEncoder
+from soteria.verification.reports import Assumption, Obligation, VerificationProgram
+
+BACKEND_VERSION = "1"
+
+
+def verification_premises(snapshot, plan, task_type, bindings, context, history):
+    return freeze(
+        {
+            "configuration": snapshot.fingerprint,
+            "plan": fingerprint(plan_data(plan)),
+            "task_type": task_type,
+            "bindings": freeze(bindings),
+            "context": freeze(context),
+            "history": fingerprint(freeze(tuple(event_data(event) for event in history))),
+            "language": LANGUAGE_VERSION,
+            "backend": BACKEND_VERSION,
+        }
+    )
+
+
+def generate_plan(
+    snapshot: ConfigurationSnapshot,
+    plan: PlanDefinition,
+    task_type: str,
+    bindings: object,
+    context: object = None,
+    history: tuple[CallEvent, ...] = (),
+    *,
+    expansion_limit: int = 4096,
+) -> VerificationProgram:
+    """Generate a proof for exact task inputs/history and every enabled plan path.
+
+    Tool postconditions are explicit assumptions checked at runtime. Failures
+    retain their attempted-call prefix and check safety before halting the model.
+    Off-plan actions are outside this static proof and remain runtime mediated.
+    """
+    if type(expansion_limit) is not int or expansion_limit < 1:
+        raise ValueError("Expansion limit must be a positive integer")
+    bindings, context, history = (
+        freeze(bindings),
+        freeze({} if context is None else context),
+        tuple(history),
+    )
+    if not conforms(bindings, plan.parameters):
+        raise TranslationError("Plan bindings do not match its declared parameters")
+    builder = _PlanEncoder(snapshot, plan, task_type, bindings, context, history, expansion_limit)
+    try:
+        return builder.generate()
+    except RecursionError as exc:
+        raise TranslationError(
+            "Translation nesting limit exceeded; no partial program is verified"
+        ) from exc
+
+
+class _PlanEncoder:
+    def __init__(self, snapshot, plan, task_type, bindings, context, history, limit):
+        self.snapshot, self.plan, self.task_type = snapshot, plan, task_type
+        self.tools = {tool.id: tool for tool in snapshot.tools}
+        self.analysis = validate_plan(plan, self.tools)
+        self.schema = dict(self.analysis.schema)
+        self.states = {state.id: state for state in plan.states}
+        self.encoder = ExpressionEncoder()
+        self.trace = TraceEncoder(
+            self.encoder, self.tools, snapshot.task(task_type).context, context, history
+        )
+        self.premises = verification_premises(snapshot, plan, task_type, bindings, context, history)
+        self.bindings = bindings
+        self.limit, self.expansions, self.counter = limit, 0, 0
+        self.lines: list[str] = []
+        self.indent = 1
+        self.obligations: dict[tuple[str, str, str], Obligation] = {}
+        self.assumptions: dict[str, Assumption] = {}
+        self.names = {
+            name: self.encoder.field("plan_args", plan.parameters, name)
+            for name, _ in plan.parameters.fields
+        }
+        self.names.update({name: f"local{i}" for i, (name, _) in enumerate(plan.variables.fields)})
+        self.policies = snapshot.applicable_policies(task_type)
+        for policy in self.policies:
+            if not policy.specifications:
+                self.obligation(
+                    "policy", policy.id, unsupported="Policy has no formal specification"
+                )
+            for spec in policy.specifications:
+                for phase in spec.phases:
+                    self.obligation("policy", spec.id, phase.value)
+
+    def obligation(self, kind, subject, phase="", unsupported=""):
+        key = kind, subject, phase
+        if key not in self.obligations:
+            self.obligations[key] = Obligation(
+                f"o{len(self.obligations)}", kind, subject, phase, unsupported=unsupported
+            )
+        return key
+
+    def line(self, text):
+        self.lines.append("  " * self.indent + text)
+
+    def assertion(self, text, key):
+        self.line(f"assert {text};")
+        item = self.obligations[key]
+        self.obligations[key] = replace(item, lines=item.lines + (len(self.lines),))
+
+    def expression(self, expr, schema, names, key):
+        encoded = self.encoder.encode(expr, schema, names)
+        self.assertion(encoded.defined, key)
+        return encoded.text
+
+    def condition(self, expr, schema, names, key):
+        self.assertion(self.expression(expr, schema, names, key), key)
+
+    def policies_at(self, phase):
+        for policy in self.policies:
+            for spec in policy.specifications:
+                if phase in spec.phases:
+                    self.condition(
+                        spec.formula,
+                        self.trace.schema,
+                        self.trace.names,
+                        self.obligation("policy", spec.id, phase.value),
+                    )
+
+    def generate(self):
+        e, plan = self.encoder, self.plan
+        self.line(
+            f"var plan_args: {e.type_name(plan.parameters)} := {e.value(self.bindings, plan.parameters)};"
+        )
+        for name, typ in plan.variables.fields:
+            # Structural definite assignment ensures defaults cannot supply evidence.
+            self.line(f"var {self.names[name]}: {e.type_name(typ)} := {e.default(typ)};")
+        for line in self.trace.initialization:
+            self.line(line)
+        self.condition(
+            plan.contract.requires,
+            {"args": plan.parameters},
+            {"args": "plan_args"},
+            self.obligation("plan_precondition", plan.id),
+        )
+        self.state(self.states[plan.entry])
+        header = (
+            e.declarations
+            + f"\n\n// Complete expansion: {self.expansions} states; limit: {self.limit}.\n"
+            + "ghost method VerifyPlan() {\n"
+        )
+        offset = header.count("\n")
+        obligations = tuple(
+            replace(item, lines=tuple(line + offset for line in item.lines))
+            for item in self.obligations.values()
+        )
+        assumptions = tuple(self.assumptions.values()) + (
+            Assumption(
+                "execution",
+                plan.id,
+                "Static paths use AUTO on-plan calls; deviations are monitored at runtime",
+            ),
+            Assumption(
+                "termination",
+                plan.id,
+                "External tools may fail or not return; this is not a total-correctness proof",
+            ),
+        )
+        return VerificationProgram(
+            header + "\n".join(self.lines) + "\n}\n", obligations, assumptions, self.premises
+        )
+
+    def state(self, state: State):
+        self.expansions += 1
+        if self.expansions > self.limit:
+            raise TranslationError("Plan expansion limit exceeded; no partial program is verified")
+        if state.terminal is not None:
+            if state.terminal == Terminal.ACCEPT:
+                key = self.obligation("plan_postcondition", self.plan.id)
+                output = self.expression(state.output, self.schema, self.names, key)
+                self.condition(
+                    self.plan.contract.ensures,
+                    {"args": self.plan.parameters, "result": self.plan.result},
+                    {"args": "plan_args", "result": output},
+                    key,
+                )
+                self.policies_at(CheckPhase.FINISH)
+            self.line("return;")
+            return
+        if state.mode == ChoiceMode.ORDERED:
+            self.ordered(state, 0)
+            return
+        guards = [self.guard(state, item) for item in state.transitions]
+        self.assertion(
+            " || ".join(f"({guard})" for guard in guards), self.obligation("nonblocking", state.id)
+        )
+        self.line("if {")
+        self.indent += 1
+        for transition, guard in zip(state.transitions, guards, strict=True):
+            self.line(f"case ({guard}) =>")
+            self.indent += 1
+            self.transition(transition)
+            self.indent -= 1
+        self.indent -= 1
+        self.line("}")
+
+    def guard(self, state, transition):
+        return self.expression(
+            transition.guard,
+            self.schema,
+            self.names,
+            self.obligation("guard", transition.id, state.id),
+        )
+
+    def ordered(self, state, index):
+        if index == len(state.transitions):
+            self.assertion("false", self.obligation("nonblocking", state.id))
+            self.line("return;")
+            return
+        transition = state.transitions[index]
+        guard = self.guard(state, transition)
+        self.line(f"if ({guard}) {{")
+        self.indent += 1
+        self.transition(transition)
+        self.indent -= 1
+        self.line("} else {")
+        self.indent += 1
+        self.ordered(state, index + 1)
+        self.indent -= 1
+        self.line("}")
+
+    def transition(self, transition: Transition):
+        if transition.action is not None:
+            self.call(transition)
+        for update in transition.updates:
+            text = self.expression(
+                update.value, self.schema, self.names, self.obligation("update", transition.id)
+            )
+            self.line(f"{self.names[update.name]} := {text};")
+        self.state(self.states[transition.target])
+
+    def call(self, transition):
+        action = transition.action
+        tool = self.tools[action.tool]
+        self.counter += 1
+        args, result = f"args{self.counter}", f"result{self.counter}"
+        values = {
+            binding.name: self.expression(
+                binding.value, self.schema, self.names, self.obligation("arguments", transition.id)
+            )
+            for binding in action.arguments
+        }
+        self.line(f"var {args} := {self.encoder.construct(tool.parameters, values)};")
+        schema, names = {"args": tool.parameters}, {"args": args}
+        self.condition(
+            tool.contract.requires,
+            schema,
+            names,
+            self.obligation("tool_precondition", tool.id, transition.id),
+        )
+        for line in self.trace.attempt(tool.id, args):
+            self.line(line)
+        self.policies_at(CheckPhase.BEFORE_CALL)
+        self.line("if * {")
+        self.indent += 1
+        self.policies_at(CheckPhase.AFTER_CALL)
+        self.line("return;")
+        self.indent -= 1
+        self.line("}")
+        self.line(f"var {result}: {self.encoder.type_name(tool.result)} :| true;")
+        post = self.encoder.encode(
+            tool.contract.ensures, {**schema, "result": tool.result}, {**names, "result": result}
+        )
+        self.line(f"assume {{:axiom}} ({post.defined}) && ({post.text});")
+        self.assumptions[tool.id] = Assumption(
+            "tool_contract",
+            tool.id,
+            "Successful results have the declared type and satisfy their contract; checked after execution",
+        )
+        for line in self.trace.result(tool.id, args, result):
+            self.line(line)
+        self.policies_at(CheckPhase.AFTER_CALL)
+        if action.bind is not None:
+            self.line(f"{self.names[action.bind]} := {result};")

@@ -84,7 +84,11 @@ class DafnyRunner:
                 ProofStatus.UNSUPPORTED if item.unsupported else status,
                 item.unsupported
                 or (
-                    "Established by the complete generated verification unit"
+                    (
+                        "No modeled path reaches this policy phase; the obligation is vacuous"
+                        if item.kind == "policy" and item.phase and not item.lines
+                        else "Established by the complete generated verification unit"
+                    )
                     if status == ProofStatus.PROVED
                     else "The complete verification unit was not proved; no counterexample was validated"
                 ),

@@ -176,3 +176,19 @@ only a successful typed result adds a result row. The same monotonically increas
 index correlates both rows. Concrete prior history, including failed attempts, is
 part of the initial proof state. A real-Dafny regression compares generated logs
 with the runtime view before and after a successful callback.
+
+Flat-plan generation proves all enabled nondeterministic routes and preserves
+ordered guard evaluation. Nonblocking requires guard coverage for every reachable
+valuation; a guard being satisfiable is insufficient. Generated failure branches
+retain attempts and check after-call policies before halting. Accepting branches
+check plan postconditions and finish policies. Successful tool contracts are
+explicit assumptions, never silently promoted into guarantees about implementations.
+The proof is for concrete task inputs and initial history; arbitrary deviations
+and tool termination are outside its claim. Runtime checks still apply to every
+actual action and can block execution despite a conditional static proof.
+
+Every requested specification/phase appears in the manifest. A phase with no
+modeled checkpoint is explicitly described as vacuous; a required finish witness
+for an absent tool is still emitted and fails. An expansion or nesting limit
+aborts generation, never verifies a prefix. Generated source records the complete
+expansion count and configured cap; the cap does not truncate verified behavior.
