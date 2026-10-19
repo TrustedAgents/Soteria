@@ -77,18 +77,42 @@ class Invoke:
 
 
 @dataclass(frozen=True, slots=True)
+class ForEach:
+    """Invoke a registered body once per sequence occurrence, in order."""
+
+    plan: str
+    collection: Expr
+    arguments: tuple[Binding, ...] = ()
+    item: str = "item"
+    index: str = "index"
+    bind: str | None = None
+    max_items: int = 64
+
+    def __post_init__(self) -> None:
+        invocation = Invoke(self.plan, self.arguments, self.bind)
+        require_expr(self.collection)
+        require_name(self.item)
+        require_name(self.index)
+        if self.item == self.index:
+            raise ValueError("Iteration item and index need distinct names")
+        if type(self.max_items) is not int or self.max_items < 0:
+            raise ValueError("Iteration bound must be a nonnegative integer")
+        object.__setattr__(self, "arguments", invocation.arguments)
+
+
+@dataclass(frozen=True, slots=True)
 class Transition:
     id: str
     target: str
     guard: Expr = field(default_factory=lambda: literal(True))
-    action: Call | Invoke | None = None
+    action: Call | Invoke | ForEach | None = None
     updates: tuple[Binding, ...] = ()
 
     def __post_init__(self) -> None:
         require_name(self.id)
         require_name(self.target)
         require_expr(self.guard)
-        if self.action is not None and not isinstance(self.action, (Call, Invoke)):
+        if self.action is not None and not isinstance(self.action, (Call, Invoke, ForEach)):
             raise TypeError("Unsupported plan action")
         updates = tuple(self.updates)
         if any(not isinstance(update, Binding) for update in updates):

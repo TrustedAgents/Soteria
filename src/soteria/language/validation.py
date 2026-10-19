@@ -8,8 +8,8 @@ from graphlib import CycleError, TopologicalSorter
 
 from soteria.interfaces.tools import ToolDefinition
 from soteria.language.expressions import Expr, dependencies, infer_type
-from soteria.language.plans import Call, Invoke, PlanDefinition, Terminal
-from soteria.language.types import Primitive, Type
+from soteria.language.plans import Call, ForEach, Invoke, PlanDefinition, Terminal
+from soteria.language.types import Primitive, SequenceType, Type
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,10 +103,15 @@ def validate_plan(
     available_at: dict[str, frozenset[str]] = {}
 
     def check(
-        expr: Expr, expected: Type, defined: set[str], state: str, transition: str = ""
+        expr: Expr,
+        expected: Type,
+        defined: set[str],
+        state: str,
+        transition: str = "",
+        expression_schema: Mapping[str, Type] | None = None,
     ) -> None:
         try:
-            actual = infer_type(expr, schema)
+            actual = infer_type(expr, schema if expression_schema is None else expression_schema)
             if actual != expected:
                 error("type_mismatch", f"Expected {expected!r}; got {actual!r}", state, transition)
             missing = dependencies(expr) - defined
@@ -131,6 +136,28 @@ def validate_plan(
             after = defined.copy()
             action = transition.action
             if action is not None:
+                argument_schema, argument_defined = schema, after
+                if isinstance(action, ForEach):
+                    if action.item in schema or action.index in schema:
+                        error(
+                            "iteration_scope",
+                            "Iteration names cannot shadow plan variables",
+                            name,
+                            transition.id,
+                        )
+                    try:
+                        collection_type = infer_type(action.collection, schema)
+                        if not isinstance(collection_type, SequenceType):
+                            raise TypeError("Iteration requires a sequence")
+                        check(action.collection, collection_type, after, name, transition.id)
+                        argument_schema = {
+                            **schema,
+                            action.item: collection_type.element,
+                            action.index: Primitive.INT,
+                        }
+                        argument_defined = after | {action.item, action.index}
+                    except (TypeError, ValueError) as exc:
+                        error("invalid_collection", str(exc), name, transition.id)
                 if isinstance(action, Call):
                     definition, identifier, expected = (
                         tools.get(action.tool),
@@ -158,7 +185,14 @@ def validate_plan(
                             transition.id,
                         )
                     for arg_name in arguments.keys() & parameters.keys():
-                        check(arguments[arg_name], parameters[arg_name], after, name, transition.id)
+                        check(
+                            arguments[arg_name],
+                            parameters[arg_name],
+                            argument_defined,
+                            name,
+                            transition.id,
+                            argument_schema,
+                        )
                     if action.bind is not None:
                         if action.bind not in locals_:
                             error(
@@ -167,7 +201,11 @@ def validate_plan(
                                 name,
                                 transition.id,
                             )
-                        elif locals_[action.bind] != definition.result:
+                        elif locals_[action.bind] != (
+                            SequenceType(definition.result)
+                            if isinstance(action, ForEach)
+                            else definition.result
+                        ):
                             error(
                                 "type_mismatch",
                                 "Result binding has the wrong type",
@@ -206,7 +244,7 @@ def validate_library(
                     transition.action.plan
                     for state in plan.states
                     for transition in state.transitions
-                    if isinstance(transition.action, Invoke)
+                    if isinstance(transition.action, (Invoke, ForEach))
                 }
             )
         )
