@@ -63,3 +63,18 @@ so a later action cannot use an unrelated or later observation as a prerequisite
 Missing predicate evidence follows the same three-valued logic as boolean
 operations. All evaluated predicate instances must be defined, even when another
 instance supplies a decisive witness. Quantifiers execute no user callbacks.
+
+Specifications declare checks before a call, after a call, at completion, or a
+combination of those phases. Policy formulas use three roots: `task` contains the
+typed session context; `attempts` and `results` contain a sequence for each
+registered tool ID. An attempt exposes `args` and an integer `index`; a typed
+successful result additionally exposes `result` with the same index. Attempted
+calls therefore remain expressible even if no successful result exists. All
+registered tool logs exist from the start as empty sequences. Unknown tool
+references are configuration errors, not grounds to skip an obligation.
+
+Policy applicability is application-wide when its task-type list is empty;
+otherwise it names specific task categories. Task types reference required
+policy sets and relevant plans and declare the schema of their immutable context.
+A policy may document a rule without a formal formula, but this does not create
+an enforcement guarantee; admission and coverage must expose that missing check.

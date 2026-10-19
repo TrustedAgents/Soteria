@@ -8,7 +8,8 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Immutable values, structural types, and canonical serialization.
 - [x] Typed expressions with explicit unknown/error semantics.
 - [x] Tool declarations, typed contracts, effect metadata, and canonical expression encoding.
-- [ ] Independent extension interfaces with frozen composition.
+- [x] Independent ToolCatalog, PlanLibrary, PolicySet, and TaskType declarations.
+- [ ] Frozen extension composition, applicability checks, and configuration fingerprints.
 - [x] Immutable plan representation and explicit nondeterministic choice.
 - [x] Plan graph, type, and variable-availability validation.
 - [x] Finite quantified expressions for trace specifications, including missing witnesses.
