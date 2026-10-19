@@ -222,3 +222,10 @@ implementation, and results are frozen before entering history. Ordinary excepti
 become uncertain outcomes; cancellation is recorded as uncertain before propagating.
 An adapter may use `ToolFailed` only for a known failed outcome. No path retries
 automatically or bypasses completion checks.
+
+Next-action views group only equal tool IDs and complete typed arguments while
+retaining all matching routes internally. Different arguments remain distinct,
+unknown guards never become suggestions, and enabled pure routing is closed
+before rendering. Short action references retain the full arguments internally;
+they are stable while current and are never recycled after removal. A suggestion
+is not authorization: selecting it still requires the normal before-call checks.
