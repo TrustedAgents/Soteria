@@ -169,3 +169,10 @@ timed-out proof is unknown, not a validated counterexample. Unsupported obligati
 remain in the report even if every supported assertion verifies. For now, a failed
 verification unit conservatively leaves all its supported obligations unknown;
 the runner does not infer individual success from the absence of an error message.
+
+Dafny trace construction mirrors runtime trace views: every registered tool has
+an initialized log, a proposed call adds an attempt before policy checking, and
+only a successful typed result adds a result row. The same monotonically increasing
+index correlates both rows. Concrete prior history, including failed attempts, is
+part of the initial proof state. A real-Dafny regression compares generated logs
+with the runtime view before and after a successful callback.

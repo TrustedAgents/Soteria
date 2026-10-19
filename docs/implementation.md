@@ -21,6 +21,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Serialized session tickets, external callbacks, completion gating, and preservation of breaches.
 - [x] Dafny structural types and expressions with explicit strict-evaluation prerequisites.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
+- [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
 - [ ] Verified-artifact admission, session snapshots, and deferred-alignment reconciliation.
 - [ ] Dafny obligation generation, execution, and complete coverage reports.
 - [ ] End-to-end contact example with positive and negative verifier checks.
