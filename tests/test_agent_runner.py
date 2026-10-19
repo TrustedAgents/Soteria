@@ -10,6 +10,7 @@ from soteria.agent.protocol import (
     AgentLimits,
     DecisionResponse,
     Finish,
+    ModelResponseError,
     ProposeCall,
     Replan,
     Retrieve,
@@ -117,6 +118,21 @@ def test_provider_errors_keep_missing_usage_explicit():
     result = Agent(engine, FailingProvider()).run(run)
     assert result.reason == StopReason.ERROR
     assert result.metrics.model_calls[0].usage is None
+
+
+def test_unusable_response_retains_reported_usage_without_authorizing_any_action():
+    engine, run, sent = session()
+    usage = TokenUsage(100, 75, cached_input_tokens=50)
+
+    class InvalidProvider:
+        def decide(self, observation):
+            raise ModelResponseError("Response was incomplete", usage)
+
+    result = Agent(engine, InvalidProvider()).run(run)
+    assert result.reason == StopReason.ERROR
+    assert result.metrics.model_calls[0].usage == usage
+    assert len(result.metrics.model_calls) == 1
+    assert run.history == () and sent == []
 
 
 def test_pending_external_dispatch_does_not_spend_more_model_calls():

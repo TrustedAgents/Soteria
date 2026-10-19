@@ -171,6 +171,16 @@ class DecisionProvider(Protocol):
     def decide(self, observation: AgentObservation) -> DecisionResponse: ...
 
 
+class ModelResponseError(Exception):
+    """A received response could not produce a decision; preserve its usage."""
+
+    def __init__(self, message: str, usage: TokenUsage | None = None):
+        if usage is not None and not isinstance(usage, TokenUsage):
+            raise TypeError("Response error usage must be TokenUsage or unavailable")
+        super().__init__(message)
+        self.usage = usage
+
+
 @dataclass(frozen=True, slots=True)
 class AgentLimits:
     turns: int = 32

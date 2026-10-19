@@ -10,6 +10,7 @@ from soteria.agent.protocol import (
     DecisionProvider,
     DecisionResponse,
     Finish,
+    ModelResponseError,
     ProposeCall,
     RepairPlan,
     Replan,
@@ -166,7 +167,8 @@ class _Run:
                 if not isinstance(response, DecisionResponse):
                     raise TypeError("Provider did not return a structured DecisionResponse")
             except Exception as exc:
-                self.calls.append(ModelCallUsage(ModelCallKind.EXECUTION, None))
+                usage = exc.usage if isinstance(exc, ModelResponseError) else None
+                self.calls.append(ModelCallUsage(ModelCallKind.EXECUTION, usage))
                 return self.result(StopReason.ERROR, f"Provider failed: {exc}")
             decision = response.decision
             kind = ModelCallKind.EXECUTION
