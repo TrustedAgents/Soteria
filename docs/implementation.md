@@ -58,7 +58,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Tool adapters, pluggable `agent/`, and bounded planning/repair.
 - [x] Agent decision submissions by reference with separate rejection limits and token accounting.
 - [x] Independent modular batch-audit example with duplicate occurrences and global completion checks.
-- [ ] Differential tests covering hierarchy, iteration, and decisions.
+- [x] Independent source-path differential tests covering hierarchy, nested iteration, decisions, halts, scoped bindings, and witnesses.
 - [x] Reproducible scripted payload evaluation using the same corrected runtime and all attempted tasks.
 
 The first working slice uses a contact lookup followed by alternative email or SMS
