@@ -8,13 +8,14 @@ from soteria.language.expressions import (
     Operator,
     Quantifier,
     QuantifierKind,
+    Record,
     Variable,
     require_expr,
 )
 from soteria.language.types import type_data, type_from_data
 from soteria.language.values import FrozenMap, Value, freeze
 
-LANGUAGE_VERSION = "1"
+LANGUAGE_VERSION = "2"
 
 
 def expression_data(expr: Expr) -> Value:
@@ -25,6 +26,13 @@ def expression_data(expr: Expr) -> Value:
         return freeze({"kind": "variable", "name": expr.name})
     if isinstance(expr, Field):
         return freeze({"kind": "field", "record": expression_data(expr.record), "name": expr.name})
+    if isinstance(expr, Record):
+        return freeze(
+            {
+                "kind": "record",
+                "fields": {name: expression_data(value) for name, value in expr.fields},
+            }
+        )
     if isinstance(expr, Quantifier):
         return freeze(
             {
@@ -54,6 +62,14 @@ def expression_from_data(value: Value) -> Expr:
         return Variable(value["name"])
     if kind == "field" and set(value) == {"kind", "record", "name"}:
         return Field(expression_from_data(value["record"]), value["name"])
+    if (
+        kind == "record"
+        and set(value) == {"kind", "fields"}
+        and isinstance(value["fields"], FrozenMap)
+    ):
+        return Record(
+            tuple((name, expression_from_data(expr)) for name, expr in value["fields"].items())
+        )
     if kind == "quantifier" and set(value) == {
         "kind",
         "quantifier",

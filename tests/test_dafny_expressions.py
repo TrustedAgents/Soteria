@@ -7,6 +7,7 @@ import pytest
 from soteria.language.expressions import (
     Field,
     Quantifier,
+    Record,
     evaluate,
     infer_type,
     literal,
@@ -82,6 +83,8 @@ def test_concrete_results_agree_with_real_dafny(tmp_path):
     for operator in (O.AND, O.OR):
         exprs.append(Op(operator, (literal(False), literal(True))))
     exprs.append(Op(O.NOT, (literal(False),)))
+    exprs.append(Record((("computed", Op(O.ADD, (literal(2), literal(3)))), ("empty", Record()))))
+    exprs.append(Op(O.CONCAT, (Op(O.SINGLETON, (literal(7),)), Op(O.SINGLETON, (literal(7),)))))
     encoder = ExpressionEncoder()
     assertions = []
     for expr in exprs:

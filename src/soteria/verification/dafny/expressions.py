@@ -11,6 +11,7 @@ from soteria.language.expressions import (
     Operator,
     Quantifier,
     QuantifierKind,
+    Record,
     Variable,
     dependencies,
     infer_type,
@@ -156,6 +157,16 @@ class ExpressionEncoder:
             return EncodedExpression(
                 self.field(record.text, infer_type(expr.record, schema), expr.name), record.defined
             )
+        if isinstance(expr, Record):
+            fields = {
+                name: self._encode(value, schema, names, lengths) for name, value in expr.fields
+            }
+            return EncodedExpression(
+                self.construct(
+                    infer_type(expr, schema), {name: value.text for name, value in fields.items()}
+                ),
+                conjunction([value.defined for value in fields.values()]),
+            )
         if isinstance(expr, Quantifier):
             source = self._encode(expr.source, schema, names, lengths)
             if expr.source in lengths:
@@ -223,6 +234,8 @@ class ExpressionEncoder:
             text = f"!({a})"
         elif op == Operator.LENGTH:
             text = f"|{a}|"
+        elif op == Operator.SINGLETON:
+            text = f"[{a}]"
         else:
             b = operands[1].text
             if op == Operator.AT:
@@ -241,6 +254,7 @@ class ExpressionEncoder:
                     Operator.ADD: "+",
                     Operator.SUB: "-",
                     Operator.MUL: "*",
+                    Operator.CONCAT: "+",
                 }[op]
                 text = f"({a}) {symbol} ({b})"
         return EncodedExpression(text, conjunction(defined))

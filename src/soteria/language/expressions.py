@@ -43,6 +43,21 @@ class Field:
             raise ValueError("Field name must be a nonempty string")
 
 
+@dataclass(frozen=True, slots=True)
+class Record:
+    fields: tuple[tuple[str, Expr], ...] = ()
+
+    def __post_init__(self):
+        fields = tuple((name, expr) for name, expr in self.fields)
+        if any(type(name) is not str or not name for name, _ in fields):
+            raise ValueError("Record field names must be nonempty strings")
+        if len({name for name, _ in fields}) != len(fields):
+            raise ValueError("Duplicate record expression field")
+        for _, expr in fields:
+            require_expr(expr)
+        object.__setattr__(self, "fields", tuple(sorted(fields)))
+
+
 class Operator(str, Enum):
     NOT = "not"
     AND = "and"
@@ -58,6 +73,8 @@ class Operator(str, Enum):
     MUL = "mul"
     LENGTH = "length"
     AT = "at"
+    SINGLETON = "singleton"
+    CONCAT = "concat"
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +86,7 @@ class Operation:
         if not isinstance(self.operator, Operator):
             raise TypeError("Operator must belong to the supported language")
         operands = tuple(self.operands)
-        arity = 1 if self.operator in (Operator.NOT, Operator.LENGTH) else 2
+        arity = 1 if self.operator in (Operator.NOT, Operator.LENGTH, Operator.SINGLETON) else 2
         if len(operands) != arity:
             raise ValueError(f"{self.operator.value} requires {arity} operands")
         for expr in operands:
@@ -98,11 +115,11 @@ class Quantifier:
         require_expr(self.predicate)
 
 
-type Expr = Literal | Variable | Field | Operation | Quantifier
+type Expr = Literal | Variable | Field | Record | Operation | Quantifier
 
 
 def require_expr(expr: object) -> None:
-    if not isinstance(expr, (Literal, Variable, Field, Operation, Quantifier)):
+    if not isinstance(expr, (Literal, Variable, Field, Record, Operation, Quantifier)):
         raise TypeError(f"Unsupported expression: {type(expr).__name__}")
 
 
@@ -134,6 +151,8 @@ def infer_type(expr: Expr, schema: Mapping[str, Type]) -> Type:
         if not isinstance(record_type, RecordType) or expr.name not in dict(record_type.fields):
             raise TypeError(f"Unknown record field: {expr.name}")
         return dict(record_type.fields)[expr.name]
+    if isinstance(expr, Record):
+        return RecordType(tuple((name, infer_type(value, schema)) for name, value in expr.fields))
     if isinstance(expr, Quantifier):
         if expr.variable in schema:
             raise TypeError(f"Quantifier variable shadows a declaration: {expr.variable}")
@@ -146,6 +165,10 @@ def infer_type(expr: Expr, schema: Mapping[str, Type]) -> Type:
 
     types = tuple(infer_type(operand, schema) for operand in expr.operands)
     op = expr.operator
+    if op == Operator.SINGLETON:
+        return SequenceType(types[0])
+    if op == Operator.CONCAT and isinstance(types[0], SequenceType) and types[0] == types[1]:
+        return types[0]
     if op in (Operator.EQ, Operator.NE) and types[0] == types[1]:
         return Primitive.BOOL
     if op in (Operator.NOT, Operator.AND, Operator.OR) and all(t == Primitive.BOOL for t in types):
@@ -169,6 +192,8 @@ def dependencies(expr: Expr) -> frozenset[str]:
         return frozenset((expr.name,))
     if isinstance(expr, Field):
         return dependencies(expr.record)
+    if isinstance(expr, Record):
+        return frozenset().union(*(dependencies(value) for _, value in expr.fields))
     if isinstance(expr, Quantifier):
         return dependencies(expr.source) | (dependencies(expr.predicate) - {expr.variable})
     return frozenset().union(*(dependencies(operand) for operand in expr.operands))
@@ -219,6 +244,14 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
     if isinstance(expr, Field):
         record = _evaluate(expr.record, bindings, schema)
         return Evaluation(value=record.value[expr.name]) if record.known else record
+    if isinstance(expr, Record):
+        fields = tuple((name, _evaluate(value, bindings, schema)) for name, value in expr.fields)
+        missing = frozenset().union(*(result.missing for _, result in fields))
+        return (
+            Evaluation(missing=missing)
+            if missing
+            else Evaluation(value=freeze({name: result.value for name, result in fields}))
+        )
     if isinstance(expr, Quantifier):
         source = _evaluate(expr.source, bindings, schema)
         if not source.known:
@@ -250,6 +283,8 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
         return Evaluation(value=not a)
     if op == Operator.LENGTH:
         return Evaluation(value=len(a))
+    if op == Operator.SINGLETON:
+        return Evaluation(value=(a,))
     b = values[1]
     if op == Operator.AT:
         if b < 0 or b >= len(a):
@@ -267,5 +302,6 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
         Operator.ADD: lambda: a + b,
         Operator.SUB: lambda: a - b,
         Operator.MUL: lambda: a * b,
+        Operator.CONCAT: lambda: a + b,
     }
     return Evaluation(value=operations[op]())

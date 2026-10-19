@@ -285,3 +285,11 @@ model calls. Usage is recorded even for decisions rejected by a token or effort
 limit. With an active token limit, missing usage stops execution; reported totals
 are checked after each response, and adapters must cap requests using the supplied
 remaining allowance. Tracking, rendering, and completion introduce no model calls.
+
+Language version 2 adds computed record construction, singleton sequences, and
+typed sequence concatenation. Record construction evaluates every field strictly,
+including fields later excluded by projection; missing evidence or errors cannot
+be hidden in an unused field. Concatenation preserves duplicate occurrences and
+requires equal element types. Concrete evaluation, canonical encoding, and Dafny
+translation agree on these constructs. The language version participates in
+configuration and proof fingerprints.
