@@ -21,9 +21,11 @@ from soteria.guidance.tracker import (
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase
 from soteria.language.compilation import CompiledPlan, compile_plan
+from soteria.language.plan_encoding import plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap, fingerprint, freeze
+from soteria.runtime.checkpoints import SessionCheckpoint, capture_checkpoint, ticket_data
 from soteria.runtime.checks import (
     CheckResult,
     CheckStatus,
@@ -121,6 +123,7 @@ class Session:
         self._guidance = GuidanceController(self._id)
         self._tools = {tool.id: tool for tool in snapshot.tools}
         self._history: list[CallEvent] = []
+        self._journal: list[FrozenMap] = []
         self._tracker: FrontierTracker | None = None
         self._compiled: CompiledPlan | None = None
         self._source_plan: PlanDefinition | None = None
@@ -133,6 +136,11 @@ class Session:
     @property
     def snapshot(self) -> ConfigurationSnapshot:
         return self._snapshot
+
+    @_serialized
+    def checkpoint(self) -> SessionCheckpoint:
+        """Capture complete state and replay input; store only in host-trusted storage."""
+        return capture_checkpoint(self)
 
     @property
     def context(self) -> FrozenMap:
@@ -242,9 +250,7 @@ class Session:
         self._verification.validate(
             artifact, self._task_type, bindings, self._context, self.history
         )
-        self.install_unverified_plan(artifact.plan, bindings)
-        self._artifact = artifact
-        self._proof_applicable = True
+        self._install_plan(artifact.plan, bindings, artifact)
 
     @_serialized
     def install_unverified_plan(self, plan: PlanDefinition, bindings: object) -> None:
@@ -253,8 +259,12 @@ class Session:
         Every actual call remains subject to runtime contracts and policies. A
         verified-artifact admission API validates the proof's exact premises.
         """
+        self._install_plan(plan, bindings)
+
+    def _install_plan(self, plan, bindings, artifact=None):
         if self._pending is not None:
             raise SessionError("Cannot replace a plan while a call is pending")
+        bindings = freeze(bindings)
         compiled = compile_plan(plan, self._tools, {item.id: item for item in self._snapshot.plans})
         tracker = FrontierTracker(
             PlanMachine(
@@ -270,8 +280,18 @@ class Session:
         self._compiled, self._source_plan = compiled, plan
         self._plan_revision += 1
         self._view_revision += 1
-        self._artifact = None
-        self._proof_applicable = False
+        self._artifact = artifact
+        self._proof_applicable = artifact is not None
+        self._journal.append(
+            freeze(
+                {
+                    "kind": "install",
+                    "plan": plan_data(plan),
+                    "bindings": freeze(bindings),
+                    "verified": artifact is not None,
+                }
+            )
+        )
 
     @_serialized
     def before_call(self, request: CallRequest) -> Authorization:
@@ -329,6 +349,7 @@ class Session:
         )
         self._pending = ticket, prepared
         self._view_revision += 1
+        self._journal.append(freeze({"kind": "authorize", "ticket": ticket_data(ticket)}))
         return Authorization(ticket, tuple(checks))
 
     @_serialized
@@ -346,6 +367,9 @@ class Session:
             raise SessionError("Unknown or mismatched call ticket")
         _, prepared = self._pending
         self._history.append(event)
+        self._journal.append(
+            freeze({"kind": "outcome", "ticket": ticket.id, "event": event_data(event)})
+        )
         self._view_revision += 1
         if outcome.status != OutcomeStatus.SUCCESS or not prepared.matches.candidates:
             self._proof_applicable = False

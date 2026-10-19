@@ -26,6 +26,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Immutable call events, explicit outcomes, and typed finite trace views.
 - [x] Phase-specific runtime policy and contract checks with explicit coverage statuses.
 - [x] Serialized session tickets, external callbacks, completion gating, and preservation of breaches.
+- [x] Versioned checkpoint capture and journals of plan admission, authorization, and outcomes.
 - [x] Dafny structural types and expressions with explicit strict-evaluation prerequisites.
 - [x] Bounded Dafny execution and complete manifests with conservative proof statuses.
 - [x] Complete typed Dafny attempt/result logs, including absent tools and prior history.
