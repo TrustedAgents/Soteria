@@ -66,6 +66,8 @@ def test_event_references_remain_valid_when_guidance_changes():
     result = run.retrieve("event:lookup", path=("outcome", "result", "phone"))
     assert result.data["value"] == "+15550001"
     assert run.history[0].outcome.result["email"] == "ada@example.test"
+    assert run.task_type == TASK.id
+    assert run.retrieve("task", path=("recipient",)).data["value"] == "Ada"
 
 
 def test_repeated_unchanged_guidance_uses_a_small_delta_without_advancing_history():

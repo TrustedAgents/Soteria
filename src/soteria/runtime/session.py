@@ -135,6 +135,10 @@ class Session:
         return self._context
 
     @property
+    def task_type(self) -> str:
+        return self._task_type
+
+    @property
     @_serialized
     def history(self) -> tuple[CallEvent, ...]:
         return tuple(self._history)
@@ -181,7 +185,9 @@ class Session:
         budget = TokenBudget(budget) if type(budget) is int else budget
         if not isinstance(budget, TokenBudget):
             raise TypeError("Retrieval requires a TokenBudget or positive integer")
-        if reference.startswith("event:"):
+        if reference == "task":
+            value = self._context
+        elif reference.startswith("event:"):
             call_id = reference[len("event:") :]
             event = next((event for event in self._history if event.request.id == call_id), None)
             if event is None:

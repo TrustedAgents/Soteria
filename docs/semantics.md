@@ -264,3 +264,12 @@ ratio. Missing usage remains missing; it cannot become a zero-cost call. A ratio
 is unavailable with no conformant completions, incomplete usage, or a mixture of
 estimated and provider-reported counts. Retrievals, blocks, violations, actual
 tool calls, frontier peaks, and incomplete tracking events are separate metrics.
+
+The optional `agent/` interface accepts structured action selection, proposed tool
+calls, retrieval, replanning, and finish decisions from a host-supplied provider.
+Natural-language claims of successful tool execution are not decisions or evidence.
+Its observation payload carries the guidance wire message without serializing a
+second copy of the reconstructed view. Task context is retrievable through the
+stable `task` reference. Effort limits cover turns, replans, retrievals, repeated
+blocks, and model tokens; adapters receive the remaining token allowance. Actual
+provider usage must include all system instructions and conversation material.
