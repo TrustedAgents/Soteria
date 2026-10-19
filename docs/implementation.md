@@ -42,6 +42,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Provider-independent agent decision interfaces and explicit effort limits.
 - [ ] Session snapshots and deferred-alignment reconciliation.
 - [x] Dafny generation and complete coverage reports for flat and hierarchical acyclic plans.
+- [x] Universal Dafny decision-output modeling with explicit runtime-checked assumptions.
 - [x] Hierarchical session admission with shared compilation and auditable source mappings.
 - [x] Public `Soteria` entry point and end-to-end contact example with positive and negative checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.

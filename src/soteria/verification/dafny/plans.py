@@ -7,7 +7,7 @@ from soteria.interfaces.policies import CheckPhase
 from soteria.language.compilation import COMPILER_VERSION, CompilationError, compile_plan
 from soteria.language.encoding import LANGUAGE_VERSION
 from soteria.language.plan_encoding import plan_data
-from soteria.language.plans import ChoiceMode, PlanDefinition, State, Terminal, Transition
+from soteria.language.plans import ChoiceMode, Decide, PlanDefinition, State, Terminal, Transition
 from soteria.language.types import conforms
 from soteria.language.validation import validate_plan
 from soteria.language.values import fingerprint, freeze
@@ -16,7 +16,7 @@ from soteria.verification.dafny.expressions import ExpressionEncoder, Translatio
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "3"
+BACKEND_VERSION = "4"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):
@@ -104,7 +104,7 @@ class _PlanEncoder:
         self.assertion_states = []
         self.indent = 1
         self.obligations: dict[tuple[str, str, str], Obligation] = {}
-        self.assumptions: dict[str, Assumption] = {}
+        self.assumptions: dict[tuple[str, str], Assumption] = {}
         self.names = {
             name: self.encoder.field("plan_args", plan.parameters, name)
             for name, _ in plan.parameters.fields
@@ -279,7 +279,9 @@ class _PlanEncoder:
             self.trace.counts = counts
 
     def _transition(self, transition: Transition):
-        if transition.action is not None:
+        if isinstance(transition.action, Decide):
+            self.decide(transition)
+        elif transition.action is not None:
             self.call(transition)
         for update in transition.updates:
             text = self.expression(
@@ -321,7 +323,7 @@ class _PlanEncoder:
             tool.contract.ensures, {**schema, "result": tool.result}, {**names, "result": result}
         )
         self.line(f"assume {{:axiom}} ({post.defined}) && ({post.text});")
-        self.assumptions[tool.id] = Assumption(
+        self.assumptions["tool", tool.id] = Assumption(
             "tool_contract",
             tool.id,
             "Successful results have the declared type and satisfy their contract; checked after execution",
@@ -329,5 +331,41 @@ class _PlanEncoder:
         for line in self.trace.result(tool.id, args, result):
             self.line(line)
         self.policies_at(CheckPhase.AFTER_CALL)
+        if action.bind is not None:
+            self.line(f"{self.names[action.bind]} := {result};")
+
+    def decide(self, transition):
+        action = transition.action
+        spec = action.specification
+        self.counter += 1
+        args, result = f"decision_args{self.counter}", f"decision_result{self.counter}"
+        values = {
+            binding.name: self.expression(
+                binding.value,
+                self.schema,
+                self.names,
+                self.obligation("decision_arguments", transition.id),
+            )
+            for binding in action.arguments
+        }
+        self.line(f"var {args} := {self.encoder.construct(spec.parameters, values)};")
+        self.condition(
+            spec.contract.requires,
+            {"args": spec.parameters},
+            {"args": args},
+            self.obligation("decision_precondition", spec.id, transition.id),
+        )
+        self.line(f"var {result}: {self.encoder.type_name(spec.result)} :| true;")
+        post = self.encoder.encode(
+            spec.contract.ensures,
+            {"args": spec.parameters, "result": spec.result},
+            {"args": args, "result": result},
+        )
+        self.line(f"assume {{:axiom}} ({post.defined}) && ({post.text});")
+        self.assumptions["decision", spec.id] = Assumption(
+            "decision_contract",
+            spec.id,
+            "Opaque outputs have the declared type and checked postcondition; invalid bindings cannot advance execution. No derivation or termination guarantee is assumed",
+        )
         if action.bind is not None:
             self.line(f"{self.names[action.bind]} := {result};")
