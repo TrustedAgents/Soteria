@@ -176,3 +176,12 @@ def test_unexpected_tracking_failure_cannot_lose_the_event_or_claim_success(trac
     assert tracker.state.coverage == TrackingCoverage.ERROR
     assert "Interpreter failure" in tracker.state.issue
     assert not tracker.acceptances()
+
+
+def test_resource_limit_includes_deferred_alignments(tracker):
+    apply(tracker, "sample.lookup", 7)
+    apply(tracker, "sample.write")
+    tracker.machine.limit = 1
+    apply(tracker, "sample.email", args={"id": 7})
+    assert tracker.state.coverage == TrackingCoverage.INCOMPLETE
+    assert len(tracker.history) == 3

@@ -134,6 +134,10 @@ class FrontierTracker:
                     deferred += tuple(DeferredAlignment(config, (event,)) for config in frontier)
                     frontier = ()
             frontier = self.machine.close(self.machine.invalidate(frontier, stale))
+            if len(frontier) + len(deferred) > self.machine.limit:
+                raise TrackingError(
+                    "limit", "Confirmed and unresolved configurations exceeded the frontier limit"
+                )
             self.state = FrontierState(self.state.revision + 1, frontier, deferred)
         except Exception as exc:
             coverage = (
