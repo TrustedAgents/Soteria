@@ -26,7 +26,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [x] Local executor bindings and dispatch through the common external-call lifecycle.
 - [ ] Session snapshots and deferred-alignment reconciliation.
 - [x] Dafny obligation generation, execution, and complete coverage reports for flat acyclic plans.
-- [ ] End-to-end contact example with positive and negative verifier checks.
+- [x] Public `Soteria` entry point and end-to-end contact example with positive and negative checks.
 - [ ] Hierarchical subplans, finite iteration, and explicit decision bindings.
 - [ ] Restricted Python parser and public authoring examples.
 - [ ] Session replay, restoration, pending-call handling, and plan replacement.

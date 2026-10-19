@@ -18,8 +18,37 @@ ruff check .
 ruff format --check .
 ```
 
-Dafny integration tests will require a local Dafny executable. The Python semantic
+Dafny integration tests use Dafny 4.10 from `PATH` or `SOTERIA_DAFNY`; tests requiring
+it report an explicit skip when it is unavailable. The Python semantic
 core has no runtime dependencies on solver bindings, model SDKs, or agent frameworks.
+
+Run the first complete application example:
+
+```sh
+python -m examples.contact_workflow
+```
+
+[The contact example](examples/contact_workflow.py) defines its own tool catalog,
+plan library, policy set, and task type. It verifies a lookup followed by either
+email or SMS, then executes in-memory fixture tools through `Soteria.execute`.
+No actual messages are sent. Tests also exercise a host that owns tool execution:
+
+```python
+session = engine.start_session(task_type=task.id, context=task_inputs)
+artifact = session.verify(plan, plan_inputs)
+session.install_plan(artifact, plan_inputs)  # Rejects unproved or stale artifacts.
+authorization = session.before_call(request)
+if authorization.allowed:
+    outcome = host_execute(authorization.ticket.request)
+    session.after_call(authorization.ticket, outcome)
+completion = session.before_finish()
+# Report task completion only when completion.allowed is true.
+```
+
+The host must mediate every relevant tool call and honor rejected authorizations.
+Tool contracts are assumptions in the static proof and are checked again at
+runtime. `install_unverified_plan` is a separate, explicit admission path for
+structurally valid guidance that has no full static proof.
 
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:

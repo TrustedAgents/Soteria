@@ -1,5 +1,6 @@
 """Plan verification and runtime enforcement for tool-using agents."""
 
+from soteria.engine import Soteria
 from soteria.interfaces.configuration import (
     ConfigurationError,
     ConfigurationSnapshot,
@@ -31,6 +32,7 @@ __all__ = [
     "Primitive",
     "RecordType",
     "SequenceType",
+    "Soteria",
     "Specification",
     "TaskType",
     "ToolBinding",
