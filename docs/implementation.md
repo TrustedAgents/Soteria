@@ -36,7 +36,7 @@ No component may report unsupported or unimplemented checks as successful.
 - [ ] Restricted Python parser and public authoring examples.
 - [ ] Session replay, restoration, pending-call handling, and plan replacement.
 - [x] Bounded guidance, evidence retrieval, and token accounting across all task attempts.
-- [ ] Tool adapters, pluggable `agent/`, and bounded planning/repair.
+- [x] Tool adapters, pluggable `agent/`, and bounded planning/repair.
 - [ ] Independent examples, differential tests, and efficiency evaluation.
 
 The first working slice uses a contact lookup followed by alternative email or SMS

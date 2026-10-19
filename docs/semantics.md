@@ -273,3 +273,15 @@ second copy of the reconstructed view. Task context is retrievable through the
 stable `task` reference. Effort limits cover turns, replans, retrievals, repeated
 blocks, and model tokens; adapters receive the remaining token allowance. Actual
 provider usage must include all system instructions and conversation material.
+
+`Agent.run(session)` is the optional bounded reference loop. It selects action
+references through the public API, routes local or host-supplied execution through
+the same session lifecycle, verifies requested plans before installing them, and
+checks completion deterministically before requesting another decision. Host
+configuration alone can permit explicit unverified plan admission. Premature
+finish decisions become feedback and never successful outcomes. Pending callbacks,
+actual breaches, and uncertain writes return control to the host without further
+model calls. Usage is recorded even for decisions rejected by a token or effort
+limit. With an active token limit, missing usage stops execution; reported totals
+are checked after each response, and adapters must cap requests using the supplied
+remaining allowance. Tracking, rendering, and completion introduce no model calls.

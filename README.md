@@ -58,6 +58,13 @@ authorization. Oversized guidance returns explicit references; use
 explicit pages. Pass a `TokenBudget` with the model's tokenizer for an exact
 rendering budget; the default uses a documented byte-based estimate.
 
+The optional `soteria.agent.Agent` provides a bounded reference loop around these
+same interfaces. Supply a `DecisionProvider` that returns typed decisions and
+usage records; model SDKs and prompts remain in that adapter. The loop verifies
+replans, honors runtime blocks, and checks completion without an extra model call.
+`soteria.telemetry.summarize` reports total tokens per conformant completion across
+all attempts, including failures, and keeps estimates separate from reported usage.
+
 This workspace initially contained an empty, read-only `.git` directory. Its local
 commit history therefore uses a separate writable `.soteria-git/` directory:
 

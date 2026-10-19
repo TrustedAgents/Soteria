@@ -145,6 +145,16 @@ class Session:
 
     @property
     @_serialized
+    def breaches(self) -> tuple[CheckResult, ...]:
+        return tuple(self._breaches)
+
+    @property
+    @_serialized
+    def unresolved_effects(self) -> tuple[CheckResult, ...]:
+        return tuple(self._uncertain)
+
+    @property
+    @_serialized
     def frontier(self) -> FrontierState | None:
         return None if self._tracker is None else self._tracker.state
 
