@@ -42,6 +42,12 @@ class Recorder:
             write_json(self.directory / "checkpoint.json", value)
         elif kind == "verification":
             write_json(self.directory / "proofs" / f"{value['number']:04d}.json", value)
+        elif kind in ("initial_database", "database_after_write"):
+            snapshot = (
+                dict(after_call=None, database=value) if kind == "initial_database" else value
+            )
+            write_json(self.directory / "database-snapshot.json", snapshot)
+            write_json(self.directory / "final_database.json", snapshot["database"])
 
 
 def read_journal(path):

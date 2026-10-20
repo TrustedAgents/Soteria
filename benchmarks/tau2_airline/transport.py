@@ -81,6 +81,13 @@ class OpenRouter:
             )
             self.usage_available = False
             raise ProviderError(f"OpenRouter transport failed: {type(exc).__name__}") from None
+        except BaseException as exc:
+            self.usage_available = False
+            self.save(
+                "model_error",
+                dict(number=number, actor=actor, type=type(exc).__name__, received_response=False),
+            )
+            raise
         self.save(
             "model_response",
             dict(number=number, actor=actor, status=response.status_code, body=response.text),

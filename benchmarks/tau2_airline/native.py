@@ -7,6 +7,8 @@ from tau2.domains.airline.tools import AirlineTools
 from tau2.environment.environment import Environment
 from tau2.environment.toolkit import ToolType, is_tool
 
+from .catalog import WRITES
+
 
 class AirlineChecks(AirlineTools):
     @is_tool(ToolType.READ)
@@ -50,6 +52,11 @@ class RecordedEnvironment(Environment):
         self.save("native_call", message.model_dump(mode="json"))
         response = super().get_response(message)
         self.save("native_reply", response.model_dump(mode="json"))
+        if message.name in WRITES:
+            self.save(
+                "database_after_write",
+                dict(after_call=message.id, database=self.tools.db.model_dump(mode="json")),
+            )
         return response
 
 

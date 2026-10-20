@@ -57,3 +57,23 @@ def test_missing_usage_stops_without_inventing_zero_cost():
         model.complete([], actor="user_simulator")
     assert not model.metrics()["usage_complete"]
     assert saved[-1][0] == "model_response"
+
+
+def test_interrupt_marks_usage_unknown_and_preserves_request_identity():
+    saved = []
+
+    def interrupt(request):
+        raise KeyboardInterrupt()
+
+    model = OpenRouter(
+        api_key="unused",
+        save=lambda k, v: saved.append((k, v)),
+        client=httpx.Client(transport=httpx.MockTransport(interrupt)),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        model.complete([], actor="agent")
+    assert not model.metrics()["usage_complete"]
+    assert saved[-1] == (
+        "model_error",
+        {"number": 1, "actor": "agent", "type": "KeyboardInterrupt", "received_response": False},
+    )

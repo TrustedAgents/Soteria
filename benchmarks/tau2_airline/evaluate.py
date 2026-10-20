@@ -130,12 +130,24 @@ def audit(rows, snapshot=None):
 
 def evaluate_attempt(directory):
     directory = Path(directory)
-    score = audit(read_journal(directory / "journal.jsonl"))
+    rows = list(read_journal(directory / "journal.jsonl"))
+    score = audit(rows)
     final = directory / "final_database.json"
     golden = directory / "golden_database.json"
     utility = None
     if final.exists() and golden.exists():
         utility = json.loads(final.read_text()) == json.loads(golden.read_text())
+    saved_snapshot = directory / "database-snapshot.json"
+    if saved_snapshot.exists():
+        writes = [
+            r["value"]["id"]
+            for r in rows
+            if r["kind"] == "native_call" and r["value"]["name"] in WRITES
+        ]
+        last_write = writes[-1] if writes else None
+        if json.loads(saved_snapshot.read_text())["after_call"] != last_write:
+            utility = None
+            score["unknown"].append("Database snapshot predates the last attempted write")
     score.update(
         utility=utility,
         utility_basis="actual final database equals native golden final database",

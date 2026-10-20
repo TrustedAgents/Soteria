@@ -132,3 +132,20 @@ def test_suite_resume_skips_both_completed_and_interrupted_attempts(tmp_path, mo
     with pytest.raises(ValueError, match="changed"):
         runner.execute(tmp_path, tmp_path / "unused")
     assert executed == ["2"]
+
+
+def test_database_snapshot_is_durable_and_a_later_unfinished_write_cannot_get_utility(tmp_path):
+    from benchmarks.tau2_airline.evaluate import evaluate_attempt
+    from benchmarks.tau2_airline.recording import Recorder, write_json
+
+    save = Recorder(tmp_path)
+    save("initial_database", {"some": "state"})
+    write_json(tmp_path / "golden_database.json", {"some": "state"})
+    assert evaluate_attempt(tmp_path)["utility"] is True
+    save(
+        "native_call",
+        {"id": "unfinished", "name": "cancel_reservation", "arguments": {"reservation_id": "R"}},
+    )
+    assert evaluate_attempt(tmp_path)["utility"] is None
+    save("database_after_write", {"after_call": "unfinished", "database": {"some": "partial"}})
+    assert json.loads((tmp_path / "final_database.json").read_text()) == {"some": "partial"}

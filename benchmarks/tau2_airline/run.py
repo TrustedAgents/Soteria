@@ -27,7 +27,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(output, data_root, *, model, dafny, dotnet_root):
+def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None):
     repo = Path(__file__).resolve().parents[2]
     if output.exists():
         raise ValueError("Preparation requires a new output directory")
@@ -45,6 +45,13 @@ def prepare(output, data_root, *, model, dafny, dotnet_root):
         raise ValueError("Expected the original 50-task airline base split")
     if any((t.get("initial_state") or {}).get("message_history") for t in selected):
         raise ValueError("Initial evidence import is required for nonempty task histories")
+    previous = None
+    if continue_from is not None:
+        continue_from = continue_from.resolve()
+        verify_snapshot(continue_from)
+        previous = json.loads((continue_from / "configuration.json").read_text())
+        if previous["model"] != model or previous["task_ids"] != [t["id"] for t in selected]:
+            raise ValueError("Continuation must retain the same model and original task order")
     output.mkdir(parents=True)
     for name in source_files:
         if not name:
@@ -92,6 +99,26 @@ def prepare(output, data_root, *, model, dafny, dotnet_root):
         evaluation="Native ALL plus independent actual-final-DB utility and 29-specification trace audit",
     )
     write_json(output / "configuration.json", config)
+    inherited = {}
+    if previous is not None:
+        with (continue_from / "run.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for identifier in config["task_ids"]:
+                original = continue_from / "tasks" / identifier
+                if original.exists():
+                    shutil.copytree(original, output / "tasks" / identifier)
+                    inherited[identifier] = dict(
+                        run=str(continue_from),
+                        source_revision=previous["source_revision"],
+                        manifest_sha256=digest(continue_from / "manifest.json"),
+                    )
+        write_json(
+            output / "inherited-attempts.json",
+            dict(
+                attempts=inherited,
+                note="Mixed implementation revisions; inherited attempts are retained, never rerun. Report cohorts separately.",
+            ),
+        )
     write_json(
         output / "soteria-configuration.json", thaw(configuration_data(make_engine().snapshot))
     )
@@ -115,6 +142,8 @@ def prepare(output, data_root, *, model, dafny, dotnet_root):
     }
     for name in ("configuration.json", "soteria-configuration.json", "dependencies.json"):
         files[name] = digest(output / name)
+    if inherited:
+        files["inherited-attempts.json"] = digest(output / "inherited-attempts.json")
     write_json(output / "manifest.json", dict(created_at=now(), files=files))
     return config
 
@@ -282,9 +311,20 @@ def execute(output, key_file):
         )
         consecutive_errors = 0
         for identifier in config["task_ids"]:
+            if (output / "STOP").exists():
+                write_json(
+                    output / "progress.json",
+                    dict(
+                        state="stopped_at_task_boundary", next_task_id=identifier, updated_at=now()
+                    ),
+                )
+                return
             directory = output / "tasks" / identifier
             if directory.exists():
-                if not (directory / "result.json").exists():
+                if (
+                    not (directory / "result.json").exists()
+                    and not (directory / "interrupted.json").exists()
+                ):
                     write_json(
                         directory / "interrupted.json",
                         dict(
@@ -335,13 +375,23 @@ def main():
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--key-file", type=Path, default=DEFAULT_KEY_FILE)
     parser.add_argument("--model", default="openai/gpt-5.4-mini")
+    parser.add_argument(
+        "--continue-from",
+        type=Path,
+        help="Preserve already-started attempts from a prior immutable run",
+    )
     parser.add_argument("--dafny", type=Path, default=Path("/home/mikedh/dafny/dafny/dafny"))
     parser.add_argument("--dotnet-root", type=Path, default=Path("/home/mikedh/.dotnet"))
     args = parser.parse_args()
     output = args.output.resolve()
     if args.prepare:
         config = prepare(
-            output, args.data_root, model=args.model, dafny=args.dafny, dotnet_root=args.dotnet_root
+            output,
+            args.data_root,
+            model=args.model,
+            dafny=args.dafny,
+            dotnet_root=args.dotnet_root,
+            continue_from=args.continue_from,
         )
         print(
             json.dumps(

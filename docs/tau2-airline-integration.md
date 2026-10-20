@@ -123,3 +123,16 @@ utility and conformance. The separate native `ALL` reward retains the benchmark'
 communication checks and premature-termination behavior. No natural-language LLM
 judge is invoked. No-op tasks can have database utility even after an incomplete
 conversation, so retain native reward and termination alongside these metrics.
+
+If a live adapter defect requires a code fix, prepare a **new** frozen run with
+`--continue-from benchmarks/runs/PREVIOUS_RUN`. This copies every previously started
+attempt and records its original source revision and manifest in
+`inherited-attempts.json`. Execution skips those tasks and starts only untouched
+ones. The resulting collection spans implementation revisions: report the cohorts
+separately, retain failures/interruption costs, and do not describe it as a uniform
+50-task run on the final revision. The original frozen run remains unchanged.
+
+Creating a `STOP` file in an active run directory stops it at the next task boundary.
+The initial database and every write outcome now also update an atomic database
+snapshot, so an interrupted conversation retains its last observed state. Offline
+utility stays unknown when the last attempted write is newer than that snapshot.
