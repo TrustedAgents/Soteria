@@ -220,6 +220,11 @@ class Agent(HalfDuplexAgent):
             except (ValueError, TypeError, KeyError, StopIteration) as exc:
                 feedback = {"error": f"{type(exc).__name__}: {exc}"}
                 self.save("decision_error", feedback)
+        # A plan proved on the final repair attempt still gets its authorized
+        # next step; accepting the repair must not silently discard its worklist.
+        view = self.bridge.view()
+        if len(view["actions"]) == 1:
+            return self.dispatch(view["actions"][0]["id"]), state
         raise RuntimeError("Plan repair/retrieval limit reached")
 
     def stop(self, message=None, state=None):

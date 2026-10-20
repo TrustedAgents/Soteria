@@ -68,3 +68,58 @@ reservation and route evidence. Every proposed segment is verified against the
 entire actual history; the host then executes uniquely enabled steps without an
 extra model call. Alternative enabled actions require explicit selection. The
 model does not need to reproduce a completed plan or full worklist each turn.
+
+## Running and preserving evidence
+
+Use Python 3.12 or newer with native `tau2`, `httpx`, and Dafny 4.10 installed.
+The existing `/home/mikedh/anchor-venv/bin/python` environment has the native
+dependencies. `PYTHONPATH=src` selects the refactored package. The runner reads
+`OPENROUTER_API_KEY`, falling back to `providers.openrouter.api_key` in the local
+Anchor settings file. Credentials and request headers are never archived.
+
+After committing the implementation, prepare a new immutable run:
+
+```sh
+PYTHONPATH=src /home/mikedh/anchor-venv/bin/python -m benchmarks.tau2_airline.run benchmarks/runs/RUN_ID --prepare
+```
+
+Run from `benchmarks/runs/RUN_ID/source` using its frozen code and native package:
+
+```sh
+PYTHONPATH=src:../native-src /home/mikedh/anchor-venv/bin/python -m benchmarks.tau2_airline.run .. --execute
+```
+
+The defaults select all 50 original base tasks, one trial, GPT-5.4-mini for both
+participants, temperature 0, low reasoning, 100 conversation steps, at most eight
+repairs/retrievals per agent turn, 60 seconds per proof, and a 250,000 reported-token
+allowance shared by agent and user per task. A conservative prompt-size gate can
+stop requests before that allowance is exhausted. Each response is capped at 4,096
+output tokens. HTTP errors stop the batch; three consecutive task exceptions also
+stop it. These limits and the exact source revision are in `configuration.json`.
+
+The same execute command resumes **unstarted tasks only**. Every existing task
+directory is skipped, including failures and interrupted attempts. There are no
+automatic HTTP retries or task retries. A process lock prevents duplicate workers.
+
+Each task directory contains the native simulation, raw trajectory, final and
+golden databases, usage, verification reports, checkpoints, and a durable journal
+with exact model request/response bodies for both participants. The initial
+database is recorded after native task initialization. `manifest.json` hashes
+the frozen Soteria/native source, original data, and public configuration.
+
+Regrade a saved task without model calls or tool execution:
+
+```sh
+PYTHONPATH=src /home/mikedh/anchor-venv/bin/python -m benchmarks.tau2_airline.evaluate benchmarks/runs/RUN_ID/tasks/0
+```
+
+The offline audit reconstructs evidence from native wire messages and compares
+it with the host's recorded outcomes. It checks each actual before/after boundary,
+tool contracts, and all 29 formal specifications. Missing evidence or unresolved
+partial effects yield unknown conformance. Rejected proposals are not actual
+violations. Utility is actual-final-database agreement with the native golden
+database; it is not gated by conformance or termination. Success requires both
+utility and conformance. The separate native `ALL` reward retains the benchmark's
+communication checks and premature-termination behavior. No natural-language LLM
+judge is invoked. No-op tasks can have database utility even after an incomplete
+conversation, so retain native reward and termination alongside these metrics.
