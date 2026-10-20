@@ -1,0 +1,263 @@
+from copy import deepcopy
+
+import pytest
+
+from benchmarks.tau2_airline.catalog import TOOL_MAP, AirlineCatalog
+from benchmarks.tau2_airline.policies import POLICIES, SCHEMA, TASK, AirlinePolicies
+from soteria import CheckPhase, Soteria
+from soteria.authoring import parse_plan
+from soteria.language.expressions import evaluate
+from soteria.language.values import freeze
+from soteria.runtime.checks import check_policies
+from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome
+from soteria.runtime.trace import trace_bindings
+from soteria.verification.dafny.plans import generate_plan
+from soteria.verification.dafny.runner import DafnyRunner
+
+FLIGHTS = [{"flight_number": "F", "date": "2024-05-16"}]
+PAX = [{"first_name": "A", "last_name": "B", "dob": "1990-01-01"}]
+RESERVATION = dict(
+    reservation_id="R",
+    user_id="U",
+    origin="SFO",
+    destination="JFK",
+    flight_type="one_way",
+    cabin="business",
+    flights=FLIGHTS,
+    passengers=PAX,
+    created_at="2024-05-15T14:00:00",
+    total_baggages=1,
+    nonfree_baggages=0,
+    insurance="no",
+    status="",
+)
+USER = dict(
+    user_id="U",
+    membership="gold",
+    reservations=["R"],
+    payment_methods=[
+        dict(payment_id="G", source="gift_card", balance_cents=10000),
+        dict(payment_id="C", source="credit_card", balance_cents=0),
+        dict(payment_id="V", source="certificate", balance_cents=10000),
+    ],
+)
+
+
+def event(index, name, args, result=None, status=OutcomeStatus.SUCCESS):
+    return CallEvent(
+        index, CallRequest(f"e{index}", "airline." + name, args), ToolOutcome(status, result)
+    )
+
+
+def rows(*items):
+    return tuple(event(i, *item) for i, item in enumerate(items, 1))
+
+
+def fixture(name):
+    history = rows(
+        ("get_user_details", {"user_id": "U"}, USER),
+        ("get_reservation_details", {"reservation_id": "R"}, RESERVATION),
+        ("check_no_flown", {"flights": FLIGHTS}, True),
+        ("check_no_cancelled", {"flights": FLIGHTS}, False),
+        (
+            "hours_difference",
+            {"date_from": RESERVATION["created_at"], "date_to": "2024-05-15T15:00:00"},
+            3600,
+        ),
+        (
+            "search_direct_flight",
+            {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"},
+            {"routes": [{"origin": "SFO", "destination": "JFK"}], "flights": FLIGHTS},
+        ),
+        ("get_flight_status", FLIGHTS[0], "cancelled"),
+    )
+    args = {
+        "cancel_reservation": {"reservation_id": "R"},
+        "update_reservation_flights": {
+            "reservation_id": "R",
+            "cabin": "business",
+            "flights": FLIGHTS,
+            "payment_id": "C",
+        },
+        "update_reservation_baggages": {
+            "reservation_id": "R",
+            "total_baggages": 2,
+            "nonfree_baggages": 1,
+            "payment_id": "C",
+        },
+        "update_reservation_passengers": {"reservation_id": "R", "passengers": PAX},
+        "book_reservation": {
+            k: deepcopy(v)
+            for k, v in RESERVATION.items()
+            if k not in {"reservation_id", "created_at", "status"}
+        },
+        "send_certificate": {"user_id": "U", "amount": 100},
+        "transfer_to_human_agents": {"summary": "Help"},
+        "get_flight_status": FLIGHTS[0],
+    }[name]
+    if name == "book_reservation":
+        args["payment_methods"] = [{"payment_id": "G", "amount": 100}]
+    return history, CallRequest("next", "airline." + name, args)
+
+
+def check(name, history, pending):
+    p = next(p for p in POLICIES if p.id == "tau2." + name)
+    evaluated = evaluate(
+        p.specifications[0].formula, trace_bindings(TOOL_MAP, {}, history, pending), SCHEMA
+    )
+    assert not evaluated.error and not evaluated.missing
+    return evaluated.is_true
+
+
+def engine():
+    return Soteria(tools=(AirlineCatalog(),), policies=(AirlinePolicies(),), task_types=(TASK,))
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "cancel_reservation",
+        "update_reservation_flights",
+        "update_reservation_baggages",
+        "update_reservation_passengers",
+        "book_reservation",
+        "send_certificate",
+        "transfer_to_human_agents",
+        "get_flight_status",
+    ],
+)
+def test_complete_witnesses_satisfy_every_specification(tool):
+    history, pending = fixture(tool)
+    checks = check_policies(
+        engine().snapshot, TASK.id, freeze({}), history, CheckPhase.BEFORE_CALL, pending=pending
+    )
+    assert len(checks) == 29
+    assert not [c for c in checks if c.blocks]
+
+
+NEGATIVES = {
+    "cancel_no_flown_segments": "cancel_reservation",
+    "cancel_eligibility": "cancel_reservation",
+    "modify_flights_no_basic_economy": "update_reservation_flights",
+    "modify_flights_same_origin_dest": "update_reservation_flights",
+    "change_cabin_no_flown_segments": "update_reservation_flights",
+    "baggage_only_increase": "update_reservation_baggages",
+    "passenger_count_unchanged": "update_reservation_passengers",
+    "modify_payment_not_certificate": "update_reservation_flights",
+    **{
+        p.id.removeprefix("tau2."): "book_reservation"
+        for p in POLICIES
+        if p.id.startswith("tau2.book_")
+    },
+    **{
+        p.id.removeprefix("tau2."): "send_certificate"
+        for p in POLICIES
+        if p.id.startswith("tau2.cert_")
+    },
+    "reservation_check_before_cancel": "cancel_reservation",
+    "reservation_check_before_update": "update_reservation_passengers",
+    "user_check_before_book": "book_reservation",
+    "cancel_uses_reservation_output": "cancel_reservation",
+    "update_uses_reservation_output": "update_reservation_baggages",
+    "transfer_after_reservation_requires_flown_check": "transfer_to_human_agents",
+    "transfer_requires_reservation_context": "transfer_to_human_agents",
+    "flight_status_requires_reservation_context": "get_flight_status",
+}
+
+
+@pytest.mark.parametrize("policy,tool", NEGATIVES.items())
+def test_each_specification_rejects_a_missing_required_witness(policy, tool):
+    history, pending = fixture(tool)
+    history = (
+        () if not policy.startswith("transfer_") else history[: (2 if "flown" in policy else 1)]
+    )
+    assert not check(policy, history, pending)
+
+
+def test_manifest_and_negative_cases_cover_exactly_29_entries():
+    assert set(NEGATIVES) == {p.id.removeprefix("tau2.") for p in POLICIES}
+
+
+def test_wrong_identity_and_date_cannot_supply_cancellation_witnesses():
+    history, pending = fixture("cancel_reservation")
+    assert not check(
+        "cancel_no_flown_segments",
+        history,
+        CallRequest("other", pending.tool, {"reservation_id": "OTHER"}),
+    )
+    history = list(history)
+    history[2] = event(
+        3, "check_no_flown", {"flights": [{**FLIGHTS[0], "date": "2024-05-17"}]}, True
+    )
+    assert not check("cancel_no_flown_segments", tuple(history), pending)
+
+
+def test_partial_write_invalidates_reservation_and_payment_profile():
+    history, pending = fixture("cancel_reservation")
+    history += (
+        event(
+            8,
+            "update_reservation_baggages",
+            fixture("update_reservation_baggages")[1].arguments,
+            status=OutcomeStatus.UNCERTAIN,
+        ),
+    )
+    assert not check("cancel_no_flown_segments", history, pending)
+    _, booking = fixture("book_reservation")
+    assert not check("book_payment_from_user_profile", history, booking)
+
+
+@pytest.mark.parametrize(
+    "payment_id,policy,entries",
+    [
+        ("G", "book_gift_card_within_balance", [60, 60]),
+        ("G", "book_gift_card_within_balance", [101]),
+        ("V", "book_certificate_within_balance", [101]),
+        ("G", "book_at_most_three_gift_cards", [1, 1, 1, 1]),
+        ("V", "book_at_most_one_certificate", [1, 1]),
+        ("C", "book_at_most_one_credit_card", [1, 1]),
+    ],
+)
+def test_payment_limits_use_actual_profile_types_and_repeated_entries(payment_id, policy, entries):
+    from soteria.language.values import thaw
+
+    history, pending = fixture("book_reservation")
+    args = thaw(pending.arguments)
+    args["payment_methods"] = [{"payment_id": payment_id, "amount": amount} for amount in entries]
+    assert not check(policy, history, CallRequest("new", pending.tool, args))
+
+
+def test_compensation_status_controls_amount_and_reservation_owner():
+    history, pending = fixture("send_certificate")
+    assert not check(
+        "cert_cancelled_flight_amount",
+        history,
+        CallRequest("new", pending.tool, {"user_id": "U", "amount": 50}),
+    )
+    assert not check(
+        "cert_requires_user_and_reservation",
+        history,
+        CallRequest("new", pending.tool, {"user_id": "OTHER", "amount": 100}),
+    )
+
+
+def test_real_dafny_proves_booking_with_history_and_rejects_missing_witness():
+    import os
+
+    if not os.environ.get("SOTERIA_DAFNY"):
+        pytest.skip("Set SOTERIA_DAFNY for real verifier checks")
+    history, pending = fixture("book_reservation")
+    from soteria.language.values import thaw
+
+    args = ", ".join(f"{k}={v!r}" for k, v in thaw(pending.arguments).items())
+    parsed = parse_plan(
+        f'def run() -> bool:\n    x = tool("{pending.tool}", {args})\n    return True\n',
+        plan_id="test.book",
+        tools=TOOL_MAP,
+    )
+    runner = DafnyRunner(timeout_seconds=60)
+    report = runner.verify(
+        generate_plan(engine().snapshot, parsed.plan, TASK.id, {}, history=history)
+    )
+    assert report.proved, report.diagnostics
+    assert not runner.verify(generate_plan(engine().snapshot, parsed.plan, TASK.id, {})).proved

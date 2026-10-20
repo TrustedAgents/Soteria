@@ -41,3 +41,30 @@ all model requests/responses including failed requests, verification reports and
 submitted plans, model parameters, dependency versions, and source hashes. API
 credentials stay outside every artifact. Failed/interrupted attempts remain
 visible; resumption skips completed attempts and never retries silently.
+
+## Formal coverage and deliberate differences
+
+`benchmarks/tau2_airline/policies.py` retains all 29 named entries from the
+prototype. Two original payment-membership entries overlap and remain separately
+reported for traceability. Compared with the prototype:
+
+| Area | Refactored rule |
+| --- | --- |
+| Cancellation | Match reservation IDs and complete dated flight lists; reject flying/unknown statuses. Eligibility uses exact integer seconds within 24 hours, business, insurance, or an observed airline cancellation. |
+| Modification | Refresh reservation details after any attempted modification, including a failed/uncertain write. Basic economy allows cabin-only changes with unchanged flights. Cabin changes require unflown evidence. |
+| Payment | Use the observed owner's payment types, exact cent balances, and count entries. Refresh profiles after any balance-changing attempt, conservatively across users. Repeated gift-card/certificate IDs are rejected to prevent aggregate overspending. |
+| Compensation | Link user, reservation, dated segment, status, and amount: $100 per passenger for cancellation, $50 for delay. |
+| Transfer/status | Retain required reservation context; match owners and dated segments. Check each observed reservation's flights before transfer. |
+
+The formal set does **not** establish natural-language confirmation, covered
+insurance reasons, customer intent, or every airline-policy requirement. These
+remain agent instructions and separately auditable conversation evidence. Report
+the result as **29-specification conformance**, not complete natural-language
+policy compliance. This strengthened port is not an exact reproduction of the
+prototype's weaker formal rules.
+
+Plans are incremental conversation segments. Reusable observation subplans gather
+reservation and route evidence. Every proposed segment is verified against the
+entire actual history; the host then executes uniquely enabled steps without an
+extra model call. Alternative enabled actions require explicit selection. The
+model does not need to reproduce a completed plan or full worklist each turn.
