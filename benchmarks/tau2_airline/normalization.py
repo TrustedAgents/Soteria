@@ -1,12 +1,34 @@
 """Lossless policy projections; full native values are retained separately."""
 
+import json
+import math
 from datetime import datetime
 from decimal import Decimal
 
 from soteria.language.types import conforms
 from soteria.language.values import freeze, thaw
 
-from .catalog import RESERVATION, TOOLS
+from .catalog import RESERVATION, TOOLS, B, S
+
+
+def decode_response(name, content, *, error=False):
+    """Decode native Environment.to_json_str without changing string tool values.
+
+    τ² serializes standalone bool/number results as JSON strings, while native
+    string results (including calculate's numeric text) are returned verbatim.
+    """
+    if error or TOOLS[name].result == S:
+        return content
+    value = json.loads(content)
+    if TOOLS[name].result == B and type(value) is str:
+        if value not in ("True", "False"):
+            raise ValueError("Invalid native boolean encoding")
+        value = value == "True"
+    if name == "hours_difference":
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError("Invalid native time interval")
+    return value
 
 
 def cents(value):

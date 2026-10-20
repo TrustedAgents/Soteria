@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 from benchmarks.tau2_airline.catalog import TOOLS
-from benchmarks.tau2_airline.normalization import arguments, cents, result
+from benchmarks.tau2_airline.normalization import arguments, cents, decode_response, result
 from soteria.runtime.checks import check_outcome, check_precondition
 from soteria.runtime.events import OutcomeStatus, ToolOutcome
 
@@ -13,6 +13,16 @@ def test_money_normalization_is_exact_and_rejects_unrepresentable_values():
     for value in ("NaN", "Infinity", "0.001"):
         with pytest.raises(ValueError):
             cents(value)
+
+
+def test_native_scalar_serialization_is_decoded_according_to_tool_schema():
+    assert decode_response("calculate", "2") == "2"
+    assert decode_response("get_flight_status", "cancelled") == "cancelled"
+    assert decode_response("check_no_flown", '"True"') is True
+    assert decode_response("check_no_cancelled", '"False"') is False
+    assert decode_response("hours_difference", '"1.5"') == 1.5
+    with pytest.raises(ValueError):
+        decode_response("check_no_flown", '"yes"')
 
 
 def test_time_projection_uses_seconds_and_checks_native_observation():
