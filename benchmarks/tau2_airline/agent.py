@@ -47,7 +47,7 @@ The host verifies every segment with Dafny, installs only proved plans, and auto
 
 Tool parameters use native dollars, not cents. Normalized user balances are integer cents. The hours_difference native response is hours, but its NORMALIZED plan result is integer seconds. The fixed benchmark clock is 2024-05-15T15:00:00. A failed write stops execution for reconciliation. Refresh reservation observations after modifications and user profiles after balance-changing writes. Do not infer payment source from the payment ID.
 
-Tool evidence is retained in full. The prompt includes raw and normalized results for the three most recent tools, with bounded size. Older or large results have an explicit event reference. Retrieve selects a path into an event {tool, arguments, raw, normalized, status}, then an optional list/string page. This retrieval is local and does not call an airline tool. Never treat omitted evidence as absent or invent its values.
+Tool evidence is retained in full. The prompt includes raw and normalized results for the four most recent tools and small older results, with bounded size. Older or large results have an explicit event reference. Retrieve selects a path into an event {tool, arguments, raw, normalized, status}, then an optional record/list/string page. Omit offset and limit to retrieve a whole value. This retrieval is local and does not call an airline tool. Never treat omitted evidence as absent or invent its values.
 """
 
 
@@ -55,6 +55,7 @@ Tool evidence is retained in full. The prompt includes raw and normalized result
 class State:
     conversation: list = field(default_factory=list)
     events: list = field(default_factory=list)
+    retrieved: list = field(default_factory=list)
 
 
 class Agent(HalfDuplexAgent):
@@ -127,7 +128,8 @@ class Agent(HalfDuplexAgent):
     def prompt(self, state, view, feedback):
         evidence = []
         for index, event in enumerate(state.events):
-            if index >= len(state.events) - 3 and len(json.dumps(event)) <= 12000:
+            size = len(json.dumps(event))
+            if (index >= len(state.events) - 4 and size <= 12000) or size <= 512:
                 evidence.append(event)
             else:
                 evidence.append(
@@ -141,6 +143,7 @@ class Agent(HalfDuplexAgent):
                 k: view[k] for k in ("coverage", "actions", "finish_allowed", "checks", "issue")
             },
             feedback=feedback,
+            retrieved_evidence=state.retrieved,
         )
         return [
             {"role": "system", "content": self.system},
@@ -158,10 +161,17 @@ class Agent(HalfDuplexAgent):
             start, size = selection.get("offset", 0), selection.get("limit", 5)
             if type(start) is not int or type(size) is not int or start < 0 or not 1 <= size <= 100:
                 raise ValueError("Invalid retrieval page")
-            if not isinstance(value, (list, str)):
-                raise ValueError("Paging requires a list or string; select a field first")
+            if not isinstance(value, (dict, list, str)):
+                if start == 0:
+                    return {"value": value, "complete": True}
+                raise ValueError("A scalar has no nonzero page offset")
+            page = (
+                dict(list(value.items())[start : start + size])
+                if isinstance(value, dict)
+                else value[start : start + size]
+            )
             value = dict(
-                value=value[start : start + size],
+                value=page,
                 total=len(value),
                 next_offset=start + size if start + size < len(value) else None,
             )
@@ -185,6 +195,7 @@ class Agent(HalfDuplexAgent):
     def generate_next_message(self, message, state):
         self.receive(message, state)
         feedback = None
+        rejected = set()
         for _ in range(self.repair_limit + 1):
             view = self.bridge.view()
             if len(view["actions"]) == 1:
@@ -214,12 +225,23 @@ class Agent(HalfDuplexAgent):
                 elif keys == {"action_id"}:
                     return self.dispatch(choice["action_id"]), state
                 elif keys == {"retrieve"}:
-                    feedback = {"retrieved": self.retrieve(choice["retrieve"], state)}
+                    retrieved = {
+                        "selection": choice["retrieve"],
+                        "value": self.retrieve(choice["retrieve"], state),
+                    }
+                    state.retrieved.append(retrieved)
+                    while len(state.retrieved) > 4 or len(json.dumps(state.retrieved)) > 16000:
+                        state.retrieved.pop(0)
+                    feedback = {"retrieved": retrieved}
                 else:
                     raise ValueError("Use one documented decision form")
             except (ValueError, TypeError, KeyError, StopIteration) as exc:
                 feedback = {"error": f"{type(exc).__name__}: {exc}"}
                 self.save("decision_error", feedback)
+                signature = response["choices"][0]["message"]["content"]
+                if signature in rejected:
+                    raise RuntimeError("Repeated identical invalid model decision") from exc
+                rejected.add(signature)
         # A plan proved on the final repair attempt still gets its authorized
         # next step; accepting the repair must not silently discard its worklist.
         view = self.bridge.view()

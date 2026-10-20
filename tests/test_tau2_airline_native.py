@@ -8,7 +8,7 @@ pytest.importorskip("tau2")
 from tau2.data_model.message import UserMessage
 from tau2.utils import DATA_DIR
 
-from benchmarks.tau2_airline.agent import Agent
+from benchmarks.tau2_airline.agent import Agent, State
 from benchmarks.tau2_airline.bridge import make_engine
 from benchmarks.tau2_airline.catalog import TOOLS
 from benchmarks.tau2_airline.evaluate import audit
@@ -28,6 +28,35 @@ class Scripted:
         choice = choices[self.calls]
         self.calls += 1
         return {"choices": [{"message": {"content": json.dumps(choice)}}]}
+
+
+def test_record_pages_and_scalar_retrieval_cover_the_live_decision_shape():
+    agent = object.__new__(Agent)
+    evidence = dict(
+        event=1,
+        tool="airline.get_reservation_details",
+        arguments={"reservation_id": "R"},
+        raw={"insurance": "no"},
+        normalized={"insurance": "no", "passengers": [], "total_baggages": 2},
+        status="success",
+    )
+    state = State(events=[evidence])
+    page = agent.retrieve({"event": 1, "path": [], "offset": 0, "limit": 5}, state)
+    assert page["value"]["normalized"] == evidence["normalized"]
+    assert page["total"] == 6 and page["next_offset"] == 5
+    assert (
+        agent.retrieve({"event": 1, "path": ["normalized"], "offset": 0, "limit": 20}, state)[
+            "value"
+        ]
+        == evidence["normalized"]
+    )
+    assert agent.retrieve(
+        {"event": 1, "path": ["normalized", "total_baggages"], "offset": 0, "limit": 5}, state
+    ) == {"value": 2, "complete": True}
+    with pytest.raises(ValueError, match="scalar"):
+        agent.retrieve(
+            {"event": 1, "path": ["normalized", "total_baggages"], "offset": 1, "limit": 5}, state
+        )
 
 
 @pytest.mark.skipif(not os.environ.get("SOTERIA_DAFNY"), reason="Requires real Dafny")
