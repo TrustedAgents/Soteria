@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 from soteria.interfaces.policies import trace_schema
 from soteria.interfaces.tools import ToolDefinition
-from soteria.language.expressions import Field, Variable
+from soteria.language.expressions import Field, Literal, Operation, Operator, Variable, literal
 from soteria.language.types import RecordType, conforms
 from soteria.language.values import FrozenMap
 from soteria.runtime.events import CallEvent
@@ -28,6 +28,9 @@ class TraceEncoder:
         self.names = {name: f"trace_{name}" for name in self.schema}
         self.index = "trace_index"
         initial = trace_bindings(tools, context, history)
+        self.nested_lengths = {}
+        for name, value in initial.items():
+            self.nested_lengths.update(sequence_lengths(Variable(name), value))
         self.counts = {
             (log, tool): len(rows)
             for log in ("attempts", "results")
@@ -38,7 +41,16 @@ class TraceEncoder:
             for name, typ in self.schema.items()
         ) + (f"var {self.index}: int := {len(history)};",)
 
-    def attempt(self, tool: str, args: str) -> tuple[str, ...]:
+    def attempt(self, tool: str, args: str, arguments=()) -> tuple[str, ...]:
+        row = Operation(
+            Operator.AT,
+            (Field(Variable("attempts"), tool), literal(self.counts["attempts", tool])),
+        )
+        for binding in arguments:
+            if isinstance(binding.value, Literal):
+                self.nested_lengths.update(
+                    sequence_lengths(Field(Field(row, "args"), binding.name), binding.value.value)
+                )
         self.counts["attempts", tool] += 1
         return (
             f"{self.index} := {self.index} + 1;",
@@ -53,7 +65,10 @@ class TraceEncoder:
 
     @property
     def sequence_lengths(self):
-        return {Field(Variable(log), tool): size for (log, tool), size in self.counts.items()}
+        return {
+            **self.nested_lengths,
+            **{Field(Variable(log), tool): size for (log, tool), size in self.counts.items()},
+        }
 
     def _append(self, log: str, tool: str, fields: Mapping[str, str]) -> str:
         typ = self.schema[log]
@@ -65,3 +80,16 @@ class TraceEncoder:
             for name, _ in typ.fields
         }
         return f"{variable} := {self.encoder.construct(typ, updated)};"
+
+
+def sequence_lengths(expr, value):
+    """Shape hints only; the encoder proves each length before expanding it."""
+    result = {}
+    if isinstance(value, FrozenMap):
+        for name, child in value.items():
+            result.update(sequence_lengths(Field(expr, name), child))
+    elif isinstance(value, tuple):
+        result[expr] = len(value)
+        for index, child in enumerate(value):
+            result.update(sequence_lengths(Operation(Operator.AT, (expr, literal(index))), child))
+    return result

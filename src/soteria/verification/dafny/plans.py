@@ -17,7 +17,7 @@ from soteria.verification.dafny.expressions import ExpressionEncoder, Translatio
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "6"
+BACKEND_VERSION = "7"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):
@@ -230,7 +230,11 @@ class _PlanEncoder:
             ),
         )
         return VerificationProgram(
-            header + "\n".join(self.lines) + "\n}\n", obligations, assumptions, self.premises
+            header + "\n".join(self.lines) + "\n}\n",
+            obligations,
+            assumptions,
+            self.premises,
+            symbols=("VerifyPlan", *e.helper_symbols),
         )
 
     def check_history(self):
@@ -359,10 +363,12 @@ class _PlanEncoder:
 
     def transition(self, transition: Transition):
         counts = self.trace.counts.copy()
+        lengths = self.trace.nested_lengths.copy()
         try:
             self._transition(transition)
         finally:
             self.trace.counts = counts
+            self.trace.nested_lengths = lengths
 
     def _transition(self, transition: Transition):
         if isinstance(transition.action, Decide):
@@ -395,7 +401,7 @@ class _PlanEncoder:
             names,
             self.obligation("tool_precondition", tool.id, transition.id),
         )
-        for line in self.trace.attempt(tool.id, args):
+        for line in self.trace.attempt(tool.id, args, action.arguments):
             self.line(line)
         self.policies_at(CheckPhase.BEFORE_CALL)
         self.line("if * {")

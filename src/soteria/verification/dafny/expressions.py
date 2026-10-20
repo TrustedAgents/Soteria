@@ -15,7 +15,9 @@ from soteria.language.expressions import (
     Variable,
     dependencies,
     infer_type,
+    literal,
 )
+from soteria.language.substitution import substitute
 from soteria.language.types import Primitive, RecordType, SequenceType, Type, conforms
 from soteria.language.values import Value
 
@@ -47,6 +49,10 @@ class ExpressionEncoder:
         self._records: dict[RecordType, str] = {}
         self._counter = 0
         self._counts = False
+
+    @property
+    def helper_symbols(self):
+        return ("CountTrue",) if self._counts else ()
 
     def type_name(self, typ: Type) -> str:
         if isinstance(typ, Primitive):
@@ -181,9 +187,12 @@ class ExpressionEncoder:
                     raise TranslationError("Invalid or excessive finite quantifier expansion")
                 predicates = tuple(
                     self._encode(
-                        expr.predicate,
-                        {**schema, expr.variable: infer_type(expr.source, schema).element},
-                        {**names, expr.variable: f"({source.text})[{index}]"},
+                        substitute(
+                            expr.predicate,
+                            {expr.variable: Operation(Operator.AT, (expr.source, literal(index)))},
+                        ),
+                        schema,
+                        names,
                         lengths,
                     )
                     for index in range(size)

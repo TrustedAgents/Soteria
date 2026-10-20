@@ -133,7 +133,7 @@ class DafnyRunner:
             if row.get("TestResult.Outcome") != "Passed":
                 raise ValueError("Dafny returned success without a wholly passing proof log")
             match = re.fullmatch(
-                r"(.+) \(correctness\)(?: \(assertion batch \d+\))?",
+                r"(.+) \((?:correctness|well-formedness)\)(?: \(assertion batch \d+\))?",
                 row.get("TestResult.DisplayName", ""),
             )
             if match is None:

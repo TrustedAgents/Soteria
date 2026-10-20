@@ -49,3 +49,28 @@ def test_symbolic_and_expanded_count_agree_with_dafny(tmp_path):
         encoder.declarations + "\nghost method Check() {\n" + "\n".join(assertions) + "\n}",
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_count_helper_is_in_the_complete_verification_manifest():
+    import os
+
+    from soteria.verification.dafny.runner import DafnyRunner
+    from soteria.verification.reports import Obligation, VerificationProgram
+
+    if not os.environ.get("SOTERIA_DAFNY"):
+        pytest.skip("Set SOTERIA_DAFNY for real verifier checks")
+    encoder = ExpressionEncoder()
+    encoded = encoder.encode(
+        parse_expression("count(x > 0 for x in values)", SCHEMA), SCHEMA, {"values": "xs"}
+    )
+    program = VerificationProgram(
+        encoder.declarations
+        + "\nghost method VerifyPlan() { var xs: seq<int> := [1, -1, 1];\n"
+        + f"assert {encoded.defined}; assert ({encoded.text}) == 2; }}",
+        (Obligation("count", "policy", "count"),),
+        (),
+        {},
+        symbols=("VerifyPlan", *encoder.helper_symbols),
+    )
+    report = DafnyRunner().verify(program)
+    assert report.proved, report.diagnostics
