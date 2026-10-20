@@ -37,9 +37,29 @@ class AirlineChecks(AirlineTools):
         ).total_seconds() / 3600
 
 
-def environment(data_dir):
-    return Environment(
-        domain_name="airline",
+class RecordedEnvironment(Environment):
+    def __init__(self, *, save, **kwargs):
+        super().__init__(**kwargs)
+        self.save = save
+
+    def set_state(self, *args, **kwargs):
+        super().set_state(*args, **kwargs)
+        self.save("initial_database", self.tools.db.model_dump(mode="json"))
+
+    def get_response(self, message):
+        self.save("native_call", message.model_dump(mode="json"))
+        response = super().get_response(message)
+        self.save("native_reply", response.model_dump(mode="json"))
+        return response
+
+
+def environment(data_dir, *, save=None, domain_name="airline", solo_mode=False):
+    if solo_mode:
+        raise ValueError("Airline has no solo mode")
+    cls = RecordedEnvironment if save is not None else Environment
+    return cls(
+        **({"save": save} if save is not None else {}),
+        domain_name=domain_name,
         policy=(data_dir / "policy.md").read_text(),
         tools=AirlineChecks(FlightDB.load(data_dir / "db.json")),
     )
