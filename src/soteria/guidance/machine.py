@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from soteria.guidance.witnesses import available_expression
 from soteria.interfaces.tools import ToolDefinition
 from soteria.language.expressions import Expr, dependencies, evaluate
 from soteria.language.names import require_name
@@ -111,10 +112,33 @@ class PlanMachine:
         self.transitions = MappingProxyType(
             {t.id: t for state in plan.states for t in state.transitions}
         )
+        self.next_observable = MappingProxyType(self._next_observable_actions(analysis.order))
         self.limit = limit
         self._argument_snapshots = frozenset(argument_snapshots)
         if not self._argument_snapshots <= dict(plan.variables.fields).keys():
             raise ValueError("Generated argument snapshots must name declared locals")
+
+    def _next_observable_actions(self, order):
+        """Index first observable actions through pure edges, never past a call.
+
+        Guards are deliberately ignored: unknown values may enable either branch.
+        This is a structural overapproximation, used only to rule out impossible
+        alignments; it cannot assert that a matching action is enabled.
+        """
+        result = {}
+
+        for identifier in reversed(order):
+            actions = set()
+            for transition in self.states[identifier].transitions:
+                action = transition.action
+                if action is None:
+                    actions.update(result[transition.target])
+                elif isinstance(action, Call):
+                    actions.add((Call, action.tool))
+                elif isinstance(action, Decide):
+                    actions.add((Decide, action.specification.id))
+            result[identifier] = frozenset(actions)
+        return result
 
     def start(self, arguments: object) -> tuple[Configuration, ...]:
         args = freeze(arguments)
@@ -217,6 +241,8 @@ class PlanMachine:
                     continue
                 action = transition.action
                 if action is None:
+                    if (action_type, identifier) not in self.next_observable[transition.target]:
+                        continue
                     if not guard.known:
                         unresolved[config.key] = config
                     else:
@@ -343,6 +369,7 @@ class PlanMachine:
         return result.value
 
     def derivation(self, expression: Expr, config: Configuration) -> EvidenceExpression:
+        expression = available_expression(expression, config.bindings, self.schema)
         recipes = {
             name: evidence_from_data(config.provenance[name])
             if name in config.provenance

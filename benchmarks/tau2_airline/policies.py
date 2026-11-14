@@ -8,6 +8,7 @@ from soteria import Policy, Specification, TaskType, trace_schema
 from soteria.authoring import parse_expression
 
 from .catalog import TOOL_MAP, record
+from .itineraries import proposed_itinerary
 
 TASK = TaskType("tau2.airline", context=record(), required_policy_sets=("tau2.airline.policies",))
 SCHEMA = trace_schema(TOOL_MAP, TASK.context)
@@ -100,7 +101,6 @@ UPDATE_TOOLS = (
     "update_reservation_passengers",
 )
 PAYMENT_IDS = "all(any(p.payment_id == m.payment_id for m in u.result.payment_methods) for p in c.args.payment_methods)"
-ROUTE_MATCH = "(s.args.origin == r.result.origin and s.args.destination == r.result.destination) or (s.args.origin == r.result.destination and s.args.destination == r.result.origin)"
 COMPENSATION_RESERVATION = "r.result.user_id == c.args.user_id"
 COMPENSATION_USER = user()
 
@@ -144,10 +144,14 @@ POLICIES = [
     ),
     spec(
         "modify_flights_same_origin_dest",
-        "Flight changes require a search matching the original route (or its reverse); unchanged flights need no search.",
+        "Flight changes preserve the ordered dated outbound and return itineraries; each changed leg must match observed search results. Unchanged flights need no search.",
         every(
             "update_reservation_flights",
-            recent_reservation("c.args.flights == r.result.flights or " + search(ROUTE_MATCH)),
+            recent_reservation(
+                "c.args.flights == r.result.flights or ("
+                + proposed_itinerary(reservation=True)
+                + ")"
+            ),
         ),
     ),
     spec(
@@ -193,10 +197,10 @@ POLICIES = [
     ),
     spec(
         "book_requires_flight_search",
-        "Search the booking route before making a reservation.",
+        "Every dated booking leg must match a complete observed itinerary, preserving outbound and return routes.",
         every(
             "book_reservation",
-            search("s.args.origin == c.args.origin and s.args.destination == c.args.destination"),
+            proposed_itinerary(),
         ),
     ),
     spec(
@@ -366,5 +370,5 @@ if len(POLICIES) != 29:
 
 
 class AirlinePolicies:
-    namespace, version, types = "tau2.airline.policies", "1", ()
+    namespace, version, types = "tau2.airline.policies", "2", ()
     policies = tuple(POLICIES)

@@ -10,6 +10,7 @@ from soteria.language.plans import Terminal
 from soteria.language.values import Value, fingerprint, freeze
 from soteria.runtime.decisions import DecisionBinding, decision_binding_data
 from soteria.runtime.events import Alignment, CallEvent, CallRequest, OutcomeStatus, event_data
+from soteria.runtime.evidence import intersects as _intersects
 
 
 class TrackingCoverage(str, Enum):
@@ -50,12 +51,6 @@ class Acceptance:
 class CompletionCandidates:
     witnesses: tuple[Acceptance, ...]
     issues: tuple[str, ...]
-
-
-def _intersects(writes: tuple[str, ...], reads: tuple[str, ...]) -> bool:
-    return bool(
-        writes and reads and ("*" in writes or "*" in reads or set(writes).intersection(reads))
-    )
 
 
 class FrontierTracker:

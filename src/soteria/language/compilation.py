@@ -91,7 +91,7 @@ class CompiledPlan:
 
 
 def compile_plan(
-    root: PlanDefinition, tools, plans=None, *, state_limit: int = 10000
+    root: PlanDefinition, tools, plans=None, *, state_limit: int = 10000, summaries=None
 ) -> CompiledPlan:
     """Inline registered bodies; their contracts are checked, not assumed.
 
@@ -105,7 +105,7 @@ def compile_plan(
     try:
         validate_library(plans, tools)
         validate_plan(root, tools, plans)
-        builder = _Compiler(root, plans, state_limit)
+        builder = _Compiler(root, plans, state_limit, summaries)
         result = builder.compile()
         validate_plan(result.plan, tools)
     except RecursionError as exc:
@@ -131,8 +131,11 @@ def _expressions(plan):
 
 
 class _Compiler:
-    def __init__(self, root, library, limit):
+    def __init__(self, root, library, limit, summaries=None):
         self.root, self.library, self.limit = root, library, limit
+        # Used only by the trusted verifier after certifying these contracts.
+        # Runtime compilation always retains the original invocation bodies.
+        self.summaries = {} if summaries is None else dict(summaries)
         self.states, self.origins, self.scopes = [], [], []
         self.snapshots = []
         self.variables = dict(root.variables.fields)
@@ -256,10 +259,21 @@ class _Compiler:
                     )
                     action, updates = None, ()
                 elif isinstance(action, Invoke):
-                    target = self.invoke(
-                        plan, state.id, transition, environment, invocation, target, updates
-                    )
-                    action, updates = None, ()
+                    if action.plan in self.summaries:
+                        self.scopes.append(Scope(invocation + (transition.id,), action.plan, ()))
+                        action = Decide(
+                            self.summaries[action.plan],
+                            tuple(
+                                Binding(item.name, self.expr(item.value, environment))
+                                for item in action.arguments
+                            ),
+                            None if action.bind is None else environment[action.bind],
+                        )
+                    else:
+                        target = self.invoke(
+                            plan, state.id, transition, environment, invocation, target, updates
+                        )
+                        action, updates = None, ()
                 elif isinstance(action, (Call, Decide)):
                     action = replace(
                         action,
@@ -301,6 +315,34 @@ class _Compiler:
         action = transition.action
         child = self.library[action.plan]
         invocation = invocation + (transition.id,)
+        if child.id in self.summaries:
+            identifier = self.fresh("state")
+            self.scopes.append(Scope(invocation, child.id, ()))
+            self.add(
+                State(
+                    identifier,
+                    (
+                        Transition(
+                            self.fresh("edge"),
+                            target,
+                            action=Decide(
+                                self.summaries[child.id],
+                                tuple(
+                                    Binding(item.name, self.expr(item.value, caller))
+                                    for item in action.arguments
+                                ),
+                                None if action.bind is None else caller[action.bind],
+                            ),
+                            updates=updates,
+                        ),
+                    ),
+                ),
+                parent,
+                source_state,
+                invocation,
+                "certified_summary",
+            )
+            return identifier
         environment = {
             name: self.local(typ) for name, typ in child.parameters.fields + child.variables.fields
         }

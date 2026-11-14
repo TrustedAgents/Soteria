@@ -9,18 +9,45 @@ from soteria.runtime.checks import check_outcome, check_policies, check_precondi
 from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome, event_data
 
 from .bridge import make_engine
-from .catalog import TOOLS, WRITES
+from .catalog import RESERVATION, TOOLS, WRITES
 from .normalization import arguments, decode_response, result
 from .policies import TASK
 from .recording import read_journal, write_json
 
 
-def audit(rows, snapshot=None):
+def legacy_projection(name, args, normalized):
+    """Reconstruct only the v1 host projection for evidence comparison.
+
+    New policy evaluation always uses the v2 projection rebuilt from native
+    replies. In particular, the historical same-query-date bug is never imported
+    into current route evidence.
+    """
+    value = thaw(normalized)
+    if TOOLS[name].result == RESERVATION:
+        value.pop("itineraries")
+    elif name.startswith("search_"):
+        value = {
+            "routes": [
+                {"origin": i["origin"], "destination": i["destination"]}
+                for i in value["itineraries"]
+            ],
+            "flights": [
+                {"flight_number": s["flight_number"], "date": args["date"]}
+                for i in value["itineraries"]
+                for s in i["segments"]
+            ],
+        }
+    return value
+
+
+def audit(rows, snapshot=None, *, source_projection_version=2):
     """Rebuild typed evidence independently from native wire replies.
 
     No model, verifier, or native airline tool is called during this audit.
     Historical policy phases and contracts are checked at every actual boundary.
     """
+    if source_projection_version not in (1, 2):
+        raise ValueError("Unknown native/host projection version")
     snapshot = snapshot or make_engine().snapshot
     calls, replies, recorded, authorized = [], {}, [], {}
     issues, unknown, history = [], [], []
@@ -97,6 +124,8 @@ def audit(rows, snapshot=None):
             # Derivation belongs to the host ticket. Compare actual tool/args and
             # outcome, while independently rechecking all value-based specs.
             native_event = thaw(event_data(event))
+            if source_projection_version == 1 and outcome.status == OutcomeStatus.SUCCESS:
+                native_event["outcome"]["result"] = legacy_projection(name, args, outcome.result)
             if len(recorded) < index:
                 unknown.append(f"{index}: host outcome callback was not recorded")
             else:
@@ -118,6 +147,9 @@ def audit(rows, snapshot=None):
     )
     return dict(
         conformance=False if issues else (None if unknown else True),
+        source_projection_version=source_projection_version,
+        checked_projection_version=2,
+        checked_policy_version=2,
         scope="29 formal airline specifications plus tool contracts and native/host evidence agreement",
         natural_language_policy_coverage=False,
         issues=issues,
@@ -128,10 +160,18 @@ def audit(rows, snapshot=None):
     )
 
 
-def evaluate_attempt(directory):
+def evaluate_attempt(directory, *, source_projection_version=2, output=None):
     directory = Path(directory)
+    destination = directory / "evaluation.json" if output is None else Path(output)
+    if (
+        source_projection_version == 1
+        and destination.resolve() == (directory / "evaluation.json").resolve()
+    ):
+        raise ValueError(
+            "Legacy re-audits require a new output path to preserve the original evaluation"
+        )
     rows = list(read_journal(directory / "journal.jsonl"))
-    score = audit(rows)
+    score = audit(rows, source_projection_version=source_projection_version)
     final = directory / "final_database.json"
     golden = directory / "golden_database.json"
     utility = None
@@ -155,7 +195,7 @@ def evaluate_attempt(directory):
         if utility is not None and score["conformance"] is not None
         else None,
     )
-    write_json(directory / "evaluation.json", score)
+    write_json(destination, score)
     return score
 
 
@@ -164,4 +204,20 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("attempt", type=Path)
-    print(json.dumps(evaluate_attempt(parser.parse_args().attempt), indent=2))
+    parser.add_argument("--source-projection-version", type=int, choices=(1, 2), default=2)
+    parser.add_argument(
+        "--output", type=Path, help="New report path; preserve original evaluation.json"
+    )
+    args = parser.parse_args()
+    if args.source_projection_version == 1 and args.output is None:
+        parser.error("Legacy re-audits require --output to preserve the original evaluation")
+    print(
+        json.dumps(
+            evaluate_attempt(
+                args.attempt,
+                source_projection_version=args.source_projection_version,
+                output=args.output,
+            ),
+            indent=2,
+        )
+    )

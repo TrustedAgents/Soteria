@@ -76,6 +76,12 @@ def resolve_evidence(
             raise EvidenceError("Source observation was invalidated by a later attempted write")
         values[name], schema[name] = project(event.outcome.result, tool.result, reference.path)
     try:
+        for name, expression in recipe.computations:
+            typ = infer_type(expression, schema)
+            result = evaluate(expression, values, schema)
+            if not result.known or result.error:
+                raise EvidenceError(result.error or "Derivation node could not be evaluated")
+            schema[name], values[name] = typ, result.value
         typ = infer_type(recipe.expression, schema)
         result = evaluate(recipe.expression, values, schema)
     except (ValueError, TypeError) as exc:

@@ -3,11 +3,13 @@
 from soteria.guidance.machine import TrackingError
 from soteria.guidance.options import ActionIndex, next_options
 from soteria.guidance.rendering import GuidanceRenderer
+from soteria.guidance.residual import residual_graph
 from soteria.guidance.tracker import TrackingCoverage
 from soteria.language.types import type_data
-from soteria.language.values import freeze
+from soteria.language.values import freeze, value_equal
 from soteria.runtime.decisions import DecisionBinding
 from soteria.runtime.events import CallRequest
+from soteria.runtime.evidence import EvidenceError
 
 
 class GuidanceController:
@@ -16,7 +18,21 @@ class GuidanceController:
         self.index = ActionIndex()
         self.full = None
 
-    def build(self, tracker, revision, pending, proof_applicable, completion, recent_event):
+    def build(
+        self,
+        tracker,
+        revision,
+        pending,
+        proof_applicable,
+        completion,
+        recent_event,
+        *,
+        resolve_recipe=None,
+        compiled=None,
+        task_description="",
+        postcondition=None,
+        completion_obligations=(),
+    ):
         actions, unresolved = (), []
         coverage = "unavailable" if tracker is None else tracker.state.coverage.value
         issue = "No plan is installed" if tracker is None else tracker.state.issue
@@ -32,7 +48,28 @@ class GuidanceController:
             if not pending and tracker.state.coverage == TrackingCoverage.EXACT:
                 try:
                     options = next_options(tracker.machine, tracker.state.configurations)
-                    actions = options.actions
+                    eligible = []
+                    for action in options.actions:
+                        try:
+                            if resolve_recipe is not None and action.derivation is not None:
+                                resolved = resolve_recipe(action.derivation)
+                                if not value_equal(resolved.value, action.arguments):
+                                    raise EvidenceError(
+                                        "Derivation does not match proposed arguments"
+                                    )
+                        except EvidenceError as exc:
+                            unresolved.extend(
+                                {
+                                    "state": state,
+                                    "transition": transition,
+                                    "missing": (),
+                                    "message": f"Action requires refreshed evidence: {exc}",
+                                }
+                                for state, transition in action.routes
+                            )
+                        else:
+                            eligible.append(action)
+                    actions = tuple(eligible)
                     unresolved.extend(
                         {
                             "state": item.state,
@@ -45,6 +82,7 @@ class GuidanceController:
                 except TrackingError as exc:
                     coverage, issue = "error", str(exc)
         indexed = self.index.update(actions)
+        residual = residual_graph(tracker, compiled)
         self.full = freeze(
             {
                 "state": str(revision),
@@ -79,6 +117,16 @@ class GuidanceController:
                 ),
                 "recent_event": recent_event,
                 "path_issues": completion.path_issues,
+                "residual": residual,
+                "remaining": {
+                    "task": task_description,
+                    "plan_postcondition": postcondition,
+                    "acceptance_required": not completion.plan_accepted,
+                    "completion_obligations": completion_obligations,
+                    "outstanding_checks": tuple(
+                        check.id for check in completion.checks if check.blocks
+                    ),
+                },
                 "needs_expansion": False,
             }
         )
@@ -108,6 +156,6 @@ class GuidanceController:
         self.require_current(cursor)
         if reference == "snapshot":
             return self.full
-        if reference == "actions":
-            return self.full["actions"]
+        if reference in ("actions", "residual", "remaining"):
+            return self.full[reference]
         return self.index.get(reference).arguments

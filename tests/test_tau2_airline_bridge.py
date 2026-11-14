@@ -1,9 +1,12 @@
 import os
 
 import pytest
-from test_tau2_airline_policies import RESERVATION
+from test_tau2_airline_policies import OBSERVED
+from test_tau2_airline_policies import RESERVATION as NORMALIZED_RESERVATION
 
 from benchmarks.tau2_airline.bridge import Bridge, make_engine
+
+RESERVATION = {**NORMALIZED_RESERVATION, "flights": OBSERVED}
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SOTERIA_DAFNY"), reason="Requires real Dafny")
 

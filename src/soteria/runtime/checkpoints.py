@@ -10,7 +10,7 @@ from soteria.language.values import FrozenMap, dumps, freeze, loads
 from soteria.runtime.decisions import progress_data
 from soteria.runtime.events import event_data, request_data
 
-CHECKPOINT_FORMAT = "soteria.session.v4"
+CHECKPOINT_FORMAT = "soteria.session.v5"
 
 
 @dataclass(frozen=True, slots=True)

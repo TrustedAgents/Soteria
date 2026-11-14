@@ -55,6 +55,20 @@ class DafnyRunner:
         self.executable = executable or os.environ.get("SOTERIA_DAFNY") or shutil.which("dafny")
         self.timeout_seconds = timeout_seconds
 
+    def cache_key(self):
+        """Trusted execution settings that affect retry and cache behavior."""
+        try:
+            stat = os.stat(self.executable) if self.executable else None
+        except OSError:
+            stat = None
+        return {
+            "executable": self.executable,
+            "timeout_seconds": self.timeout_seconds,
+            "executable_identity": None
+            if stat is None
+            else (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns),
+        }
+
     def verify(self, program: VerificationProgram) -> VerificationReport:
         start = monotonic()
         version = "unavailable"

@@ -3,6 +3,7 @@ from copy import deepcopy
 import pytest
 
 from benchmarks.tau2_airline.catalog import TOOL_MAP, AirlineCatalog
+from benchmarks.tau2_airline.normalization import observed_itinerary
 from benchmarks.tau2_airline.policies import POLICIES, SCHEMA, TASK, AirlinePolicies
 from soteria import CheckPhase, Soteria
 from soteria.authoring import parse_plan
@@ -15,6 +16,8 @@ from soteria.verification.dafny.plans import generate_plan
 from soteria.verification.dafny.runner import DafnyRunner
 
 FLIGHTS = [{"flight_number": "F", "date": "2024-05-16"}]
+OBSERVED = [{**FLIGHTS[0], "origin": "SFO", "destination": "JFK"}]
+ITINERARY = observed_itinerary(OBSERVED)
 PAX = [{"first_name": "A", "last_name": "B", "dob": "1990-01-01"}]
 RESERVATION = dict(
     reservation_id="R",
@@ -24,6 +27,7 @@ RESERVATION = dict(
     flight_type="one_way",
     cabin="business",
     flights=FLIGHTS,
+    itineraries=[ITINERARY],
     passengers=PAX,
     created_at="2024-05-15T14:00:00",
     total_baggages=1,
@@ -67,7 +71,7 @@ def fixture(name):
         (
             "search_direct_flight",
             {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"},
-            {"routes": [{"origin": "SFO", "destination": "JFK"}], "flights": FLIGHTS},
+            {"itineraries": [ITINERARY]},
         ),
         ("get_flight_status", FLIGHTS[0], "cancelled"),
     )
@@ -89,7 +93,7 @@ def fixture(name):
         "book_reservation": {
             k: deepcopy(v)
             for k, v in RESERVATION.items()
-            if k not in {"reservation_id", "created_at", "status"}
+            if k not in {"reservation_id", "created_at", "status", "itineraries"}
         },
         "send_certificate": {"user_id": "U", "amount": 100},
         "transfer_to_human_agents": {"summary": "Help"},
@@ -261,3 +265,212 @@ def test_real_dafny_proves_booking_with_history_and_rejects_missing_witness():
     )
     assert report.proved, report.diagnostics
     assert not runner.verify(generate_plan(engine().snapshot, parsed.plan, TASK.id, {})).proved
+    wrong = args.replace("'flight_number': 'F'", "'flight_number': 'UNOBSERVED'")
+    invalid = parse_plan(
+        f'def run() -> bool:\n    x = tool("{pending.tool}", {wrong})\n    return True\n',
+        plan_id="test.book_wrong_route",
+        tools=TOOL_MAP,
+    )
+    assert not runner.verify(
+        generate_plan(engine().snapshot, invalid.plan, TASK.id, {}, history=history)
+    ).proved
+
+
+def test_matching_search_does_not_authorize_an_unrelated_proposed_flight():
+    history, pending = fixture("update_reservation_flights")
+    request = CallRequest(
+        "wrong-route",
+        pending.tool,
+        {**dict(pending.arguments), "flights": [{"flight_number": "HAT001", "date": "2024-05-16"}]},
+    )
+    assert not check("modify_flights_same_origin_dest", history, request)
+
+
+def test_matching_booking_search_does_not_authorize_an_unobserved_flight():
+    history, pending = fixture("book_reservation")
+    request = CallRequest(
+        "wrong-booking",
+        pending.tool,
+        {**dict(pending.arguments), "flights": [{"flight_number": "OTHER", "date": "2024-05-16"}]},
+    )
+    assert not check("book_requires_flight_search", history, request)
+
+
+def route_evidence(itineraries, *, reservation=RESERVATION):
+    history = rows(("get_reservation_details", {"reservation_id": "R"}, reservation))
+    for segments in itineraries:
+        itinerary = observed_itinerary(segments)
+        history += (
+            event(
+                len(history) + 1,
+                "search_direct_flight" if len(segments) == 1 else "search_onestop_flight",
+                {
+                    "origin": itinerary["origin"],
+                    "destination": itinerary["destination"],
+                    "date": segments[0]["date"],
+                },
+                {"itineraries": [itinerary]},
+            ),
+        )
+    return history
+
+
+def changed_flights(flights):
+    return CallRequest(
+        "change",
+        "airline.update_reservation_flights",
+        {
+            "reservation_id": "R",
+            "cabin": "business",
+            "flights": flights,
+            "payment_id": "C",
+        },
+    )
+
+
+def flight(number, origin, destination, date="2024-05-16"):
+    return dict(flight_number=number, origin=origin, destination=destination, date=date)
+
+
+def projected(segments):
+    return [{"flight_number": s["flight_number"], "date": s["date"]} for s in segments]
+
+
+CONNECTING = [flight("A", "SFO", "DEN"), flight("B", "DEN", "JFK", "2024-05-17")]
+ALTERNATIVE = [flight("C", "SFO", "DEN"), flight("D", "DEN", "JFK", "2024-05-17")]
+
+
+@pytest.mark.parametrize(
+    "proposed",
+    [
+        [],
+        [dict(flight_number="A", date="2024-05-18"), projected(CONNECTING)[1]],
+        projected(CONNECTING)[:1],
+        projected(CONNECTING)[::-1],
+        [projected(CONNECTING)[0], projected(ALTERNATIVE)[1]],
+        projected(CONNECTING) * 2,
+    ],
+)
+def test_route_policy_rejects_empty_partial_reordered_mixed_or_misdated_itineraries(proposed):
+    history = route_evidence([CONNECTING, ALTERNATIVE])
+    assert not check("modify_flights_same_origin_dest", history, changed_flights(proposed))
+
+
+@pytest.mark.parametrize("segments", [[flight("DIRECT", "SFO", "JFK")], CONNECTING])
+def test_route_policy_accepts_exact_direct_and_overnight_connecting_itineraries(segments):
+    history = route_evidence([segments])
+    assert check("modify_flights_same_origin_dest", history, changed_flights(projected(segments)))
+
+
+def test_empty_search_and_reverse_route_do_not_authorize_one_way_changes():
+    reverse = [flight("BACK", "JFK", "SFO")]
+    history = route_evidence([reverse]) + (
+        event(
+            3,
+            "search_direct_flight",
+            {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"},
+            {"itineraries": []},
+        ),
+    )
+    assert not check(
+        "modify_flights_same_origin_dest", history, changed_flights(projected(reverse))
+    )
+    assert not check(
+        "modify_flights_same_origin_dest", history, changed_flights(projected(CONNECTING))
+    )
+
+
+def round_trip_reservation():
+    old_return = [flight("OLD_BACK", "JFK", "SFO", "2024-05-20")]
+    reservation = {
+        **RESERVATION,
+        "flight_type": "round_trip",
+        "flights": FLIGHTS + projected(old_return),
+        "itineraries": [ITINERARY, observed_itinerary(old_return)],
+    }
+    return reservation, old_return
+
+
+def test_round_trip_preserves_both_legs_and_can_retain_an_unchanged_leg():
+    reservation, old_return = round_trip_reservation()
+    new_return = [flight("NEW_BACK", "JFK", "SFO", "2024-05-21")]
+    history = route_evidence([CONNECTING, new_return], reservation=reservation)
+    for segments in (CONNECTING + new_return, CONNECTING + old_return, OBSERVED + new_return):
+        assert check(
+            "modify_flights_same_origin_dest", history, changed_flights(projected(segments))
+        )
+    for segments in (CONNECTING, new_return, new_return + CONNECTING, CONNECTING + CONNECTING):
+        assert not check(
+            "modify_flights_same_origin_dest", history, changed_flights(projected(segments))
+        )
+
+
+def test_cabin_only_change_keeps_the_unchanged_itinerary_exemption():
+    history = route_evidence([])
+    request = changed_flights(FLIGHTS)
+    assert check("modify_flights_same_origin_dest", history, request)
+
+
+def test_booking_round_trip_requires_search_evidence_for_each_complete_leg():
+    _, pending = fixture("book_reservation")
+    back = [flight("BACK", "JFK", "SFO", "2024-05-20")]
+    history = route_evidence([CONNECTING, back])
+    request = CallRequest(
+        "book",
+        pending.tool,
+        {
+            **dict(pending.arguments),
+            "flight_type": "round_trip",
+            "flights": projected(CONNECTING + back),
+        },
+    )
+    assert check("book_requires_flight_search", history, request)
+    assert not check("book_requires_flight_search", history[:-1], request)
+
+
+def test_route_breach_remains_visible_at_after_call_and_completion():
+    from soteria.runtime.events import CallEvent
+
+    history = route_evidence([CONNECTING])
+    request = changed_flights(projected(ALTERNATIVE))
+    # A host that bypasses authorization cannot make the breach disappear by
+    # providing a successful, well-typed result or reaching completion.
+    result = {
+        **RESERVATION,
+        "flights": projected(ALTERNATIVE),
+        "itineraries": [observed_itinerary(ALTERNATIVE)],
+    }
+    history += (CallEvent(3, request, ToolOutcome(OutcomeStatus.SUCCESS, result)),)
+    for phase in (CheckPhase.AFTER_CALL, CheckPhase.FINISH):
+        checks = check_policies(engine().snapshot, TASK.id, freeze({}), history, phase)
+        assert any(c.id == "tau2.modify_flights_same_origin_dest.spec" and c.blocks for c in checks)
+
+
+@pytest.mark.parametrize("modification", [False, True])
+def test_round_trip_cannot_return_before_outbound_ends_even_with_both_searches(modification):
+    old_return = [flight("OLD_RETURN", "JFK", "SFO", "2024-05-20")]
+    reservation = {
+        **RESERVATION,
+        "flight_type": "round_trip",
+        "flights": projected(OBSERVED + old_return),
+        "itineraries": [ITINERARY, observed_itinerary(old_return)],
+    }
+    early_return = [flight("EARLY_RETURN", "JFK", "SFO", "2024-05-16")]
+    # CONNECTING ends on May 17, even though the first segment departs May 16.
+    history = route_evidence([CONNECTING, early_return], reservation=reservation)
+    if modification:
+        request = changed_flights(projected(CONNECTING + early_return))
+        policy = "modify_flights_same_origin_dest"
+    else:
+        _, pending = fixture("book_reservation")
+        request = CallRequest(
+            "book",
+            pending.tool,
+            {
+                **dict(pending.arguments),
+                "flight_type": "round_trip",
+                "flights": projected(CONNECTING + early_return),
+            },
+        )
+        policy = "book_requires_flight_search"
+    assert not check(policy, history, request)

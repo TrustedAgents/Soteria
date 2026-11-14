@@ -191,7 +191,9 @@ def test_pure_update_with_stale_input_remains_unresolved():
     config = machine.advance(candidate, 7, "read")
     frontier = machine.close(machine.invalidate((config,), {"read"}))
     assert frontier[0].state == "copy"
-    assert machine.match(frontier, LOOKUP.id, {"id": 7}).unresolved
+    # No observable call exists behind the unresolved copy: a lookup is a
+    # deviation, not a possible alignment with this terminal continuation.
+    assert not machine.match(frontier, LOOKUP.id, {"id": 7}).unresolved
 
 
 def test_invalid_pure_update_is_an_error_not_missing_evidence():

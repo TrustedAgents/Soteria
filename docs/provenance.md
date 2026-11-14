@@ -17,11 +17,16 @@ For example, an independently supplied `Specification` can declare:
 
 ```python
 Specification(
-    "app.delivery.source", literal(True),
-    argument_sources=(ArgumentSource(
-        tool="app.email", argument_path=("address",),
-        source_tool="app.lookup", result_path=("email",),
-    ),),
+    "app.delivery.source",
+    literal(True),
+    argument_sources=(
+        ArgumentSource(
+            tool="app.email",
+            argument_path=("address",),
+            source_tool="app.lookup",
+            result_path=("email",),
+        ),
+    ),
 )
 ```
 
@@ -51,8 +56,43 @@ historical derivation. Opaque decision results retain their validated contracts
 and freshness dependencies; they receive no certified tool-result origin merely
 because they equal an input. Checkpoints and replay retain derivations.
 
-Dafny currently proves the value formulas and reports argument-origin requirements
-as **unsupported statically** in every requested phase. Such a report cannot be
-admitted as a full proof. A host may explicitly install structurally valid
-unverified guidance and rely on the runtime checks; neither admission nor runtime
-checking silently claims a static provenance guarantee.
+Dafny now tracks ghost origins for the supported structural/scalar fragment:
+exact record fields, constant indices, assignments, permitted scalar operations,
+branch-specific values, and inlined subplan inputs/returns. Sources retain their
+specific call occurrence, tool, and result path. Each target argument is checked
+at its original pre-call point, and the result is required at every configured
+policy phase. Equal literals and opaque decision outputs acquire no tool origin;
+decisive literal Boolean reductions cannot retain a discarded origin. Freshness
+is checked separately for newly computed arguments.
+
+Dynamic-index, constructed-sequence, and quantified lineage remain **unsupported
+statically**. Unsupported derivations propagate conservatively through variables;
+an affected policy cannot receive full verified admission. Historical requests use
+their original authorization prefix and runtime provenance checker. Runtime
+checks remain enabled for both verified and explicitly unverified plans. Modular
+contract summaries do not claim cross-boundary provenance guarantees; such
+policies retain complete body inlining.
+
+Derivations now retain repeated computations as immutable, topologically ordered
+nodes. A node can refer only to exact result leaves or earlier nodes; duplicate
+names, cycles, forward/dangling references, unused claims, and graphs above 4,096
+computations are rejected. Authorization evaluates each node once and rechecks
+all transitive source freshness at the requested history cutoff. Lineage follows
+shared nodes with memoization and deduplicates identical origins. Serialization
+uses `soteria.evidence.v2` for shared graphs; legacy tree recipes remain readable.
+A sequence of doubling assignments therefore grows linearly in serialized nodes,
+without replacing sourced values with opaque literals.
+
+Every published tool action recipe is preflighted by the same evidence resolver
+used during authorization. A bound value whose recipe includes stale observations
+is shown as requiring refreshed evidence. Boolean identities and empty quantified
+sources may remove irrelevant dependencies only after the original strict
+expression evaluator has checked for errors. Reduced literals acquire no source
+origin; an unused observation cannot satisfy a provenance requirement.
+
+Session checkpoints use `soteria.session.v5` because canonical tracked recipes and
+alignment semantics changed. Earlier checkpoint versions are explicitly rejected;
+their saved state is not silently accepted as equivalent. Hosts must use the
+matching older implementation to inspect them, or start a fresh session and submit
+revalidated evidence through the public APIs. New graph recipes survive ordinary
+checkpoint/replay with their exact results and sources.

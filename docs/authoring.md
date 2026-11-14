@@ -24,11 +24,11 @@ are `int`, `bool`, `str`, `None`, `list[T]`, and names from a host-supplied type
 
 ```python
 parsed = parse_plan(
-    '''def run(items: list[Item]) -> list[bool]:
+    """def run(items: list[Item]) -> list[bool]:
     approvals = foreach("audit.one", items,
         args={"item": item, "occurrence": index}, max_items=3)
     return approvals
-''',
+""",
     plan_id="audit.all",
     tools={inspect_tool.id: inspect_tool},
     plans={item_plan.id: item_plan},
@@ -95,3 +95,22 @@ conservative wildcards. Value equality alone does not establish causal provenanc
 before the value can advance execution. Invalid outputs have no external effects
 and cannot establish plan completion. A decision establishes only its explicitly
 validated conditions, not the truth of its accompanying explanation.
+
+
+A write can invalidate a previously read local even on the planned path. Declare
+read/write resource groups accurately and read again before using invalidated
+evidence. The verifier models this ordering, including updates on the writing
+transition; unrelated resources remain usable. Guidance recipes use the same
+freshness resolver as authorization.
+
+For reusable read-only procedures, opt into `Soteria(modular_verification=True)`.
+Certificates cover arbitrary inputs satisfying the child precondition; unsupported
+composition contexts retain body inlining. Use
+`Soteria(reachability_scope="parameterized_inputs")` to require state inhabitation
+across valid inputs, or `"concrete_session"` to require it for the current bindings.
+A task-specific branch can correctly be absent in the latter scope. See
+[verification scope and fallback behavior](semantics.md).
+
+Custom verifier runners must support concurrent calls, or be installed through
+`VerificationService(max_workers=1)`. A runner with mutable trusted settings
+should implement `cache_key()` returning their immutable JSON-shaped identity.

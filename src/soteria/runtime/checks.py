@@ -2,18 +2,73 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from enum import Enum
+from threading import RLock
+from types import MappingProxyType
 
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase, trace_schema
 from soteria.interfaces.tools import ToolDefinition
-from soteria.language.expressions import Evaluation, evaluate
+from soteria.language.expressions import (
+    Evaluation,
+    Field,
+    Literal,
+    Quantifier,
+    Record,
+    Variable,
+    evaluate,
+)
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap
 from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome
 from soteria.runtime.provenance_checks import check_argument_sources
-from soteria.runtime.trace import TraceError, trace_bindings
+from soteria.runtime.trace import TraceError, TraceIndex, trace_bindings
+
+_programs = OrderedDict()
+_program_lock = RLock()
+
+
+def _dependencies(expr):
+    """Exact log reads where visible; whole-log references conservatively use '*'."""
+    if isinstance(expr, Literal):
+        return frozenset()
+    if isinstance(expr, Variable):
+        return (
+            frozenset({(expr.name, "*")}) if expr.name in ("attempts", "results") else frozenset()
+        )
+    if isinstance(expr, Field):
+        if isinstance(expr.record, Variable) and expr.record.name in ("attempts", "results"):
+            return frozenset({(expr.record.name, expr.name)})
+        return _dependencies(expr.record)
+    if isinstance(expr, Quantifier):
+        return _dependencies(expr.source) | _dependencies(expr.predicate)
+    children = (child for _, child in expr.fields) if isinstance(expr, Record) else expr.operands
+    return frozenset().union(*(_dependencies(child) for child in children))
+
+
+def _program(snapshot, task_type):
+    key = snapshot.fingerprint, task_type
+    with _program_lock:
+        if key in _programs:
+            _programs.move_to_end(key)
+            return _programs[key]
+    task = snapshot.task(task_type)
+    policies = snapshot.applicable_policies(task_type)
+    tools = MappingProxyType({tool.id: tool for tool in snapshot.tools})
+    schema = MappingProxyType(trace_schema(tools, task.context))
+    dependencies = {
+        spec.id: _dependencies(spec.formula)
+        for policy in policies
+        for spec in policy.specifications
+    }
+    program = task, policies, tools, schema, dependencies
+    with _program_lock:
+        _programs[key] = program
+        while len(_programs) > 128:
+            _programs.popitem(last=False)
+    return program
 
 
 class CheckStatus(str, Enum):
@@ -103,10 +158,9 @@ def check_policies(
         raise TypeError("Unknown checking phase")
     if pending is not None and phase != CheckPhase.BEFORE_CALL:
         raise ValueError("Only a before-call check may include a tentative attempt")
-    task = snapshot.task(task_type)
-    policies = snapshot.applicable_policies(task_type)
-    tools = {tool.id: tool for tool in snapshot.tools}
-    schema = trace_schema(tools, task.context)
+    task, policies, tools, schema, _ = _program(snapshot, task_type)
+    if not any(phase in spec.phases for policy in policies for spec in policy.specifications):
+        return _policy_results(policies, tools, events, phase, pending, "", lambda spec: None)
     error = ""
     bindings = None
     if not conforms(context, task.context):
@@ -116,6 +170,18 @@ def check_policies(
             bindings = trace_bindings(tools, context, events, pending)
         except TraceError as exc:
             error = str(exc)
+    return _policy_results(
+        policies,
+        tools,
+        events,
+        phase,
+        pending,
+        error,
+        lambda spec: evaluate(spec.formula, bindings, schema),
+    )
+
+
+def _policy_results(policies, tools, events, phase, pending, error, evaluation):
     checks = []
     for policy in policies:
         if not policy.specifications:
@@ -139,10 +205,106 @@ def check_policies(
             else:
                 result = _result(
                     spec.id,
-                    evaluate(spec.formula, bindings, schema),
+                    evaluation(spec),
                     spec.message or policy.rule,
                 )
                 if result.status == CheckStatus.SATISFIED and spec.argument_sources:
                     result = check_argument_sources(spec, tools, events, pending)
                 checks.append(result)
     return tuple(checks)
+
+
+class PolicyChecker:
+    """Session-local validated trace and conservative formula-result reuse.
+
+    Append actual outcomes, never proposed calls. Instances belong to one pinned
+    snapshot/task/context and are synchronized by their owning session. Arbitrary
+    history prefixes use ``check``; the session can use ``check_current`` without
+    rescanning an already validated prefix. Source-origin obligations always run
+    at their historical authorization cutoffs, independently of formula caching.
+    """
+
+    def __init__(self, snapshot, task_type, context):
+        from soteria.language.values import freeze
+
+        self.task, self.policies, self.tools, self.schema, self.dependencies = _program(
+            snapshot, task_type
+        )
+        self.context = freeze(context)
+        self._context_error = (
+            ""
+            if conforms(self.context, self.task.context)
+            else "Task context does not match its schema"
+        )
+        self._reset()
+
+    def _reset(self):
+        self.index = TraceIndex(self.tools, self.context)
+        self.events = []
+        self.error = self._context_error
+        self._evaluations = {}
+
+    def append(self, event):
+        self.events.append(event)
+        if not self.error:
+            try:
+                self.index.append(event)
+            except TraceError as exc:
+                # Invalid successful outcomes remain visible as errors forever in
+                # this prefix; no subsequent witness can erase the bad event.
+                self.error = str(exc)
+
+    def check(self, events, phase, *, pending=None):
+        events = tuple(events)
+        if len(events) < len(self.events) or any(
+            actual is not prior for actual, prior in zip(events, self.events)
+        ):
+            self._reset()
+        for event in events[len(self.events) :]:
+            self.append(event)
+        return self.check_current(phase, pending=pending)
+
+    def _signature(self, spec, pending):
+        values = []
+        for kind, tool in sorted(self.dependencies[spec.id]):
+            logs = getattr(self.index, kind)
+            values.append(
+                tuple((name, len(logs[name])) for name in sorted(logs))
+                if tool == "*"
+                else len(logs[tool])
+            )
+            if kind == "attempts" and pending is not None and tool in ("*", pending.tool):
+                values.append((pending, self.index.last_index + 1))
+        return tuple(values)
+
+    def check_current(self, phase, *, pending=None):
+        if not isinstance(phase, CheckPhase):
+            raise TypeError("Unknown checking phase")
+        if pending is not None and phase != CheckPhase.BEFORE_CALL:
+            raise ValueError("Only a before-call check may include a tentative attempt")
+        if not any(
+            phase in spec.phases for policy in self.policies for spec in policy.specifications
+        ):
+            return _policy_results(
+                self.policies, self.tools, self.events, phase, pending, "", lambda spec: None
+            )
+        error = self.error
+        bindings = None
+        if not error:
+            try:
+                bindings = self.index.bindings(pending)
+            except TraceError as exc:
+                error = str(exc)
+
+        def evaluation(spec):
+            signature = self._signature(spec, pending)
+            cached = self._evaluations.get(spec.id)
+            if cached is not None and cached[0] == signature:
+                return cached[1]
+            value = evaluate(spec.formula, bindings, self.schema)
+            self._evaluations[spec.id] = signature, value
+            return value
+
+        return _policy_results(
+            self.policies, self.tools, self.events, phase, pending, error, evaluation
+        )

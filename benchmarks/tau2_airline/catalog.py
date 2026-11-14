@@ -3,6 +3,8 @@
 from soteria import Effects, Primitive, RecordType, SequenceType, ToolContract, ToolDefinition
 from soteria.authoring import parse_expression
 
+from .itineraries import search_structure
+
 S, N, B = Primitive.STRING, Primitive.INT, Primitive.BOOL
 
 
@@ -12,6 +14,16 @@ def record(**fields):
 
 FLIGHT = record(flight_number=S, date=S)
 FLIGHTS = SequenceType(FLIGHT)
+OBSERVED_SEGMENT = record(position=N, flight_number=S, date=S, origin=S, destination=S)
+ITINERARY = record(
+    origin=S,
+    destination=S,
+    start_day=N,
+    end_day=N,
+    flights=FLIGHTS,
+    segments=SequenceType(OBSERVED_SEGMENT),
+)
+ITINERARIES = SequenceType(ITINERARY)
 PASSENGER = record(first_name=S, last_name=S, dob=S)
 PASSENGERS = SequenceType(PASSENGER)
 PAYMENT = record(payment_id=S, amount=N)
@@ -28,6 +40,7 @@ RESERVATION = record(
     flight_type=S,
     cabin=S,
     flights=FLIGHTS,
+    itineraries=ITINERARIES,
     passengers=PASSENGERS,
     created_at=S,
     total_baggages=N,
@@ -35,8 +48,7 @@ RESERVATION = record(
     insurance=S,
     status=S,
 )
-ROUTE = record(origin=S, destination=S)
-SEARCH = record(routes=SequenceType(ROUTE), flights=FLIGHTS)
+SEARCH = record(itineraries=ITINERARIES)
 AIRPORTS = SequenceType(record(iata=S, city=S))
 
 
@@ -67,14 +79,14 @@ TOOL_LIST = (
         record(origin=S, destination=S, date=S),
         SEARCH,
         "args.origin != args.destination",
-        "all(r.origin == args.origin and r.destination == args.destination for r in result.routes)",
+        search_structure(),
     ),
     define(
         "search_onestop_flight",
         record(origin=S, destination=S, date=S),
         SEARCH,
         "args.origin != args.destination",
-        "all(r.origin == args.origin and r.destination == args.destination for r in result.routes)",
+        search_structure(),
     ),
     define("get_flight_status", FLIGHT, S, ensures="result != ''"),
     define(
@@ -117,6 +129,7 @@ TOOL_LIST = (
                 "destination",
                 "flight_type",
                 "cabin",
+                "flights",
                 "total_baggages",
                 "nonfree_baggages",
                 "insurance",
@@ -145,7 +158,7 @@ TOOL_LIST = (
         record(reservation_id=S, cabin=S, flights=FLIGHTS, payment_id=S),
         RESERVATION,
         "len(args.flights) >= 1 and " + CABIN,
-        LOOKUP_POST + " and result.cabin == args.cabin",
+        LOOKUP_POST + " and result.cabin == args.cabin and result.flights == args.flights",
         writes=True,
     ),
     define(
@@ -174,5 +187,5 @@ WRITES = frozenset(name for name, tool in TOOLS.items() if tool.effects.writes)
 
 
 class AirlineCatalog:
-    namespace, version, types = "tau2.airline.tools", "1", ()
+    namespace, version, types = "tau2.airline.tools", "2", ()
     tools = TOOL_LIST

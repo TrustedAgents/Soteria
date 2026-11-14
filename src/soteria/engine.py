@@ -29,6 +29,8 @@ class Soteria:
         proof_cache_size: int = 128,
         expansion_limit: int = 4096,
         historical_checker=None,
+        modular_verification: bool = False,
+        reachability_scope: str | None = None,
     ):
         if type(frontier_limit) is not int or frontier_limit < 1:
             raise ValueError("Frontier limit must be a positive integer")
@@ -36,7 +38,12 @@ class Soteria:
             tools=tools, plans=plans, policies=policies, task_types=task_types
         )
         self._verification = VerificationService(
-            self._snapshot, dafny, cache_size=proof_cache_size, expansion_limit=expansion_limit
+            self._snapshot,
+            dafny,
+            cache_size=proof_cache_size,
+            expansion_limit=expansion_limit,
+            modular=modular_verification,
+            reachability_scope=reachability_scope,
         )
         self._executor = None if executor is None else MediatedExecutor(self._snapshot, executor)
         self._frontier_limit = frontier_limit

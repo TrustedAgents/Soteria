@@ -31,10 +31,17 @@ def conjunction(parts: tuple[str, ...] | list[str]) -> str:
     return " && ".join(f"({part})" for part in meaningful) or "true"
 
 
+def implies(condition, consequence):
+    if condition == "true" or consequence == "true":
+        return consequence
+    return f"({condition}) ==> ({consequence})"
+
+
 @dataclass(frozen=True, slots=True)
 class EncodedExpression:
     text: str
     defined: str = "true"
+    available: str = "true"
 
 
 class ExpressionEncoder:
@@ -148,10 +155,12 @@ class ExpressionEncoder:
         names: Mapping[str, str],
         *,
         sequence_lengths: Mapping[Expr, int] | None = None,
+        availability: Mapping[str, str] | None = None,
     ) -> EncodedExpression:
         try:
             infer_type(expr, schema)
             self._terms = 0
+            self._availability = availability or {}
             return self._encode(expr, schema, names, sequence_lengths or {})
         except (TypeError, KeyError) as exc:
             raise TranslationError(str(exc)) from exc
@@ -163,11 +172,15 @@ class ExpressionEncoder:
         if isinstance(expr, Literal):
             return EncodedExpression(self.value(expr.value, expr.type))
         if isinstance(expr, Variable):
-            return EncodedExpression(names[expr.name])
+            return EncodedExpression(
+                names[expr.name], available=self._availability.get(expr.name, "true")
+            )
         if isinstance(expr, Field):
             record = self._encode(expr.record, schema, names, lengths)
             return EncodedExpression(
-                self.field(record.text, infer_type(expr.record, schema), expr.name), record.defined
+                self.field(record.text, infer_type(expr.record, schema), expr.name),
+                record.defined,
+                record.available,
             )
         if isinstance(expr, Record):
             fields = {
@@ -178,6 +191,7 @@ class ExpressionEncoder:
                     infer_type(expr, schema), {name: value.text for name, value in fields.items()}
                 ),
                 conjunction([value.defined for value in fields.values()]),
+                conjunction([value.available for value in fields.values()]),
             )
         if isinstance(expr, Quantifier):
             source = self._encode(expr.source, schema, names, lengths)
@@ -209,11 +223,25 @@ class ExpressionEncoder:
                 defined = conjunction(
                     [
                         source.defined,
-                        f"|{source.text}| == {size}",
-                        *(part.defined for part in predicates),
+                        implies(source.available, f"|{source.text}| == {size}"),
+                        implies(
+                            source.available, conjunction([part.defined for part in predicates])
+                        ),
                     ]
                 )
-                return EncodedExpression(text, defined)
+                available = conjunction([part.available for part in predicates])
+                if expr.kind != QuantifierKind.COUNT and available != "true":
+                    decisive = (
+                        " || ".join(
+                            f"(({part.available}) && ({'!' if universal else ''}({part.text})))"
+                            for part in predicates
+                        )
+                        or "false"
+                    )
+                    available = f"({available}) || ({decisive})"
+                if source.available != "true":
+                    text = f"(if {source.available} then ({text}) else {self.default(infer_type(expr, schema))})"
+                return EncodedExpression(text, defined, conjunction([source.available, available]))
             index = f"q{self._counter}"
             self._counter += 1
             predicate = self._encode(
@@ -232,11 +260,20 @@ class ExpressionEncoder:
                 if predicate.defined == "true"
                 else f"(forall {binder} :: ({bounds}) ==> ({predicate.defined}))"
             )
+            predicate_available = (
+                "true"
+                if predicate.available == "true"
+                else f"(forall {binder} :: ({bounds}) ==> ({predicate.available}))"
+            )
             if expr.kind == QuantifierKind.COUNT:
                 self._counts = True
+                text = f"CountTrue(seq(|{source.text}|, ({index}: int) requires {bounds} => ({predicate.text})))"
+                if source.available != "true":
+                    text = f"(if {source.available} then ({text}) else 0)"
                 return EncodedExpression(
-                    f"CountTrue(seq(|{source.text}|, ({index}: int) requires {bounds} => ({predicate.text})))",
-                    conjunction([source.defined, predicate_defined]),
+                    text,
+                    conjunction([source.defined, implies(source.available, predicate_defined)]),
+                    conjunction([source.available, predicate_available]),
                 )
             if expr.variable not in dependencies(expr.predicate):
                 relation = "==>" if universal else "&&"
@@ -245,14 +282,29 @@ class ExpressionEncoder:
             defined = conjunction(
                 [
                     source.defined,
-                    predicate_defined,
+                    implies(source.available, predicate_defined),
                 ]
             )
-            return EncodedExpression(text, defined)
+            decisive = f"(exists {binder} :: ({bounds}) && ({predicate.available}) && ({'!' if universal else ''}({predicate.text})))"
+            if source.available != "true":
+                text = f"(if {source.available} then ({text}) else {self.default(infer_type(expr, schema))})"
+            return EncodedExpression(
+                text,
+                defined,
+                conjunction(
+                    [
+                        source.available,
+                        "true"
+                        if predicate_available == "true"
+                        else f"({predicate_available}) || ({decisive})",
+                    ]
+                ),
+            )
         if not isinstance(expr, Operation):
             raise TranslationError(f"Unsupported expression: {type(expr).__name__}")
         operands = tuple(self._encode(part, schema, names, lengths) for part in expr.operands)
         defined = [part.defined for part in operands]
+        available = conjunction([part.available for part in operands])
         a = operands[0].text
         op = expr.operator
         if op == Operator.NOT:
@@ -264,8 +316,15 @@ class ExpressionEncoder:
         else:
             b = operands[1].text
             if op == Operator.AT:
-                defined.append(f"0 <= ({b}) < |{a}|")
-                text = f"({a})[{b}]"
+                defined.append(implies(available, f"0 <= ({b}) < |{a}|"))
+                # Unknown operands are not evaluated by the concrete operator.
+                # Keep their symbolic placeholder total even when an enclosing
+                # three-valued Boolean expression has a known result.
+                text = (
+                    f"({a})[{b}]"
+                    if available == "true"
+                    else f"(if 0 <= ({b}) < |{a}| then ({a})[{b}] else {self.default(infer_type(expr, schema))})"
+                )
             else:
                 symbol = {
                     Operator.AND: "&&",
@@ -282,4 +341,9 @@ class ExpressionEncoder:
                     Operator.CONCAT: "+",
                 }[op]
                 text = f"({a}) {symbol} ({b})"
-        return EncodedExpression(text, conjunction(defined))
+                if op in (Operator.AND, Operator.OR) and available != "true":
+                    decisive = "!" if op == Operator.AND else ""
+                    available = f"({available}) || " + " || ".join(
+                        f"(({part.available}) && ({decisive}({part.text})))" for part in operands
+                    )
+        return EncodedExpression(text, conjunction(defined), available)

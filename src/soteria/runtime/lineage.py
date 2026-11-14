@@ -17,26 +17,51 @@ class Origin:
 
 
 def argument_origins(recipe, path):
-    sources = dict(recipe.sources)
-
-    def visit(expr, projection=(), transforms=()):
+    sources, computations = dict(recipe.sources), dict(recipe.computations)
+    root = recipe.expression, tuple(path)
+    memo, expanded = {}, {}
+    pending = [(root, False)]
+    while pending:
+        key, ready = pending.pop()
+        if key in memo:
+            continue
+        expr, projection = key
+        if ready:
+            children, transformation = expanded.pop(key)
+            origins = tuple(
+                dict.fromkeys(
+                    Origin(origin.source, (transformation,) + origin.transformations)
+                    if transformation is not None
+                    else origin
+                    for child in children
+                    for origin in memo[child]
+                )
+            )
+            memo[key] = origins
+            continue
         if isinstance(expr, Literal):
-            return ()
+            memo[key] = ()
+            continue
         if isinstance(expr, Variable):
-            source = sources[expr.name]
-            return (Origin(ResultReference(source.call_id, source.path + projection), transforms),)
-        if isinstance(expr, Field):
-            return visit(expr.record, (expr.name,) + projection, transforms)
-        if isinstance(expr, Record):
+            if expr.name in sources:
+                source = sources[expr.name]
+                memo[key] = (Origin(ResultReference(source.call_id, source.path + projection)),)
+                continue
+            children = ((computations[expr.name], projection),)
+            transformation = None
+        elif isinstance(expr, Field):
+            children = ((expr.record, (expr.name,) + projection),)
+            transformation = None
+        elif isinstance(expr, Record):
             if projection:
                 field, *rest = projection
                 if field not in dict(expr.fields):
                     raise UnsupportedLineage("Argument projection is not a declared record field")
-                return visit(dict(expr.fields)[field], tuple(rest), transforms)
-            return tuple(
-                origin for _, value in expr.fields for origin in visit(value, (), transforms)
-            )
-        if isinstance(expr, Operation):
+                children = ((dict(expr.fields)[field], tuple(rest)),)
+            else:
+                children = tuple((value, ()) for _, value in expr.fields)
+            transformation = None
+        elif isinstance(expr, Operation):
             op = expr.operator
             if op == Operator.AT:
                 index = expr.operands[1]
@@ -46,14 +71,16 @@ def argument_origins(recipe, path):
                     or index.value < 0
                 ):
                     raise UnsupportedLineage("Dynamic index lineage is not supported")
-                return visit(expr.operands[0], (index.value,) + projection, transforms)
-            if op in (Operator.SINGLETON, Operator.CONCAT) or projection:
+                children = ((expr.operands[0], (index.value,) + projection),)
+                transformation = None
+            elif op in (Operator.SINGLETON, Operator.CONCAT) or projection:
                 raise UnsupportedLineage("Constructed sequence lineage is not supported")
-            return tuple(
-                origin
-                for operand in expr.operands
-                for origin in visit(operand, (), transforms + (op,))
-            )
-        raise UnsupportedLineage("Quantified lineage is not supported")
-
-    return visit(recipe.expression, tuple(path))
+            else:
+                children = tuple((value, ()) for value in expr.operands)
+                transformation = op
+        else:
+            raise UnsupportedLineage("Quantified lineage is not supported")
+        expanded[key] = children, transformation
+        pending.append((key, True))
+        pending.extend((child, False) for child in children if child not in memo)
+    return memo[root]

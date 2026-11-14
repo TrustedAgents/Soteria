@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from soteria.language.types import Primitive, RecordType, SequenceType, Type, conforms, require_type
-from soteria.language.values import Value, freeze, value_equal
+from soteria.language.values import FrozenMap, Value, freeze, value_equal
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +218,56 @@ class Evaluation:
         raise TypeError("Inspect Evaluation.known, .is_true, .missing, or .error explicitly")
 
 
+def _canonical_value(value: Value) -> bool:
+    """Exclude subclasses with mutable or overridden access from identity reuse."""
+    if value is None or type(value) in (bool, int, str):
+        return True
+    if type(value) is tuple:
+        return all(_canonical_value(item) for item in value)
+    if type(value) is FrozenMap:
+        return all(_canonical_value(item) for _, item in value.entries)
+    return False
+
+
+def _canonical_type(typ: Type) -> bool:
+    if type(typ) is Primitive:
+        return True
+    if type(typ) is SequenceType:
+        return _canonical_type(typ.element)
+    if type(typ) is RecordType:
+        return all(_canonical_type(field) for _, field in typ.fields)
+    return False
+
+
+class _ConformanceMemo:
+    """Bound successful immutable-record checks to one expression evaluation.
+
+    Strong references prevent identity reuse. At capacity, uncached checks keep
+    their ordinary semantics; no predicate evaluation or input freezing is skipped.
+    """
+
+    __slots__ = ("_validated", "limit")
+
+    def __init__(self, limit: int = 4096):
+        self.limit = limit
+        self._validated: dict[tuple[int, int], tuple[Value, Type]] = {}
+
+    def conforms(self, value: Value, typ: Type) -> bool:
+        key = (id(value), id(typ))
+        if type(value) is FrozenMap and key in self._validated:
+            return True
+        valid = conforms(value, typ)
+        if (
+            valid
+            and type(value) is FrozenMap
+            and len(self._validated) < self.limit
+            and _canonical_type(typ)
+            and _canonical_value(value)
+        ):
+            self._validated[key] = (value, typ)
+        return valid
+
+
 def evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Type]) -> Evaluation:
     """Evaluate a typed expression; missing values and errors never become approval.
 
@@ -227,26 +277,41 @@ def evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Typ
     """
     try:
         infer_type(expr, schema)
-        return _evaluate(expr, bindings, schema)
+        return _evaluate(expr, bindings, schema, _ConformanceMemo())
     except (TypeError, ValueError, KeyError, IndexError) as exc:
         return Evaluation(error=str(exc))
 
 
-def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Type]) -> Evaluation:
+def _evaluate(
+    expr: Expr,
+    bindings: Mapping[str, Value],
+    schema: Mapping[str, Type],
+    memo: _ConformanceMemo | None = None,
+) -> Evaluation:
+    """Evaluate recursively; omitting the memo retains the uncached reference path."""
     if isinstance(expr, Literal):
         return Evaluation(value=expr.value)
     if isinstance(expr, Variable):
         if expr.name not in bindings:
             return Evaluation(missing=frozenset((expr.name,)))
-        value = freeze(bindings[expr.name])
-        if not conforms(value, schema[expr.name]):
+        supplied = bindings[expr.name]
+        value = freeze(supplied)
+        typ = schema[expr.name]
+        valid = (
+            memo.conforms(value, typ)
+            if memo is not None and type(supplied) is FrozenMap
+            else conforms(value, typ)
+        )
+        if not valid:
             raise TypeError(f"Binding does not conform to declared type: {expr.name}")
         return Evaluation(value=value)
     if isinstance(expr, Field):
-        record = _evaluate(expr.record, bindings, schema)
+        record = _evaluate(expr.record, bindings, schema, memo)
         return Evaluation(value=record.value[expr.name]) if record.known else record
     if isinstance(expr, Record):
-        fields = tuple((name, _evaluate(value, bindings, schema)) for name, value in expr.fields)
+        fields = tuple(
+            (name, _evaluate(value, bindings, schema, memo)) for name, value in expr.fields
+        )
         missing = frozenset().union(*(result.missing for _, result in fields))
         return (
             Evaluation(missing=missing)
@@ -254,13 +319,13 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
             else Evaluation(value=freeze({name: result.value for name, result in fields}))
         )
     if isinstance(expr, Quantifier):
-        source = _evaluate(expr.source, bindings, schema)
+        source = _evaluate(expr.source, bindings, schema, memo)
         if not source.known:
             return source
         source_type = infer_type(expr.source, schema)
         predicate_schema = {**schema, expr.variable: source_type.element}
         results = tuple(
-            _evaluate(expr.predicate, {**bindings, expr.variable: item}, predicate_schema)
+            _evaluate(expr.predicate, {**bindings, expr.variable: item}, predicate_schema, memo)
             for item in source.value
         )
         if expr.kind == QuantifierKind.COUNT:
@@ -276,7 +341,7 @@ def _evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Ty
         missing = frozenset().union(*(result.missing for result in results))
         return Evaluation(missing=missing) if missing else Evaluation(value=not decisive)
 
-    results = tuple(_evaluate(operand, bindings, schema) for operand in expr.operands)
+    results = tuple(_evaluate(operand, bindings, schema, memo) for operand in expr.operands)
     missing = frozenset().union(*(result.missing for result in results))
     op = expr.operator
     if op == Operator.AND and any(result.known and result.value is False for result in results):

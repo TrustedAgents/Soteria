@@ -64,12 +64,12 @@ def test_search_contract_rejects_wrong_route_and_keeps_flight_dates():
     )
     value = [
         [
-            {"flight_number": "A", "origin": "SFO", "destination": "DEN"},
-            {"flight_number": "B", "origin": "DEN", "destination": "JFK"},
+            {"flight_number": "A", "date": "2024-05-16", "origin": "SFO", "destination": "DEN"},
+            {"flight_number": "B", "date": "2024-05-17", "origin": "DEN", "destination": "JFK"},
         ]
     ]
     observed = result("search_onestop_flight", args, value)
-    assert observed["flights"][1]["date"] == "2024-05-16"
+    assert observed["itineraries"][0]["flights"][1]["date"] == "2024-05-17"
     value[0][-1]["destination"] = "BOS"
     invalid = result("search_onestop_flight", args, value)
     assert any(
@@ -86,3 +86,81 @@ def test_schema_does_not_coerce_bool_to_money_or_drop_extra_arguments():
             arguments("send_certificate", values)
     args = arguments("send_certificate", {"user_id": "U", "amount": 0})
     assert check_precondition(TOOLS["send_certificate"], args).blocks
+
+
+@pytest.mark.parametrize(
+    "segments",
+    [
+        [],
+        [
+            {"flight_number": "A", "origin": "SFO", "destination": "DEN"},
+            {"flight_number": "B", "date": "2024-05-16", "origin": "DEN", "destination": "JFK"},
+        ],
+        [
+            {"flight_number": "A", "date": "2024-05-16", "origin": "SFO", "destination": "DEN"},
+            {"flight_number": "B", "date": "2024-05-16", "origin": "LAX", "destination": "JFK"},
+        ],
+        [
+            {"flight_number": "A", "date": "2024-05-16", "origin": "SFO", "destination": "DEN"},
+            {"flight_number": "A", "date": "2024-05-16", "origin": "DEN", "destination": "JFK"},
+        ],
+    ],
+)
+def test_normalization_does_not_invent_missing_dates_or_connect_disconnected_segments(segments):
+    args = arguments(
+        "search_onestop_flight", {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"}
+    )
+    with pytest.raises((ValueError, KeyError)):
+        result("search_onestop_flight", args, [segments])
+
+
+def test_normalization_preserves_alternative_itinerary_boundaries():
+    from test_tau2_airline_policies import ALTERNATIVE, CONNECTING
+
+    args = arguments(
+        "search_onestop_flight", {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"}
+    )
+    value = result("search_onestop_flight", args, [CONNECTING, ALTERNATIVE])
+    assert len(value["itineraries"]) == 2
+    assert value["itineraries"][0]["segments"][1]["origin"] == "DEN"
+    assert value["itineraries"][0]["flights"][1]["date"] == "2024-05-17"
+
+
+@pytest.mark.parametrize("tool", ["book_reservation", "update_reservation_flights"])
+def test_write_result_contract_rejects_a_different_actual_flight_list(tool):
+    from test_tau2_airline_policies import RESERVATION, fixture
+
+    from soteria.language.values import freeze
+
+    _, request = fixture(tool)
+    value = freeze({**RESERVATION, "flights": [{"flight_number": "OTHER", "date": "2024-05-16"}]})
+    checks = check_outcome(
+        TOOLS[tool], request.arguments, ToolOutcome(OutcomeStatus.SUCCESS, value)
+    )
+    assert any(check.blocks for check in checks)
+
+
+def test_search_contract_rejects_forged_projection_and_route_metadata():
+    from copy import deepcopy
+
+    from test_tau2_airline_policies import CONNECTING
+
+    from soteria.language.values import freeze, thaw
+
+    args = arguments(
+        "search_onestop_flight", {"origin": "SFO", "destination": "JFK", "date": "2024-05-16"}
+    )
+    valid = thaw(result("search_onestop_flight", args, [CONNECTING]))
+    for field, value in (
+        ("flights", [{"flight_number": "OTHER", "date": "2024-05-16"}]),
+        ("origin", "PHL"),
+        ("destination", "LGA"),
+    ):
+        invalid = deepcopy(valid)
+        invalid["itineraries"][0][field] = value
+        checks = check_outcome(
+            TOOLS["search_onestop_flight"],
+            args,
+            ToolOutcome(OutcomeStatus.SUCCESS, freeze(invalid)),
+        )
+        assert any(check.blocks for check in checks)

@@ -1,19 +1,22 @@
 """Issue proof artifacts and validate their exact premises at admission."""
 
 from collections import OrderedDict
-from dataclasses import dataclass
-from threading import RLock
+from concurrent.futures import Future
+from dataclasses import dataclass, replace
+from threading import BoundedSemaphore, RLock
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.language.cache import CompilationCache
+from soteria.language.compilation import CompilationError
 from soteria.language.plans import PlanDefinition
 from soteria.language.validation import PlanValidationError
-from soteria.language.values import freeze
+from soteria.language.values import fingerprint, freeze
 from soteria.verification.dafny.expressions import TranslationError
 from soteria.verification.dafny.plans import generate_plan, verification_premises
 from soteria.verification.dafny.runner import DafnyRunner
+from soteria.verification.reachability import ReachabilityStatus, analyze_reachability
 from soteria.verification.reports import (
     Obligation,
     ObligationResult,
@@ -21,6 +24,7 @@ from soteria.verification.reports import (
     VerificationProgram,
     VerificationReport,
 )
+from soteria.verification.summaries import SUMMARY_VERSION, SummaryCache, generate_with_summaries
 
 
 class AdmissionError(ValueError):
@@ -41,6 +45,10 @@ class VerificationService:
     from another process requires reverification, even if its content hashes match.
     A host may explicitly trust a different runner implementation when constructing
     this service; model-supplied plan text cannot select a runner.
+
+    Custom runners must support concurrent calls (or set ``max_workers=1``).
+    Mutable trusted runner settings must be exposed by a ``cache_key()`` method;
+    the built-in runner's executable and timeout are included automatically.
     """
 
     def __init__(
@@ -50,47 +58,195 @@ class VerificationService:
         *,
         cache_size: int = 128,
         expansion_limit: int = 4096,
+        max_workers: int = 4,
+        modular: bool = False,
+        reachability_scope: str | None = None,
     ):
         if type(cache_size) is not int or cache_size < 0:
             raise ValueError("Cache size must be a nonnegative integer")
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("Worker limit must be a positive integer")
+        if type(modular) is not bool:
+            raise TypeError("Modular verification must be a boolean")
+        if reachability_scope not in (None, "concrete_session", "parameterized_inputs"):
+            raise ValueError("Unknown reachability scope")
         self.snapshot = snapshot
         self.runner = runner or DafnyRunner()
         self.cache_size, self.expansion_limit = cache_size, expansion_limit
+        self.modular = modular
+        self.reachability_scope = reachability_scope
+        self._summaries = SummaryCache(snapshot, self.runner, size=cache_size)
         self._cache: OrderedDict[str, PlanArtifact] = OrderedDict()
+        self._programs: OrderedDict[str, VerificationProgram] = OrderedDict()
+        self._inflight: dict[str, Future] = {}
+        self._workers = BoundedSemaphore(max_workers)
         self._issued: WeakValueDictionary[str, PlanArtifact] = WeakValueDictionary()
         self._lock = RLock()
         self.compilation = CompilationCache(snapshot, size=cache_size)
 
     def verify(self, plan, task_type, bindings, context, history=()) -> PlanArtifact:
         bindings, context, history = freeze(bindings), freeze(context), tuple(history)
-        try:
-            program = generate_plan(
-                self.snapshot,
-                plan,
-                task_type,
-                bindings,
-                context,
-                history,
-                expansion_limit=self.expansion_limit,
-                compilation_cache=self.compilation,
+        # Key before generation: source maps, child definitions, exact historical
+        # evidence, and semantic versions are all included in these premises.
+        settings = self.runner.cache_key() if hasattr(self.runner, "cache_key") else None
+        limit = self.expansion_limit
+        key = fingerprint(
+            freeze(
+                {
+                    "premises": verification_premises(
+                        self.snapshot, plan, task_type, bindings, context, history
+                    ),
+                    "expansion_limit": limit,
+                    "compilation_state_limit": self.compilation.state_limit,
+                    "runner": id(self.runner),
+                    "runner_settings": settings,
+                    "modular": self.modular,
+                    "summary_version": SUMMARY_VERSION,
+                    "reachability_scope": self.reachability_scope,
+                }
             )
-        except (TranslationError, PlanValidationError) as exc:
-            return self._generation_failure(plan, task_type, bindings, context, history, exc)
-        key = program.fingerprint
+        )
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
-            report = self.runner.verify(program)
-            if report.program != program:
-                raise AdmissionError("Verifier returned a report for a different program")
-            artifact = self._issue(plan, report)
-            # Errors and timeouts can change on retry; cache only complete proofs.
-            if report.proved and self.cache_size:
-                self._cache[key] = artifact
-                while len(self._cache) > self.cache_size:
-                    self._cache.popitem(last=False)
+            future = self._inflight.get(key)
+            owner = future is None
+            if owner:
+                future = self._inflight[key] = Future()
+        if not owner:
+            return future.result()
+        try:
+            with self._workers:
+                artifact = self._verify(key, plan, task_type, bindings, context, history, limit)
+            with self._lock:
+                # Errors and timeouts can change on retry; cache only complete proofs.
+                if artifact.report.proved:
+                    self._remember(self._cache, key, artifact)
+            future.set_result(artifact)
             return artifact
+        except BaseException as exc:
+            # Cancellation and verifier exceptions must release every same-key waiter.
+            future.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                del self._inflight[key]
+
+    def _remember(self, cache, key, value):
+        if self.cache_size:
+            cache[key] = value
+            cache.move_to_end(key)
+            while len(cache) > self.cache_size:
+                cache.popitem(last=False)
+
+    def _verify(self, key, plan, task_type, bindings, context, history, limit):
+        with self._lock:
+            program = self._programs.get(key)
+            if program is not None:
+                self._programs.move_to_end(key)
+        if program is None:
+            try:
+                with self._lock:
+                    if self._summaries.runner is not self.runner:
+                        self._summaries = SummaryCache(
+                            self.snapshot, self.runner, size=self.cache_size
+                        )
+                generate = generate_with_summaries if self.modular else generate_plan
+                program = generate(
+                    self._summaries if self.modular else self.snapshot,
+                    plan,
+                    task_type,
+                    bindings,
+                    context,
+                    history,
+                    expansion_limit=limit,
+                    compilation_cache=self.compilation,
+                )
+            except CompilationError as exc:
+                return self._generation_failure(
+                    plan, task_type, bindings, context, history, TranslationError(str(exc))
+                )
+            except (TranslationError, PlanValidationError) as exc:
+                return self._generation_failure(plan, task_type, bindings, context, history, exc)
+            with self._lock:
+                self._remember(self._programs, key, program)
+        report = self.runner.verify(program)
+        if report.program != program:
+            raise AdmissionError("Verifier returned a report for a different program")
+        if self.reachability_scope is not None:
+            report = self._with_reachability(
+                report, plan, task_type, bindings, context, history, limit
+            )
+        return self._issue(plan, report)
+
+    def _with_reachability(self, report, plan, task_type, bindings, context, history, limit):
+        analysis = analyze_reachability(
+            self.snapshot,
+            plan,
+            task_type,
+            bindings,
+            context,
+            history,
+            scope=self.reachability_scope,
+            runner=self.runner,
+            expansion_limit=limit,
+        )
+        results, states = list(report.results), []
+        elapsed = report.elapsed_seconds
+        for state in analysis.states:
+            states.append(
+                {
+                    "state": state.state,
+                    "source": state.source,
+                    "status": state.status.value,
+                    "required": state.required,
+                    "existence": None
+                    if state.existence is None
+                    else state.existence.program.fingerprint,
+                    "absence": None if state.absence is None else state.absence.program.fingerprint,
+                }
+            )
+            elapsed += sum(
+                item.elapsed_seconds
+                for item in (state.existence, state.absence)
+                if item is not None
+            )
+            if state.required:
+                status = {
+                    ReachabilityStatus.REACHABLE: ProofStatus.PROVED,
+                    ReachabilityStatus.UNREACHABLE: ProofStatus.DISPROVED,
+                    ReachabilityStatus.UNKNOWN: ProofStatus.UNKNOWN,
+                    ReachabilityStatus.UNSUPPORTED: ProofStatus.UNSUPPORTED,
+                }[state.status]
+                message = f"{analysis.scope}: {state.status.value}"
+                if state.status == ReachabilityStatus.UNREACHABLE:
+                    message += "; the negation of the existential predicate was separately proved"
+                if state.diagnostics:
+                    message += "; " + state.diagnostics
+                obligation = Obligation(
+                    f"reachability:{state.state}",
+                    "state_reachability",
+                    state.state,
+                    analysis.scope,
+                    unsupported=state.diagnostics if status == ProofStatus.UNSUPPORTED else "",
+                )
+                results.append(ObligationResult(obligation, status, message))
+        program = replace(
+            report.program,
+            premises=analysis.premises,
+            obligations=tuple(item.obligation for item in results),
+            source_map=freeze(
+                {
+                    **report.program.source_map,
+                    "reachability": {
+                        "scope": analysis.scope,
+                        "states": states,
+                    },
+                }
+            ),
+        )
+        return replace(report, program=program, results=tuple(results), elapsed_seconds=elapsed)
 
     def validate(self, artifact, task_type, bindings, context, history=()) -> None:
         with self._lock:
@@ -104,6 +260,15 @@ class VerificationService:
         expected = verification_premises(
             self.snapshot, artifact.plan, task_type, bindings, context, history
         )
+        if self.reachability_scope is not None:
+            expected = freeze(
+                {
+                    **expected,
+                    "reachability_scope": self.reachability_scope,
+                    "reachability_model": "successful_contract_paths_v1",
+                    "reachability_expansion_limit": self.expansion_limit,
+                }
+            )
         if artifact.report.program.premises != expected:
             raise AdmissionError(
                 "Proof premises differ from current configuration, task, inputs, or history"

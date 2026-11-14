@@ -6,18 +6,23 @@ from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase
 from soteria.language.compilation import COMPILER_VERSION, CompilationError, compile_plan
 from soteria.language.encoding import LANGUAGE_VERSION
+from soteria.language.expressions import Record, dependencies
 from soteria.language.plan_encoding import plan_data
 from soteria.language.plans import ChoiceMode, Decide, PlanDefinition, State, Terminal, Transition
 from soteria.language.types import conforms
 from soteria.language.validation import validate_plan
 from soteria.language.values import fingerprint, freeze
-from soteria.runtime.checks import CheckStatus, check_outcome, check_policies, check_precondition
+from soteria.runtime.checks import CheckStatus, PolicyChecker, check_outcome, check_precondition
 from soteria.runtime.events import CallEvent, event_data
+from soteria.runtime.evidence import intersects
+from soteria.runtime.provenance_checks import check_argument_sources
 from soteria.verification.dafny.expressions import ExpressionEncoder, TranslationError
+from soteria.verification.dafny.lineage import DECLARATIONS as LINEAGE_DECLARATIONS
+from soteria.verification.dafny.lineage import LineageEncoder
 from soteria.verification.dafny.traces import TraceEncoder
 from soteria.verification.reports import Assumption, Obligation, VerificationProgram
 
-BACKEND_VERSION = "7"
+BACKEND_VERSION = "8"
 
 
 def verification_premises(snapshot, plan, task_type, bindings, context, history):
@@ -46,6 +51,9 @@ def generate_plan(
     *,
     expansion_limit: int = 4096,
     compilation_cache=None,
+    universal_inputs: bool = False,
+    summary_reads=None,
+    summary_outcomes=None,
 ) -> VerificationProgram:
     """Generate a proof for exact task inputs/history and every enabled plan path.
 
@@ -60,7 +68,7 @@ def generate_plan(
         freeze({} if context is None else context),
         tuple(history),
     )
-    if not conforms(bindings, plan.parameters):
+    if not universal_inputs and not conforms(bindings, plan.parameters):
         raise TranslationError("Plan bindings do not match its declared parameters")
     try:
         if (
@@ -78,11 +86,25 @@ def generate_plan(
             )
         )
         builder = _PlanEncoder(
-            snapshot, compiled.plan, task_type, bindings, context, history, expansion_limit
+            snapshot,
+            compiled.plan,
+            task_type,
+            bindings,
+            context,
+            history,
+            expansion_limit,
+            compiled.argument_snapshots,
+            universal_inputs=universal_inputs,
+            summary_reads=summary_reads,
+            summary_outcomes=summary_outcomes,
         )
         builder.premises = verification_premises(
             snapshot, plan, task_type, bindings, context, history
         )
+        if universal_inputs:
+            builder.premises = freeze(
+                {**dict(builder.premises), "verification_scope": "universal_contract"}
+            )
         program = builder.generate()
         return replace(
             program,
@@ -103,7 +125,21 @@ def generate_plan(
 
 
 class _PlanEncoder:
-    def __init__(self, snapshot, plan, task_type, bindings, context, history, limit):
+    def __init__(
+        self,
+        snapshot,
+        plan,
+        task_type,
+        bindings,
+        context,
+        history,
+        limit,
+        argument_snapshots=(),
+        *,
+        universal_inputs=False,
+        summary_reads=None,
+        summary_outcomes=None,
+    ):
         self.snapshot, self.plan, self.task_type = snapshot, plan, task_type
         self.tools = {tool.id: tool for tool in snapshot.tools}
         self.analysis = validate_plan(plan, self.tools)
@@ -129,7 +165,27 @@ class _PlanEncoder:
             for name, _ in plan.parameters.fields
         }
         self.names.update({name: f"local{i}" for i, (name, _) in enumerate(plan.variables.fields)})
+        self.availability = {
+            name: f"available{i}" for i, (name, _) in enumerate(plan.variables.fields)
+        }
+        self.dependencies = {
+            name: f"dependencies{i}" for i, (name, _) in enumerate(plan.variables.fields)
+        }
+        self.observations = {}
+        self.argument_snapshots = frozenset(argument_snapshots)
+        self.universal_inputs = universal_inputs
+        self.summary_reads = summary_reads or {}
+        self.summary_outcomes = summary_outcomes or {}
         self.policies = snapshot.applicable_policies(task_type)
+        self.lineage_specs = tuple(
+            spec
+            for policy in self.policies
+            for spec in policy.specifications
+            if spec.argument_sources
+        )
+        self.lineage = LineageEncoder(self) if self.lineage_specs else None
+        self.origin_checks = {spec.id: f"origin_ok{i}" for i, spec in enumerate(self.lineage_specs)}
+        self.unsupported_lineage = set()
         for policy in self.policies:
             if not policy.specifications:
                 self.obligation(
@@ -141,9 +197,6 @@ class _PlanEncoder:
                         "policy",
                         spec.id,
                         phase.value,
-                        unsupported="Argument derivation is runtime checked; Dafny lineage encoding is unsupported"
-                        if spec.argument_sources
-                        else "",
                     )
 
     def obligation(self, kind, subject, phase="", unsupported=""):
@@ -152,6 +205,8 @@ class _PlanEncoder:
             self.obligations[key] = Obligation(
                 f"o{len(self.obligations)}", kind, subject, phase, unsupported=unsupported
             )
+        elif unsupported:
+            self.obligations[key] = replace(self.obligations[key], unsupported=unsupported)
         return key
 
     def line(self, text):
@@ -164,8 +219,16 @@ class _PlanEncoder:
         self.obligations[key] = replace(item, lines=item.lines + (len(self.lines),))
 
     def expression(self, expr, schema, names, key, lengths=None):
-        encoded = self.encoder.encode(expr, schema, names, sequence_lengths=lengths)
+        encoded = self.encoder.encode(
+            expr,
+            schema,
+            names,
+            sequence_lengths=lengths,
+            availability=self.availability if names is self.names else None,
+        )
         self.assertion(encoded.defined, key)
+        if encoded.available != "true":
+            self.assertion(encoded.available, self.obligation("freshness", key[1], key[2]))
         return encoded.text
 
     def condition(self, expr, schema, names, key, lengths=None):
@@ -182,29 +245,59 @@ class _PlanEncoder:
                         self.obligation("policy", spec.id, phase.value),
                         self.trace.sequence_lengths,
                     )
+                    if spec.id in self.origin_checks:
+                        self.assertion(
+                            self.origin_checks[spec.id],
+                            self.obligation("policy", spec.id, phase.value),
+                        )
 
     def generate(self):
         e, plan = self.encoder, self.plan
-        self.line(
-            f"var plan_args: {e.type_name(plan.parameters)} := {e.value(self.bindings, plan.parameters)};"
-        )
+        if not self.universal_inputs:
+            self.line(
+                f"var plan_args: {e.type_name(plan.parameters)} := {e.value(self.bindings, plan.parameters)};"
+            )
         for name, typ in plan.variables.fields:
             # Structural definite assignment ensures defaults cannot supply evidence.
             self.line(f"var {self.names[name]}: {e.type_name(typ)} := {e.default(typ)};")
+            self.line(f"var {self.availability[name]}: bool := false;")
+            self.line(f"var {self.dependencies[name]}: set<int> := {{}};")
+            if self.lineage:
+                self.line(f"var {self.lineage.names[name]}: ValueLineage := NoLineage;")
+        for spec in self.lineage_specs:
+            historical = check_argument_sources(spec, self.tools, self.history)
+            if historical.status not in (CheckStatus.SATISFIED, CheckStatus.VIOLATED):
+                for phase in spec.phases:
+                    self.obligation("policy", spec.id, phase.value, unsupported=historical.message)
+            value = "true" if historical.status == CheckStatus.SATISFIED else "false"
+            self.line(f"var {self.origin_checks[spec.id]}: bool := {value};")
         for line in self.trace.initialization:
             self.line(line)
         self.check_history()
-        self.condition(
-            plan.contract.requires,
-            {"args": plan.parameters},
-            {"args": "plan_args"},
-            self.obligation("plan_precondition", plan.id),
-        )
-        self.state(self.states[plan.entry])
+        if self.universal_inputs:
+            self.assertion("true", self.obligation("contract_domain", plan.id))
+            pre = e.encode(plan.contract.requires, {"args": plan.parameters}, {"args": "plan_args"})
+            self.line(f"assume {{:axiom}} ({pre.defined}) && ({pre.text});")
+            self.assumptions["domain", plan.id] = Assumption(
+                "contract_domain", plan.id, "Every typed input satisfying the declared precondition"
+            )
+        else:
+            self.condition(
+                plan.contract.requires,
+                {"args": plan.parameters},
+                {"args": "plan_args"},
+                self.obligation("plan_precondition", plan.id),
+            )
+        self.graph()
         header = (
             e.declarations
-            + f"\n\n// Complete expansion: {self.expansions} states; limit: {self.limit}.\n"
-            + "ghost method VerifyPlan() {\n"
+            + (LINEAGE_DECLARATIONS if self.lineage else "")
+            + f"\n\n// {'Shared graph' if self.shared_blocks else 'Bounded paths'}: {self.expansions} states; limit: {self.limit}.\n"
+            + (
+                f"ghost method VerifyPlan(plan_args: {e.type_name(plan.parameters)}) {{\n"
+                if self.universal_inputs
+                else "ghost method VerifyPlan() {\n"
+            )
         )
         offset = header.count("\n")
         self.assertion_map = freeze(
@@ -234,8 +327,51 @@ class _PlanEncoder:
             obligations,
             assumptions,
             self.premises,
-            symbols=("VerifyPlan", *e.helper_symbols),
+            symbols=("VerifyPlan", *e.helper_symbols, *(("HasOrigin",) if self.lineage else ())),
         )
+
+    def graph(self):
+        """Emit each acyclic block once, merging actual symbolic state at joins.
+
+        Dafny's branch joins retain the guarded incoming values, trace, and
+        availability. Only shape facts equal on every predecessor are used as
+        finite-expansion hints; differing trace lengths remain symbolic.
+        """
+        # Small policy-heavy plans benefit from retaining per-path finite trace
+        # shapes. Bound that fallback independently of the public generation
+        # limit; larger graphs always share joins and cannot expand exponentially.
+        costs = {}
+        for name in reversed(self.analysis.order):
+            costs[name] = min(
+                513, 1 + sum(costs[edge.target] for edge in self.states[name].transitions)
+            )
+        self.shared_blocks = not self.policies or costs[self.plan.entry] > min(512, self.limit)
+        if not self.shared_blocks:
+            self.state(self.states[self.plan.entry])
+            return
+        self.state_numbers = {state: index for index, state in enumerate(self.analysis.order)}
+        self.incoming = {state: [] for state in self.states}
+        self.incoming[self.plan.entry].append(
+            (self.trace.counts.copy(), self.trace.nested_lengths.copy(), set())
+        )
+        self.line(f"var control: int := {self.state_numbers[self.plan.entry]};")
+        for state_id in self.analysis.order:
+            incoming = self.incoming[state_id]
+            self.trace.counts = {
+                key: value if all(counts[key] == value for counts, _, _ in incoming) else None
+                for key, value in incoming[0][0].items()
+            }
+            self.trace.nested_lengths = {
+                key: value
+                for key, value in incoming[0][1].items()
+                if all(lengths.get(key) == value for _, lengths, _ in incoming)
+            }
+            self.unsupported_lineage = set().union(*(unsupported for _, _, unsupported in incoming))
+            self.line(f"if control == {self.state_numbers[state_id]} {{")
+            self.indent += 1
+            self.state(self.states[state_id])
+            self.indent -= 1
+            self.line("}")
 
     def check_history(self):
         """Preserve past prefix breaches even when the new plan has no future calls."""
@@ -269,7 +405,8 @@ class _PlanEncoder:
                         )
                     )
 
-        for offset, event in enumerate(self.history):
+        checker = PolicyChecker(self.snapshot, self.task_type, self.context)
+        for event in self.history:
             tool = self.tools[event.request.tool]
             record(
                 (check_precondition(tool, event.request.arguments),),
@@ -281,13 +418,12 @@ class _PlanEncoder:
                 "history_contract",
                 f"{event.index}:after_call",
             )
-            for phase, prefix, pending in (
-                (CheckPhase.BEFORE_CALL, self.history[:offset], event.request),
-                (CheckPhase.AFTER_CALL, self.history[: offset + 1], None),
-            ):
+            for phase in (CheckPhase.BEFORE_CALL, CheckPhase.AFTER_CALL):
+                if phase == CheckPhase.AFTER_CALL:
+                    checker.append(event)
                 record(
-                    check_policies(
-                        self.snapshot, self.task_type, self.context, prefix, phase, pending=pending
+                    checker.check_current(
+                        phase, pending=event.request if phase == CheckPhase.BEFORE_CALL else None
                     ),
                     "history_policy",
                     f"{event.index}:{phase.value}",
@@ -364,11 +500,13 @@ class _PlanEncoder:
     def transition(self, transition: Transition):
         counts = self.trace.counts.copy()
         lengths = self.trace.nested_lengths.copy()
+        unsupported = self.unsupported_lineage.copy()
         try:
             self._transition(transition)
         finally:
             self.trace.counts = counts
             self.trace.nested_lengths = lengths
+            self.unsupported_lineage = unsupported
 
     def _transition(self, transition: Transition):
         if isinstance(transition.action, Decide):
@@ -379,13 +517,62 @@ class _PlanEncoder:
             text = self.expression(
                 update.value, self.schema, self.names, self.obligation("update", transition.id)
             )
-            self.line(f"{self.names[update.name]} := {text};")
-        self.state(self.states[transition.target])
+            sources = "{}" if update.name in self.argument_snapshots else self.sources(update.value)
+            if self.lineage:
+                lineage = self.lineage.expression(update.value)
+                if self.lineage.supported(update.value, self.unsupported_lineage):
+                    self.unsupported_lineage.discard(update.name)
+                else:
+                    self.unsupported_lineage.add(update.name)
+                self.line(f"{self.lineage.names[update.name]} := {lineage};")
+            self.line(
+                f"{self.names[update.name]}, {self.dependencies[update.name]}, {self.availability[update.name]} := {text}, {sources}, true;"
+            )
+        if transition.action is not None and not isinstance(transition.action, Decide):
+            self.invalidate(transition.action.tool, self.counter)
+        if self.shared_blocks:
+            self.line(f"control := {self.state_numbers[transition.target]};")
+            self.incoming[transition.target].append(
+                (
+                    self.trace.counts.copy(),
+                    self.trace.nested_lengths.copy(),
+                    self.unsupported_lineage.copy(),
+                )
+            )
+        else:
+            self.state(self.states[transition.target])
+
+    def sources(self, expr):
+        return (
+            " + ".join(
+                self.dependencies[name]
+                for name in sorted(dependencies(expr))
+                if name in self.dependencies
+            )
+            or "{}"
+        )
+
+    def invalidate(self, tool_id, current):
+        stale = [
+            str(index)
+            for index, reads in self.observations.items()
+            if index != current and intersects(self.tools[tool_id].effects.writes, reads)
+        ]
+        if not stale:
+            return
+        invalidated = "{" + ", ".join(stale) + "}"
+        for name in self.dependencies:
+            self.line(f"if {self.dependencies[name]} * {invalidated} != {{}} {{")
+            self.indent += 1
+            self.line(f"{self.availability[name]}, {self.dependencies[name]} := false, {{}};")
+            self.indent -= 1
+            self.line("}")
 
     def call(self, transition):
         action = transition.action
         tool = self.tools[action.tool]
         self.counter += 1
+        self.observations[self.counter] = tool.effects.reads
         args, result = f"args{self.counter}", f"result{self.counter}"
         values = {
             binding.name: self.expression(
@@ -401,6 +588,7 @@ class _PlanEncoder:
             names,
             self.obligation("tool_precondition", tool.id, transition.id),
         )
+        self.capture_lineage(action)
         for line in self.trace.attempt(tool.id, args, action.arguments):
             self.line(line)
         self.policies_at(CheckPhase.BEFORE_CALL)
@@ -425,6 +613,38 @@ class _PlanEncoder:
         self.policies_at(CheckPhase.AFTER_CALL)
         if action.bind is not None:
             self.line(f"{self.names[action.bind]} := {result};")
+            self.line(
+                f"{self.availability[action.bind]}, {self.dependencies[action.bind]} := true, {{{self.counter}}};"
+            )
+            if self.lineage:
+                self.line(
+                    f"{self.lineage.names[action.bind]} := {self.lineage.source(self.counter, tool.id)};"
+                )
+                self.unsupported_lineage.discard(action.bind)
+
+    def capture_lineage(self, action):
+        if not self.lineage:
+            return
+        expression = Record(tuple((binding.name, binding.value) for binding in action.arguments))
+        lineage = self.lineage.expression(expression)
+        for spec in self.lineage_specs:
+            for requirement in spec.argument_sources:
+                if requirement.tool != action.tool:
+                    continue
+                if not self.lineage.supported(
+                    expression, self.unsupported_lineage, requirement.argument_path
+                ):
+                    for phase in spec.phases:
+                        self.obligation(
+                            "policy",
+                            spec.id,
+                            phase.value,
+                            unsupported="Dynamic-index, constructed-sequence, or quantified lineage is unsupported",
+                        )
+                name = self.origin_checks[spec.id]
+                self.line(
+                    f"{name} := {name} && ({self.lineage.requirement(lineage, requirement)});"
+                )
 
     def decide(self, transition):
         action = transition.action
@@ -447,6 +667,8 @@ class _PlanEncoder:
             {"args": args},
             self.obligation("decision_precondition", spec.id, transition.id),
         )
+        if self.summary_outcomes.get(spec.id):
+            self.line("if * { return; }")
         self.line(f"var {result}: {self.encoder.type_name(spec.result)} :| true;")
         post = self.encoder.encode(
             spec.contract.ensures,
@@ -455,9 +677,21 @@ class _PlanEncoder:
         )
         self.line(f"assume {{:axiom}} ({post.defined}) && ({post.text});")
         self.assumptions["decision", spec.id] = Assumption(
-            "decision_contract",
+            "subplan_summary" if spec.id in self.summary_reads else "decision_contract",
             spec.id,
             "Opaque outputs have the declared type and checked postcondition; invalid bindings cannot advance execution. No derivation or termination guarantee is assumed",
         )
         if action.bind is not None:
+            sources = (
+                " + ".join(self.sources(binding.value) for binding in action.arguments) or "{}"
+            )
+            if spec.id in self.summary_reads:
+                self.observations[self.counter] = self.summary_reads[spec.id]
+                sources += f" + {{{self.counter}}}"
+            self.line(
+                f"{self.availability[action.bind]}, {self.dependencies[action.bind]} := true, {sources};"
+            )
             self.line(f"{self.names[action.bind]} := {result};")
+            if self.lineage:
+                self.line(f"{self.lineage.names[action.bind]} := NoLineage;")
+                self.unsupported_lineage.discard(action.bind)

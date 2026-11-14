@@ -2,7 +2,7 @@
 
 import json
 import math
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from soteria.language.types import conforms
@@ -52,6 +52,71 @@ def flight_infos(rows):
     return [{key: row[key] for key in ("flight_number", "date")} for row in rows]
 
 
+def observed_itinerary(rows):
+    """Project actual native segments without fabricating dates or endpoints."""
+    if not rows:
+        raise ValueError("An observed itinerary needs at least one segment")
+    segments = [
+        dict(
+            position=index,
+            **{key: row[key] for key in ("flight_number", "date", "origin", "destination")},
+        )
+        for index, row in enumerate(rows)
+    ]
+    seen = set()
+    previous = None
+    for segment in segments:
+        actual_date = date.fromisoformat(segment["date"])
+        if actual_date.isoformat() != segment["date"]:
+            raise ValueError("Native flight dates must be canonical ISO dates")
+        identity = (segment["flight_number"], segment["date"])
+        if identity in seen or segment["origin"] == segment["destination"]:
+            raise ValueError("Invalid duplicate or zero-length flight segment")
+        seen.add(identity)
+        if previous is not None and (
+            previous["destination"] != segment["origin"] or previous["date"] > segment["date"]
+        ):
+            raise ValueError("Native itinerary segments are disconnected or out of date order")
+        previous = segment
+    return dict(
+        origin=segments[0]["origin"],
+        destination=segments[-1]["destination"],
+        start_day=date.fromisoformat(segments[0]["date"]).toordinal(),
+        end_day=date.fromisoformat(segments[-1]["date"]).toordinal(),
+        flights=flight_infos(segments),
+        segments=segments,
+    )
+
+
+def reservation_itineraries(value):
+    rows = value["flights"]
+    if len({(s["flight_number"], s["date"]) for s in rows}) != len(rows):
+        raise ValueError("Native reservation contains a duplicate dated flight")
+    if not rows or rows[0]["origin"] != value["origin"]:
+        raise ValueError("Native reservation segments do not start at its origin")
+    outbound_end = next(
+        (index + 1 for index, row in enumerate(rows) if row["destination"] == value["destination"]),
+        None,
+    )
+    if outbound_end is None:
+        raise ValueError("Native reservation never reaches its destination")
+    outbound = observed_itinerary(rows[:outbound_end])
+    if value["flight_type"] == "one_way":
+        if outbound_end != len(rows):
+            raise ValueError("A one-way reservation contains extra flight segments")
+        return [outbound]
+    if value["flight_type"] != "round_trip":
+        raise ValueError("Unknown native reservation trip type")
+    inbound = observed_itinerary(rows[outbound_end:])
+    if (
+        inbound["origin"] != value["destination"]
+        or inbound["destination"] != value["origin"]
+        or rows[outbound_end]["date"] < rows[outbound_end - 1]["date"]
+    ):
+        raise ValueError("Native reservation return leg does not preserve its route")
+    return [outbound, inbound]
+
+
 def arguments(name, value):
     normalized = freeze(value)
     if not conforms(normalized, TOOLS[name].parameters):
@@ -62,7 +127,9 @@ def arguments(name, value):
 def result(name, args, value):
     value = native_data(value)
     if TOOLS[name].result == RESERVATION:
+        itineraries = reservation_itineraries(value)
         value = {key: value.get(key) for key, _ in RESERVATION.fields}
+        value["itineraries"] = itineraries
         value["flights"] = flight_infos(value["flights"])
         value["status"] = value["status"] or ""
     elif name == "get_user_details":
@@ -80,17 +147,13 @@ def result(name, args, value):
             ],
         }
     elif name.startswith("search_"):
-        routes, flights = [], []
+        itineraries = []
         for itinerary in value:
             segments = [itinerary] if name == "search_direct_flight" else itinerary
-            routes.append(
-                {"origin": segments[0]["origin"], "destination": segments[-1]["destination"]}
-            )
-            flights.extend(
-                {"flight_number": segment["flight_number"], "date": args["date"]}
-                for segment in segments
-            )
-        value = {"routes": routes, "flights": flights}
+            if len(segments) != (1 if name == "search_direct_flight" else 2):
+                raise ValueError("Native search returned the wrong number of itinerary segments")
+            itineraries.append(observed_itinerary(segments))
+        value = {"itineraries": itineraries}
     elif name == "hours_difference":
         delta = datetime.fromisoformat(args["date_to"]) - datetime.fromisoformat(args["date_from"])
         if delta.microseconds:

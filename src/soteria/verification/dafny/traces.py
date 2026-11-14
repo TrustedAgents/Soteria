@@ -4,7 +4,15 @@ from collections.abc import Mapping
 
 from soteria.interfaces.policies import trace_schema
 from soteria.interfaces.tools import ToolDefinition
-from soteria.language.expressions import Field, Literal, Operation, Operator, Variable, literal
+from soteria.language.expressions import (
+    Field,
+    Operation,
+    Operator,
+    Variable,
+    dependencies,
+    evaluate,
+    literal,
+)
 from soteria.language.types import RecordType, conforms
 from soteria.language.values import FrozenMap
 from soteria.runtime.events import CallEvent
@@ -42,32 +50,43 @@ class TraceEncoder:
         ) + (f"var {self.index}: int := {len(history)};",)
 
     def attempt(self, tool: str, args: str, arguments=()) -> tuple[str, ...]:
-        row = Operation(
-            Operator.AT,
-            (Field(Variable("attempts"), tool), literal(self.counts["attempts", tool])),
-        )
-        for binding in arguments:
-            if isinstance(binding.value, Literal):
-                self.nested_lengths.update(
-                    sequence_lengths(Field(Field(row, "args"), binding.name), binding.value.value)
-                )
-        self.counts["attempts", tool] += 1
+        count = self.counts["attempts", tool]
+        if count is not None:
+            row = Operation(
+                Operator.AT,
+                (Field(Variable("attempts"), tool), literal(count)),
+            )
+            for binding in arguments:
+                if not dependencies(binding.value):
+                    value = evaluate(binding.value, {}, {})
+                    if not value.known:
+                        continue
+                    self.nested_lengths.update(
+                        sequence_lengths(Field(Field(row, "args"), binding.name), value.value)
+                    )
+            self.counts["attempts", tool] += 1
         return (
             f"{self.index} := {self.index} + 1;",
             self._append("attempts", tool, {"args": args, "index": self.index}),
         )
 
     def result(self, tool: str, args: str, result: str) -> tuple[str, ...]:
-        self.counts["results", tool] += 1
+        if self.counts["results", tool] is not None:
+            self.counts["results", tool] += 1
         return (
             self._append("results", tool, {"args": args, "index": self.index, "result": result}),
         )
 
     @property
     def sequence_lengths(self):
+        logs = {Field(Variable(log), tool) for log, tool in self.counts}
         return {
-            **self.nested_lengths,
-            **{Field(Variable(log), tool): size for (log, tool), size in self.counts.items()},
+            **{expr: size for expr, size in self.nested_lengths.items() if expr not in logs},
+            **{
+                Field(Variable(log), tool): size
+                for (log, tool), size in self.counts.items()
+                if size is not None
+            },
         }
 
     def _append(self, log: str, tool: str, fields: Mapping[str, str]) -> str:

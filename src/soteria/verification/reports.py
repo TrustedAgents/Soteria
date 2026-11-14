@@ -8,7 +8,7 @@ from soteria.language.values import FrozenMap, fingerprint, freeze
 
 class ProofStatus(str, Enum):
     PROVED = "proved"
-    DISPROVED = "disproved"  # Reserved for independently validated counterexamples.
+    DISPROVED = "disproved"  # Validated counterexample or separately proved negation.
     UNKNOWN = "unknown"
     UNSUPPORTED = "unsupported"
     ERROR = "error"

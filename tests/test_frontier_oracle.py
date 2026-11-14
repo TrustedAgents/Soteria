@@ -167,3 +167,24 @@ def test_generated_trace_prefixes_agree_with_independent_path_enumeration():
                 assert not tracker.state.issue
                 prefixes_checked += 1
     assert prefixes_checked == 3000
+
+
+def test_next_observable_index_agrees_with_independent_complete_path_enumeration():
+    from test_review_guidance import TOOLS, routing_plan
+
+    # This oracle enumerates full paths and takes each suffix's first observable
+    # edge, independently of the machine's pure-continuation dynamic program.
+    for mode, updates in product(ChoiceMode, (False, True)):
+        plan = routing_plan(mode=mode, updates=updates)
+        expected = {state.id: set() for state in plan.states}
+        for path, _ in enumerate_paths(plan):
+            for offset, (state, _, _) in enumerate(path):
+                first = next(
+                    (edge.action for _, _, edge in path[offset:] if edge.action is not None), None
+                )
+                if first is not None:
+                    expected[state.id].add((Call, first.tool))
+        machine = PlanMachine(plan, TOOLS)
+        assert machine.next_observable == {
+            name: frozenset(actions) for name, actions in expected.items()
+        }

@@ -206,8 +206,14 @@ service. `install_plan(artifact, bindings)` requires complete proof coverage and
 exact configuration, plan, task, input, context, history, language, and backend
 premises. A copied, altered, foreign, or stale artifact cannot establish admission
 authority. Receipts are process-local; importing serialized proof claims requires
-reverification. Complete successful proofs are cached by generated content and
-premises with a bounded cache; errors and unknown results remain retryable.
+reverification. Bounded caches key complete premises before source generation,
+including source maps, library content, semantic versions, generation bounds and
+trusted runner settings. Identical concurrent requests share generation and
+verification; independent keys use a bounded worker pool. Errors and unknown
+results remain retryable. Custom runners must be thread-safe or use
+`VerificationService(max_workers=1)`, and expose mutable settings through
+`cache_key()`; changes to the built-in executable identity or timeout invalidate
+cache entries. Receipt checks remain process-local and compare object identity.
 
 The installed static proof is conditional on its modeled path. The session exposes
 `proof_applicable`, which becomes false after a deviation, failure, uncertainty,
@@ -330,7 +336,7 @@ world observations from which an argument was derived. Ordinary variable binding
 still expire normally, so retaining contract inputs does not refresh stale guards.
 Source plans cannot designate arbitrary variables as invocation snapshots.
 
-Verification and session admission use the same scoped compiler. Artifacts remain
+By default, verification and session admission use the same scoped compiler. Artifacts remain
 bound to the original candidate, immutable library definitions, and compiler
 version. Reports include maps from generated assertions to control states and
 from those states to source scopes and contract boundaries. Sessions expose their
@@ -415,3 +421,108 @@ that cannot be recorded are rejected before dispatch. Unrepresentable tool
 outputs become explicit `INVALID` outcomes so the actual call is still recorded,
 its pending ticket is cleared, and completion remains blocked. These are resource
 and representation limits, not successful interpretations of truncated evidence.
+
+## Review fixes: alignment, evidence, and residual guidance
+
+An unresolved pure route creates a possible event alignment only if the requested
+tool or decision can be its next observable action. The machine precomputes this
+structural overapproximation through pure edges, stopping at the first call,
+decision, or terminal on each path. Guards do not falsely establish feasibility.
+A tool that exists only after another observable action remains a deviation at
+this point. Genuine possible matches retain the existing global `auto` deferral
+and historical reconciliation rules; `off_plan` behavior is unchanged.
+
+Guidance offers only argument recipes materializable against the current session
+history. The authorization resolver preflights complete transitive derivations,
+including recipes of still-bound variables. Policy and contract checks still run
+at authorization, so materializability is not itself dispatch permission. Boolean
+simplification preserves strict expression errors and does not turn an unused
+source into a provenance guarantee.
+
+`residual` is a shared future graph rooted in live and deferred configurations.
+Each root includes its stable configuration identity and evaluated current guard
+statuses; deferred roots remain explicitly unresolved. Future state edges retain
+guards, calls/decisions, updates, ordered or nondeterministic alternatives, and
+terminal outcomes. They do not receive current action IDs and do not predict that
+a future guard will hold. Compiled invocation scopes expose subplan and iteration
+occurrences for collapsing or expanding structure without enumerating paths.
+
+`remaining` records the task description, root plan postcondition, outstanding
+completion checks, acceptance requirement, and global completion policies. These
+are requirements, not invented task guarantees, and survive branch pruning.
+Retrieve these views with `session.retrieve("residual", cursor=...)` or
+`session.retrieve("remaining", cursor=...)`; ordinary field selection, pages,
+exact budgets, cursor invalidation, and replay semantics apply. Compact guidance
+uses explicit references when the future graph does not fit. Building a view
+never mutates tracking or advances execution.
+
+
+## Review fixes: verification state and checking costs
+
+Dafny carries availability and observation dependencies alongside each local.
+Arguments and guards are checked before dispatch. Successful result binding and
+transition updates occur before writes invalidate older intersecting observations;
+the writing call's own result remains new evidence. Guards, updates, decision
+inputs, returns and contracts require the same usable values as runtime.
+Wildcard effects and transitive dependencies participate in invalidation. Compiler
+argument snapshots retain only their intended immutable contract role. Unknown
+Boolean operands follow the three-valued evaluator; eager expression errors cannot
+be hidden behind a decisive operand. Backend version changes invalidate old proofs.
+
+Large acyclic graphs use one symbolic block per state. Control-flow joins retain
+incoming values, history, availability and lineage; only shape facts shared by all
+predecessors can specialize quantifiers. Small policy-bearing graphs may use
+bounded path specialization (at most 512 estimated visits) to preserve solver
+performance for concrete finite logs. Above that fixed threshold, shared blocks
+avoid exponential suffix duplication. Generation caps still reject the whole unit.
+
+`PolicyChecker` caches immutable schemas/applicability and maintains separate
+validated attempt/result logs. Pending calls are overlays and never advance the
+index. Formula results are reused only when every referenced log is unchanged;
+whole-log references conservatively depend on the whole corresponding view.
+Provenance requirements are independently rechecked at original authorization
+cutoffs. Invalid history stays an error. Sessions and verifier prefix checking use
+this index, preserving every historical violation. The stateless complete-history
+checker remains a differential oracle. Empty or not-yet-active policy sets do not
+scan history. Arbitrary quantified formulas still require full evaluation when
+affected; no constant-time guarantee is made.
+
+Within one expression evaluation, successful structural checks of canonical
+immutable record bindings are reused by value/type identity, up to 4,096 entries.
+Strong references prevent identity reuse, and the memo is discarded after that
+evaluation. Mutable external inputs are still read and frozen on every use;
+value/type subclasses, including nested subclasses, remain uncached. Every
+predicate and operand is still evaluated, preserving eager errors and missing
+evidence. This removes repeated validation of the same whole trace binding inside
+nested quantifiers; it does not change their logical complexity or freshness.
+
+`Soteria(modular_verification=True)` (or `VerificationService(modular=True)`) enables
+certified subplan contracts for read-only, policy-free invocation contexts. Each
+child body is independently proved for **all typed inputs satisfying its
+precondition**, with complete configuration/content/backend dependencies. Repeated
+invocations and subsequent parent verifications reuse the certificate. Call sites
+prove the precondition, retain original argument values, and instantiate the
+certified return contract. Results conservatively inherit input dependencies and
+all child read resources; halts and execution failures have no return. Runtime
+continues to execute the original scoped body and checks its contracts. Reports
+identify certificates, scope, outcomes, effects, and source invocation paths.
+Writing or opaque-decision children, unproved summaries, and any applicable policy
+fall back to body inlining. No independent child proof establishes an arbitrary
+cross-boundary trace or value-flow guarantee.
+
+`analyze_reachability` in `soteria.verification.reachability` separately checks
+existential state inhabitation under `concrete_session` or `parameterized_inputs`
+scope. It includes guards (with ordered exclusions), contracts, updates, and
+freshness along successful contract-respecting paths. Unreachability requires a
+separate proof of the existential predicate's negation; solver failure alone is
+unknown. Source mappings distinguish authored states from synthetic integrity
+boundaries. This analysis does not replace universal nonblocking or policy checks,
+and parameterized feasibility does not imply every branch is feasible for one
+concrete task. Path limits are explicit unsupported coverage.
+
+Set `Soteria(reachability_scope="concrete_session")` or
+`VerificationService(reachability_scope="parameterized_inputs")` to require that
+coverage at admission. Every required authored nonterminal and entry predicate
+receives a manifest result, including inconsistent entry assumptions. Strict
+artifacts bind the analysis scope and limit in their premises. Ordinary safety
+proofs retain their existing scope and make no state-inhabitation claim.

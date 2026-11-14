@@ -123,3 +123,25 @@ def test_strict_errors_cannot_hide_behind_false_or_existential_witness(tmp_path)
     result = _verify(tmp_path, encoder.declarations + "\n" + methods)
     assert result.returncode == 4, result.stdout + result.stderr
     assert "0 verified, 2 errors" in result.stdout
+
+
+def test_unknown_quantifier_source_does_not_evaluate_its_predicate(tmp_path):
+    typ = SequenceType(SequenceType(P.INT))
+    predicate = Op(O.EQ, (Op(O.AT, (V("item"), literal(0))), literal(1)))
+    expression = Op(O.OR, (Quantifier(Q.ANY, "item", V("items"), predicate), literal(True)))
+    assert evaluate(expression, {}, {"items": typ}).is_true
+    encoder = ExpressionEncoder()
+    encoded = encoder.encode(
+        expression, {"items": typ}, {"items": "items"}, availability={"items": "false"}
+    )
+    # The unusable symbolic placeholder deliberately contains an empty inner
+    # sequence. Concrete evaluation never enters its quantifier body.
+    initialization = f"var items := {encoder.value(((),), typ)};"
+    source = (
+        encoder.declarations
+        + "\nghost method Check() {\n"
+        + initialization
+        + f"\nassert {encoded.defined};\nassert {encoded.available};\nassert {encoded.text};\n}}"
+    )
+    result = _verify(tmp_path, source)
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -98,3 +98,68 @@ def test_native_wire_roundtrip_executes_four_plan_steps_with_two_model_decisions
     )
     assert audit(corrupted)["conformance"] is False
     assert audit([r for r in rows if r["kind"] != "native_reply"])["conformance"] is None
+
+
+def test_native_matching_clt_mco_search_cannot_authorize_phl_lga_change():
+    """The native tool itself accepts this mutation; the host must block it first."""
+    from copy import deepcopy
+
+    from tau2.domains.airline.data_model import FlightDB
+
+    from benchmarks.tau2_airline.native import AirlineChecks
+    from benchmarks.tau2_airline.normalization import result
+    from benchmarks.tau2_airline.policies import TASK
+    from soteria.authoring import parse_plan
+    from soteria.runtime.events import CallRequest, OutcomeStatus, ToolOutcome
+
+    data = Path(DATA_DIR) / "tau2" / "domains" / "airline" / "db.json"
+    if not data.exists():
+        pytest.skip("Original tau2 airline data unavailable")
+    native = AirlineChecks(FlightDB.load(data))
+    reservation = native.get_reservation_details("VAAOXJ")
+    assert (reservation.origin, reservation.destination) == ("CLT", "MCO")
+    assert (native.db.flights["HAT001"].origin, native.db.flights["HAT001"].destination) == (
+        "PHL",
+        "LGA",
+    )
+    session = make_engine().start_session(TASK.id, {})
+    session.install_unverified_plan(
+        parse_plan("def run() -> bool:\n    return True\n", plan_id="native.route").plan, {}
+    )
+    for index, (name, args) in enumerate(
+        (
+            ("get_user_details", {"user_id": reservation.user_id}),
+            ("get_reservation_details", {"reservation_id": reservation.reservation_id}),
+            ("search_direct_flight", {"origin": "CLT", "destination": "MCO", "date": "2024-05-16"}),
+        ),
+        1,
+    ):
+        request = CallRequest(str(index), "airline." + name, args)
+        authorization = session.before_call(request)
+        assert authorization.allowed, authorization.checks
+        observed = result(name, request.arguments, getattr(native, name)(**args))
+        feedback = session.after_call(
+            authorization.ticket, ToolOutcome(OutcomeStatus.SUCCESS, observed)
+        )
+        assert not [c for c in feedback.checks if c.blocks]
+    args = dict(
+        reservation_id="VAAOXJ",
+        cabin=reservation.cabin,
+        flights=[dict(flight_number="HAT001", date="2024-05-16")],
+        payment_id="credit_card_1052991",
+    )
+    before = deepcopy(native.db.model_dump(mode="json"))
+    authorization = session.before_call(
+        CallRequest("wrong-route", "airline.update_reservation_flights", args)
+    )
+    assert not authorization.allowed
+    assert any(
+        c.id == "tau2.modify_flights_same_origin_dest.spec" and c.blocks
+        for c in authorization.checks
+    )
+    assert native.db.model_dump(mode="json") == before
+    # Confirm the fixture is a real native mutation, not an invalid flight ID.
+    output = native.update_reservation_flights(**args)
+    assert (output.flights[0].origin, output.flights[0].destination) == ("PHL", "LGA")
+    with pytest.raises(ValueError, match="origin"):
+        result("update_reservation_flights", args, output)

@@ -84,6 +84,19 @@ class GuidanceRenderer:
                 "details_ref": "snapshot",
             }
         )
+        if "residual" in full:
+            compact = freeze(
+                {
+                    **{
+                        key: value
+                        for key, value in compact.items()
+                        if key not in ("residual", "remaining")
+                    },
+                    "residual_ref": "residual",
+                    "remaining_ref": "remaining",
+                    "future_states": len(full["residual"]["nodes"]),
+                }
+            )
         minimal = freeze(
             {
                 key: full[key]

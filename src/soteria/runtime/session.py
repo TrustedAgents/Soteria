@@ -23,6 +23,7 @@ from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase, policy_data
 from soteria.interfaces.tools import tool_data
 from soteria.language.compilation import CompiledPlan
+from soteria.language.encoding import expression_data
 from soteria.language.plan_encoding import decision_data, plan_data
 from soteria.language.plans import PlanDefinition
 from soteria.language.types import conforms
@@ -32,8 +33,8 @@ from soteria.runtime.checkpoints import SessionCheckpoint, capture_checkpoint, t
 from soteria.runtime.checks import (
     CheckResult,
     CheckStatus,
+    PolicyChecker,
     check_outcome,
-    check_policies,
     check_precondition,
 )
 from soteria.runtime.decisions import DecisionBinding, decision_binding_data
@@ -161,6 +162,7 @@ class Session:
         self._guidance = GuidanceController(self._id)
         self._tools = {tool.id: tool for tool in snapshot.tools}
         self._history: list[CallEvent] = []
+        self._policy_checker = PolicyChecker(snapshot, task_type, self._context)
         self._journal: list[FrozenMap] = []
         self._decision_bindings: list[FrozenMap] = []
         self._decisions: dict[str, tuple[str, DecisionFeedback]] = {}
@@ -233,6 +235,24 @@ class Session:
             self._proof_applicable,
             self.before_finish(),
             None if not self._history else f"event:{self._history[-1].request.id}",
+            resolve_recipe=lambda recipe: resolve_evidence(recipe, self._tools, self.history),
+            compiled=self._compiled,
+            task_description=self.snapshot.task(self.task_type).description,
+            postcondition=None
+            if self._source_plan is None
+            else expression_data(self._source_plan.contract.ensures),
+            completion_obligations=tuple(
+                {
+                    "policy": policy.id,
+                    "rule": policy.rule,
+                    "specifications": tuple(
+                        spec.id
+                        for spec in policy.specifications
+                        if CheckPhase.FINISH in spec.phases
+                    ),
+                }
+                for policy in self.snapshot.applicable_policies(self.task_type)
+            ),
         )
 
     @_serialized
@@ -443,16 +463,7 @@ class Session:
                 checks.extend(self._uncertain)
         if any(check.blocks for check in checks):
             return Authorization(None, tuple(checks))
-        checks.extend(
-            check_policies(
-                self._snapshot,
-                self._task_type,
-                self._context,
-                self.history,
-                CheckPhase.BEFORE_CALL,
-                pending=request,
-            )
-        )
+        checks.extend(self._policy_checker.check_current(CheckPhase.BEFORE_CALL, pending=request))
         if any(check.blocks for check in checks):
             return Authorization(None, tuple(checks))
         try:
@@ -537,6 +548,7 @@ class Session:
             raise SessionError("Unknown or mismatched call ticket")
         _, prepared = self._pending
         self._history.append(event)
+        self._policy_checker.append(event)
         self._journal.append(
             freeze({"kind": "outcome", "ticket": ticket.id, "event": event_data(event)})
         )
@@ -548,15 +560,7 @@ class Session:
         breaches: list[CheckResult] = []
         try:
             checks.extend(check_outcome(tool, ticket.request.arguments, outcome))
-            checks.extend(
-                check_policies(
-                    self._snapshot,
-                    self._task_type,
-                    self._context,
-                    self.history,
-                    CheckPhase.AFTER_CALL,
-                )
-            )
+            checks.extend(self._policy_checker.check_current(CheckPhase.AFTER_CALL))
             breaches.extend(check for check in checks if check.blocks)
             self._tracker.commit(prepared, event)
             if self._tracker.state.coverage != TrackingCoverage.EXACT:
@@ -677,11 +681,7 @@ class Session:
             checks.append(
                 CheckResult("session.pending", CheckStatus.PENDING, "A tool outcome is pending")
             )
-        checks.extend(
-            check_policies(
-                self._snapshot, self._task_type, self._context, self.history, CheckPhase.FINISH
-            )
-        )
+        checks.extend(self._policy_checker.check_current(CheckPhase.FINISH))
         policies_satisfied = not any(check.blocks for check in checks)
         candidates = None if self._tracker is None else self._tracker.completion()
         witness = (

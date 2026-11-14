@@ -118,8 +118,8 @@ def test_requirement_changes_fingerprint_and_rejects_unknown_tools_or_bad_paths(
             snapshot(replace(SPEC, argument_sources=(source,)))
 
 
-def test_dafny_manifest_never_claims_unimplemented_lineage_is_proved():
+def test_dafny_manifest_includes_every_supported_lineage_phase():
     program = generate_plan(snapshot(), PLAN, "app.task", {}, {}, ())
     obligations = [item for item in program.obligations if item.subject == SPEC.id]
     assert len(obligations) == 3
-    assert all("lineage" in item.unsupported for item in obligations)
+    assert all(not item.unsupported for item in obligations)
