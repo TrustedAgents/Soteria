@@ -163,7 +163,8 @@ def test_unsupported_lineage_remains_explicit(runner, kind):
     report = session.verify(plan).report
     assert not report.proved
     obligations = [item for item in report.results if item.obligation.subject == "origin.required"]
-    assert len(obligations) == 3
+    # A prefix-closed formula is one obligation, checked at terminal states.
+    assert [item.obligation.phase for item in obligations] == ["terminal"]
     assert all(item.status == ProofStatus.UNSUPPORTED for item in obligations)
 
 

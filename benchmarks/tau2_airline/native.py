@@ -40,9 +40,10 @@ class AirlineChecks(AirlineTools):
 
 
 class RecordedEnvironment(Environment):
-    def __init__(self, *, save, **kwargs):
+    def __init__(self, *, save, writes=WRITES, **kwargs):
         super().__init__(**kwargs)
         self.save = save
+        self.writes = writes
 
     def set_state(self, *args, **kwargs):
         super().set_state(*args, **kwargs)
@@ -52,7 +53,7 @@ class RecordedEnvironment(Environment):
         self.save("native_call", message.model_dump(mode="json"))
         response = super().get_response(message)
         self.save("native_reply", response.model_dump(mode="json"))
-        if message.name in WRITES:
+        if message.name in self.writes:
             self.save(
                 "database_after_write",
                 dict(after_call=message.id, database=self.tools.db.model_dump(mode="json")),

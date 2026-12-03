@@ -8,6 +8,7 @@ from threading import RLock
 from uuid import uuid4
 
 from soteria.guidance.controller import GuidanceController
+from soteria.guidance.explanations import halt_reason, halt_sentence
 from soteria.guidance.machine import PlanMachine, TrackingError
 from soteria.guidance.reconciliation import CheckedBinding, historical_target, replay_progress
 from soteria.guidance.rendering import Guidance, TokenBudget
@@ -117,6 +118,11 @@ class Completion:
     checks: tuple[CheckResult, ...]
     witness: Acceptance | None
     path_issues: tuple[str, ...] = ()
+    # Compiled halting states when every tracked path ended in one. A halt is a
+    # refusal to proceed, never plan acceptance or task completion.
+    halted_at: tuple[str, ...] = ()
+    # For each halted path, the test that sent it there, when there is one.
+    halt_reasons: tuple[FrozenMap, ...] = ()
 
     @property
     def allowed(self) -> bool:
@@ -125,6 +131,20 @@ class Completion:
             and self.policies_satisfied
             and not any(c.blocks for c in self.checks)
         )
+
+    @property
+    def halted(self) -> bool:
+        return bool(self.halted_at)
+
+    @property
+    def halt_allowed(self) -> bool:
+        """The plan refused to proceed and nothing else is outstanding.
+
+        Breaches, uncertain effects, a pending call, and unmet completion
+        policies still block: a halt after a write that needs a readback is not
+        a clean refusal.
+        """
+        return self.halted and self.policies_satisfied
 
 
 class Session:
@@ -687,10 +707,22 @@ class Session:
         witness = (
             candidates.witnesses[0] if candidates is not None and candidates.witnesses else None
         )
+        halted_at = () if candidates is None else candidates.halted
+        halt_reasons = ()
+        if halted_at and self._compiled is not None:
+            found = (
+                halt_reason(self._tracker.machine, self._compiled, configuration)
+                for configuration in candidates.halted_configurations
+            )
+            halt_reasons = tuple(dict.fromkeys(reason for reason in found if reason is not None))
         if witness is None:
             detail = (
                 "; ".join(candidates.issues) if candidates is not None else "No plan is installed"
             )
+            if halted_at:
+                detail = "The plan halted at " + ", ".join(halted_at) + "; it cannot proceed safely"
+                for reason in halt_reasons:
+                    detail += ". " + halt_sentence(reason)
             checks.append(
                 CheckResult(
                     "plan.acceptance",
@@ -704,4 +736,6 @@ class Session:
             tuple(checks),
             witness,
             () if candidates is None else candidates.issues,
+            halted_at,
+            halt_reasons,
         )

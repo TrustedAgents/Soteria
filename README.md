@@ -5,9 +5,9 @@ plan-guided execution, and runtime enforcement of tool contracts and policies.
 Applications supply independent tool catalogs, plan libraries, policy sets, and
 task types. Existing agents retain their reasoning loops and tool selection.
 
-The design is in [PLAN.md](PLAN.md). Component status and review checkpoints are
-tracked in [docs/implementation.md](docs/implementation.md). Features are available
-only when that checklist marks them implemented and tested.
+The [developer manual](docs/dev-manual/README.md) explains the concepts and
+interfaces. [AGENTS.md](AGENTS.md) describes the repository layout, code style,
+and conventions for contributors.
 
 Development requires Python 3.12 or newer:
 
@@ -45,7 +45,7 @@ completion = session.before_finish()
 # Report task completion only when completion.allowed is true.
 ```
 
-The [extension authoring guide](docs/authoring.md) describes the public interfaces
+The [authoring chapter](docs/dev-manual/authoring.md) describes the public interfaces
 and restricted Python syntax. `python -m examples.batch_audit` runs a second
 application with separate extension modules, bounded iteration over duplicate
 items, full-history policies, and checkpoint replay.
@@ -75,33 +75,40 @@ The optional `soteria.agent.Agent` provides a bounded reference loop around thes
 same interfaces. Supply a `DecisionProvider` that returns typed decisions and
 usage records; model SDKs and prompts remain in that adapter. The loop verifies
 replans, honors runtime blocks, and checks completion without an extra model call.
-It can [select registered plans and submit focused repairs](docs/planning.md)
-without retransmitting an entire plan body. [Argument provenance](docs/provenance.md)
-and [historical reconciliation](docs/historical-evidence.md) have explicit runtime
-interfaces and documented coverage limits.
+It can [select registered plans and submit focused repairs](docs/dev-manual/reference-agent.md)
+without retransmitting an entire plan body. [Argument provenance](docs/dev-manual/evidence.md)
+and [historical reconciliation](docs/dev-manual/evidence.md#historical-evidence) have
+explicit runtime interfaces and documented coverage limits.
 `soteria.telemetry.summarize` reports total tokens per conformant completion across
 all attempts, including failures, and keeps estimates separate from reported usage.
 
-The [controlled payload comparison](docs/payload-evaluation.md) records compact
-and full-context exchanges under identical scripted task attempts. It measures
-estimated payload volume; it does not claim real-model cost or quality improvements.
-The [frontier profile](docs/frontier-performance.md) records measured tracking
-costs and grouped prompt sizes. The [paired airline study](docs/airline-evaluation.md#live-results)
-records complete provider usage: compact guidance finished two of three task
-reviews, and full context finished zero under the same token allowance. The
-[offline evaluation](docs/offline-evaluation.md) separately measures the paper's
-metrics from saved evidence: both layouts have database utility 2/3 and conformance
-3/3 within the ported policies and contracts. The reports include the failed
-task, verification timeout, and task-adaptation limits.
+[Benchmarks](docs/dev-manual/benchmarks.md) describes the τ² airline and retail
+ports, how to run and read live runs, and the offline studies. The full GPT-5.4
+mini Portkey runs record verified plans, runtime checks, native rewards and final
+database comparisons for both conversational domains:
+[50 airline tasks](benchmarks/results/tau2-airline-portkey-full-20261125/README.md) ·
+[114 retail tasks](benchmarks/results/tau2-retail-portkey-full-20261125/README.md)
 
-This workspace initially contained an empty, read-only `.git` directory. Its local
-commit history therefore uses a separate writable `.soteria-git/` directory:
+## API keys
+
+Soteria never calls a model itself; a host builds its own client. `soteria.settings`
+is where a host finds the key for it. `api_key("portkey")` returns the first of:
+
+1. the `value=` the caller passes;
+2. the settings file, when one exists: the variable named by
+   `providers.<provider>.api_key_env`, then `providers.<provider>.api_key`;
+3. the environment variable `<PROVIDER>_API_KEY`, here `PORTKEY_API_KEY`.
+
+`connection("portkey")` returns the key with the entry's optional `base_url` and
+`extra_headers` (a gateway's routing headers). The settings file is
+`$SOTERIA_SETTINGS`, else the nearest `.soteria/settings.json` at or above the
+working directory. To set one up:
 
 ```sh
-git --git-dir=.soteria-git --work-tree=. log --oneline
-git --git-dir=.soteria-git --work-tree=. status --short
-git --git-dir=.soteria-git --work-tree=. show COMMIT
+cp .soteria/settings.template.json .soteria/settings.json
+chmod 600 .soteria/settings.json     # then put the key in it
+PYTHONPATH=src python -m soteria.settings openrouter   # says where the key comes from
 ```
 
-The metadata location is an environment accommodation, not a package requirement.
-In a normal clone, use ordinary Git commands.
+`.soteria/` is ignored by Git except for the template. A key is not taken from a
+file that other users can read, and no error or printout contains a key.

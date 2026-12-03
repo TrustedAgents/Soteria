@@ -51,7 +51,7 @@ def test_legacy_tags_full_flight_helpers_and_numeric_calculate_are_compatible(sn
     assert score["full_execution_conformance"] is None
     assert score["differential_comparisons"] == 9
     assert score["differential_mismatches"] == 0
-    assert len(score["checked_specifications"]) == 29
+    assert len(score["checked_specifications"]) == 22
     assert trace == before
 
 

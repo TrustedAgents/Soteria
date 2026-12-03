@@ -82,6 +82,19 @@ def test_full_orchestrator_and_evaluation_save_reproducible_attempt_without_live
     ):
         assert (directory / name).is_file()
     assert result["usage"]["calls"] == 4
+    backend = [
+        json.loads(path.read_text()) for path in (tmp_path / "backend-proofs").glob("*.json")
+    ]
+    assert backend
+    for proof in backend:
+        assert proof["fingerprint"] and proof["source"] and proof["symbols"]
+        assert proof["results"] and proof["settings"]["timeout_seconds"] > 0
+    for path in (directory / "proofs").glob("*.json"):
+        proof = json.loads(path.read_text())
+        references = [s["certificate"] for s in proof["source_map"].get("summaries", ())]
+        if admission := proof["source_map"].get("admission"):
+            references.append(admission["certificate"])
+        assert set(references) <= {p["fingerprint"] for p in backend if p["proved"]}
 
 
 def test_suite_resume_skips_both_completed_and_interrupted_attempts(tmp_path, monkeypatch):
@@ -109,7 +122,7 @@ def test_suite_resume_skips_both_completed_and_interrupted_attempts(tmp_path, mo
     write_json(tmp_path / "tasks/0/result.json", {"preserved": True})
     write_json(tmp_path / "tasks/1/started.json", {"preserved": True})
     monkeypatch.setattr(runner, "__file__", str(tmp_path / "source/benchmarks/tau2_airline/run.py"))
-    monkeypatch.setattr(runner, "api_key", lambda _: "unused")
+    monkeypatch.setattr(runner, "credentials", lambda *_: "unused")
     monkeypatch.setattr(registry, "register_domain", lambda *args: None)
     # execute sets process environment only; isolate that mutation from other tests.
     monkeypatch.setattr(runner.os, "environ", dict(os.environ))

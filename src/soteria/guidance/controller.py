@@ -90,6 +90,8 @@ class GuidanceController:
                 "issue": issue,
                 "pending": pending,
                 "finish_allowed": completion.allowed,
+                "halted": completion.halted,
+                "halt_reasons": completion.halt_reasons,
                 "proof_applicable": proof_applicable,
                 "actions": tuple(
                     {
@@ -122,6 +124,7 @@ class GuidanceController:
                     "task": task_description,
                     "plan_postcondition": postcondition,
                     "acceptance_required": not completion.plan_accepted,
+                    "halted_at": completion.halted_at,
                     "completion_obligations": completion_obligations,
                     "outstanding_checks": tuple(
                         check.id for check in completion.checks if check.blocks

@@ -2,8 +2,12 @@
 
 import json
 import os
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
+
+from soteria.language.values import thaw
 
 
 def now():
@@ -20,6 +24,50 @@ def write_json(path, value):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
+
+
+def proof_record(report):
+    return dict(
+        proved=report.proved,
+        diagnostics=report.diagnostics,
+        elapsed_seconds=report.elapsed_seconds,
+        backend_version=report.backend_version,
+        source=report.program.source,
+        premises=thaw(report.program.premises),
+        source_map=thaw(report.program.source_map),
+        assumptions=[asdict(a) for a in report.program.assumptions],
+        symbols=report.program.symbols,
+        backend_failures=[asdict(f) for f in report.failures],
+        results=[asdict(r) for r in report.results],
+    )
+
+
+class RecordingVerifier:
+    """Keep every backend invocation, including failed and time-limited library proofs."""
+
+    def __init__(self, runner, directory):
+        self.runner, self.directory = runner, directory
+
+    def limited(self, seconds):
+        return RecordingVerifier(self.runner.limited(seconds), self.directory)
+
+    def cache_key(self):
+        return self.runner.cache_key()
+
+    def verify(self, program):
+        started = now()
+        report = self.runner.verify(program)
+        write_json(
+            self.directory / f"{uuid4().hex}.json",
+            dict(
+                started=started,
+                finished=now(),
+                settings=self.cache_key(),
+                fingerprint=program.fingerprint,
+                **proof_record(report),
+            ),
+        )
+        return report
 
 
 class Recorder:
@@ -54,3 +102,16 @@ def read_journal(path):
     with Path(path).open() as stream:
         for line in stream:
             yield json.loads(line)
+
+
+def assessed_result(directory):
+    """Read a saved outcome with its separately recorded assessment, when present."""
+    directory = Path(directory)
+    original = json.loads((directory / "result.json").read_text())
+    scored = directory / "assessment"
+    if not (scored / "result.json").exists():
+        return original, directory
+    latest = json.loads((scored / "result.json").read_text())
+    if error := original.pop("evaluation_error", None):
+        original["initial_evaluation_error"] = error
+    return original | latest, scored

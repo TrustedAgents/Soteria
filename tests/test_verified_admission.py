@@ -116,7 +116,9 @@ def test_generation_failure_preserves_every_policy_phase_without_invoking_runner
     verifier = VerificationService(snapshot, StubRunner())
     artifact = verifier.verify(PLAN, TASK.id, {}, {})  # The tool is undeclared.
     assert verifier.runner.calls == 0
-    assert len([item for item in artifact.report.results if item.obligation.kind == "policy"]) == 3
+    # One obligation per placement: a prefix-closed formula is checked at terminals.
+    policies = [item for item in artifact.report.results if item.obligation.kind == "policy"]
+    assert [item.obligation.phase for item in policies] == ["terminal"]
     assert all(item.status == ProofStatus.ERROR for item in artifact.report.results)
 
 

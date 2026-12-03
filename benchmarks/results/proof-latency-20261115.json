@@ -1,0 +1,361 @@
+{
+  "format": 2,
+  "dafny_backend": "11",
+  "dafny": "dafny",
+  "python": "3.13.9",
+  "timeout_seconds": 120,
+  "segments": {
+    "cancel": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if len(r.flights) > 0 and r.status == \"\" and r.cabin == \"business\":\n        unflown = tool(\"airline.check_no_flown\", flights=r.flights)\n        if unflown:\n            c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n            return True\n    halt()\n",
+    "cancel_unchecked": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if len(r.flights) > 0 and r.status == \"\" and r.cabin == \"business\":\n        c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n        return True\n    halt()\n",
+    "branching": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if r.status != \"\" or len(r.flights) == 0 or r.nonfree_baggages < 0 or r.nonfree_baggages > r.total_baggages:\n        halt()\n    unflown = tool(\"airline.check_no_flown\", flights=r.flights)\n    if not unflown:\n        halt()\n    if r.cabin == \"business\":\n        c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n        return True\n    b = tool(\"airline.update_reservation_baggages\", reservation_id=\"NEXT\", total_baggages=r.total_baggages + 1, nonfree_baggages=r.nonfree_baggages, payment_id=\"credit_card_1\")\n    return True\n"
+  },
+  "cases": [
+    {
+      "history_events": 0,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 9128,
+            "longest_line": 194,
+            "asserts": 212,
+            "datatypes": 13,
+            "obligations": 52,
+            "generation_seconds": 0.05,
+            "warm_generation_seconds": 0.033,
+            "verification_seconds": 1.571,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 10663,
+            "longest_line": 487,
+            "asserts": 203,
+            "datatypes": 13,
+            "obligations": 52,
+            "generation_seconds": 0.037,
+            "warm_generation_seconds": 0.033,
+            "verification_seconds": 1.569,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 5776,
+            "longest_line": 185,
+            "asserts": 141,
+            "datatypes": 10,
+            "obligations": 43,
+            "generation_seconds": 0.036,
+            "warm_generation_seconds": 0.028,
+            "verification_seconds": 1.428,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 6984,
+            "longest_line": 355,
+            "asserts": 135,
+            "datatypes": 10,
+            "obligations": 43,
+            "generation_seconds": 0.03,
+            "warm_generation_seconds": 0.028,
+            "verification_seconds": 1.54,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 14866,
+            "longest_line": 219,
+            "asserts": 290,
+            "datatypes": 16,
+            "obligations": 61,
+            "generation_seconds": 0.051,
+            "warm_generation_seconds": 0.047,
+            "verification_seconds": 1.508,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 17528,
+            "longest_line": 493,
+            "asserts": 278,
+            "datatypes": 16,
+            "obligations": 61,
+            "generation_seconds": 0.057,
+            "warm_generation_seconds": 0.047,
+            "verification_seconds": 1.871,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 12,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 11152,
+            "longest_line": 781,
+            "asserts": 212,
+            "datatypes": 13,
+            "obligations": 772,
+            "generation_seconds": 0.281,
+            "warm_generation_seconds": 0.102,
+            "verification_seconds": 1.484,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 53486,
+            "longest_line": 8933,
+            "asserts": 203,
+            "datatypes": 13,
+            "obligations": 772,
+            "generation_seconds": 0.296,
+            "warm_generation_seconds": 0.106,
+            "verification_seconds": 7.042,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 7384,
+            "longest_line": 781,
+            "asserts": 141,
+            "datatypes": 10,
+            "obligations": 763,
+            "generation_seconds": 0.304,
+            "warm_generation_seconds": 0.099,
+            "verification_seconds": 1.532,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 44033,
+            "longest_line": 7024,
+            "asserts": 135,
+            "datatypes": 10,
+            "obligations": 763,
+            "generation_seconds": 0.316,
+            "warm_generation_seconds": 0.129,
+            "verification_seconds": 6.346,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 17097,
+            "longest_line": 790,
+            "asserts": 290,
+            "datatypes": 16,
+            "obligations": 781,
+            "generation_seconds": 0.329,
+            "warm_generation_seconds": 0.146,
+            "verification_seconds": 1.667,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 85798,
+            "longest_line": 9034,
+            "asserts": 278,
+            "datatypes": 16,
+            "obligations": 781,
+            "generation_seconds": 0.345,
+            "warm_generation_seconds": 0.163,
+            "verification_seconds": 11.125,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 24,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 13168,
+            "longest_line": 1541,
+            "asserts": 212,
+            "datatypes": 13,
+            "obligations": 1492,
+            "generation_seconds": 1.398,
+            "warm_generation_seconds": 0.214,
+            "verification_seconds": 1.582,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "generation_error": "Expression expansion limit exceeded",
+            "proved": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 9028,
+            "longest_line": 1541,
+            "asserts": 141,
+            "datatypes": 10,
+            "obligations": 1483,
+            "generation_seconds": 1.393,
+            "warm_generation_seconds": 0.199,
+            "verification_seconds": 1.565,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "source_bytes": 123641,
+            "longest_line": 22640,
+            "asserts": 135,
+            "datatypes": 10,
+            "obligations": 1483,
+            "generation_seconds": 1.551,
+            "warm_generation_seconds": 0.343,
+            "verification_seconds": 21.463,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 19129,
+            "longest_line": 1558,
+            "asserts": 290,
+            "datatypes": 16,
+            "obligations": 1501,
+            "generation_seconds": 1.51,
+            "warm_generation_seconds": 0.299,
+            "verification_seconds": 1.787,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "generation_error": "Expression expansion limit exceeded",
+            "proved": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 36,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 15253,
+            "longest_line": 2307,
+            "asserts": 212,
+            "datatypes": 13,
+            "obligations": 2212,
+            "generation_seconds": 5.048,
+            "warm_generation_seconds": 0.344,
+            "verification_seconds": 1.708,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "generation_error": "Expression expansion limit exceeded",
+            "proved": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 10854,
+            "longest_line": 2307,
+            "asserts": 141,
+            "datatypes": 13,
+            "obligations": 2203,
+            "generation_seconds": 5.083,
+            "warm_generation_seconds": 0.348,
+            "verification_seconds": 1.682,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "generation_error": "Expression expansion limit exceeded",
+            "proved": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 21247,
+            "longest_line": 2332,
+            "asserts": 290,
+            "datatypes": 16,
+            "obligations": 2221,
+            "generation_seconds": 5.262,
+            "warm_generation_seconds": 0.519,
+            "verification_seconds": 1.872,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          },
+          "unfolded": {
+            "fold_history": false,
+            "generation_error": "Expression expansion limit exceeded",
+            "proved": false
+          }
+        }
+      }
+    }
+  ]
+}

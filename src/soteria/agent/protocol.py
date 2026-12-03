@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from soteria.agent.evidence import RankEvidence
 from soteria.guidance.rendering import Guidance, TokenBudget
 from soteria.guidance.retrieval import RetrievedValue
 from soteria.language.names import require_id, require_name
@@ -108,6 +109,7 @@ type Decision = (
     | SubmitDecision
     | ProposeCall
     | Retrieve
+    | RankEvidence
     | Replan
     | SelectPlan
     | RepairPlan
@@ -128,6 +130,7 @@ class DecisionResponse:
                 SubmitDecision,
                 ProposeCall,
                 Retrieve,
+                RankEvidence,
                 Replan,
                 SelectPlan,
                 RepairPlan,

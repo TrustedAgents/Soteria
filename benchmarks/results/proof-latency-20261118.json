@@ -1,0 +1,746 @@
+{
+  "format": 4,
+  "dafny_backend": "12",
+  "summary_version": "3",
+  "certification": {
+    "trace_contracts": {
+      "seconds": 2.163,
+      "certified": true
+    },
+    "hidden_calls": {
+      "seconds": 1.935,
+      "certified": true
+    }
+  },
+  "invoke_segments": {
+    "invoke": "def run() -> bool:\n    done = invoke(\"airline.cancel\", reservation_id=\"NEXT\", covered_reason=False)\n    return True\n",
+    "invoke_then_cancel": "def run() -> bool:\n    done = invoke(\"airline.cancel\", reservation_id=\"NEXT\", covered_reason=False)\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"OTHER\")\n    if len(r.flights) > 0 and r.status == \"\" and r.cabin == \"business\":\n        unflown = tool(\"airline.check_no_flown\", flights=r.flights)\n        if unflown:\n            c = tool(\"airline.cancel_reservation\", reservation_id=\"OTHER\")\n            return True\n    halt()\n"
+  },
+  "encoding": "graph",
+  "dafny": "dafny",
+  "python": "3.13.9",
+  "timeout_seconds": 120,
+  "segments": {
+    "cancel": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if len(r.flights) > 0 and r.status == \"\" and r.cabin == \"business\":\n        unflown = tool(\"airline.check_no_flown\", flights=r.flights)\n        if unflown:\n            c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n            return True\n    halt()\n",
+    "cancel_unchecked": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if len(r.flights) > 0 and r.status == \"\" and r.cabin == \"business\":\n        c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n        return True\n    halt()\n",
+    "branching": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if r.status != \"\" or len(r.flights) == 0 or r.nonfree_baggages < 0 or r.nonfree_baggages > r.total_baggages:\n        halt()\n    unflown = tool(\"airline.check_no_flown\", flights=r.flights)\n    if not unflown:\n        halt()\n    if r.cabin == \"business\":\n        c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n        return True\n    b = tool(\"airline.update_reservation_baggages\", reservation_id=\"NEXT\", total_baggages=r.total_baggages + 1, nonfree_baggages=r.nonfree_baggages, payment_id=\"credit_card_1\")\n    return True\n",
+    "joins": "def run() -> bool:\n    r = tool(\"airline.get_reservation_details\", reservation_id=\"NEXT\")\n    if r.status != \"\" or len(r.flights) == 0 or r.cabin != \"business\":\n        halt()\n    if r.total_baggages > 0:\n        u0 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 1:\n        u1 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 2:\n        u2 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 3:\n        u3 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 4:\n        u4 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 5:\n        u5 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 6:\n        u6 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 7:\n        u7 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 8:\n        u8 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    if r.total_baggages > 9:\n        u9 = tool(\"airline.get_user_details\", user_id=r.user_id)\n    unflown = tool(\"airline.check_no_flown\", flights=r.flights)\n    if not unflown:\n        halt()\n    c = tool(\"airline.cancel_reservation\", reservation_id=\"NEXT\")\n    return True\n"
+  },
+  "cases": [
+    {
+      "history_events": 0,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 8035,
+            "longest_line": 196,
+            "asserts": 160,
+            "datatypes": 13,
+            "obligations": 52,
+            "generation_seconds": 0.039,
+            "warm_generation_seconds": 0.031,
+            "verification_seconds": 1.385,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 5902,
+            "longest_line": 185,
+            "asserts": 145,
+            "datatypes": 10,
+            "obligations": 43,
+            "generation_seconds": 0.035,
+            "warm_generation_seconds": 0.033,
+            "verification_seconds": 1.396,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 15175,
+            "longest_line": 219,
+            "asserts": 298,
+            "datatypes": 16,
+            "obligations": 61,
+            "generation_seconds": 0.055,
+            "warm_generation_seconds": 0.049,
+            "verification_seconds": 1.525,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "joins": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 21266,
+            "longest_line": 335,
+            "asserts": 319,
+            "datatypes": 18,
+            "obligations": 142,
+            "generation_seconds": 0.064,
+            "warm_generation_seconds": 0.06,
+            "verification_seconds": 2.199,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      },
+      "invoke_segments": {
+        "invoke": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 9557,
+            "certified_subplans": 1,
+            "generation_seconds": 0.081,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.569,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 2958,
+            "certified_subplans": 1,
+            "generation_seconds": 0.021,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.212,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 20805,
+            "certified_subplans": 0,
+            "generation_seconds": 0.05,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 2.189,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          }
+        },
+        "invoke_then_cancel": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 26825,
+            "certified_subplans": 1,
+            "generation_seconds": 0.089,
+            "lemma_seconds": 5.194,
+            "verification_seconds": 3.798,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 10681,
+            "certified_subplans": 1,
+            "generation_seconds": 0.047,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.434,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 37004,
+            "certified_subplans": 0,
+            "generation_seconds": 0.09,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 4.001,
+            "proved": false,
+            "not_proved": [
+              "tau2.cancel_no_flown_segments.spec"
+            ],
+            "timed_out": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 12,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 10065,
+            "longest_line": 781,
+            "asserts": 160,
+            "datatypes": 13,
+            "obligations": 772,
+            "generation_seconds": 0.172,
+            "warm_generation_seconds": 0.106,
+            "verification_seconds": 1.525,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 7514,
+            "longest_line": 781,
+            "asserts": 145,
+            "datatypes": 10,
+            "obligations": 763,
+            "generation_seconds": 0.167,
+            "warm_generation_seconds": 0.101,
+            "verification_seconds": 1.492,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 17414,
+            "longest_line": 790,
+            "asserts": 298,
+            "datatypes": 16,
+            "obligations": 781,
+            "generation_seconds": 0.212,
+            "warm_generation_seconds": 0.155,
+            "verification_seconds": 1.688,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "joins": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 23667,
+            "longest_line": 790,
+            "asserts": 319,
+            "datatypes": 18,
+            "obligations": 862,
+            "generation_seconds": 0.203,
+            "warm_generation_seconds": 0.133,
+            "verification_seconds": 2.381,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      },
+      "invoke_segments": {
+        "invoke": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 10516,
+            "certified_subplans": 1,
+            "generation_seconds": 0.135,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.634,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 2959,
+            "certified_subplans": 1,
+            "generation_seconds": 0.105,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.179,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 25584,
+            "certified_subplans": 0,
+            "generation_seconds": 0.184,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 2.91,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          }
+        },
+        "invoke_then_cancel": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 28757,
+            "certified_subplans": 1,
+            "generation_seconds": 0.17,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 4.451,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 12711,
+            "certified_subplans": 1,
+            "generation_seconds": 0.181,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.545,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 45657,
+            "certified_subplans": 0,
+            "generation_seconds": 0.315,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 5.172,
+            "proved": false,
+            "not_proved": [
+              "tau2.cancel_no_flown_segments.spec"
+            ],
+            "timed_out": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 24,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 12081,
+            "longest_line": 1541,
+            "asserts": 160,
+            "datatypes": 13,
+            "obligations": 1492,
+            "generation_seconds": 0.413,
+            "warm_generation_seconds": 0.217,
+            "verification_seconds": 1.585,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 9158,
+            "longest_line": 1541,
+            "asserts": 145,
+            "datatypes": 10,
+            "obligations": 1483,
+            "generation_seconds": 0.401,
+            "warm_generation_seconds": 0.208,
+            "verification_seconds": 1.605,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 19446,
+            "longest_line": 1558,
+            "asserts": 298,
+            "datatypes": 16,
+            "obligations": 1501,
+            "generation_seconds": 0.479,
+            "warm_generation_seconds": 0.288,
+            "verification_seconds": 1.797,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "joins": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 25699,
+            "longest_line": 1558,
+            "asserts": 319,
+            "datatypes": 18,
+            "obligations": 1582,
+            "generation_seconds": 0.434,
+            "warm_generation_seconds": 0.24,
+            "verification_seconds": 2.504,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      },
+      "invoke_segments": {
+        "invoke": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 11516,
+            "certified_subplans": 1,
+            "generation_seconds": 0.268,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.704,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 2959,
+            "certified_subplans": 1,
+            "generation_seconds": 0.233,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.142,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 32400,
+            "certified_subplans": 0,
+            "generation_seconds": 0.4,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 3.774,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          }
+        },
+        "invoke_then_cancel": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 30773,
+            "certified_subplans": 1,
+            "generation_seconds": 0.302,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 4.433,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 14727,
+            "certified_subplans": 1,
+            "generation_seconds": 0.405,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.727,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 58181,
+            "certified_subplans": 0,
+            "generation_seconds": 0.69,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 7.404,
+            "proved": false,
+            "not_proved": [
+              "tau2.cancel_no_flown_segments.spec"
+            ],
+            "timed_out": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 36,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 14168,
+            "longest_line": 2307,
+            "asserts": 160,
+            "datatypes": 13,
+            "obligations": 2212,
+            "generation_seconds": 0.822,
+            "warm_generation_seconds": 0.381,
+            "verification_seconds": 1.739,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 10988,
+            "longest_line": 2307,
+            "asserts": 145,
+            "datatypes": 13,
+            "obligations": 2203,
+            "generation_seconds": 0.811,
+            "warm_generation_seconds": 0.367,
+            "verification_seconds": 1.674,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 21570,
+            "longest_line": 2332,
+            "asserts": 298,
+            "datatypes": 16,
+            "obligations": 2221,
+            "generation_seconds": 0.942,
+            "warm_generation_seconds": 0.496,
+            "verification_seconds": 1.905,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "joins": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 27844,
+            "longest_line": 2332,
+            "asserts": 319,
+            "datatypes": 18,
+            "obligations": 2302,
+            "generation_seconds": 0.845,
+            "warm_generation_seconds": 0.413,
+            "verification_seconds": 2.665,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      },
+      "invoke_segments": {
+        "invoke": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 12530,
+            "certified_subplans": 1,
+            "generation_seconds": 0.531,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.859,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 2959,
+            "certified_subplans": 1,
+            "generation_seconds": 0.49,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.173,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 42229,
+            "certified_subplans": 0,
+            "generation_seconds": 0.78,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 5.69,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          }
+        },
+        "invoke_then_cancel": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 32817,
+            "certified_subplans": 1,
+            "generation_seconds": 0.574,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 4.883,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 16818,
+            "certified_subplans": 1,
+            "generation_seconds": 0.805,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.797,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 76762,
+            "certified_subplans": 0,
+            "generation_seconds": 1.296,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 11.429,
+            "proved": false,
+            "not_proved": [
+              "tau2.cancel_no_flown_segments.spec"
+            ],
+            "timed_out": false
+          }
+        }
+      }
+    },
+    {
+      "history_events": 48,
+      "segments": {
+        "cancel": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 16512,
+            "longest_line": 3079,
+            "asserts": 160,
+            "datatypes": 17,
+            "obligations": 2932,
+            "generation_seconds": 1.486,
+            "warm_generation_seconds": 0.617,
+            "verification_seconds": 1.832,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "cancel_unchecked": {
+          "expected": false,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 12956,
+            "longest_line": 3079,
+            "asserts": 145,
+            "datatypes": 17,
+            "obligations": 2923,
+            "generation_seconds": 1.456,
+            "warm_generation_seconds": 0.58,
+            "verification_seconds": 1.831,
+            "proved": false,
+            "failures": 1,
+            "timed_out": false
+          }
+        },
+        "branching": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 23682,
+            "longest_line": 3112,
+            "asserts": 298,
+            "datatypes": 17,
+            "obligations": 2941,
+            "generation_seconds": 1.649,
+            "warm_generation_seconds": 0.777,
+            "verification_seconds": 2.067,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        },
+        "joins": {
+          "expected": true,
+          "folded": {
+            "fold_history": true,
+            "source_bytes": 29916,
+            "longest_line": 3112,
+            "asserts": 319,
+            "datatypes": 18,
+            "obligations": 3022,
+            "generation_seconds": 1.487,
+            "warm_generation_seconds": 0.613,
+            "verification_seconds": 2.766,
+            "proved": true,
+            "failures": 0,
+            "timed_out": false
+          }
+        }
+      },
+      "invoke_segments": {
+        "invoke": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 13648,
+            "certified_subplans": 1,
+            "generation_seconds": 0.97,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.817,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 2959,
+            "certified_subplans": 1,
+            "generation_seconds": 0.943,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.172,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 54453,
+            "certified_subplans": 0,
+            "generation_seconds": 1.376,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 8.338,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          }
+        },
+        "invoke_then_cancel": {
+          "expected": true,
+          "trace_contracts": {
+            "source_bytes": 34873,
+            "certified_subplans": 1,
+            "generation_seconds": 1.006,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 6.101,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "hidden_calls": {
+            "source_bytes": 19012,
+            "certified_subplans": 1,
+            "generation_seconds": 1.43,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 1.899,
+            "proved": true,
+            "not_proved": [],
+            "timed_out": false
+          },
+          "inlined": {
+            "source_bytes": 100050,
+            "certified_subplans": 0,
+            "generation_seconds": 2.179,
+            "lemma_seconds": 0.0,
+            "verification_seconds": 18.204,
+            "proved": false,
+            "not_proved": [
+              "tau2.cancel_no_flown_segments.spec"
+            ],
+            "timed_out": false
+          }
+        }
+      }
+    }
+  ]
+}

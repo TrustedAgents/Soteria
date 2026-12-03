@@ -282,6 +282,36 @@ def evaluate(expr: Expr, bindings: Mapping[str, Value], schema: Mapping[str, Typ
         return Evaluation(error=str(exc))
 
 
+def evaluate_rows(
+    quantifier: Quantifier,
+    items: tuple[Value, ...],
+    bindings: Mapping[str, Value],
+    schema: Mapping[str, Type],
+) -> tuple[Evaluation, ...]:
+    """``quantifier``'s predicate for each item, as ``evaluate`` computes it inside.
+
+    Items are evaluated in order. An error is returned in place of the item that
+    raised it and ends the tuple, as it would end the enclosing evaluation.
+    """
+    results = []
+    try:
+        element = infer_type(quantifier.source, schema).element
+        predicate_schema = {**schema, quantifier.variable: element}
+        memo = _ConformanceMemo()
+        for item in items:
+            results.append(
+                _evaluate(
+                    quantifier.predicate,
+                    {**bindings, quantifier.variable: item},
+                    predicate_schema,
+                    memo,
+                )
+            )
+    except (TypeError, ValueError, KeyError, IndexError) as exc:
+        results.append(Evaluation(error=str(exc)))
+    return tuple(results)
+
+
 def _evaluate(
     expr: Expr,
     bindings: Mapping[str, Value],

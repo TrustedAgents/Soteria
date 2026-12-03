@@ -1,0 +1,34 @@
+def cancel_unchecked(user_id: str, reservation_id: str, reason: str, current_time: str) -> Outputs(cancellation_result=Reservation):
+    requires(reason == 'health' or reason == 'weather' or reason == 'other')
+    ensures(cancellation_result.status == Optional_Literal.some('cancelled'))
+
+    @state
+    def lookup():
+        reservation = call(get_reservation_details, reservation_id)
+        goto(verify_owner)
+
+    @state
+    def verify_owner():
+        if reservation.user_id != user_id:
+            goto(unauthorized)
+        elif reservation.user_id == user_id and reservation.created_at != '':
+            hours_since_booking = call(hours_difference, reservation.created_at, current_time)
+            goto(check_age)
+        else:
+            goto(not_permitted)
+
+    @state
+    def check_age():
+        if hours_since_booking <= 24:
+            goto(do_cancel)
+        else:
+            goto(not_permitted)
+
+    @state
+    def do_cancel():
+        cancellation_result = call(cancel_reservation, reservation_id)
+        goto(done)
+
+    accepting(done)
+    halting(unauthorized)
+    halting(not_permitted)

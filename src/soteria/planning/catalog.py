@@ -11,7 +11,16 @@ def plan_interface(plan):
         {
             **{
                 key: data[key]
-                for key in ("id", "version", "parameters", "result", "requires", "ensures")
+                for key in (
+                    "id",
+                    "version",
+                    "parameters",
+                    "result",
+                    "requires",
+                    "ensures",
+                    "effect",
+                )
+                if key in data
             },
             "dependencies": tuple(
                 sorted(

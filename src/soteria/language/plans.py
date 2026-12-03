@@ -9,6 +9,7 @@ from enum import Enum
 from soteria.language.expressions import (
     Evaluation,
     Expr,
+    dependencies,
     evaluate,
     infer_type,
     literal,
@@ -167,8 +168,22 @@ class State:
 
 @dataclass(frozen=True, slots=True)
 class PlanContract:
+    """``requires`` reads ``args``; ``ensures`` reads ``args`` and ``result``.
+
+    ``effect`` describes the tool calls one invocation adds to the trace. It reads
+    ``args``, ``result`` and ``added``, where ``added.attempts["tool"]`` and
+    ``added.results["tool"]`` hold only the rows this invocation appends. Its types
+    depend on the tool catalog, so ``validate_plan`` checks it
+    (``soteria.effect_schema`` gives the schema).
+    """
+
     requires: Expr = field(default_factory=lambda: literal(True))
     ensures: Expr = field(default_factory=lambda: literal(True))
+    effect: Expr = field(default_factory=lambda: literal(True))
+
+    @property
+    def has_effect(self) -> bool:
+        return self.effect != literal(True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +203,8 @@ class DecisionSpec:
         require_type(self.result)
         if not isinstance(self.contract, PlanContract) or type(self.description) is not str:
             raise TypeError("Decision contract and description must use public types")
+        if self.contract.has_effect:
+            raise TypeError("A decision makes no tool calls; it cannot declare an effect clause")
         for expr, schema in (
             (self.contract.requires, {"args": self.parameters}),
             (self.contract.ensures, {"args": self.parameters, "result": self.result}),
@@ -234,6 +251,9 @@ class PlanDefinition:
         ):
             if infer_type(expr, schema) != Primitive.BOOL:
                 raise TypeError("Plan contract conditions must be boolean")
+        require_expr(self.contract.effect)
+        if not dependencies(self.contract.effect) <= {"args", "result", "added"}:
+            raise TypeError("A plan effect clause reads only args, result and added")
 
 
 def evaluate_guards(

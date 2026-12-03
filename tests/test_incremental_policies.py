@@ -147,12 +147,14 @@ def test_unformalized_and_scheduled_policies_are_preserved_without_scanning():
 
 def test_unchanged_log_formulas_reuse_results_but_new_indices_in_pending_do_not():
     other = replace(TOOL, id="sample.other")
-    formula = Quantifier(
+    first = Quantifier(
         QuantifierKind.ALL,
         "call",
         Field(Variable("attempts"), TOOL.id),
         Operation(Operator.LE, (Field(Variable("call"), "index"), literal(1))),
     )
+    # A disjunction is not checked per row, so the whole formula is cached.
+    formula = Operation(Operator.OR, (first, literal(False)))
     policy = Policy(
         "sample.first", "Read must be first", (Specification("sample.first.spec", formula),)
     )
@@ -196,3 +198,81 @@ def test_trace_index_preserves_previous_views_and_validates_only_new_events():
         assert index.bindings() == trace_bindings({TOOL.id: TOOL}, freeze({}), events)
     assert old["attempts"][TOOL.id] == ()
     assert index.bindings() is index.bindings()
+
+
+def test_per_row_rules_evaluate_each_appended_row_once_and_pending_rows_afresh():
+    snapshot = setup()
+    checker = PolicyChecker(snapshot, TASK.id, {})
+    from soteria.runtime import checks
+
+    seen = []
+
+    def counting(quantifier, items, bindings, schema):
+        seen.append(len(items))
+        return checks_evaluate_rows(quantifier, items, bindings, schema)
+
+    checks_evaluate_rows = checks.evaluate_rows
+    with patch("soteria.runtime.checks.evaluate_rows", side_effect=counting):
+        for index in range(1, 30):
+            checker.check_current(
+                CheckPhase.BEFORE_CALL, pending=CallRequest(f"c{index}", TOOL.id, {})
+            )
+            checker.append(event(index))
+            checker.check_current(CheckPhase.AFTER_CALL)
+    # One results row per event, evaluated once; the finish-only rule is pending.
+    assert sum(seen) <= 2 * 29 + 29
+
+
+def airline_event(index, tool, arguments, result, status=OutcomeStatus.SUCCESS):
+    return CallEvent(
+        index,
+        CallRequest(f"call{index}", "airline." + tool, arguments),
+        ToolOutcome(status, result if status == OutcomeStatus.SUCCESS else None),
+    )
+
+
+def test_per_row_airline_rules_match_the_reference_checker_with_violations():
+    from benchmarks.proof_latency import reservation
+    from benchmarks.tau2_airline.bridge import make_engine
+    from benchmarks.tau2_airline.policies import TASK as AIRLINE
+
+    snapshot = make_engine().snapshot
+    rng = Random(7)
+    calls = []
+    for position in range(14):
+        identifier = f"R{rng.randint(0, 3)}"
+        booked = reservation(identifier, rng.choice(("", "", "cancelled")))
+        choice = rng.random()
+        if choice < 0.4:
+            calls.append(("get_reservation_details", {"reservation_id": identifier}, booked))
+        elif choice < 0.65:
+            calls.append(("check_no_flown", {"flights": booked["flights"]}, rng.random() < 0.7))
+        else:
+            # Cancellations with and without the required evidence.
+            calls.append(
+                (
+                    "cancel_reservation",
+                    {"reservation_id": identifier},
+                    reservation(identifier, "cancelled"),
+                )
+            )
+    checker = PolicyChecker(snapshot, AIRLINE.id, {})
+    history = []
+    statuses = (OutcomeStatus.SUCCESS,) * 4 + (OutcomeStatus.FAILED,)
+    for index, (tool, arguments, result) in enumerate(calls, 1):
+        pending = CallRequest(f"call{index}", "airline." + tool, arguments)
+        for phase, extra in ((CheckPhase.BEFORE_CALL, pending), (CheckPhase.FINISH, None)):
+            assert checker.check(history, phase, pending=extra) == check_policies(
+                snapshot, AIRLINE.id, freeze({}), tuple(history), phase, pending=extra
+            )
+        history.append(airline_event(index, tool, arguments, result, rng.choice(statuses)))
+        assert checker.check(history, CheckPhase.AFTER_CALL) == check_policies(
+            snapshot, AIRLINE.id, freeze({}), tuple(history), CheckPhase.AFTER_CALL
+        )
+    statuses = {
+        item.status
+        for item in check_policies(
+            snapshot, AIRLINE.id, freeze({}), tuple(history), CheckPhase.AFTER_CALL
+        )
+    }
+    assert CheckStatus.VIOLATED in statuses and CheckStatus.SATISFIED in statuses

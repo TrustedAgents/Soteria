@@ -15,7 +15,7 @@ from itertools import islice, product
 from soteria.language.compilation import CompilationError, compile_plan
 from soteria.language.expressions import Literal, dependencies
 from soteria.language.plans import ChoiceMode, Decide
-from soteria.language.types import Primitive, SequenceType, conforms
+from soteria.language.types import Primitive, SequenceType, conforms, mismatch
 from soteria.language.validation import validate_plan
 from soteria.language.values import FrozenMap, freeze
 from soteria.runtime.evidence import intersects
@@ -363,7 +363,10 @@ def analyze_reachability(
     if not conforms(context, snapshot.task(task_type).context):
         raise ValueError("Task context does not match its declared type")
     if scope == "concrete_session" and not conforms(bindings, plan.parameters):
-        raise ValueError("Plan bindings do not match its declared parameters")
+        raise ValueError(
+            "Plan bindings do not match its declared parameters: "
+            + (mismatch(bindings, plan.parameters) or "the binding record is malformed")
+        )
     backend = runner or DafnyRunner()
     try:
         encoder = _Encoder(

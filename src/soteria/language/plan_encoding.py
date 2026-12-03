@@ -85,6 +85,9 @@ def plan_data(plan: PlanDefinition) -> Value:
                 "failure": state.failure,
             }
         )
+    # A plan without an effect clause keeps the encoding, and the fingerprint, it
+    # had before effect clauses existed.
+    effect = {"effect": expression_data(plan.contract.effect)} if plan.contract.has_effect else {}
     return freeze(
         {
             "language_version": LANGUAGE_VERSION,
@@ -97,6 +100,7 @@ def plan_data(plan: PlanDefinition) -> Value:
             "result": type_data(plan.result),
             "requires": expression_data(plan.contract.requires),
             "ensures": expression_data(plan.contract.ensures),
+            **effect,
             "states": sorted(states, key=lambda state: state["id"]),
         }
     )
@@ -155,11 +159,12 @@ def _action_from_data(value):
 
 def plan_from_data(value: Value) -> PlanDefinition:
     """Decode language objects; structural validation and proof admission are separate."""
-    record(
-        value,
-        "language_version id version entry parameters variables result requires ensures states source_map",
-        "plan",
+    fields = (
+        "language_version id version entry parameters variables result requires ensures "
+        "states source_map"
     )
+    has_effect = isinstance(value, FrozenMap) and "effect" in value
+    record(value, fields + (" effect" if has_effect else ""), "plan")
     if value["language_version"] != LANGUAGE_VERSION:
         raise ValueError("Unsupported plan language version")
     states = []
@@ -195,7 +200,9 @@ def plan_from_data(value: Value) -> PlanDefinition:
         type_from_data(value["variables"]),
         type_from_data(value["result"]),
         PlanContract(
-            expression_from_data(value["requires"]), expression_from_data(value["ensures"])
+            expression_from_data(value["requires"]),
+            expression_from_data(value["ensures"]),
+            **({"effect": expression_from_data(value["effect"])} if has_effect else {}),
         ),
         value["version"],
         value["source_map"],

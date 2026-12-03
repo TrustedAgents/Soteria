@@ -11,6 +11,7 @@ from types import MappingProxyType
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.interfaces.policies import CheckPhase, trace_schema
 from soteria.interfaces.tools import ToolDefinition
+from soteria.language.closure import checked_per_row
 from soteria.language.expressions import (
     Evaluation,
     Field,
@@ -19,6 +20,8 @@ from soteria.language.expressions import (
     Record,
     Variable,
     evaluate,
+    evaluate_rows,
+    infer_type,
 )
 from soteria.language.types import conforms
 from soteria.language.values import FrozenMap
@@ -214,6 +217,26 @@ def _policy_results(policies, tools, events, phase, pending, error, evaluation):
     return tuple(checks)
 
 
+class _Rows:
+    """The appended rows of one per-row conjunct that have been evaluated."""
+
+    __slots__ = ("done", "false", "missing", "error")
+
+    def __init__(self):
+        self.done, self.false, self.missing, self.error = 0, False, frozenset(), None
+
+    def add(self, results):
+        for result in results:
+            self.done += 1
+            if result.error is not None:
+                self.error = result.error  # It ends every later evaluation, as in ``evaluate``.
+                return
+            if result.known and result.value is False:
+                self.false = True
+            else:
+                self.missing |= result.missing
+
+
 class PolicyChecker:
     """Session-local validated trace and conservative formula-result reuse.
 
@@ -222,6 +245,12 @@ class PolicyChecker:
     history prefixes use ``check``; the session can use ``check_current`` without
     rescanning an already validated prefix. Source-origin obligations always run
     at their historical authorization cutoffs, independently of formula caching.
+
+    A formula that is a conjunction of past-local ``all(P(c) for c in log)``
+    (``closure.checked_per_row``) is checked per row: ``P(c)`` is final once every
+    row with an index up to ``c.index`` exists, which holds for each appended event,
+    so each appended row is evaluated once. A pending row is evaluated at every
+    check and never kept. Other formulas are re-evaluated when a log they read grows.
     """
 
     def __init__(self, snapshot, task_type, context):
@@ -236,6 +265,7 @@ class PolicyChecker:
             if conforms(self.context, self.task.context)
             else "Task context does not match its schema"
         )
+        self._per_row = {}
         self._reset()
 
     def _reset(self):
@@ -243,6 +273,47 @@ class PolicyChecker:
         self.events = []
         self.error = self._context_error
         self._evaluations = {}
+        self._rows = {}
+
+    def _conjuncts(self, spec):
+        """Per-row conjuncts of ``spec``, or ``()`` to evaluate it whole."""
+        conjuncts = self._per_row.get(spec.id)
+        if conjuncts is None:
+            conjuncts = checked_per_row(spec.formula)
+            try:
+                infer_type(spec.formula, self.schema)
+            except (TypeError, ValueError, KeyError, IndexError):
+                conjuncts = ()  # ``evaluate`` reports the error.
+            self._per_row[spec.id] = conjuncts
+        return conjuncts
+
+    def _evaluate_per_row(self, spec, conjuncts, bindings, pending):
+        """The value ``evaluate`` gives the conjunction, from rows evaluated once."""
+        states = self._rows.setdefault(spec.id, tuple(_Rows() for _ in conjuncts))
+        values = []
+        for conjunct, state in zip(conjuncts, states, strict=True):
+            log, tool = conjunct.source.record.name, conjunct.source.name
+            rows = bindings[log][tool]
+            appended = len(getattr(self.index, log)[tool])
+            if state.error is None and state.done < appended:
+                state.add(
+                    evaluate_rows(conjunct, rows[state.done : appended], bindings, self.schema)
+                )
+            if state.error is not None:
+                return Evaluation(error=state.error)
+            false, missing = state.false, state.missing
+            for result in evaluate_rows(conjunct, rows[appended:], bindings, self.schema):
+                if result.error is not None:
+                    return Evaluation(error=result.error)
+                if result.known and result.value is False:
+                    false = True
+                else:
+                    missing |= result.missing
+            values.append((false, missing))
+        if any(false for false, _ in values):
+            return Evaluation(value=False)
+        missing = frozenset().union(*(missing for _, missing in values))
+        return Evaluation(missing=missing) if missing else Evaluation(value=True)
 
     def append(self, event):
         self.events.append(event)
@@ -297,6 +368,9 @@ class PolicyChecker:
                 error = str(exc)
 
         def evaluation(spec):
+            conjuncts = self._conjuncts(spec)
+            if conjuncts:
+                return self._evaluate_per_row(spec, conjuncts, bindings, pending)
             signature = self._signature(spec, pending)
             cached = self._evaluations.get(spec.id)
             if cached is not None and cached[0] == signature:

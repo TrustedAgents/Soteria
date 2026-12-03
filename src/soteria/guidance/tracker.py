@@ -51,6 +51,10 @@ class Acceptance:
 class CompletionCandidates:
     witnesses: tuple[Acceptance, ...]
     issues: tuple[str, ...]
+    # Halting states, reported only when every tracked interpretation has halted.
+    halted: tuple[str, ...] = ()
+    # The interpretations that halted there, for an account of why.
+    halted_configurations: tuple[Configuration, ...] = ()
 
 
 class FrontierTracker:
@@ -208,16 +212,33 @@ class FrontierTracker:
             return CompletionCandidates((), (self.state.issue or self.state.coverage.value,))
         witnesses = []
         issues = []
+        halted, stopped = [], []
         for config in self.state.configurations:
             state = self.machine.states[config.state]
-            if state.terminal == Terminal.ERROR:
+            if state.terminal == Terminal.HALT:
+                halted.append(config.state)
+                stopped.append(config)
+            elif state.terminal == Terminal.ERROR:
                 issues.append(f"{config.state}: integrity: {state.failure}")
             elif state.terminal == Terminal.ACCEPT:
                 try:
                     witnesses.append(Acceptance(config, self.machine.accepted(config)))
                 except TrackingError as exc:
                     issues.append(f"{config.state}: {exc.code}: {exc}")
-        return CompletionCandidates(tuple(witnesses), tuple(issues))
+        # A halt is established only when no interpretation can still proceed: an
+        # alternative with remaining steps, an unresolved historical alignment, or
+        # an integrity failure is a different outcome.
+        everywhere = (
+            bool(halted)
+            and len(halted) == len(self.state.configurations)
+            and not self.state.deferred
+        )
+        return CompletionCandidates(
+            tuple(witnesses),
+            tuple(issues),
+            tuple(sorted(set(halted))) if everywhere else (),
+            tuple(stopped) if everywhere else (),
+        )
 
     def _record(self, event: CallEvent) -> None:
         if event.index != len(self._history) + 1 or event.request.id in self._seen:

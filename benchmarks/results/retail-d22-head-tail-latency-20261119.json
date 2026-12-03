@@ -1,0 +1,1130 @@
+{
+  "measurement": "Cold retail procedure certification on 2026-11-19",
+  "dafny": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+  "python": "3.13.9",
+  "machine": "x86_64",
+  "solver_cores": 4,
+  "verification_timeout_seconds": 30,
+  "method": "Fresh Python process, summary cache, and Dafny verification for each sample. Timed from SummaryCache.certify entry to return, including generation and proof. Engine setup, Python startup, and Dafny version detection were outside the timer. Normal verification without --isolate-assertions. One serial warm-up pair per procedure (round 0, excluded), then six serial paired rounds with alternating encoding order and rotating procedure order. All certificates proved complete.",
+  "summaries": [
+    {
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "median_certificate_seconds": 4.778262719511986,
+      "min_certificate_seconds": 4.647076800465584,
+      "max_certificate_seconds": 5.019991233944893,
+      "median_dafny_wall_seconds": 4.593549460172653,
+      "median_solver_resource_units": 3541905.0,
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340
+    },
+    {
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "median_certificate_seconds": 6.365264438092709,
+      "min_certificate_seconds": 6.327854633331299,
+      "max_certificate_seconds": 7.170499160885811,
+      "median_dafny_wall_seconds": 6.166300132870674,
+      "median_solver_resource_units": 5090274.0,
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311
+    },
+    {
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "median_certificate_seconds": 4.5089690163731575,
+      "min_certificate_seconds": 4.2996386885643005,
+      "max_certificate_seconds": 4.559171080589294,
+      "median_dafny_wall_seconds": 4.299863129854202,
+      "median_solver_resource_units": 1970185.0,
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808
+    },
+    {
+      "procedure": "return_order",
+      "encoding": "D22",
+      "median_certificate_seconds": 3.90532099455595,
+      "min_certificate_seconds": 3.8253961205482483,
+      "max_certificate_seconds": 3.9797244668006897,
+      "median_dafny_wall_seconds": 3.6935369819402695,
+      "median_solver_resource_units": 1264522.0,
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744
+    },
+    {
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "median_certificate_seconds": 4.726954288780689,
+      "min_certificate_seconds": 4.616657301783562,
+      "max_certificate_seconds": 5.766673445701599,
+      "median_dafny_wall_seconds": 4.5427097007632256,
+      "median_solver_resource_units": 3345222.0,
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176
+    },
+    {
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "median_certificate_seconds": 5.91695262491703,
+      "min_certificate_seconds": 5.766160935163498,
+      "max_certificate_seconds": 6.304220914840698,
+      "median_dafny_wall_seconds": 5.717194736003876,
+      "median_solver_resource_units": 3987589.0,
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115
+    }
+  ],
+  "encoder_patch": "--- a/src/soteria/verification/dafny/expressions.py\n+++ b/src/soteria/verification/dafny/expressions.py\n@@ -946,7 +946,7 @@\n                 if counted is not None:\n                     return counted\n \n-            def instance(position):\n+            def instance(position, element=None):\n                 \"\"\"The predicate for the element at ``position`` of the source.\"\"\"\n                 outer, outer_symbols = self._constants, self._symbols\n                 if expr.variable in self._constant_roots:\n@@ -966,7 +966,7 @@\n                     return self._encode(\n                         expr.predicate,\n                         {**schema, expr.variable: infer_type(expr.source, schema).element},\n-                        {**names, expr.variable: f\"({source.text})[{position}]\"},\n+                        {**names, expr.variable: element or f\"({source.text})[{position}]\"},\n                         lengths,\n                     )\n                 finally:\n@@ -1051,31 +1051,22 @@\n             binder = f\"{index}: int {{:trigger ({source.text})[{index}]}}\"\n \n             def ranged(body):\n-                \"\"\"The quantifier's range, naming the element where ``body`` hides it.\n-\n-                The solver instantiates a quantified fact only at terms it has, and\n-                it does not look for terms inside a nested quantifier. An element\n-                that occurs only there is invisible: ``forall i :: R ==> exists j\n-                :: P(s[i], t[j])`` is then not provable even from itself. ``Term``\n-                is true, so stating it in the range changes no value. It is in the\n-                range, not the body, because Dafny splits a conjunction in the\n-                body into separate quantifiers and the term would be lost again.\n-                \"\"\"\n-                if not _BINDER.search(body):\n-                    return f\"({bounds})\"\n-                self._term_predicate = True\n-                return f\"({bounds}) && Term(({source.text})[{index}])\"\n+                return f\"({bounds})\"\n \n             text = \"\"\n             if dependent and expr.kind != QuantifierKind.COUNT:\n-                text = f\"({quantifier} {binder} :: {ranged(predicate.text)} {relation} ({predicate.text}))\"\n-            if dependent and expr.kind == QuantifierKind.ANY:\n-                # \"Some element\" needs a candidate, and the solver has none for a\n-                # sequence it knows only as nonempty. The first element is offered\n-                # as a term; the antecedent is true, so the value is unchanged.\n-                self._term_predicate = True\n-                first = f\"(|{source.text}| > {start}) ==> Term(({source.text})[{start}])\"\n-                text = f\"(({first}) ==> {text})\"\n+                elem = f\"e{self._counter}\"\n+                self._counter += 1\n+                if start == 0 and (\"forall \" in predicate.text or \"exists \" in predicate.text):\n+                    part = instance(None, elem).text\n+                    et = self.type_name(infer_type(expr.source, schema).element)\n+                    member = f\"{elem} in ({source.text})[1..]\"\n+                    text = f\"({quantifier} {elem}: {et} {{:trigger {member}}} :: ({member}) {relation} ({part}))\"\n+                else:\n+                    text = f\"({quantifier} {binder} :: ({start} < {index} < |{source.text}|) {relation} ({predicate.text}))\"\n+                first = instance(start).text\n+                link = \"&&\" if universal else \"||\"\n+                text = f\"(if |{source.text}| > {start} then (({first}) {link} ({text})) else {str(universal).lower()})\"\n             # A condition that does not mention the element holds for every element\n             # exactly when there is none or it holds: (forall i :: B ==> C) is\n             # (|s| <= k) || C. This keeps nested conditions from repeating bodies.\n",
+  "runs": [
+    {
+      "round": 0,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.542760118842125
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 4.728404372930527,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5532698",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 0,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.219570025801659
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 6.4172225296497345,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.4264346",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 0,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.291655942797661
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.50011083483696,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.0925421",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 0,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.7928697615861893
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.994869142770767,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.8309789",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 0,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.502892702817917
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 4.687434375286102,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5248530",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 0,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        5.573763787746429
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 5.771678954362869,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.9425445",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    },
+    {
+      "round": 1,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.6860797703266144
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.889527380466461,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.8301331",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 1,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.304892614483833
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.5114124566316605,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.0618299",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 1,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        5.569064632058144
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 5.766160935163498,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.9197403",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    },
+    {
+      "round": 1,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.51573446393013
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 4.6996564120054245,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5009092",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 1,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.139020875096321
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 6.337881222367287,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.4579478",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 1,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.539852112531662
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 4.743073090910912,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.6192223",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 2,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.569684937596321
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 4.754252165555954,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5621432",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 2,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        5.726452827453613
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 5.92559315264225,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.9613520",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    },
+    {
+      "round": 2,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.568353235721588
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 4.753722742199898,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5595696",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 2,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.124878436326981
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 6.327854633331299,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.3680450",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 2,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.294833645224571
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.5065255761146545,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.1395486",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 2,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.716676354408264
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.921114608645439,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.8069988",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 3,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.159937024116516
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 6.359388440847397,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.4500942",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 3,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.462753117084503
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 4.647076800465584,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5537892",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 3,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.6228737980127335
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.8253961205482483,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.8116119",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 3,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.333748087286949
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.5457224398851395,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.1191421",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 3,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.01884326338768
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 6.218561142683029,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.1330058",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    },
+    {
+      "round": 3,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.501757517457008
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 4.687900066375732,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5261131",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 4,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.090621680021286
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.2996386885643005,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.0554107",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 4,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.7764173299074173
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.9797244668006897,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.8182944",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 4,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.665687292814255
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 4.8526362627744675,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.5891465",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 4,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        5.707936644554138
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 5.908312097191811,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.0450222",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    },
+    {
+      "round": 4,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.618745684623718
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 4.802802696824074,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.6047350",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 4,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.172663241624832
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 6.37114043533802,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.4491914",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 5,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.106317013502121
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 6.304220914840698,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.2951408",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    },
+    {
+      "round": 5,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        5.53132189810276
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 5.766673445701599,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.8803780",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 5,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.932312235236168
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 7.170499160885811,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.8413072",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 5,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.81881257891655
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 5.019991233944893,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.6006053",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 5,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.7009941935539246
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.9353503584861755,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.7967217",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 5,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.216730132699013
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.429183200001717,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.0949484",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 6,
+      "procedure": "modify_order_items",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.766664192080498
+      ],
+      "source_sha256": "69ddda66717ebbbff6737ace96cf2e564528fa880f359a8945958b1b7961a00c",
+      "source_bytes": 40340,
+      "term_marker": true,
+      "certificate_seconds": 4.951336219906807,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.6474336",
+          "TestResult.ResourceCount": "3541905",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3541905
+    },
+    {
+      "round": 6,
+      "procedure": "modify_order_items",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        6.425394520163536
+      ],
+      "source_sha256": "b91e518ec51a5bb7b48325bf2195df3d886219204ea1b59a656ead7787aff17f",
+      "source_bytes": 49311,
+      "term_marker": false,
+      "certificate_seconds": 6.622967526316643,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:02.4774401",
+          "TestResult.ResourceCount": "5090274",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 5090274
+    },
+    {
+      "round": 6,
+      "procedure": "return_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        4.340503439307213
+      ],
+      "source_sha256": "b3cbc3c84fef791dd009b3e2ff62064a5345dea7c068e3afaa77c1677fa6f3ff",
+      "source_bytes": 44808,
+      "term_marker": false,
+      "certificate_seconds": 4.559171080589294,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.1209199",
+          "TestResult.ResourceCount": "1970185",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1970185
+    },
+    {
+      "round": 6,
+      "procedure": "return_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        3.6550809144973755
+      ],
+      "source_sha256": "cf57a34cdbe628d83e2230d51c6c33b41ef428f593e9311a4157bb392f49a2fc",
+      "source_bytes": 41744,
+      "term_marker": true,
+      "certificate_seconds": 3.8609740138053894,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:00.8046124",
+          "TestResult.ResourceCount": "1264522",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 1264522
+    },
+    {
+      "round": 6,
+      "procedure": "exchange_order",
+      "encoding": "D22",
+      "verifier_seconds": [
+        4.432565167546272
+      ],
+      "source_sha256": "c53eb91614c618d4b5aff43ee2c5a826bc45d20a6ca01a28d1ba5d131ab9980e",
+      "source_bytes": 40176,
+      "term_marker": true,
+      "certificate_seconds": 4.616657301783562,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "7a88891916a1a3e657c45510bc7fe27599d3d4cdb26c6eb25f630a051d144979",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.4984932",
+          "TestResult.ResourceCount": "3345222",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3345222
+    },
+    {
+      "round": 6,
+      "procedure": "exchange_order",
+      "encoding": "head_tail",
+      "verifier_seconds": [
+        5.601203486323357
+      ],
+      "source_sha256": "ab120ae3ff1269748d2e02025078c51abc9333c6de47e3475e9430327120c67e",
+      "source_bytes": 49115,
+      "term_marker": false,
+      "certificate_seconds": 5.800034150481224,
+      "complete": true,
+      "version": "4.10.0+f24efae13647804624723de981bb5c95ea83e177",
+      "encoder_sha256": "478728166f52fada9269aa5e20eceb9624884e1760dc330a05238e11e0d0fd6d",
+      "proof_log": [
+        {
+          "TestResult.DisplayName": "VerifyPlan (correctness)",
+          "TestResult.Outcome": "Passed",
+          "TestResult.Duration": "00:00:01.9330435",
+          "TestResult.ResourceCount": "3987589",
+          "RandomSeed": "0"
+        }
+      ],
+      "solver_resource_units": 3987589
+    }
+  ]
+}

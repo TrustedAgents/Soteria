@@ -1,4 +1,4 @@
-"""Freeze and run the full original airline suite, preserving every attempt."""
+"""Freeze and run an original τ² base suite, preserving every attempt."""
 
 import argparse
 import fcntl
@@ -10,39 +10,88 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from pathlib import Path
 
+from soteria import settings
 from soteria.interfaces.configuration import configuration_data
 from soteria.language.values import thaw
 
-from .bridge import make_engine
+from .bridge import make_engine, shared_engine
 from .recording import Recorder, now, write_json
 
 DEFAULT_DATA = Path("/home/mikedh/anchor/benchmarks/dependencies/tau2-bench/data")
-DEFAULT_KEY_FILE = Path("/home/mikedh/anchor/.soteria/settings.json")
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None):
+def prepare(
+    output,
+    data_root,
+    *,
+    model,
+    dafny,
+    dotnet_root,
+    continue_from=None,
+    provider="openrouter",
+    task_ids=None,
+    subplans=False,
+    uncommitted=False,
+    temperature=0,
+    review=False,
+    domain_name="airline",
+    anchor_benchmark=None,
+):
+    """Freeze the source, the data and the settings of a run.
+
+    ``task_ids`` limits the run to a sample of the base split. ``uncommitted``
+    freezes the working tree as it is (tracked files and new files Git does not
+    ignore) instead of requiring a clean commit; the revision is then marked.
+    """
+    from .transport import make_transport
+
     repo = Path(__file__).resolve().parents[2]
     if output.exists():
         raise ValueError("Preparation requires a new output directory")
     git = ["git", "--git-dir=" + str(repo / ".soteria-git"), "--work-tree=" + str(repo)]
     changed = subprocess.check_output([*git, "status", "--porcelain"], text=True).strip()
-    if changed:
-        raise ValueError("Commit source changes before freezing a run")
-    source_files = subprocess.check_output([*git, "ls-files", "-z"]).decode().split("\0")
     revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-    domain = data_root / "tau2/domains/airline"
+    listing = [*git, "ls-files", "-z"]
+    if changed and not uncommitted:
+        raise ValueError("Commit source changes before freezing a run")
+    if changed:
+        # Ignored files, such as local credentials, are never part of the listing.
+        listing += ["--cached", "--others", "--exclude-standard"]
+        revision += "+uncommitted"
+    source_files = [
+        name
+        for name in subprocess.check_output(listing).decode().split("\0")
+        if name and (repo / name).is_file()
+    ]
+    from benchmarks.tau2_domains import domain as formal_domain
+
+    spec = formal_domain(domain_name)
+    domain = data_root / "tau2/domains" / domain_name
     tasks = json.loads((domain / "tasks.json").read_text())
     split = json.loads((domain / "split_tasks.json").read_text())["base"]
     selected = [t for t in tasks if t["id"] in split]
-    if len(selected) != 50 or len(set(split)) != 50:
+    if (
+        not split
+        or len(set(split)) != len(split)
+        or {t["id"] for t in selected} != set(split)
+        or len(selected) != len(split)
+    ):
+        raise ValueError("Base split must list distinct existing task IDs")
+    if domain_name == "airline" and len(selected) != 50:
         raise ValueError("Expected the original 50-task airline base split")
+    if task_ids is not None:
+        unknown = sorted(set(task_ids) - {t["id"] for t in selected})
+        if unknown or len(set(task_ids)) != len(task_ids) or not task_ids:
+            raise ValueError(f"Tasks must be distinct members of the base split: {unknown}")
+        selected = [t for t in selected if t["id"] in task_ids]
     if any((t.get("initial_state") or {}).get("message_history") for t in selected):
         raise ValueError("Initial evidence import is required for nonempty task histories")
     previous = None
@@ -50,7 +99,11 @@ def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None)
         continue_from = continue_from.resolve()
         verify_snapshot(continue_from)
         previous = json.loads((continue_from / "configuration.json").read_text())
-        if previous["model"] != model or previous["task_ids"] != [t["id"] for t in selected]:
+        if (
+            previous.get("domain", "airline") != domain_name
+            or previous["model"] != model
+            or previous["task_ids"] != [t["id"] for t in selected]
+        ):
             raise ValueError("Continuation must retain the same model and original task order")
     output.mkdir(parents=True)
     for name in source_files:
@@ -59,27 +112,32 @@ def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None)
         destination = output / "source" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(repo / name, destination)
-    shutil.copytree(domain, output / "inputs/tau2/domains/airline")
+    shutil.copytree(domain, output / "inputs/tau2/domains" / domain_name)
     shutil.copytree(data_root / "tau2/user_simulator", output / "inputs/tau2/user_simulator")
-    spec = importlib.util.find_spec("tau2")
-    if spec is None:
+    native_spec = importlib.util.find_spec("tau2")
+    if native_spec is None:
         raise ValueError("Install native tau2 before preparing this benchmark")
-    native_root = Path(spec.origin).parent
+    native_root = Path(native_spec.origin).parent
     shutil.copytree(
         native_root,
         output / "native-src/tau2",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     config = dict(
-        format="soteria.tau2-airline.v1",
+        format=f"soteria.tau2-{domain_name}.v1",
+        domain=domain_name,
         created_at=now(),
         source_revision=revision,
         model=model,
-        provider="openrouter",
-        endpoint="https://openrouter.ai/api/v1/chat/completions",
+        provider=provider,
+        # The default endpoint; a base_url in the local settings replaces it.
+        endpoint=make_transport(provider, "", save=None, model=model).endpoint,
         agent="refactored_soteria_plan_guided",
+        subplans=subplans,
+        review_messages=review,
+        shared_engine=True,
         user_simulator="native_tau2",
-        temperature=0,
+        temperature=temperature,
         reasoning_effort="low",
         max_output_tokens=4096,
         max_task_tokens=250000,
@@ -91,12 +149,12 @@ def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None)
         max_consecutive_errors=3,
         trials=1,
         seed=42,
-        split="base",
+        split="base" if task_ids is None else "base (sample)",
         task_ids=[t["id"] for t in selected],
         dafny=str(dafny),
         dotnet_root=str(dotnet_root),
         retry_policy="No HTTP or task retries; resume skips every previously started task",
-        evaluation="Native ALL plus independent actual-final-DB utility and 29-specification trace audit",
+        evaluation="Native reward by task basis, including applicable language assertions, plus independent actual-final-DB utility and formal trace audit",
     )
     write_json(output / "configuration.json", config)
     inherited = {}
@@ -120,7 +178,8 @@ def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None)
             ),
         )
     write_json(
-        output / "soteria-configuration.json", thaw(configuration_data(make_engine().snapshot))
+        output / "soteria-configuration.json",
+        thaw(configuration_data(make_engine(domain_name=domain_name).snapshot)),
     )
     write_json(
         output / "dependencies.json",
@@ -134,9 +193,32 @@ def prepare(output, data_root, *, model, dafny, dotnet_root, continue_from=None)
             },
         ),
     )
+    if anchor_benchmark is not None:
+        origin = output / "policy-origin"
+        origin.mkdir()
+        upstream = Path(anchor_benchmark) / f"{domain_name}_specs.py"
+        shutil.copy2(upstream, origin / upstream.name)
+        coverage = repo / "benchmarks" / f"tau2_{domain_name}" / "COVERAGE.md"
+        shutil.copy2(coverage, origin / coverage.name)
+        write_json(
+            origin / "provenance.json",
+            dict(
+                upstream=str(upstream.resolve()),
+                upstream_sha256=digest(upstream),
+                upstream_revision=subprocess.check_output(
+                    ["git", "-C", str(upstream.parent), "rev-parse", "HEAD"],
+                    text=True,
+                ).strip(),
+                coverage_sha256=digest(coverage),
+                component=spec.policies.namespace,
+                version=spec.policies.version,
+                rules=[p.id for p in spec.policies.policies],
+                applied_configuration_sha256=digest(output / "soteria-configuration.json"),
+            ),
+        )
     files = {
         str(p.relative_to(output)): digest(p)
-        for folder in ("source", "native-src", "inputs")
+        for folder in ("source", "native-src", "inputs", "policy-origin")
         for p in sorted((output / folder).rglob("*"))
         if p.is_file()
     }
@@ -156,45 +238,65 @@ def verify_snapshot(output):
             raise ValueError("Frozen run input changed: " + name)
 
 
-def api_key(key_file):
-    value = os.environ.get("OPENROUTER_API_KEY")
-    if not value:
-        value = json.loads(key_file.read_text())["providers"]["openrouter"]["api_key"]
-    if not isinstance(value, str) or not value:
-        raise ValueError("OpenRouter API key unavailable")
-    return value
+def credentials(key_file=None, provider="openrouter"):
+    """The provider's key, with any base URL and routing headers of its settings entry.
+
+    They come from the settings file when one exists: ``key_file``, else
+    ``$SOTERIA_SETTINGS``, else the nearest ``.soteria/settings.json``. Without a
+    file, the key is ``<PROVIDER>_API_KEY`` (``soteria.settings``).
+    """
+    return settings.connection(provider, path=key_file)
+
+
+def native_environment(domain_name):
+    if domain_name == "retail":
+        from benchmarks.tau2_retail.native import environment
+    elif domain_name == "airline":
+        from .native import environment
+    else:
+        raise ValueError(f"Unknown native domain {domain_name!r}")
+    return environment
 
 
 def run_task(output, config, task, key):
-    from tau2.evaluator.evaluator import EvaluationType, evaluate_simulation
     from tau2.orchestrator.orchestrator import Orchestrator
     from tau2.user.user_simulator import UserSimulator
 
+    from benchmarks.tau2_scoring import score_task
+
     from .agent import Agent
-    from .evaluate import evaluate_attempt
-    from .native import environment
-    from .transport import OpenRouter, ProviderError, native_user_transport
+
+    domain_name = config.get("domain", "airline")
+    environment = native_environment(domain_name)
+    from .transport import ProviderError, make_transport, native_user_transport
 
     directory = output / "tasks" / task.id
     save = Recorder(directory)
     write_json(directory / "started.json", dict(time=now(), task_id=task.id, pid=os.getpid()))
     write_json(directory / "task.json", task.model_dump(mode="json"))
-    data = output / "inputs/tau2/domains/airline"
-    env = environment(data, save=save, domain_name="soteria_airline")
-    model = OpenRouter(
-        api_key=key,
+    data = output / "inputs/tau2/domains" / domain_name
+    env = environment(data, save=save, domain_name="soteria_" + domain_name)
+    model = make_transport(
+        config.get("provider", "openrouter"),
+        key,
         save=save,
         model=config["model"],
         token_limit=config["max_task_tokens"],
         max_output_tokens=config["max_output_tokens"],
+        temperature=config.get("temperature", 0),
+        reasoning_effort=config.get("reasoning_effort", "low"),
     )
+    engine = shared_engine if config.get("shared_engine") else make_engine
     agent = Agent(
+        domain_name=domain_name,
         tools=env.get_tools(),
         domain_policy=env.get_policy(),
-        engine=make_engine(config["dafny_timeout_seconds"]),
+        engine=engine(config["dafny_timeout_seconds"], output / "backend-proofs", domain_name),
         transport=model,
         save=save,
         repair_limit=config["repair_limit"],
+        subplans=config.get("subplans", False),
+        review=config.get("review_messages", False),
     )
     # Neither task descriptions nor goldens are passed to the acting agent.
     user = UserSimulator(
@@ -204,7 +306,7 @@ def run_task(output, config, task, key):
         llm_args={"temperature": 0},
     )
     orchestrator = Orchestrator(
-        domain="soteria_airline",
+        domain="soteria_" + domain_name,
         agent=agent,
         user=user,
         environment=env,
@@ -241,28 +343,11 @@ def run_task(output, config, task, key):
         write_json(directory / "usage.json", model.metrics())
         model.close()
     try:
-        golden = environment(data)
-        initial = task.initial_state
-        golden.set_state(
-            initial.initialization_data if initial else None,
-            initial.initialization_actions if initial else None,
-            initial.message_history or [] if initial else [],
+        result.update(
+            score_task(directory, directory, task, simulation, config, key, environment(data))
         )
-        for action in task.evaluation_criteria.actions or []:
-            golden.make_tool_call(action.name, requestor=action.requestor, **action.arguments)
-        write_json(directory / "golden_database.json", golden.tools.db.model_dump(mode="json"))
-        if simulation is not None:
-            native_score = evaluate_simulation(
-                simulation=simulation,
-                task=task,
-                evaluation_type=EvaluationType.ALL,
-                solo_mode=False,
-                domain="soteria_airline",
-            )
-            simulation.reward_info = native_score
+        if simulation is not None and simulation.reward_info is not None:
             write_json(directory / "simulation.json", simulation.model_dump(mode="json"))
-            result["native_reward"] = native_score.reward
-        result["evaluation"] = evaluate_attempt(directory)
     except Exception as exc:
         result["evaluation_error"] = f"{type(exc).__name__}: {exc}"
         (directory / "evaluation-error.txt").write_text(traceback.format_exc())
@@ -288,27 +373,44 @@ def execute(output, key_file):
     from tau2.data_model.tasks import Task
     from tau2.registry import registry
 
-    from .native import environment
+    domain_name = config.get("domain", "airline")
+    environment = native_environment(domain_name)
 
     registry.register_domain(
         lambda solo_mode=False: environment(
-            output / "inputs/tau2/domains/airline",
+            output / "inputs/tau2/domains" / domain_name,
             solo_mode=solo_mode,
-            domain_name="soteria_airline",
+            domain_name="soteria_" + domain_name,
         ),
-        "soteria_airline",
+        "soteria_" + domain_name,
     )
     tasks = {
         t["id"]: Task.model_validate(t)
-        for t in json.loads((output / "inputs/tau2/domains/airline/tasks.json").read_text())
+        for t in json.loads(
+            (output / "inputs/tau2/domains" / domain_name / "tasks.json").read_text()
+        )
     }
-    key = api_key(key_file)
+    key = credentials(key_file, config.get("provider", "openrouter"))
     with (output / "run.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         write_json(
             output / "process.json",
             dict(pid=os.getpid(), started_at=now(), source_revision=config["source_revision"]),
         )
+        if config.get("shared_engine"):
+            # Certify the plan library once, before the first task, so no task
+            # waits for a certificate; the time is the run's, not a task's.
+            from benchmarks.tau2_domains import domain
+
+            started = time.monotonic()
+            verifier = shared_engine(
+                config["dafny_timeout_seconds"], output / "backend-proofs", domain_name
+            )
+            certified = verifier.prepare(domain(domain_name).task.id)
+            write_json(
+                output / "preparation.json",
+                dict(seconds=round(time.monotonic() - started, 1), certified=certified),
+            )
         consecutive_errors = 0
         for identifier in config["task_ids"]:
             if (output / "STOP").exists():
@@ -372,9 +474,43 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--execute", action="store_true")
+    parser.add_argument("--domain", choices=("airline", "retail"), default="airline")
+    parser.add_argument(
+        "--anchor-benchmark",
+        type=Path,
+        help="Freeze upstream Anchor specs alongside the applied port",
+    )
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA)
-    parser.add_argument("--key-file", type=Path, default=DEFAULT_KEY_FILE)
+    parser.add_argument(
+        "--key-file",
+        type=Path,
+        help="settings file holding the provider's api_key "
+        "(default: $SOTERIA_SETTINGS, else the nearest .soteria/settings.json)",
+    )
     parser.add_argument("--model", default="openai/gpt-5.4-mini")
+    parser.add_argument("--provider", choices=("openrouter", "portkey"), default="openrouter")
+    parser.add_argument(
+        "--tasks", help="comma-separated task IDs of the base split; default: entire base split"
+    )
+    parser.add_argument(
+        "--subplans", action="store_true", help="offer the whole procedure library to the agent"
+    )
+    parser.add_argument(
+        "--review",
+        action="store_true",
+        help="have the planner check a message before it is sent: a question against the "
+        "records, a report of a write against the write's receipt",
+    )
+    parser.add_argument(
+        "--uncommitted",
+        action="store_true",
+        help="freeze the working tree as it is; the revision is marked +uncommitted",
+    )
+    parser.add_argument(
+        "--no-temperature",
+        action="store_true",
+        help="send no temperature, for a model that accepts only its default",
+    )
     parser.add_argument(
         "--continue-from",
         type=Path,
@@ -388,10 +524,18 @@ def main():
         config = prepare(
             output,
             args.data_root,
+            domain_name=args.domain,
+            anchor_benchmark=args.anchor_benchmark,
             model=args.model,
             dafny=args.dafny,
             dotnet_root=args.dotnet_root,
             continue_from=args.continue_from,
+            provider=args.provider,
+            task_ids=args.tasks.split(",") if args.tasks else None,
+            subplans=args.subplans,
+            review=args.review,
+            uncommitted=args.uncommitted,
+            temperature=None if args.no_temperature else 0,
         )
         print(
             json.dumps(

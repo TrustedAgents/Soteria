@@ -29,7 +29,8 @@ class Soteria:
         proof_cache_size: int = 128,
         expansion_limit: int = 4096,
         historical_checker=None,
-        modular_verification: bool = False,
+        modular_verification: bool = True,
+        trace_contracts: bool = True,
         reachability_scope: str | None = None,
     ):
         if type(frontier_limit) is not int or frontier_limit < 1:
@@ -43,6 +44,7 @@ class Soteria:
             cache_size=proof_cache_size,
             expansion_limit=expansion_limit,
             modular=modular_verification,
+            trace_contracts=trace_contracts,
             reachability_scope=reachability_scope,
         )
         self._executor = None if executor is None else MediatedExecutor(self._snapshot, executor)
@@ -52,6 +54,14 @@ class Soteria:
     @property
     def snapshot(self) -> ConfigurationSnapshot:
         return self._snapshot
+
+    def prepare(self, task_type: str, context: object = None) -> dict[str, bool]:
+        """Certify the plan library for a task before its first use.
+
+        Returns which plans were certified. Uncertified plans are still verified
+        when used, by inlining their bodies.
+        """
+        return self._verification.certify_library(task_type, context)
 
     def start_session(self, task_type: str, context: object = None) -> Session:
         return Session(

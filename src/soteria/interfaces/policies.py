@@ -126,6 +126,19 @@ def trace_schema(tools: Mapping[str, ToolDefinition], task: RecordType) -> dict[
     }
 
 
+def effect_schema(
+    tools: Mapping[str, ToolDefinition], parameters: RecordType, result: Type
+) -> dict[str, Type]:
+    """Schema of a plan contract's effect clause: ``args``, ``result`` and ``added``.
+
+    ``added`` has the ``attempts`` and ``results`` logs of ``trace_schema`` and
+    holds only the rows one invocation of the plan appends.
+    """
+    trace = trace_schema(tools, RecordType())
+    added = RecordType((("attempts", trace["attempts"]), ("results", trace["results"])))
+    return {"args": parameters, "result": result, "added": added}
+
+
 def policy_data(policy: Policy) -> Value:
     return freeze(
         {

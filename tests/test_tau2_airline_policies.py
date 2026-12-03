@@ -83,9 +83,10 @@ def fixture(name):
             "flights": FLIGHTS,
             "payment_id": "C",
         },
+        # A gold member in business has four free bags for each passenger.
         "update_reservation_baggages": {
             "reservation_id": "R",
-            "total_baggages": 2,
+            "total_baggages": 5,
             "nonfree_baggages": 1,
             "payment_id": "C",
         },
@@ -135,7 +136,7 @@ def test_complete_witnesses_satisfy_every_specification(tool):
     checks = check_policies(
         engine().snapshot, TASK.id, freeze({}), history, CheckPhase.BEFORE_CALL, pending=pending
     )
-    assert len(checks) == 29
+    assert len(checks) == len(POLICIES) == 22
     assert not [c for c in checks if c.blocks]
 
 
@@ -146,6 +147,7 @@ NEGATIVES = {
     "modify_flights_same_origin_dest": "update_reservation_flights",
     "change_cabin_no_flown_segments": "update_reservation_flights",
     "baggage_only_increase": "update_reservation_baggages",
+    "update_baggage_allowance": "update_reservation_baggages",
     "passenger_count_unchanged": "update_reservation_passengers",
     "modify_payment_not_certificate": "update_reservation_flights",
     **{
@@ -158,11 +160,6 @@ NEGATIVES = {
         for p in POLICIES
         if p.id.startswith("tau2.cert_")
     },
-    "reservation_check_before_cancel": "cancel_reservation",
-    "reservation_check_before_update": "update_reservation_passengers",
-    "user_check_before_book": "book_reservation",
-    "cancel_uses_reservation_output": "cancel_reservation",
-    "update_uses_reservation_output": "update_reservation_baggages",
     "transfer_after_reservation_requires_flown_check": "transfer_to_human_agents",
     "transfer_requires_reservation_context": "transfer_to_human_agents",
     "flight_status_requires_reservation_context": "get_flight_status",
@@ -178,8 +175,65 @@ def test_each_specification_rejects_a_missing_required_witness(policy, tool):
     assert not check(policy, history, pending)
 
 
-def test_manifest_and_negative_cases_cover_exactly_29_entries():
+def test_manifest_and_negative_cases_cover_every_entry():
     assert set(NEGATIVES) == {p.id.removeprefix("tau2.") for p in POLICIES}
+
+
+def changed(pending, **arguments):
+    return CallRequest("changed", pending.tool, {**dict(pending.arguments), **arguments})
+
+
+@pytest.mark.parametrize(
+    "tool,policy",
+    [
+        ("book_reservation", "book_baggage_allowance"),
+        ("update_reservation_baggages", "update_baggage_allowance"),
+    ],
+)
+def test_paid_bags_are_exactly_those_beyond_the_free_allowance(tool, policy):
+    # The fixture: a gold member, business cabin, one passenger, so four free bags.
+    history, pending = fixture(tool)
+    for total, paid, allowed in ((4, 0, True), (5, 1, True), (7, 3, True), (4, 1, False), (5, 0, False), (7, 2, False)):
+        request = changed(pending, total_baggages=total, nonfree_baggages=paid)
+        assert check(policy, history, request) is allowed, (total, paid)
+
+
+@pytest.mark.parametrize(
+    "membership,cabin,free",
+    [
+        ("regular", "basic_economy", 0),
+        ("regular", "economy", 1),
+        ("silver", "basic_economy", 1),
+        ("silver", "economy", 2),
+        ("gold", "basic_economy", 2),
+        ("regular", "business", 2),
+        ("silver", "business", 3),
+        ("gold", "economy", 3),
+        ("gold", "business", 4),
+    ],
+)
+def test_allowance_follows_membership_cabin_and_passenger_count(membership, cabin, free):
+    history, pending = fixture("book_reservation")
+    history = (event(1, "get_user_details", {"user_id": "U"}, {**USER, "membership": membership}),) + history[1:]
+    for passengers in (1, 3):
+        limit = free * passengers
+        for total, paid in ((limit, 0), (limit + 2, 2)):
+            request = changed(pending, cabin=cabin, passengers=PAX * passengers, total_baggages=total, nonfree_baggages=paid)
+            assert check("book_baggage_allowance", history, request)
+            wrong = changed(request, nonfree_baggages=paid + 1)
+            assert not check("book_baggage_allowance", history, wrong)
+    unknown = (event(1, "get_user_details", {"user_id": "U"}, {**USER, "membership": "platinum"}),) + history[1:]
+    assert not check("book_baggage_allowance", unknown, changed(pending, cabin=cabin))
+
+
+def test_allowance_uses_the_reservation_owners_profile_and_a_fresh_reservation():
+    history, pending = fixture("update_reservation_baggages")
+    other = event(1, "get_user_details", {"user_id": "OTHER"}, {**USER, "user_id": "OTHER"})
+    assert not check("update_baggage_allowance", (other,) + history[1:], pending)
+    stale = history + (
+        event(8, "update_reservation_passengers", {"reservation_id": "R", "passengers": PAX}, status=OutcomeStatus.UNCERTAIN),
+    )
+    assert not check("update_baggage_allowance", stale, pending)
 
 
 def test_wrong_identity_and_date_cannot_supply_cancellation_witnesses():
@@ -239,10 +293,35 @@ def test_compensation_status_controls_amount_and_reservation_owner():
         CallRequest("new", pending.tool, {"user_id": "U", "amount": 50}),
     )
     assert not check(
-        "cert_requires_user_and_reservation",
+        "cert_eligibility",
         history,
         CallRequest("new", pending.tool, {"user_id": "OTHER", "amount": 100}),
     )
+
+
+def test_delay_compensation_follows_a_change_or_cancellation_of_that_reservation():
+    history, pending = fixture("send_certificate")
+    delayed = history[:-1] + (event(7, "get_flight_status", FLIGHTS[0], "delayed"),)
+    fifty = CallRequest("new", pending.tool, {"user_id": "U", "amount": 50})
+    assert not check("cert_cancelled_flight_amount", delayed, fifty)
+    assert not check("cert_cancelled_flight_amount", delayed, pending)
+    # The refund changes balances, so the profile is read again after the write.
+    profile = event(9, "get_user_details", {"user_id": "U"}, USER)
+    for name, args in (
+        ("cancel_reservation", {"reservation_id": "R"}),
+        ("update_reservation_flights", fixture("update_reservation_flights")[1].arguments),
+    ):
+        done = delayed + (event(8, name, args, RESERVATION), profile)
+        assert check("cert_cancelled_flight_amount", done, fifty)
+        # A hundred dollars is for a cancelled flight only.
+        assert not check("cert_cancelled_flight_amount", done, pending)
+        failed = delayed + (event(8, name, args, status=OutcomeStatus.FAILED), profile)
+        assert not check("cert_cancelled_flight_amount", failed, fifty)
+    another = delayed + (
+        event(8, "cancel_reservation", {"reservation_id": "OTHER"}, RESERVATION),
+        profile,
+    )
+    assert not check("cert_cancelled_flight_amount", another, fifty)
 
 
 def test_real_dafny_proves_booking_with_history_and_rejects_missing_witness():

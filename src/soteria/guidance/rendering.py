@@ -100,7 +100,15 @@ class GuidanceRenderer:
         minimal = freeze(
             {
                 key: full[key]
-                for key in ("state", "coverage", "pending", "finish_allowed", "proof_applicable")
+                for key in (
+                    "state",
+                    "coverage",
+                    "pending",
+                    "finish_allowed",
+                    "halted",
+                    "proof_applicable",
+                )
+                if key in full
             }
         )
         minimal = freeze(

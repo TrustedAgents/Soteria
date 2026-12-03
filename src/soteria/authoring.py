@@ -1,5 +1,6 @@
 """Public vocabulary for application-owned plans, contracts, and specifications."""
 
+from soteria.interfaces.policies import effect_schema
 from soteria.language.expressions import (
     Field,
     Literal,
@@ -55,6 +56,7 @@ __all__ = [
     "Terminal",
     "Transition",
     "Variable",
+    "effect_schema",
     "literal",
     "parse_expression",
     "parse_plan",

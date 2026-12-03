@@ -43,14 +43,32 @@ def test_saved_trace_regressions_match_independent_boundary_checker(case, snapsh
     assert case["trace"] == original
 
 
-def test_saved_compensation_loses_eligibility_when_status_observation_is_removed(snapshot):
+def test_saved_delay_compensation_needs_the_cancellation_and_the_status_observation(snapshot):
+    # The saved run paid $50 for a delayed flight and changed nothing: the old
+    # entries accepted it, the completed amount rule does not.
     case = next(case for case in CASES if case["name"] == "compensation")
-    without_status = [row for row in case["trace"] if row["action"] != "get_flight_status"]
-    assert len(without_status) < len(case["trace"])
+    trace = case["trace"]
+    profile = next(row for row in trace if row["action"] == "get_user_details")
+    lookup = [row for row in trace if row["action"] == "get_reservation_details"][-1]
+    cancelled = {
+        "state": lookup["state"],
+        "action": "cancel_reservation",
+        "inputs": lookup["inputs"],
+        "output": {**lookup["output"], "status": "cancelled"},
+    }
+    # With the cancellation recorded, and the profile read again after the refund,
+    # the same certificate conforms.
+    repaired = trace[:-1] + [cancelled, profile, trace[-1]]
+    score = audit_trace(repaired, snapshot, differential=True)
+    amount = "tau2.cert_cancelled_flight_amount.spec"
+    assert amount not in {item["id"] for item in score["issues"]}, score["issues"]
+    assert score["differential_mismatches"] == 0
+    without_status = [row for row in repaired if row["action"] != "get_flight_status"]
+    assert len(without_status) < len(repaired)
     score = audit_trace(without_status, snapshot, differential=True)
     assert score["saved_trace_conformance"] is False
     assert score["differential_mismatches"] == 0
-    assert "tau2.cert_requires_flight_status_check.spec" in {item["id"] for item in score["issues"]}
+    assert amount in {item["id"] for item in score["issues"]}
 
 
 def test_malformed_return_route_does_not_hide_saved_call_boundary_violation(snapshot):

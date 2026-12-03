@@ -60,26 +60,41 @@ def test_summary_certificate_is_reused_but_each_runtime_invocation_still_execute
     assert run.proof_applicable
 
 
-def test_writing_children_and_cross_boundary_policies_use_inline_fallback():
-    for snapshot in (
-        configuration(tool=replace(TOOL, effects=Effects((), ("resource",)))),
-        configuration(
-            policies=(
-                Policy(
-                    "app.rule",
-                    "Keep all trace obligations",
-                    (Specification("app.rule.spec", literal(True)),),
-                ),
-            )
+def test_writing_children_and_policies_are_certified_compositionally():
+    # Paper A.3.3: a child is certified once against the task's policies; the
+    # parent uses its contract. Policies spanning the boundary are runtime checked.
+    for snapshot, writes in (
+        (configuration(tool=replace(TOOL, effects=Effects((), ("resource",)))), ("resource",)),
+        (
+            configuration(
+                policies=(
+                    Policy(
+                        "app.rule",
+                        "Keep all trace obligations",
+                        (Specification("app.rule.spec", literal(True)),),
+                    ),
+                )
+            ),
+            tuple(sorted(TOOL.effects.writes)),
         ),
     ):
         runner = StubRunner()
         verifier = VerificationService(snapshot, runner, modular=True)
         artifact = verifier.verify(ROOT, TASK.id, {}, {})
         assert artifact.report.proved
-        assert runner.calls == 1
-        assert "summaries" not in artifact.report.program.source_map
-        assert len(artifact.report.program.source_map["scopes"]) == 3
+        assert runner.calls == 2  # One child certificate and one parent.
+        (summary,) = artifact.report.program.source_map["summaries"]
+        assert summary["writes"] == writes
+        assert summary["task_type"] == TASK.id
+
+
+def test_inlining_remains_available_without_modular_verification():
+    runner = StubRunner()
+    verifier = VerificationService(configuration(), runner, modular=False)
+    artifact = verifier.verify(ROOT, TASK.id, {}, {})
+    assert artifact.report.proved and runner.calls == 1
+    assert "summaries" not in artifact.report.program.source_map
+    assert len(artifact.report.program.source_map["scopes"]) == 3
 
 
 def test_unproved_children_are_never_assumed_and_retry_remains_possible():

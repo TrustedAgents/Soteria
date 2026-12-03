@@ -16,13 +16,16 @@ from soteria.verification.dafny.runner import DafnyRunner
 from soteria.verification.service import AdmissionError
 
 
-def engine(child=CHILD, runner=None):
+def engine(child=CHILD, runner=None, modular=False):
+    # These tests check proofs of inlined bodies; compositional proofs, the
+    # default, are covered in test_modular_summaries.py.
     return Soteria(
         tools=(SimpleNamespace(namespace="app.tools", version="1", types=(), tools=(TOOL,)),),
         plans=(SimpleNamespace(namespace="app.plans", version="1", types=(), plans=(child,)),),
         task_types=(TaskType("app.task"),),
         executor=CallableExecutor((TOOL,), {TOOL.id: lambda: 7}),
         dafny=runner,
+        modular_verification=modular,
     )
 
 

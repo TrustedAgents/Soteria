@@ -1,0 +1,36 @@
+def cancel_no_lookup(email: str, first_name: str, last_name: str, zip: str, order_id: str, reason: str) -> Outputs(cancel_result=Order):
+    requires(order_id != '' and order_id.startswith('#'))
+    requires(reason != '')
+
+    @state
+    def authenticate():
+        if email != '':
+            user_id = call(find_user_id_by_email, email)
+            goto(validate_auth)
+        elif first_name != '' and last_name != '' and zip != '':
+            user_id = call(find_user_id_by_name_zip, first_name, last_name, zip)
+            goto(validate_auth)
+        else:
+            goto(not_allowed)
+
+    @state
+    def validate_auth():
+        if user_id != '':
+            goto(check_reason)
+        else:
+            goto(not_allowed)
+
+    @state
+    def check_reason():
+        if reason == 'no longer needed' or reason == 'ordered by mistake':
+            goto(do_cancel)
+        else:
+            goto(not_allowed)
+
+    @state
+    def do_cancel():
+        cancel_result = call(cancel_pending_order, order_id, reason)
+        goto(done)
+
+    accepting(done)
+    halting(not_allowed)

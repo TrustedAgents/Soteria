@@ -2,13 +2,69 @@
 
 import json
 import math
+import re
 from datetime import date, datetime
 from decimal import Decimal
 
 from soteria.language.types import conforms
 from soteria.language.values import freeze, thaw
+from soteria.runtime.events import OutcomeStatus
 
-from .catalog import RESERVATION, TOOLS, B, S
+from .catalog import RESERVATION, TOOLS, WRITES, B, S
+
+# Errors a native write tool raises before it changes the database, found by
+# reading tau2.domains.airline.tools. Each tool raises these while it is still
+# validating; the first assignment to database state comes later. Any other error
+# from a write, such as a KeyError after a certificate was already consumed, may
+# follow a partial update. tests/test_tau2_airline_native.py triggers every
+# pattern against the native tools, requires an unchanged database hash, and pins
+# the audited source so a changed native tool forces a new audit.
+_RESERVATION = r"Reservation .+ not found"
+_USER = r"User .+ not found"
+_FLIGHT = (
+    r"Flight .+ not found",
+    r"Flight .+ not found on date .+",
+    r"Flight .+ not available on date .+",
+    r"Not enough seats on flight .+",
+)
+_UPDATE_PAYMENT = (
+    r"Payment method not found",
+    r"Certificate cannot be used to update reservation",
+    r"Gift card balance is not enough",
+)
+REJECTED_WRITES = {
+    "book_reservation": (
+        _USER,
+        r"Too many reservations",
+        *_FLIGHT,
+        r"Payment method .+ not found",
+        r"Not enough balance in payment method .+",
+        r"Payment amount does not add up, total price is -?\d+, but paid -?\d+",
+    ),
+    "cancel_reservation": (_RESERVATION,),
+    "send_certificate": (_USER, r"Too many certificates"),
+    "update_reservation_baggages": (_RESERVATION, _USER, *_UPDATE_PAYMENT),
+    "update_reservation_flights": (_RESERVATION, _USER, *_FLIGHT, *_UPDATE_PAYMENT),
+    "update_reservation_passengers": (_RESERVATION, r"Number of passengers does not match"),
+}
+# SHA-256 of tau2/domains/airline/tools.py as audited.
+AUDITED_NATIVE_TOOLS = "7931ab07e2f9f4823cba9cc7a740d7845be8e70c94f8aae57115866524c4c63d"
+
+
+def rejected_write(name, content):
+    """The audited pattern a native write error matches, or None if effects are unknown."""
+    if type(content) is not str or not content.startswith("Error: "):
+        return None
+    message = content.removeprefix("Error: ")
+    # "." does not match a newline, so a multi-line message is never recognized.
+    return next((p for p in REJECTED_WRITES.get(name, ()) if re.fullmatch(p, message)), None)
+
+
+def error_status(name, content):
+    """Classify a native error reply. A write failed cleanly only if it was audited."""
+    if name not in WRITES or rejected_write(name, content) is not None:
+        return OutcomeStatus.FAILED
+    return OutcomeStatus.UNCERTAIN
 
 
 def decode_response(name, content, *, error=False):
@@ -170,3 +226,6 @@ def result(name, args, value):
 
 def native_arguments(value):
     return thaw(value)
+
+
+wire_result = result

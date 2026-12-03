@@ -1,28 +1,58 @@
 """External execution adapter: verify segments, authorize once, correlate outcomes."""
 
+import time
 from dataclasses import asdict
+from functools import lru_cache
 from uuid import uuid4
 
+from benchmarks.tau2_domains import domain
 from soteria import Soteria
 from soteria.authoring import parse_plan
 from soteria.language.values import thaw
 from soteria.runtime.events import OutcomeStatus, ToolOutcome, event_data, request_data
 from soteria.verification.dafny.runner import DafnyRunner
+from soteria.verification.reports import failure_diagnostics
 
-from .catalog import TOOL_MAP, WRITES, AirlineCatalog
-from .normalization import result
-from .plans import AirlinePlans
-from .policies import TASK, AirlinePolicies
+from .recording import RecordingVerifier, proof_record
 
 
-def make_engine(timeout=60):
+def make_engine(timeout=60, proof_directory=None, domain_name="airline"):
+    spec = domain(domain_name)
+    runner = DafnyRunner(timeout_seconds=timeout)
     return Soteria(
-        tools=(AirlineCatalog(),),
-        plans=(AirlinePlans(),),
-        policies=(AirlinePolicies(),),
-        task_types=(TASK,),
-        dafny=DafnyRunner(timeout_seconds=timeout),
+        tools=(spec.catalog(),),
+        plans=(spec.plans(),),
+        policies=(spec.policies(),),
+        task_types=(spec.task,),
+        dafny=runner if proof_directory is None else RecordingVerifier(runner, proof_directory),
+        modular_verification=True,
+        trace_contracts=True,
     )
+
+
+@lru_cache(maxsize=None)
+def shared_engine(timeout=60, proof_directory=None, domain_name="airline"):
+    """One engine for every task of a run, so a certificate is proved once per run."""
+    return make_engine(timeout, proof_directory, domain_name)
+
+
+def authored(failure, proposed, domain_name="airline"):
+    """A failure as its planner can use it: no position in a plan it did not write."""
+    inside = failure.get("plan")
+    if inside in (None, proposed) and proposed.startswith(f"{domain_name}.segment"):
+        return failure
+    hidden = ("source_line", "source_state", "state", "boundary")
+    return {key: value for key, value in failure.items() if key not in hidden} | {
+        "in_reusable_plan": inside or proposed
+    }
+
+
+class CallBlocked(ValueError):
+    """The runtime monitor refused a call; nothing was sent to the tool."""
+
+    def __init__(self, request, checks):
+        super().__init__(f"Call blocked: {checks}")
+        self.request, self.checks = request, checks
 
 
 def blocking(checks):
@@ -30,8 +60,9 @@ def blocking(checks):
 
 
 class Bridge:
-    def __init__(self, engine, save):
-        self.session = engine.start_session(TASK.id, {})
+    def __init__(self, engine, save, domain_name="airline"):
+        self.domain = domain(domain_name)
+        self.session = engine.start_session(self.domain.task.id, {})
         self.save = save
         self.pending = None
         self.plans = 0
@@ -57,37 +88,52 @@ class Bridge:
                 raise ValueError("Plan source must be at most 16000 characters")
             plan = parse_plan(
                 source,
-                plan_id=f"airline.segment{self.plans}",
-                tools=TOOL_MAP,
-                plans={p.id: p for p in AirlinePlans.plans},
+                plan_id=f"{self.domain.name}.segment{self.plans}",
+                tools=self.domain.tools,
+                plans={p.id: p for p in self.domain.plans.plans},
             ).plan
             if sum(t.action is not None for s in plan.states for t in s.transitions) > 8:
                 raise ValueError("A segment may contain at most eight action sites")
         else:
-            plan = next(p for p in AirlinePlans.plans if p.id == plan_id)
+            plan = next(p for p in self.domain.plans.plans if p.id == plan_id)
+        started = time.monotonic()
         artifact = self.session.verify(plan, bindings or {})
+        wall = time.monotonic() - started  # With generation and any certification.
         report = artifact.report
+        failures = [
+            authored(failure, plan.id, self.domain.name)
+            for failure in thaw(
+                failure_diagnostics(
+                    report,
+                    self.domain.policies.policies,
+                    tools=self.domain.tools,
+                    plans={item.id: item for item in self.domain.plans.plans},
+                )
+            )
+        ]
         self.save(
             "verification",
             dict(
                 number=self.plans,
-                proved=report.proved,
-                diagnostics=report.diagnostics,
-                elapsed_seconds=report.elapsed_seconds,
-                backend_version=report.backend_version,
-                source=report.program.source,
-                premises=thaw(report.program.premises),
-                source_map=thaw(report.program.source_map),
-                results=[asdict(r) for r in report.results],
+                **proof_record(report),
+                failures=failures,
+                wall_seconds=round(wall, 3),
             ),
         )
         if report.proved:
             self.session.install_plan(artifact, bindings or {})
             self.checkpoint()
+        unsupported = [r.message for r in report.results if r.obligation.unsupported]
+        # Name the unproved rule and its plan line. Raw verifier output is sent
+        # only when nothing could be attributed, such as a timeout.
         return dict(
             proved=report.proved,
-            diagnostics=report.diagnostics[-6000:],
-            unsupported=[r.message for r in report.results if r.obligation.unsupported],
+            failures=failures[:8],
+            failure_count=len(failures),
+            unsupported=unsupported,
+            diagnostics=""
+            if report.proved or failures or unsupported
+            else report.diagnostics[-2000:],
         )
 
     def view(self):
@@ -112,10 +158,11 @@ class Bridge:
                 request=thaw(request_data(request)),
                 allowed=authorization.allowed,
                 checks=blocking(authorization.checks),
+                all_checks=[asdict(check) for check in authorization.checks],
             ),
         )
         if not authorization.allowed:
-            raise ValueError(f"Call blocked: {blocking(authorization.checks)}")
+            raise CallBlocked(thaw(request_data(request)), blocking(authorization.checks))
         self.pending = authorization.ticket
         self.checkpoint()  # Persist the execution ticket before native dispatch.
         return request
@@ -124,22 +171,28 @@ class Bridge:
         if self.pending is None or self.pending.request.id != call_id:
             raise ValueError("Native response does not match the outstanding execution ticket")
         ticket = self.pending
-        name = ticket.request.tool.removeprefix("airline.")
+        name = ticket.request.tool.removeprefix(self.domain.name + ".")
         self.save("native_result", dict(id=call_id, name=name, error=error, value=native))
         if error:
-            # Native airline writes can mutate part of the DB before throwing.
-            status = OutcomeStatus.UNCERTAIN if name in WRITES else OutcomeStatus.FAILED
-            outcome = ToolOutcome(status, message=str(native))
+            # Native airline writes can mutate part of the DB before throwing. Only
+            # audited rejections, raised before any change, are plain failures.
+            outcome = ToolOutcome(
+                self.domain.normalization.error_status(name, native), message=str(native)
+            )
         else:
             try:
                 outcome = ToolOutcome(
-                    OutcomeStatus.SUCCESS, result(name, ticket.request.arguments, native)
+                    OutcomeStatus.SUCCESS,
+                    self.domain.project(name, ticket.request.arguments, native),
                 )
             except Exception as exc:
                 outcome = ToolOutcome(OutcomeStatus.INVALID, message=f"Projection failed: {exc}")
         feedback = self.session.after_call(ticket, outcome)
         self.pending = None
         self.save("event", thaw(event_data(feedback.event)))
+        self.save(
+            "after_call_checks", dict(id=call_id, checks=[asdict(c) for c in feedback.checks])
+        )
         self.checkpoint()
         if self.session.breaches or self.session.unresolved_effects:
             raise ValueError(f"Execution stopped: {blocking(feedback.checks)}")

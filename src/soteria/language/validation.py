@@ -6,7 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 
+from soteria.interfaces.policies import effect_schema
 from soteria.interfaces.tools import ToolDefinition
+from soteria.language.closure import shift_invariant, trace_clause
 from soteria.language.expressions import Expr, dependencies, infer_type
 from soteria.language.plans import (
     Call,
@@ -59,6 +61,10 @@ def validate_plan(
     def error(code: str, message: str, state: str = "", transition: str = "") -> None:
         diagnostics.append(Diagnostic(code, message, state, transition))
 
+    if plan.contract.has_effect:
+        message = effect_error(plan, tools)
+        if message:
+            error("invalid_effect", message)
     states = {state.id: state for state in plan.states}
     if len(states) != len(plan.states):
         error("duplicate_state", "State IDs must be unique")
@@ -242,6 +248,29 @@ def validate_plan(
     if diagnostics:
         raise PlanValidationError(tuple(diagnostics))
     return PlanAnalysis(order, tuple(sorted(schema.items())), tuple(sorted(available_at.items())))
+
+
+def effect_error(plan: PlanDefinition, tools: Mapping[str, ToolDefinition]) -> str:
+    """Why a plan's effect clause cannot be certified and used by a caller, or ``""``.
+
+    The clause is proved over the rows of one invocation and assumed by callers
+    over those rows at other positions of their trace. It must therefore be a
+    Boolean condition over ``args``, ``result`` and ``added`` that reads added rows
+    per tool and compares row indices only with each other.
+    """
+    try:
+        schema = effect_schema(tools, plan.parameters, plan.result)
+        if infer_type(plan.contract.effect, schema) != Primitive.BOOL:
+            return "A plan effect clause must be boolean"
+        clause = trace_clause(plan.contract.effect)
+    except (TypeError, ValueError) as exc:
+        return f"Invalid effect clause: {exc}"
+    if not shift_invariant(clause):
+        return (
+            "An effect clause may compare the indices of added rows only with each other; "
+            "their absolute values differ in every caller"
+        )
+    return ""
 
 
 def validate_library(

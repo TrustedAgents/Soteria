@@ -150,6 +150,14 @@ def test_verified_replay_rechecks_admission_and_reuses_only_exact_proof_cache():
     restored = instance.restore_session(saved, task_type="app.task")
     assert restored.proof_applicable and runner.calls == 1
     assert restored.frontier == run.frontier
+    # Compositionally: one child certificate and one parent proof, none on restore.
+    modular_runner = StubRunner()
+    modular = engine(runner=modular_runner, modular=True)
+    proved = modular.start_session("app.task")
+    proved.install_plan(proved.verify(ROOT))
+    modular.execute(proved, CallRequest("one", TOOL.id, {}))
+    again = modular.restore_session(proved.checkpoint(), task_type="app.task")
+    assert again.proof_applicable and modular_runner.calls == 2
     unavailable = engine(runner=StubRunner(ProofStatus.UNKNOWN))
     with pytest.raises(AdmissionError, match="every obligation"):
         unavailable.restore_session(saved, task_type="app.task")

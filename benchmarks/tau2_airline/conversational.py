@@ -29,9 +29,9 @@ from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOu
 from .bridge import make_engine
 from .catalog import TOOLS
 from .normalization import arguments, result
-from .policies import TASK
+from .policies import POLICIES, TASK
 
-SCOPE = "29 formal airline specifications and tool contracts on saved successful-call projections"
+SCOPE = f"{len(POLICIES)} formal airline specifications and tool contracts on saved successful-call projections"
 LIMITATIONS = [
     "The producers omit errored calls; omitted writes may have partial effects. "
     "Passing saved-trace checks cannot establish full-execution conformance.",

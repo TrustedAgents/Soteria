@@ -20,7 +20,7 @@ from soteria.language.values import freeze
 from soteria.runtime.checks import CheckStatus, check_policies
 from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome
 from soteria.runtime.provenance import EvidenceExpression, ResultReference
-from soteria.verification.dafny.plans import generate_plan
+from soteria.verification.dafny.plans import generate_plan, policy_placements
 
 SEND = replace(WRITE, id="app.send", parameters=RecordType((("count", Primitive.INT),)))
 SOURCE = ArgumentSource(SEND.id, ("count",), READ.id, ("count",))
@@ -121,5 +121,5 @@ def test_requirement_changes_fingerprint_and_rejects_unknown_tools_or_bad_paths(
 def test_dafny_manifest_includes_every_supported_lineage_phase():
     program = generate_plan(snapshot(), PLAN, "app.task", {}, {}, ())
     obligations = [item for item in program.obligations if item.subject == SPEC.id]
-    assert len(obligations) == 3
+    assert [item.phase for item in obligations] == list(policy_placements(SPEC))
     assert all(not item.unsupported for item in obligations)

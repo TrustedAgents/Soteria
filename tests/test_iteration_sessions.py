@@ -22,6 +22,8 @@ def engine(runner=None):
         task_types=(TaskType("batch.task"),),
         executor=CallableExecutor((TOOL,), {TOOL.id: lambda value: value}),
         dafny=runner,
+        # The proof's scopes are compared with the inlined runtime compilation.
+        modular_verification=False,
     )
 
 

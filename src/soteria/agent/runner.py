@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from enum import Enum
 from uuid import uuid4
 
+from soteria.agent.evidence import RankEvidence
+from soteria.agent.prompting import write_receipt
 from soteria.agent.protocol import (
     AgentLimits,
     AgentObservation,
@@ -22,15 +24,21 @@ from soteria.agent.protocol import (
 from soteria.guidance.rendering import apply_guidance
 from soteria.guidance.retrieval import retrieve_value
 from soteria.language.plan_encoding import plan_data
-from soteria.language.values import fingerprint, freeze
+from soteria.language.values import fingerprint, freeze, thaw
 from soteria.runtime.checks import CheckStatus
-from soteria.runtime.events import CallRequest
+from soteria.runtime.events import CallRequest, OutcomeStatus
 from soteria.runtime.session import Completion, Session
 from soteria.telemetry import AttemptMetrics, ModelCallKind, ModelCallUsage
+from soteria.verification.reports import failure_diagnostics
+
+# Inline repair feedback is bounded; the complete lists stay behind verification_ref.
+FEEDBACK_FAILURES = 4
+FEEDBACK_DIAGNOSTIC_CHARACTERS = 600
 
 
 class StopReason(str, Enum):
     COMPLETE = "complete"
+    HALTED = "halted"  # The plan refused to proceed; not a completed task.
     BLOCKED = "blocked"
     LIMIT = "limit"
     ERROR = "error"
@@ -123,17 +131,38 @@ class _Run:
         )
         return AgentResult(reason, completion, metrics, message)
 
-    def set_feedback(self, data):
+    def set_feedback(self, data, *, budget=None):
         reference = f"feedback:{len(self.saved_feedback) + 1}"
         frozen = freeze(data)
         self.saved_feedback[reference] = frozen
-        self.feedback = retrieve_value(reference, frozen, self.limits.feedback)
+        self.feedback = retrieve_value(reference, frozen, budget or self.limits.feedback)
+
+    def rank(self, decision):
+        history = self.session.history
+
+        def result_for_event(number):
+            if number > len(history) or history[number - 1].outcome.status != OutcomeStatus.SUCCESS:
+                raise ValueError(f"Event {number} has no successful result")
+            return thaw(history[number - 1].outcome.result)
+
+        page = decision.evaluate(result_for_event)
+        for row in page["rows"]:
+            row["event_ref"] = f"event:{history[row['event'] - 1].request.id}"
+        self.set_feedback(page, budget=self.limits.retrieval)
 
     def run(self):
         for _ in range(self.limits.turns):
             self.observe_frontier()
-            if self.session.before_finish().allowed:
+            completion = self.session.before_finish()
+            if completion.allowed:
                 return self.result(StopReason.COMPLETE)
+            if completion.halt_allowed:
+                # Outstanding obligations keep the loop running so they can be met
+                # off-plan; a clean halt returns control without spending a model call.
+                return self.result(
+                    StopReason.HALTED,
+                    "The plan halted at " + ", ".join(completion.halted_at),
+                )
             if self.session.breaches:
                 return self.result(
                     StopReason.BLOCKED, "Actual contract or policy breaches require host attention"
@@ -209,10 +238,13 @@ class _Run:
             if completion.allowed:
                 return StopReason.COMPLETE, ""
             self.set_feedback({"finish_allowed": False, "checks": _checks(completion.checks)})
-        elif isinstance(decision, Retrieve):
+        elif isinstance(decision, (Retrieve, RankEvidence)):
             if self.retrievals >= self.limits.retrievals:
                 return StopReason.LIMIT, "Retrieval limit reached"
             self.retrievals += 1
+            if isinstance(decision, RankEvidence):
+                self.rank(decision)
+                return None
             kwargs = {"path": decision.path, "offset": decision.offset, "limit": decision.limit}
             if decision.reference in self.saved_feedback:
                 self.feedback = retrieve_value(
@@ -268,26 +300,17 @@ class _Run:
             candidate_ref = f"candidate:{base}"
             verification_ref = f"verification:{artifact.receipt}"
             self.saved_feedback[candidate_ref] = data
+            report = artifact.report
+            failures = failure_diagnostics(
+                report, self.session.snapshot.applicable_policies(self.session.task_type)
+            )
+            # Complete obligation accounting and raw verifier output stay retrievable;
+            # the immediate feedback carries only what a repair needs to act on.
             self.saved_feedback[verification_ref] = freeze(
                 {
-                    "source_map": artifact.report.program.source_map,
-                    "source": artifact.report.program.source,
-                }
-            )
-            installed = False
-            if artifact.report.proved:
-                self.session.install_plan(artifact, candidate.bindings)
-                installed = True
-            elif self.agent.allow_unverified_plans:
-                self.session.install_unverified_plan(candidate.plan, candidate.bindings)
-                installed = True
-            self.set_feedback(
-                {
-                    "installed": installed,
-                    "proved": artifact.report.proved,
-                    "base_fingerprint": base,
-                    "candidate_ref": candidate_ref,
-                    "verification_ref": verification_ref,
+                    "source_map": report.program.source_map,
+                    "source": report.program.source,
+                    "failures": failures,
                     "results": tuple(
                         {
                             "subject": item.obligation.subject,
@@ -297,9 +320,43 @@ class _Run:
                             "status": item.status.value,
                             "message": item.message,
                         }
-                        for item in artifact.report.results
+                        for item in report.results
                     ),
-                    "diagnostics": artifact.report.diagnostics,
+                    "diagnostics": report.diagnostics,
+                }
+            )
+            installed = False
+            if report.proved:
+                self.session.install_plan(artifact, candidate.bindings)
+                installed = True
+            elif self.agent.allow_unverified_plans:
+                self.session.install_unverified_plan(candidate.plan, candidate.bindings)
+                installed = True
+            unsupported = tuple(
+                {
+                    "subject": item.obligation.subject,
+                    "kind": item.obligation.kind,
+                    "phase": item.obligation.phase,
+                    "message": item.message,
+                }
+                for item in report.results
+                if item.status.value == "unsupported"
+            )
+            self.set_feedback(
+                {
+                    "installed": installed,
+                    "proved": report.proved,
+                    "base_fingerprint": base,
+                    "candidate_ref": candidate_ref,
+                    "verification_ref": verification_ref,
+                    "failure_count": len(failures),
+                    "failures": failures[:FEEDBACK_FAILURES],
+                    "unsupported_count": len(unsupported),
+                    "unsupported": unsupported[:FEEDBACK_FAILURES],
+                    # Timeouts and backend errors have no attributable location.
+                    "diagnostics": ""
+                    if report.proved or failures or unsupported
+                    else report.diagnostics[-FEEDBACK_DIAGNOSTIC_CHARACTERS:],
                 }
             )
         else:
@@ -321,12 +378,18 @@ class _Run:
                 if self.blocks >= self.limits.blocked_calls:
                     return StopReason.BLOCKED, "Repeated authorization blocks"
             else:
-                self.set_feedback(
-                    {
-                        "dispatched": True,
-                        "status": result.feedback.event.outcome.status.value,
-                        "event_ref": f"event:{request.id}",
-                        "checks": _checks(result.feedback.checks),
-                    }
-                )
+                event = result.feedback.event
+                feedback = {
+                    "dispatched": True,
+                    "event": event.index,
+                    "status": event.outcome.status.value,
+                    "event_ref": f"event:{request.id}",
+                    "checks": _checks(result.feedback.checks),
+                }
+                tool = next(t for t in self.session.snapshot.tools if t.id == request.tool)
+                if event.outcome.status == OutcomeStatus.SUCCESS and tool.effects.writes:
+                    feedback["receipt"] = write_receipt(
+                        request.arguments, thaw(event.outcome.result)
+                    )
+                self.set_feedback(feedback)
         return None

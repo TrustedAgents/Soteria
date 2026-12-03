@@ -1,4 +1,6 @@
-from soteria.authoring import parse_plan
+from dataclasses import replace
+
+from soteria.authoring import effect_schema, parse_expression, parse_plan
 
 from .tools import FileTools
 
@@ -14,6 +16,19 @@ VERIFY = parse_plan(
     plan_id="files.verify",
     tools=TOOLS,
 ).plan
+# A caller sees the read only through this contract: when the plan returns, it has
+# read the expected text back from the path. The completion rule needs that read.
+VERIFY = replace(
+    VERIFY,
+    contract=replace(
+        VERIFY.contract,
+        effect=parse_expression(
+            "any(read.args.path == args.path and read.result == args.text "
+            'for read in added.results["files.read"])',
+            effect_schema(TOOLS, VERIFY.parameters, VERIFY.result),
+        ),
+    ),
+)
 WRITE_VERIFIED = parse_plan(
     """def write_verified(path: str, text: str) -> bool:
     tool("files.write", path=path, text=text)

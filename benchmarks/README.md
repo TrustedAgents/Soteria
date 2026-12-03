@@ -1,16 +1,40 @@
 # Benchmark studies
 
-The [frontier profile](../docs/frontier-performance.md) measures exact runtime
-tracking, grouping, pruning, and merging independently of model calls:
+How to run and read these is in the
+[developer manual's benchmarks chapter](../docs/dev-manual/benchmarks.md).
+
+## Formal specifications of the τ² domains
+
+| Folder | Policy | Tool contracts | Specifications | Procedures | Runner |
+| --- | --- | --- | --- | --- | --- |
+| `tau2_airline/` | `policy.md` | `catalog.py` | `policies.py`, 22 entries | `plans.py`, 2 observation plans and 8 procedures | Yes |
+| `tau2_retail/` | `policy.md` | `catalog.py` | `policies.py`, 23 entries | `plans.py`, 7 procedures | Yes (`--domain retail`) |
+
+`COVERAGE.md` in each folder maps every sentence of the policy to the entry or
+contract that covers it, and lists what was removed from and added to the
+prototype's sets (29 and 36 entries). The tests are `tests/test_tau2_airline_*.py`
+and `tests/test_tau2_retail_*.py`; they need Dafny 4.10 and, for the checks against
+the original data, the τ² package.
+
+The frontier profile measures exact runtime tracking, grouping, pruning, and
+merging independently of model calls:
 
 ```sh
 python -m benchmarks.frontier_profile --output benchmarks/results/frontier_profile.json
 ```
 
-## Guidance payload comparison
+The proof latency study verifies one airline cancellation segment against growing
+recorded histories, with and without folding recorded rows into constants. It also
+verifies segments that invoke a certified library procedure, in three encodings:
+through the procedure's trace contract, with its calls hidden, and inlined. It
+needs Dafny 4.10 and calls no model or airline tool (set `PYTHONPATH=src` if
+another `soteria` is installed):
 
-The [first report](../docs/payload-evaluation.md) records paired runtime outcomes
-and estimated payload volumes, with the measurement scope stated explicitly.
+```sh
+python -m benchmarks.proof_latency --output benchmarks/results/proof-latency.json
+```
+
+## Guidance payload comparison
 
 Run from the repository root with Soteria installed and Dafny 4.10 available:
 
@@ -45,12 +69,9 @@ measured billable-token savings or expected real-agent success rates.
 
 ## Real-model task ports
 
-The [airline port and run instructions](../docs/airline-evaluation.md) define a
-fixed three-task comparison with original database grading and explicit dialogue
-adaptations. The [optional model adapter](../docs/model-benchmarks.md) reports full
-response usage, including unusable responses. It adds no SDK dependency to the
-library. The [live results](../docs/airline-evaluation.md) retain every measured
-attempt. The [offline evaluator and evidence bundle](../docs/offline-evaluation.md)
-measure utility and conformance separately from saved trajectories, without
-rerunning tasks. Missing usage stays explicit, and estimated and reported usage
-are never combined into one ratio.
+An earlier fixed three-task airline comparison with original database grading has
+been superseded by the full port in `tau2_airline/`; its code was removed, and its
+saved results remain in `results/airline-model*.json`. The optional model adapter
+(`model_provider.py`) reports full response usage, including unusable responses,
+and adds no SDK dependency to the library. Missing usage stays explicit, and
+estimated and reported usage are never combined into one ratio.

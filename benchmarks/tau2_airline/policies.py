@@ -1,7 +1,11 @@
-"""The 29 airline specification entries, expressed in the refactored trace DSL.
+"""The airline formal specifications, in the refactored trace DSL.
 
-Natural-language confirmation and covered insurance reasons remain agent-policy
-instructions, as in the paper's formal specification set; they are not proof claims.
+The source is the prototype's ``airline_specs.py`` (29 entries), checked against
+``policy.md`` in this folder. ``COVERAGE.md`` maps each policy sentence to its
+entry. Entries that repeated another entry, or that one other entry implies, were
+removed; rules the policy states and no entry covered were added. Natural-language
+confirmation and covered insurance reasons remain agent-policy instructions, as in
+the paper's formal specification set; they are not proof claims.
 """
 
 from soteria import Policy, Specification, TaskType, trace_schema
@@ -75,6 +79,43 @@ def search(route):
     )
 
 
+def profile(identity, extra):
+    # Membership cannot be changed by any airline tool, so an earlier profile of
+    # the same user serves; balances need the fresh one (``user``).
+    return exists(
+        "get_user_details", "u", f"u.index < c.index and u.args.user_id == {identity} and ({extra})"
+    )
+
+
+# Free checked bags for each passenger, from the booking section of the policy:
+# 0, 1 or 2 by cabin for a regular member, one more for silver, two more for gold.
+FREE_BAGS = tuple(
+    (
+        free,
+        tuple(
+            (membership, cabin)
+            for extra, membership in enumerate(("regular", "silver", "gold"))
+            for base, cabin in enumerate(("basic_economy", "economy", "business"))
+            if base + extra == free
+        ),
+    )
+    for free in range(5)
+)
+
+
+def allowance(membership, cabin, passengers, total, paid):
+    """Paid bags are exactly the bags beyond the free allowance."""
+    cases = []
+    for free, pairs in FREE_BAGS:
+        who = " or ".join(f"({membership} == '{m}' and {cabin} == '{k}')" for m, k in pairs)
+        limit = f"{free} * len({passengers})"
+        cases.append(
+            f"(({who}) and (({total} <= {limit} and {paid} == 0) or "
+            f"({total} > {limit} and {paid} == {total} - {limit})))"
+        )
+    return "(" + " or ".join(cases) + ")"
+
+
 def prior_reservation(extra="True"):
     return exists("get_reservation_details", "r", f"r.index < c.index and ({extra})")
 
@@ -95,14 +136,18 @@ def spec(name, rule, formula):
     )
 
 
-UPDATE_TOOLS = (
-    "update_reservation_flights",
-    "update_reservation_baggages",
-    "update_reservation_passengers",
-)
 PAYMENT_IDS = "all(any(p.payment_id == m.payment_id for m in u.result.payment_methods) for p in c.args.payment_methods)"
 COMPENSATION_RESERVATION = "r.result.user_id == c.args.user_id"
 COMPENSATION_USER = user()
+# The delay certificate follows a change or cancellation of that reservation.
+CHANGED_OR_CANCELLED = (
+    "("
+    + " or ".join(
+        f"any(w.index < c.index and w.args.reservation_id == r.args.reservation_id for w in {log('results', name)})"
+        for name in ("cancel_reservation", "update_reservation_flights")
+    )
+    + ")"
+)
 
 POLICIES = [
     spec(
@@ -175,6 +220,25 @@ POLICIES = [
         ),
     ),
     spec(
+        "update_baggage_allowance",
+        "After a baggage change the paid bags are exactly those beyond the free allowance for the reservation owner's membership and the reservation's cabin.",
+        every(
+            "update_reservation_baggages",
+            recent_reservation(
+                profile(
+                    "r.result.user_id",
+                    allowance(
+                        "u.result.membership",
+                        "r.result.cabin",
+                        "r.result.passengers",
+                        "c.args.total_baggages",
+                        "c.args.nonfree_baggages",
+                    ),
+                )
+            ),
+        ),
+    ),
+    spec(
         "passenger_count_unchanged",
         "Passenger edits retain the original passenger count.",
         every(
@@ -205,13 +269,25 @@ POLICIES = [
     ),
     spec(
         "book_payment_from_user_profile",
-        "All booking payment IDs belong to the observed booking user's profile.",
+        "Look up the booking user first; all booking payment IDs belong to that user's observed profile.",
         every("book_reservation", user(PAYMENT_IDS)),
     ),
     spec(
-        "book_payment_ids_in_profile",
-        "Each booking payment ID exists in the matching user profile.",
-        every("book_reservation", user(PAYMENT_IDS)),
+        "book_baggage_allowance",
+        "At booking the paid bags are exactly those beyond the free allowance for the booking user's membership and the cabin.",
+        every(
+            "book_reservation",
+            profile(
+                "c.args.user_id",
+                allowance(
+                    "u.result.membership",
+                    "c.args.cabin",
+                    "c.args.passengers",
+                    "c.args.total_baggages",
+                    "c.args.nonfree_baggages",
+                ),
+            ),
+        ),
     ),
 ]
 
@@ -251,14 +327,6 @@ for kind, maximum, name in (
 
 POLICIES += [
     spec(
-        "cert_requires_user_and_reservation",
-        "Compensation requires identifying its user and observing facts from that user's reservation.",
-        every(
-            "send_certificate",
-            COMPENSATION_USER + " and " + prior_reservation(COMPENSATION_RESERVATION),
-        ),
-    ),
-    spec(
         "cert_eligibility",
         "Compensation requires silver/gold membership, insurance, or business cabin on the user's reservation.",
         every(
@@ -273,7 +341,7 @@ POLICIES += [
     ),
     spec(
         "cert_cancelled_flight_amount",
-        "Compensation equals $100 per passenger for cancellation or $50 per passenger for delay, on a dated flight in that user's reservation.",
+        "Compensation is $100 per passenger for an observed cancelled flight, or $50 per passenger for an observed delayed flight after that reservation was changed or cancelled, on a dated flight in that user's reservation.",
         every(
             "send_certificate",
             COMPENSATION_USER
@@ -284,58 +352,12 @@ POLICIES += [
                 + exists(
                     "get_flight_status",
                     "s",
-                    "s.index < c.index and any(s.args.flight_number == f.flight_number and s.args.date == f.date for f in r.result.flights) and ((s.result == 'cancelled' and c.args.amount == 100 * len(r.result.passengers)) or (s.result == 'delayed' and c.args.amount == 50 * len(r.result.passengers)))",
+                    "s.index < c.index and any(s.args.flight_number == f.flight_number and s.args.date == f.date for f in r.result.flights) and ((s.result == 'cancelled' and c.args.amount == 100 * len(r.result.passengers)) or (s.result == 'delayed' and c.args.amount == 50 * len(r.result.passengers) and "
+                    + CHANGED_OR_CANCELLED
+                    + "))",
                 )
             ),
         ),
-    ),
-    spec(
-        "cert_requires_flight_status_check",
-        "Observe a cancelled or delayed dated flight before offering compensation.",
-        every(
-            "send_certificate",
-            exists(
-                "get_flight_status",
-                "s",
-                "s.index < c.index and (s.result == 'cancelled' or s.result == 'delayed')",
-            ),
-        ),
-    ),
-    spec(
-        "reservation_check_before_cancel",
-        "Look up the matching reservation before cancelling.",
-        every("cancel_reservation", recent_reservation()),
-    ),
-    spec(
-        "reservation_check_before_update",
-        "Look up the matching reservation before every modification.",
-        " and ".join(every(name, recent_reservation()) for name in UPDATE_TOOLS),
-    ),
-    spec(
-        "user_check_before_book",
-        "Look up the matching user before booking.",
-        every("book_reservation", user()),
-    ),
-    spec(
-        "cancel_uses_reservation_output",
-        "Cancellation ID matches the observed reservation ID.",
-        every(
-            "cancel_reservation",
-            recent_reservation("r.result.reservation_id == c.args.reservation_id"),
-        ),
-    ),
-    spec(
-        "update_uses_reservation_output",
-        "Modification ID matches the observed reservation ID.",
-        " and ".join(
-            every(name, recent_reservation("r.result.reservation_id == c.args.reservation_id"))
-            for name in UPDATE_TOOLS
-        ),
-    ),
-    spec(
-        "book_uses_user_output",
-        "Booking user ID matches an observed user ID.",
-        every("book_reservation", user("u.result.user_id == c.args.user_id")),
     ),
     spec(
         "transfer_after_reservation_requires_flown_check",
@@ -365,10 +387,10 @@ POLICIES += [
     ),
 ]
 
-if len(POLICIES) != 29:
-    raise ValueError("The airline coverage manifest must contain all 29 specification entries")
+if len(POLICIES) != 22 or len({policy.id for policy in POLICIES}) != 22:
+    raise ValueError("The airline coverage manifest must contain its 22 distinct entries")
 
 
 class AirlinePolicies:
-    namespace, version, types = "tau2.airline.policies", "2", ()
+    namespace, version, types = "tau2.airline.policies", "3", ()
     policies = tuple(POLICIES)

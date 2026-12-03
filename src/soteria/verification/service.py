@@ -1,20 +1,28 @@
 """Issue proof artifacts and validate their exact premises at admission."""
 
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from threading import BoundedSemaphore, RLock
+from time import monotonic
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from soteria.interfaces.configuration import ConfigurationSnapshot
 from soteria.language.cache import CompilationCache
 from soteria.language.compilation import CompilationError
+from soteria.language.expressions import evaluate
 from soteria.language.plans import PlanDefinition
+from soteria.language.printing import atoms, expression_text
+from soteria.language.types import conforms
 from soteria.language.validation import PlanValidationError
 from soteria.language.values import fingerprint, freeze
 from soteria.verification.dafny.expressions import TranslationError
-from soteria.verification.dafny.plans import generate_plan, verification_premises
+from soteria.verification.dafny.plans import (
+    generate_plan,
+    policy_placements,
+    verification_premises,
+)
 from soteria.verification.dafny.runner import DafnyRunner
 from soteria.verification.reachability import ReachabilityStatus, analyze_reachability
 from soteria.verification.reports import (
@@ -31,11 +39,47 @@ class AdmissionError(ValueError):
     pass
 
 
+_NONDETERMINISTIC = ("timed out", "time out", "timeout", "out of resource", "wall-clock")
+
+
+def deterministic_rejection(report: VerificationReport) -> bool:
+    """A rejection the same program and runner settings would reproduce.
+
+    Dafny runs with a fixed solver seed, so assertion failures it reports are
+    reproducible. Time limits are not: a timeout appears as an unattributed failure
+    at the method and in the diagnostics, and either one excludes the report.
+    """
+    if report.proved or not report.failures or report.backend_version == "unavailable":
+        return False
+    if any(not failure.obligations for failure in report.failures):
+        return False
+    text = report.diagnostics.lower()
+    return not any(marker in text for marker in _NONDETERMINISTIC)
+
+
 @dataclass(frozen=True, slots=True, weakref_slot=True)
 class PlanArtifact:
     plan: PlanDefinition
     report: VerificationReport
     receipt: str
+
+
+
+def _is_false(evaluation) -> bool:
+    return evaluation.known and evaluation.value is False
+
+
+def _false_parts(requires, bindings, parameters) -> str:
+    """A precondition as written, with the tests in it that are false for ``bindings``."""
+    scope, schema = {"args": bindings}, {"args": parameters}
+    parts = atoms(requires)
+    false = [
+        expression_text(part)
+        for part in parts
+        if len(parts) > 1 and _is_false(evaluate(part, scope, schema))
+    ]
+    text = f"`{expression_text(requires)}`"
+    return text + (f" (false: {'; '.join(false)})" if false else "")
 
 
 class VerificationService:
@@ -59,27 +103,33 @@ class VerificationService:
         cache_size: int = 128,
         expansion_limit: int = 4096,
         max_workers: int = 4,
-        modular: bool = False,
+        modular: bool = True,
+        trace_contracts: bool = True,
         reachability_scope: str | None = None,
     ):
         if type(cache_size) is not int or cache_size < 0:
             raise ValueError("Cache size must be a nonnegative integer")
         if type(max_workers) is not int or max_workers < 1:
             raise ValueError("Worker limit must be a positive integer")
-        if type(modular) is not bool:
-            raise TypeError("Modular verification must be a boolean")
+        if type(modular) is not bool or type(trace_contracts) is not bool:
+            raise TypeError("Modular verification and trace contracts must be booleans")
         if reachability_scope not in (None, "concrete_session", "parameterized_inputs"):
             raise ValueError("Unknown reachability scope")
         self.snapshot = snapshot
         self.runner = runner or DafnyRunner()
         self.cache_size, self.expansion_limit = cache_size, expansion_limit
         self.modular = modular
+        # Whether a certified sub-plan's calls enter its caller's trace (D20).
+        self.trace_contracts = trace_contracts
         self.reachability_scope = reachability_scope
-        self._summaries = SummaryCache(snapshot, self.runner, size=cache_size)
+        self._summaries = SummaryCache(
+            snapshot, self.runner, size=cache_size, trace_contracts=trace_contracts
+        )
         self._cache: OrderedDict[str, PlanArtifact] = OrderedDict()
         self._programs: OrderedDict[str, VerificationProgram] = OrderedDict()
         self._inflight: dict[str, Future] = {}
         self._workers = BoundedSemaphore(max_workers)
+        self._max_workers = max_workers
         self._issued: WeakValueDictionary[str, PlanArtifact] = WeakValueDictionary()
         self._lock = RLock()
         self.compilation = CompilationCache(snapshot, size=cache_size)
@@ -101,6 +151,7 @@ class VerificationService:
                     "runner": id(self.runner),
                     "runner_settings": settings,
                     "modular": self.modular,
+                    "trace_contracts": self.trace_contracts,
                     "summary_version": SUMMARY_VERSION,
                     "reachability_scope": self.reachability_scope,
                 }
@@ -120,8 +171,9 @@ class VerificationService:
             with self._workers:
                 artifact = self._verify(key, plan, task_type, bindings, context, history, limit)
             with self._lock:
-                # Errors and timeouts can change on retry; cache only complete proofs.
-                if artifact.report.proved:
+                # Errors and timeouts can change on retry. Complete proofs and
+                # deterministic rejections cannot, for the same program and runner.
+                if artifact.report.proved or deterministic_rejection(artifact.report):
                     self._remember(self._cache, key, artifact)
             future.set_result(artifact)
             return artifact
@@ -140,29 +192,144 @@ class VerificationService:
             while len(cache) > self.cache_size:
                 cache.popitem(last=False)
 
+    def _summary_cache(self):
+        with self._lock:
+            if self._summaries.runner is not self.runner:
+                self._summaries = SummaryCache(
+                    self.snapshot,
+                    self.runner,
+                    size=self.cache_size,
+                    trace_contracts=self.trace_contracts,
+                )
+            return self._summaries
+
+    def certify_library(self, task_type, context=None) -> dict[str, bool]:
+        """Certify every registered sub-plan for a task ahead of its first use.
+
+        Certificates are cached, so later proofs that invoke these plans, and
+        proposals of the plans themselves, need no further run for them. Plans are
+        certified concurrently, each in its own verifier process.
+        """
+        if not self.modular:
+            return {}
+        context = freeze({} if context is None else context)
+        summaries = self._summary_cache()
+
+        def certify(plan):
+            try:
+                return summaries.certify(
+                    plan, task_type, context, expansion_limit=self.expansion_limit
+                )
+            except (CompilationError, TranslationError, PlanValidationError):
+                return None
+
+        plans = self.snapshot.plans
+        with ThreadPoolExecutor(max_workers=self._max_workers) as pool:
+            results = list(pool.map(certify, plans))
+        return {plan.id: result is not None for plan, result in zip(plans, results, strict=True)}
+
+    def _certified_library_plan(self, plan, task_type, bindings, context, history):
+        """Admit a registered library plan from its certificate (paper Figure 1).
+
+        The certificate proves the plan for every input satisfying its
+        precondition, so admission needs only a concrete check of the precondition
+        on these bindings. Policies spanning the plan's boundary with the session
+        history are, as for any sub-plan, checked by the runtime monitor.
+        """
+        registered = next((item for item in self.snapshot.plans if item.id == plan.id), None)
+        if registered is None or registered != plan or not conforms(bindings, plan.parameters):
+            return None  # The ordinary path verifies or reports it.
+        started = monotonic()
+        try:
+            summary = self._summary_cache().certify(
+                plan, task_type, context, expansion_limit=self.expansion_limit
+            )
+        except (CompilationError, TranslationError, PlanValidationError):
+            return None
+        if summary is None or not summary.complete:
+            # A certificate may leave out finish policies the plan does not meet.
+            # A plan proposed on its own must meet them all.
+            return None
+        certificate = summary.report
+        evaluation = evaluate(plan.contract.requires, {"args": bindings}, {"args": plan.parameters})
+        holds = evaluation.known and evaluation.value is True
+        precondition = Obligation("admission", "plan_precondition", plan.id, "concrete")
+        if holds:
+            status, message = ProofStatus.PROVED, "Evaluated on the exact bindings"
+        elif evaluation.known:
+            status = ProofStatus.DISPROVED
+            message = "The precondition is false for these bindings: " + _false_parts(
+                plan.contract.requires, bindings, plan.parameters
+            )
+        else:
+            status = ProofStatus.UNKNOWN
+            message = evaluation.error or "The precondition could not be evaluated"
+        program = replace(
+            certificate.program,
+            obligations=certificate.program.obligations + (precondition,),
+            premises=verification_premises(
+                self.snapshot, plan, task_type, bindings, context, history
+            ),
+            source_map=freeze(
+                {
+                    **certificate.program.source_map,
+                    "admission": {
+                        "kind": "certified_library_plan",
+                        "certificate": certificate.program.fingerprint,
+                        "summary": summary.data,
+                    },
+                }
+            ),
+        )
+        report = VerificationReport(
+            program,
+            certificate.backend_version,
+            certificate.results + (ObligationResult(precondition, status, message),),
+            monotonic() - started,
+            f"Admitted from the certificate of {plan.id}" if holds else message,
+        )
+        return self._issue(plan, report)
+
     def _verify(self, key, plan, task_type, bindings, context, history, limit):
+        if self.modular and self.reachability_scope is None:
+            artifact = self._certified_library_plan(plan, task_type, bindings, context, history)
+            if artifact is not None:
+                return artifact
         with self._lock:
             program = self._programs.get(key)
             if program is not None:
                 self._programs.move_to_end(key)
         if program is None:
             try:
-                with self._lock:
-                    if self._summaries.runner is not self.runner:
-                        self._summaries = SummaryCache(
-                            self.snapshot, self.runner, size=self.cache_size
-                        )
-                generate = generate_with_summaries if self.modular else generate_plan
-                program = generate(
-                    self._summaries if self.modular else self.snapshot,
-                    plan,
-                    task_type,
-                    bindings,
-                    context,
-                    history,
-                    expansion_limit=limit,
-                    compilation_cache=self.compilation,
+                summaries = self._summary_cache()
+                selected = (
+                    summaries.select(plan, task_type, context, expansion_limit=limit)
+                    if self.modular
+                    else ()
                 )
+                if selected:
+                    program = generate_with_summaries(
+                        summaries,
+                        plan,
+                        task_type,
+                        bindings,
+                        context,
+                        history,
+                        expansion_limit=limit,
+                        compilation_cache=self.compilation,
+                        selected=selected,
+                    )
+                else:
+                    program = generate_plan(
+                        self.snapshot,
+                        plan,
+                        task_type,
+                        bindings,
+                        context,
+                        history,
+                        expansion_limit=limit,
+                        compilation_cache=self.compilation,
+                    )
             except CompilationError as exc:
                 return self._generation_failure(
                     plan, task_type, bindings, context, history, TranslationError(str(exc))
@@ -296,9 +463,9 @@ class VerificationService:
                     )
                 )
             for spec in policy.specifications:
-                for phase in spec.phases:
+                for placement in policy_placements(spec):
                     obligations.append(
-                        Obligation(f"o{len(obligations)}", "policy", spec.id, phase.value)
+                        Obligation(f"o{len(obligations)}", "policy", spec.id, placement)
                     )
         program = VerificationProgram(
             "",

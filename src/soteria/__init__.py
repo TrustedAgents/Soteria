@@ -7,7 +7,14 @@ from soteria.interfaces.configuration import (
     load_configuration,
 )
 from soteria.interfaces.plans import PlanContract, PlanDefinition, PlanLibrary
-from soteria.interfaces.policies import CheckPhase, Policy, PolicySet, Specification, trace_schema
+from soteria.interfaces.policies import (
+    CheckPhase,
+    Policy,
+    PolicySet,
+    Specification,
+    effect_schema,
+    trace_schema,
+)
 from soteria.interfaces.provenance import ArgumentSource
 from soteria.interfaces.tasks import TaskType
 from soteria.interfaces.tools import (
@@ -71,5 +78,6 @@ __all__ = [
     "TypeDefinition",
     "load_configuration",
     "configuration_id",
+    "effect_schema",
     "trace_schema",
 ]

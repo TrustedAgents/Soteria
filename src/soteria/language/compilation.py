@@ -116,6 +116,8 @@ def compile_plan(
 def _expressions(plan):
     yield plan.contract.requires
     yield plan.contract.ensures
+    if plan.contract.has_effect:
+        yield plan.contract.effect
     for state in plan.states:
         if state.output is not None:
             yield state.output

@@ -65,6 +65,51 @@ def conforms(value: Value, typ: Type) -> bool:
     )
 
 
+def _named(typ: Type) -> str:
+    if isinstance(typ, Primitive):
+        return {"string": "a string", "int": "an integer", "bool": "true or false"}.get(
+            typ.value, typ.value
+        )
+    return "a list" if isinstance(typ, SequenceType) else "a record"
+
+
+def mismatch(value: Value, typ: Type, path: str = "") -> str | None:
+    """The first place where ``value`` does not conform to ``typ``, or None.
+
+    The text names the place and what was expected there, never the value: a
+    binding can hold data that a message should not repeat.
+    """
+    if conforms(value, typ):
+        return None
+    where = path or "the value"
+    if isinstance(typ, Primitive):
+        got = {bool: "true or false", int: "an integer", str: "a string", type(None): "nothing"}
+        return f"{where} must be {_named(typ)}, not {got.get(type(value), 'another kind of value')}"
+    if isinstance(typ, SequenceType):
+        if type(value) is not tuple:
+            return f"{where} must be a list"
+        for index, item in enumerate(value):
+            found = mismatch(item, typ.element, f"{path}[{index}]")
+            if found:
+                return found
+        return None
+    if not isinstance(value, FrozenMap):
+        return f"{where} must be a record"
+    names = [name for name, _ in typ.fields]
+    missing = [name for name in names if name not in value]
+    unknown = sorted(name for name in value if name not in names)
+    prefix = f"{path}." if path else ""
+    if missing:
+        return f"{prefix}{missing[0]} is missing"
+    if unknown:
+        return f"{prefix}{unknown[0]} is not a field here; the fields are {', '.join(names)}"
+    for name, field_type in typ.fields:
+        found = mismatch(value[name], field_type, prefix + name)
+        if found:
+            return found
+    return None
+
+
 def type_data(typ: Type) -> Value:
     require_type(typ)
     if isinstance(typ, Primitive):
