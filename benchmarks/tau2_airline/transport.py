@@ -6,6 +6,7 @@ settings. Keys and headers are never saved.
 """
 
 import json
+import re
 import time
 from contextlib import contextmanager
 
@@ -20,8 +21,16 @@ class TokenLimit(RuntimeError):
     pass
 
 
+def rate_limit_wait(body, *, default=20.0, longest=90.0):
+    """Seconds to wait after a rate limit: the wait the provider names, plus one."""
+    match = re.search(r"(?:wait|after|in)\s+(\d+(?:\.\d+)?)\s*s(?:ec|econds?)?\b", body or "")
+    seconds = float(match.group(1)) + 1 if match else default
+    return min(max(seconds, 1.0), longest)
+
+
 class OpenRouter:
     name = "OpenRouter"
+    rate_limit_retries = 4
     base_url = "https://openrouter.ai/api/v1"
 
     def __init__(
@@ -115,6 +124,20 @@ class OpenRouter:
             response = self.client.post(
                 self.endpoint, json=payload, headers=self.request_headers()
             )
+            # A rate limit (HTTP 429) refuses the request before any token is
+            # used, so waiting and sending it again changes no accounting. The
+            # refusal is recorded; every other failure is still final.
+            for _ in range(self.rate_limit_retries):
+                if response.status_code != 429:
+                    break
+                self.save(
+                    "model_rate_limited",
+                    dict(number=number, actor=actor, body=response.text[:2000]),
+                )
+                time.sleep(rate_limit_wait(response.text))
+                response = self.client.post(
+                    self.endpoint, json=payload, headers=self.request_headers()
+                )
         except httpx.HTTPError as exc:
             # Exception type only: a client error string may contain headers.
             self.save(

@@ -39,14 +39,30 @@ def test_exact_capture_usage_and_credentials_excluded():
 
 
 def test_failed_request_is_preserved_and_never_retried():
-    model, saved, requests = transport(httpx.Response(429, json={"error": "rate limit"}))
+    model, saved, requests = transport(httpx.Response(500, json={"error": "server"}))
     with pytest.raises(ProviderError):
         model.complete([], actor="agent")
-    assert len(requests) == 1 and saved[-1][1]["status"] == 429
+    assert len(requests) == 1 and saved[-1][1]["status"] == 500
     assert not model.metrics()["usage_complete"]
     with pytest.raises(TokenLimit):
         model.complete([], actor="agent")
     assert len(requests) == 1
+
+
+def test_a_rate_limit_is_waited_out_a_bounded_number_of_times(monkeypatch):
+    import benchmarks.tau2_airline.transport as module
+
+    waits = []
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    limited = httpx.Response(429, json={"error": {"message": "Please wait 16 seconds"}})
+    model, saved, requests = transport(limited)
+    with pytest.raises(ProviderError):
+        model.complete([], actor="agent")
+    # The first request and four retries; each refusal is recorded, none used tokens.
+    assert len(requests) == 1 + model.rate_limit_retries
+    assert waits == [17.0] * model.rate_limit_retries
+    assert [kind for kind, _ in saved].count("model_rate_limited") == model.rate_limit_retries
+    assert saved[-1][1]["status"] == 429
 
 
 def test_missing_usage_stops_without_inventing_zero_cost():
