@@ -58,6 +58,14 @@ source line or historical call) and four unsupported obligations, with totals.
 The raw verifier output stays behind the reference unless nothing could be
 attributed, such as a timeout.
 
+The failures come from `soteria.verification.reports.failure_diagnostics(report,
+policies, tools=, plans=, history=)`, which any host can use. Given the plans, a
+failed tool precondition is also restated over the call's own argument
+expressions (`at_call`). Given the session history, a policy failure located at a
+call whose constant arguments repeat a successful recorded call names that event
+(`repeats_event`): the proof does not assume a repeated call returns what it
+returned before, so the repair is to use the recorded result.
+
 ### Ranking evidence
 
 `RankEvidence` compares options without the model doing arithmetic over raw

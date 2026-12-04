@@ -301,8 +301,14 @@ class _Run:
             verification_ref = f"verification:{artifact.receipt}"
             self.saved_feedback[candidate_ref] = data
             report = artifact.report
+            snapshot = self.session.snapshot
             failures = failure_diagnostics(
-                report, self.session.snapshot.applicable_policies(self.session.task_type)
+                report,
+                snapshot.applicable_policies(self.session.task_type),
+                tools={tool.id: tool for tool in snapshot.tools},
+                plans={item.id: item for item in snapshot.plans}
+                | {candidate.plan.id: candidate.plan},
+                history=self.session.history,
             )
             # Complete obligation accounting and raw verifier output stay retrievable;
             # the immediate feedback carries only what a repair needs to act on.

@@ -208,6 +208,38 @@ def test_a_plan_that_skips_authentication_is_rejected(engine):
     assert "cancel_requires_pending" not in blamed
 
 
+def test_a_repeated_identity_lookup_is_named_and_the_recorded_user_proves(engine):
+    """A segment that authenticates again cannot prove every lookup returns one user.
+
+    The repair the feedback points to, using the recorded user id, proves.
+    """
+    from soteria.language.values import freeze, thaw
+    from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome
+    from soteria.verification.reports import failure_diagnostics
+
+    request = CallRequest("c1", "retail.find_user_id_by_email", freeze({"email": "ada@example.com"}))
+    history = (CallEvent(1, request, ToolOutcome(OutcomeStatus.SUCCESS, "ada_1")),)
+
+    def check(body):
+        source = f"def run() -> bool:\n{body}    return True\n"
+        plan = parse_plan(source, plan_id="retail.segment", tools=TOOL_MAP).plan
+        runner = engine._verification.runner
+        report = runner.verify(generate_plan(engine.snapshot, plan, TASK.id, {}, {}, history))
+        policies = engine.snapshot.applicable_policies(TASK.id)
+        failures = failure_diagnostics(report, policies, plans={plan.id: plan}, history=history)
+        return report.proved, thaw(failures)
+
+    proved, failures = check(
+        '    u = tool("retail.find_user_id_by_email", email="ada@example.com")\n'
+        '    p = tool("retail.get_user_details", user_id=u)\n'
+    )
+    assert not proved
+    (entry,) = [f for f in failures if f["subject"].endswith("single_user_per_conversation.spec")]
+    assert entry["repeats_event"] == 1 and entry["source_line"] == 2
+    proved, failures = check('    p = tool("retail.get_user_details", user_id="ada_1")\n')
+    assert proved, failures
+
+
 CHANGE = 'tool("retail.modify_pending_order_items", order_id="#W1", item_ids=["I1"], new_item_ids=["N1"], payment_method_id="credit_card_1")'
 ONE_CHANGE = f'''def run() -> bool:
     user_id = tool("retail.find_user_id_by_email", email="ada@example.com")
