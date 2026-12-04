@@ -7,8 +7,30 @@ from test_decision_validation import SPEC
 from test_iteration_compilation import TOOL
 from test_iteration_validation import BODY
 
+from soteria.agent.prompting import reply_json
 from soteria.language.python_actions import action
 from soteria.language.python_expressions import PlanSyntaxError
+
+
+def test_a_reply_in_one_code_fence_is_read_as_its_json():
+    assert reply_json('```json\n{"message": "hi"}\n```') == {"message": "hi"}
+    assert reply_json('```\n{"a": 1}```') == {"a": 1}
+    assert reply_json(' {"a": 1} ') == {"a": 1}
+
+
+def test_an_object_that_ends_the_reply_is_read_after_a_preamble():
+    text = 'I need both products.\n\n{"plan_source": "x = {1}"}'
+    assert reply_json(text) == {"plan_source": "x = {1}"}
+    assert reply_json('Sure:\n```json\n{"a": 1}\n```') == {"a": 1}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"a": 1} and more', '```json\n{"a": 1}\n``` and more ```', "", "```json\n```", "no"],
+)
+def test_text_after_the_json_or_no_json_is_an_invalid_reply(text):
+    with pytest.raises(ValueError):
+        reply_json(text)
 
 
 def parse(source):

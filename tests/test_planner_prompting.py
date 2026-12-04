@@ -120,7 +120,10 @@ def test_only_a_plan_that_has_written_calls_for_a_review():
     assert not reports_a_write(None)
     assert not reports_a_write({"proposed": "p", "steps_run": [{"event": 1, "status": "success"}]})
     assert reports_a_write(
-        {"proposed": "p", "steps_run": [{"event": 2, "status": "success", "receipt": {"result": 1}}]}
+        {
+            "proposed": "p",
+            "steps_run": [{"event": 2, "status": "success", "receipt": {"result": 1}}],
+        }
     )
 
 
@@ -132,7 +135,12 @@ def test_a_records_check_is_answered_by_the_host_and_not_by_the_reply():
         {
             "asks_for_recorded": [
                 # The value the reply claims is ignored; the host reads its own.
-                {"what": "date of birth", "event": 1, "path": ["raw", "dob"], "value": "1999-01-01"},
+                {
+                    "what": "date of birth",
+                    "event": 1,
+                    "path": ["raw", "dob"],
+                    "value": "1999-01-01",
+                },
                 {"what": "saved passenger", "event": 1, "path": ["raw", "saved", 0, "dob"]},
                 {"what": "no such field", "event": 1, "path": ["raw", "passport"]},
                 {"what": "no such event", "event": 7, "path": ["raw", "dob"]},
@@ -165,5 +173,22 @@ def test_a_records_check_is_answered_by_the_host_and_not_by_the_reply():
     assert [item["path"] for item in recorded_values(json.dumps(options), people)] == [
         ["raw", "passengers", 0, "dob"]
     ]
-    for nothing in ('{"asks_for_recorded": []}', "{}", "not json", "[]", '{"asks_for_recorded": 3}'):
+    for nothing in (
+        '{"asks_for_recorded": []}',
+        "{}",
+        "not json",
+        "[]",
+        '{"asks_for_recorded": 3}',
+    ):
         assert recorded_values(nothing, events) == []
+
+
+def test_reviews_read_fenced_replies_too():
+    from soteria.agent.prompting import recorded_values, reviewed_message
+
+    events = [{"event": 1, "raw": {"zip": "02139"}}]
+    reply = (
+        '```json\n{"asks_for_recorded": [{"what": "zip", "event": 1, "path": ["raw", "zip"]}]}\n```'
+    )
+    assert recorded_values(reply, events)[0]["value"] == "02139"
+    assert reviewed_message("old", '```json\n{"message": "new"}\n```') == "new"

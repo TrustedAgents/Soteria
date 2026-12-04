@@ -3,6 +3,43 @@
 import json
 from collections.abc import Mapping, Sequence
 
+
+def reply_json(text):
+    """The JSON value of a model reply, also when the reply wraps it in one code fence.
+
+    Some models answer a JSON-mode request with the object inside a Markdown
+    fence (```json ... ```), or after a sentence of their own. The object is
+    then taken only if it ends the reply; anything after it makes the reply
+    invalid, and so does a reply with no object.
+    """
+    if type(text) is not str:
+        raise ValueError("A model reply must be text")
+    body = text.strip()
+    if body.endswith("```") and body.count("```") == 2:
+        opening = body.index("```")
+        inner = body[opening + 3 : -3]
+        newline = inner.find("\n")
+        # The fence's info string, if any, ends at the first newline.
+        if newline >= 0 and inner[:newline].strip().isalnum():
+            inner = inner[newline + 1 :]
+        body = body[:opening] + inner
+    body = body.strip()
+    try:
+        return json.loads(body)
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    for start, character in enumerate(body):
+        if character == "{":
+            try:
+                value, end = decoder.raw_decode(body, start)
+            except ValueError:
+                continue
+            if end == len(body):
+                return value
+    raise ValueError("The reply must be one JSON object with no text after it")
+
+
 PLANNER_PRINCIPLES = """Working method:
 - Look before you ask. What a tool or a reusable plan can tell you, read. Ask the customer only for what they alone know: what they want, their choice among options you found, a reason. Do not ask for an identifier or a detail that their records hold.
 - When the customer describes something without its identifier, read the candidates and take the one that matches. If none or several match, say what you found and ask which one.
@@ -62,7 +99,7 @@ def recorded_values(reply, events, *, largest=200):
     value pointed at in several places is reported once.
     """
     try:
-        named = json.loads(reply).get("asks_for_recorded", [])
+        named = reply_json(reply).get("asks_for_recorded", [])
     except (ValueError, AttributeError):
         return []
     found = []
@@ -116,7 +153,7 @@ def reviewed_message(original, reply):
     the planner wrote it; a review can improve a message but cannot block it.
     """
     try:
-        checked = json.loads(reply)
+        checked = reply_json(reply)
     except ValueError:
         return original
     corrected = checked.get("message") if isinstance(checked, Mapping) else None
