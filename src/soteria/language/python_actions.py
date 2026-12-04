@@ -54,7 +54,16 @@ def action(node, *, tools, plans, decisions, bind=None):
     definitions = tools if kind == "tool" else decisions if kind == "decide" else plans
     definition = definitions.get(identifier)
     if definition is None or definition.id != identifier:
-        raise PlanSyntaxError(f"Unknown {kind} definition: {identifier}", node)
+        # Say what the identifier does name, so the author can use the right form.
+        if kind != "tool" and identifier in tools:
+            hint = f'; it is a tool: call it with tool("{identifier}", ...)'
+        elif kind != "invoke" and kind != "foreach" and identifier in plans:
+            hint = f'; it is a reusable plan: use invoke("{identifier}", ...)'
+        elif kind != "decide" and identifier in decisions:
+            hint = f'; it is a decision: use decide("{identifier}", ...)'
+        else:
+            hint = ""
+        raise PlanSyntaxError(f"Unknown {kind} definition: {identifier}{hint}", node)
     parameters = dict(definition.parameters.fields)
     if any(keyword.arg is None for keyword in node.keywords):
         raise PlanSyntaxError("Keyword unpacking is unsupported", node)
