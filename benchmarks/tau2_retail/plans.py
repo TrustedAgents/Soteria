@@ -9,8 +9,10 @@ caller passes the choice and the procedure checks it. Confirmation by the user
 remains the caller's responsibility.
 
 ``modify_order_items`` and ``exchange_order`` change items of one product per
-call, because they read that product themselves. A change across several
-products needs a plan that has read each of them.
+call, because they read that product themselves. An order's items can be
+modified or exchanged only once, so a change across several products must be one
+write: ``modify_order_items_N_products`` and ``exchange_order_N_products`` (N from
+2 to 4) read each of the N products and make it.
 """
 
 from dataclasses import replace
@@ -153,6 +155,58 @@ ITEMS_SOURCE = _item_change("modify_order_items", "pending", "modify_pending_ord
 EXCHANGE_SOURCE = _item_change("exchange_order", "delivered", "exchange_delivered_order_items")
 
 
+def _products_change(name, status, tool, count):
+    """Items of ``count`` products changed in one write; the products are read one by one.
+
+    The reads are separate calls collected in a list, not a ``foreach``: after the
+    paths of a loop of unknown length join, the verifier no longer knows which
+    product reads the trace holds, and the rule over them is not proved for every
+    input. One procedure per count keeps certification within its limit: one
+    procedure for 1 to 3 products did not certify in 30 s, each count alone takes
+    6 to 11 s. Each product read must own a replaced item, and each new item must
+    be an available variant of a product read; these two tests, made separately,
+    prove several times faster than the rule's own nesting.
+    """
+    reads = "\n".join(
+        f'p{k} = tool("retail.get_product_details", product_id=product_ids[{k}])'
+        for k in range(count)
+    )
+    products = "[" + ", ".join(f"p{k}" for k in range(count)) + "]"
+    return _source(
+        name,
+        "order_id: str, product_ids: list[str], item_ids: list[str], new_item_ids: list[str], payment_method_id: str",
+        "Order",
+        _order(
+            status,
+            f"""
+if len(item_ids) >= 1 and len(item_ids) == len(new_item_ids):
+    if all(any(i.item_id == x and any(i.product_id == q for q in product_ids) for i in o.items) for x in item_ids):
+{indent(reads, " " * 8)}
+        ps = {products}
+        if all(any(any(i.item_id == y and i.product_id == p.product_id for i in o.items) for y in item_ids) for p in ps):
+            if all(any(any(v.item_id == x and v.available for v in p.variants) for p in ps) and all(x != y for y in item_ids) for x in new_item_ids):
+                u = tool("retail.get_user_details", user_id=user_id)
+                if any(m.payment_method_id == payment_method_id for m in u.payment_methods):
+                    changed = tool("retail.{tool}", order_id=order_id, item_ids=item_ids, new_item_ids=new_item_ids, payment_method_id=payment_method_id)
+                    return changed
+""",
+        ),
+    )
+
+
+PRODUCT_COUNTS = (2, 3, 4)
+PRODUCTS_SOURCES = {
+    (kind, count): _products_change(
+        f"{name}_{count}_products", status, f"{tool}", count
+    )
+    for kind, name, status, tool in (
+        ("modify", "modify_order_items", "pending", "modify_pending_order_items"),
+        ("exchange", "exchange_order", "delivered", "exchange_delivered_order_items"),
+    )
+    for count in PRODUCT_COUNTS
+}
+
+
 def _plan(source, name, tool, key, *, requires=None, ensures=None):
     plan = parse_plan(source, plan_id="retail." + name, tools=TOOL_MAP, types=TYPES).plan
     contract = plan.contract
@@ -236,6 +290,21 @@ PROCEDURES = (
         "modify_user_address",
         None,
         requires=NEW_ADDRESS,
+    ),
+    *(
+        _plan(
+            PRODUCTS_SOURCES[kind, count],
+            f"{name}_{count}_products",
+            tool,
+            "order_id",
+            requires=f"{KNOWN_ORDER} and len(args.product_ids) == {count}",
+            ensures=f"{SAME_ORDER} and result.status == '{status}'",
+        )
+        for kind, name, tool, status in (
+            ("modify", "modify_order_items", "modify_pending_order_items", "pending (item modified)"),
+            ("exchange", "exchange_order", "exchange_delivered_order_items", "exchange requested"),
+        )
+        for count in PRODUCT_COUNTS
     ),
 )
 

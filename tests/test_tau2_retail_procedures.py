@@ -40,9 +40,32 @@ USES = {
     ),
     "modify_user_address": ADDRESS,
 }
-# Proved once for every input, the three with item lists of unknown length
+
+
+def _products(count, payment):
+    return dict(
+        order_id="#W1",
+        product_ids=[f"P{k}" for k in range(1, count + 1)],
+        item_ids=[f"I{k}" for k in range(1, count + 1)],
+        new_item_ids=[f"N{k}" for k in range(1, count + 1)],
+        payment_method_id=payment,
+    )
+
+
+USES.update(
+    {
+        f"{name}_{count}_products": _products(count, payment)
+        for name, payment in (("modify_order_items", "paypal_1"), ("exchange_order", "credit_card_1"))
+        for count in plans.PRODUCT_COUNTS
+    }
+)
+# Proved once for every input, the ones with item lists of unknown length
 # included.
 CERTIFIED = tuple(USES)
+# A concrete use expands its known lists item by item, which grows quickly with
+# the number of products: four products did not prove in 120 s. A use is admitted
+# from the certificate, so only the smallest multi-product use is proved here.
+CONCRETE = tuple(name for name in USES if not name.endswith(("_3_products", "_4_products")))
 
 
 @pytest.fixture(scope="module")
@@ -73,7 +96,7 @@ def test_library_registers_one_procedure_for_each_kind_of_change():
     assert all(plan.contract.has_effect for plan in PROCEDURES)
 
 
-@pytest.mark.parametrize("name", USES)
+@pytest.mark.parametrize("name", CONCRETE)
 def test_procedure_is_proved_for_a_concrete_use(engine, name):
     plan = next(plan for plan in PROCEDURES if plan.id == "retail." + name)
     proved, blamed = verify(engine, plan, {**WHO, **USES[name]})
@@ -105,6 +128,22 @@ def test_a_certified_item_procedure_is_admitted_without_a_verifier_run(engine, m
     assert admitted.report.proved and not runs
     assert admitted.report.program.source_map["admission"]["kind"] == "certified_library_plan"
     refused = service.verify(plan, TASK.id, {**two, "order_id": ""}, {})
+    assert not refused.report.proved and not runs
+
+
+def test_a_change_across_products_is_admitted_and_a_wrong_count_is_refused(engine, monkeypatch):
+    service, runner = engine._verification, engine._verification.runner
+    plan = next(plan for plan in PROCEDURES if plan.id == "retail.exchange_order_3_products")
+    use = {**WHO, **USES["exchange_order_3_products"]}
+    assert service.verify(plan, TASK.id, use, {}).report.proved
+    runs, verify = [], runner.verify
+    monkeypatch.setattr(runner, "verify", lambda program: runs.append(program) or verify(program))
+    six = {**use, "item_ids": [f"I{k}" for k in range(6)], "new_item_ids": [f"N{k}" for k in range(6)]}
+    admitted = service.verify(plan, TASK.id, six, {})
+    assert admitted.report.proved and not runs
+    # Two products where the procedure reads three: its precondition fails, before
+    # any call is made.
+    refused = service.verify(plan, TASK.id, {**use, "product_ids": ["P1", "P2"]}, {})
     assert not refused.report.proved and not runs
 
 
@@ -158,6 +197,20 @@ MUTATIONS = [
         "any(v.item_id == x and v.available for v in p.variants)",
         "any(v.item_id == x for v in p.variants)",
         {"exchange_same_product_available"},
+    ),
+    (
+        "exchange_order_2_products",
+        plans.PRODUCTS_SOURCES["exchange", 2],
+        "any(v.item_id == x and v.available for v in p.variants)",
+        "any(v.item_id == x for v in p.variants)",
+        {"exchange_same_product_available"},
+    ),
+    (
+        "modify_order_items_2_products",
+        plans.PRODUCTS_SOURCES["modify", 2],
+        "if all(any(any(i.item_id == y and i.product_id == p.product_id for i in o.items) for y in item_ids) for p in ps):\n",
+        "if len(ps) >= 1:\n",
+        {"modify_items_same_product_available"},
     ),
     (
         "modify_order_items",
