@@ -16,6 +16,7 @@ class Domain:
     native_tools: dict
     writes: frozenset
     normalization: ModuleType
+    references: tuple = ()
 
     def project(self, name, args, raw):
         return self.normalization.wire_result(name, args, raw)
@@ -36,6 +37,7 @@ def domain(name):
             catalog.TOOLS,
             catalog.WRITES,
             normalization,
+            catalog.REFERENCES,
         )
     if name == "retail":
         from .tau2_retail import catalog, normalization, plans, policies
@@ -50,5 +52,6 @@ def domain(name):
             catalog.TOOLS,
             catalog.WRITES,
             normalization,
+            catalog.REFERENCES,
         )
     raise ValueError(f"Unknown native τ² domain {name!r}")

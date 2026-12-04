@@ -12,8 +12,8 @@ from tau2.data_model.message import (
     UserMessage,
 )
 
-from soteria.agent.evidence import RANK_INSTRUCTIONS, RankEvidence
-from soteria.agent.prompting import write_receipt
+from soteria.agent.evidence import RANK_INSTRUCTIONS, RankEvidence, unread_records
+from soteria.agent.prompting import reply_json, write_receipt
 from soteria.language.types import Primitive, RecordType, SequenceType
 from soteria.language.values import thaw
 
@@ -147,6 +147,7 @@ class Agent(HalfDuplexAgent):
         subplans=False,
         review=False,
         domain_name="airline",
+        prefetch=False,
     ):
         super().__init__(tools=tools, domain_policy=domain_policy)
         self.bridge = Bridge(engine, save, domain_name)
@@ -162,6 +163,12 @@ class Agent(HalfDuplexAgent):
         # The plan the planner proposed last and the steps of it that ran. Steps
         # run without the planner, so it is told what became of its plan.
         self.last_plan = None
+        # Whether the host itself reads the records that results name (a user's
+        # profile after an identity lookup, the records the profile lists), as it
+        # runs uniquely enabled steps itself. Each read is still a verified plan
+        # segment and passes the monitor; ``prefetching`` marks such a segment.
+        self.prefetch, self.prefetching = prefetch, False
+        self.prefetch_refused = set()
         notes = tool_notes(tools, domain_name=domain_name)
         schemas = [
             dict(
@@ -245,7 +252,7 @@ class Agent(HalfDuplexAgent):
                 item.update(
                     normalized=thaw(event.outcome.result), status=event.outcome.status.value
                 )
-                if self.last_plan is not None:
+                if self.last_plan is not None and not self.prefetching:
                     step = {key: item[key] for key in ("event", "tool", "status")}
                     if (
                         item["status"] == "success"
@@ -253,7 +260,10 @@ class Agent(HalfDuplexAgent):
                     ):
                         step["receipt"] = write_receipt(item["arguments"], raw)
                     self.last_plan["steps_run"].append(step)
-                if item["status"] != "success":
+                if item["status"] != "success" and self.prefetching:
+                    # A host read the planner did not ask for: nothing to hold.
+                    self.prefetch_refused.add((item["tool"], json.dumps(item["arguments"])))
+                elif item["status"] != "success":
                     # The tool refused the step. Sending it again unchanged would
                     # be refused again; the planner reads the error and decides.
                     self.held = {
@@ -287,7 +297,14 @@ class Agent(HalfDuplexAgent):
             retrieved_evidence=state.retrieved,
         )
         if self.last_plan is not None:
-            payload["worklist"]["last_plan"] = plan_progress(self.last_plan, view, self.held)
+            payload["worklist"]["last_plan"] = (
+                self.last_plan
+                if "outcome" in self.last_plan  # Settled before the host's own reads.
+                else plan_progress(self.last_plan, view, self.held)
+            )
+        unread = unread_records(self.bridge.session.history, self.domain.references)
+        if unread["records"]:
+            payload["worklist"]["unread_records"] = unread
         return [
             {"role": "system", "content": self.system},
             {"role": "user", "content": json.dumps(payload, separators=(",", ":"))},
@@ -298,8 +315,10 @@ class Agent(HalfDuplexAgent):
         if type(number) is not int or not 1 <= number <= len(state.events):
             raise ValueError("Unknown evidence event")
         value = state.events[number - 1]
+        walked = []
         for part in selection.get("path", []):
-            value = value[part]
+            value = self._step(value, part, walked)
+            walked.append(part)
         if "offset" in selection or "limit" in selection:
             start, size = selection.get("offset", 0), selection.get("limit", 5)
             if type(start) is not int or type(size) is not int or start < 0 or not 1 <= size <= 100:
@@ -321,6 +340,23 @@ class Agent(HalfDuplexAgent):
         if len(json.dumps(value)) > 12000:
             return dict(retrieve_required=True, message="Select a narrower path or smaller page")
         return value
+
+    @staticmethod
+    def _step(value, part, walked):
+        """One step of a retrieve path; a wrong step is told what the place holds."""
+        where = "/".join(map(str, walked)) or "the event"
+        if isinstance(value, dict):
+            if part in value:
+                return value[part]
+            raise KeyError(
+                f"{part!r} is not in {where}; it holds {sorted(value)[:40]}"
+                + (" (a record's fields are under raw or normalized)" if not walked else "")
+            )
+        if isinstance(value, list):
+            if type(part) is int and -len(value) <= part < len(value):
+                return value[part]
+            raise KeyError(f"{part!r} does not select an item of {where}, a list of {len(value)}")
+        raise KeyError(f"{where} is a single value; the path cannot continue with {part!r}")
 
     def rank(self, selection, state):
         def result_for_event(number):
@@ -369,19 +405,31 @@ class Agent(HalfDuplexAgent):
                 try:
                     return self.dispatch(view["actions"][0]["id"]), state
                 except CallBlocked as error:
-                    feedback = self.blocked(error)
+                    if self.prefetching:
+                        self.prefetching = False  # The monitor refused a host read.
+                    else:
+                        feedback = self.blocked(error)
+            if self.prefetch and self.started_prefetch(state, view):
+                continue
             prompt = self.prompt(state, view, feedback)
             response = self.transport.complete(prompt, actor="agent", json_mode=True)
             try:
-                choice = json.loads(response["choices"][0]["message"]["content"])
+                choice = reply_json(response["choices"][0]["message"]["content"])
                 if not isinstance(choice, dict):
-                    raise ValueError("Expected a JSON object")
+                    raise ValueError(
+                        "Return exactly one JSON object, one decision per reply. For several "
+                        "changes, propose one plan_source segment that makes them all, or make "
+                        "them one at a time"
+                    )
                 keys = set(choice)
                 if keys == {"message"}:
                     if view["actions"] and self.held is None:
                         raise ValueError("Select a current action or replace the active plan")
-                    if type(choice["message"]) is not str or not choice["message"].strip():
-                        raise ValueError("Customer message must be nonempty text")
+                    if type(choice["message"]) is not str or not any(
+                        character.isalnum() for character in choice["message"]
+                    ):
+                        # A lone "{" was sent to customers (retail run 20261125, task 18).
+                        raise ValueError("Customer message must be text with words in it")
                     if self.review and not records_checked:
                         # Once per turn: is the planner asking for what is on record?
                         records_checked = True
@@ -403,6 +451,17 @@ class Agent(HalfDuplexAgent):
                         {"plan_id": choice["plan_id"], "bindings": choice["bindings"]},
                     )
                 elif keys == {"action_id"}:
+                    offered = [action["id"] for action in view["actions"]]
+                    if choice["action_id"] not in offered:
+                        raise ValueError(
+                            f"No current action has ID {choice['action_id']!r}; "
+                            + (
+                                f"the current actions are {offered}"
+                                if offered
+                                else "no action is enabled now: propose a plan or write to "
+                                "the customer"
+                            )
+                        )
                     try:
                         # The planner's own choice, so a refused step may be tried again.
                         reply = self.dispatch(choice["action_id"])
@@ -429,14 +488,83 @@ class Agent(HalfDuplexAgent):
                 self.save("decision_error", feedback)
                 signature = response["choices"][0]["message"]["content"]
                 if signature in rejected:
-                    raise RuntimeError("Repeated identical invalid model decision") from exc
+                    break  # The same invalid decision again: no repair is coming this turn.
                 rejected.add(signature)
         # A plan proved on the final repair attempt still gets its authorized
         # next step; accepting the repair must not silently discard its worklist.
         view = self.bridge.view()
         if len(view["actions"]) == 1 and self.held is None:
             return self.dispatch(view["actions"][0]["id"]), state
-        raise RuntimeError("Plan repair/retrieval limit reached")
+        # The repairs of this turn are used up. One last request may only answer
+        # the customer, so the conversation goes on instead of ending in an error;
+        # the plan and its evidence stay as they are for the next turn.
+        feedback = {
+            "repairs_exhausted": feedback,
+            "next": "No more plans or retrievals this turn. Reply to the customer now with "
+            '{"message": "..."}: say what is done, what is not done yet and why, and what '
+            "you need from them, if anything.",
+        }
+        response = self.transport.complete(
+            self.prompt(state, view, feedback), actor="agent", json_mode=True
+        )
+        try:
+            choice = reply_json(response["choices"][0]["message"]["content"])
+        except ValueError:
+            choice = None
+        if (
+            not isinstance(choice, dict)
+            or set(choice) != {"message"}
+            or type(choice["message"]) is not str
+            or not choice["message"].strip()
+        ):
+            raise RuntimeError("Plan repair/retrieval limit reached")
+        self.save("repairs_exhausted", dict(message=choice["message"]))
+        state.conversation.append(dict(role="assistant", content=choice["message"]))
+        self.save("conversation", state.conversation[-1])
+        return AssistantMessage(role="assistant", content=choice["message"]), state
+
+    def started_prefetch(self, state, view):
+        """Install a verified segment that reads the records results name, if any are unread.
+
+        Only between plans: never while the planner's plan has steps left or
+        stopped at a halt it must explain. The planner's last plan keeps the
+        outcome it had, and these reads are not counted as its steps.
+        """
+        if view["actions"] or view["halted"] or self.held is not None:
+            self.prefetching = False
+            return False
+        records = [
+            item
+            for item in unread_records(
+                self.bridge.session.history, self.domain.references, largest=64
+            )["records"]
+            if (item["tool"], json.dumps(item["arguments"])) not in self.prefetch_refused
+        ][:8]
+        if not records:
+            self.prefetching = False
+            return False
+        if self.last_plan is not None and "outcome" not in self.last_plan:
+            self.last_plan = plan_progress(self.last_plan, view, self.held)
+        lines = [
+            f"    r{number} = tool({json.dumps(item['tool'])}, "
+            + ", ".join(f"{name}={json.dumps(value)}" for name, value in item["arguments"].items())
+            + ")"
+            for number, item in enumerate(records)
+        ]
+        source = "def run() -> bool:\n" + "\n".join(lines) + "\n    return True\n"
+        self.prefetching = True
+        try:
+            result = self.bridge.propose(source=source)
+        except ValueError as error:
+            result = {"proved": False, "error": str(error)}
+        self.save("prefetch", dict(records=records, proved=result["proved"]))
+        if not result["proved"]:
+            self.prefetching = False
+            self.prefetch_refused.update(
+                (item["tool"], json.dumps(item["arguments"])) for item in records
+            )
+            return False
+        return True
 
     def on_record(self, prompt, response, message, state):
         """Feedback naming recorded values that ``message`` asks the customer for, if any."""
@@ -465,6 +593,7 @@ class Agent(HalfDuplexAgent):
     def installed(self, feedback, proposed):
         """A newly proved plan replaces the one whose step was refused."""
         if feedback["proved"]:
+            self.prefetching = False
             self.held = None
             self.last_plan = {"proposed": proposed, "steps_run": []}
         return feedback

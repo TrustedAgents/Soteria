@@ -92,10 +92,21 @@ class Bridge:
                 tools=self.domain.tools,
                 plans={p.id: p for p in self.domain.plans.plans},
             ).plan
-            if sum(t.action is not None for s in plan.states for t in s.transitions) > 8:
-                raise ValueError("A segment may contain at most eight action sites")
+            sites = sum(t.action is not None for s in plan.states for t in s.transitions)
+            if sites > 8:
+                raise ValueError(
+                    f"A segment may contain at most eight action sites; this one has {sites}. "
+                    "Propose the first steps now and the rest in a later segment"
+                )
         else:
-            plan = next(p for p in self.domain.plans.plans if p.id == plan_id)
+            plan = next((p for p in self.domain.plans.plans if p.id == plan_id), None)
+            if plan is None:
+                if plan_id in self.domain.tools:
+                    raise ValueError(
+                        f"{plan_id} is a tool, not a reusable plan: call it in a plan_source "
+                        f'segment with tool("{plan_id}", ...)'
+                    )
+                raise ValueError(f"Unknown reusable plan {plan_id!r}; use a plan_id listed above")
         started = time.monotonic()
         artifact = self.session.verify(plan, bindings or {})
         wall = time.monotonic() - started  # With generation and any certification.
@@ -107,7 +118,9 @@ class Bridge:
                     report,
                     self.domain.policies.policies,
                     tools=self.domain.tools,
-                    plans={item.id: item for item in self.domain.plans.plans},
+                    # With the proposed plan itself, so a failed call is located in it.
+                    plans={item.id: item for item in self.domain.plans.plans} | {plan.id: plan},
+                    history=self.session.history,
                 )
             )
         ]

@@ -188,3 +188,81 @@ def test_native_judge_is_scored_independently_from_actual_database(
     assert result.get("native_reward") == expected_reward
     assert ("judge_usage" in result) == bool(assertions)
     assert ("native_evaluation_error" in result) == (expected_reward is None)
+
+
+def _records_conversation(prefetch):
+    """A scripted planner that authenticates, then answers; the prompts it saw and the native calls."""
+    data = Path(DATA_DIR) / "tau2/domains/retail"
+    if not (data / "db.json").exists():
+        pytest.skip("Native retail data unavailable")
+    rows = []
+
+    def save(kind, value):
+        rows.append(dict(kind=kind, value=value))
+
+    env = environment(data, save=save)
+    env.set_state(None, None, [])
+    user = next(user for user in env.tools.db.users.values() if 2 <= len(user.orders) <= 5)
+    lookup = f'    u = tool("retail.find_user_id_by_email", email={json.dumps(user.email)})\n'
+    decisions = iter(
+        [
+            {"plan_source": "def run() -> bool:\n" + lookup + "    return True\n"},
+            {"message": "Here is what I found."},
+        ]
+    )
+    prompts = []
+
+    class Scripted:
+        def complete(self, messages, **kwargs):
+            prompts.append(json.loads(messages[-1]["content"]))
+            return {"choices": [{"message": {"content": json.dumps(next(decisions))}}]}
+
+    agent = Agent(
+        tools=env.get_tools(),
+        domain_policy=env.get_policy(),
+        engine=make_engine(domain_name="retail"),
+        domain_name="retail",
+        transport=Scripted(),
+        save=save,
+        subplans=True,
+        prefetch=prefetch,
+    )
+    state = agent.get_init_state()
+    message = UserMessage(role="user", content="Which orders do I have?")
+    for _ in range(20):
+        message, state = agent.generate_next_message(message, state)
+        if not message.tool_calls:
+            break
+        message = env.get_response(message.tool_calls[0])
+    assert message.content == "Here is what I found."
+    native = [row["value"]["name"] for row in rows if row["kind"] == "native_call"]
+    return user, prompts, native
+
+
+@pytest.mark.skipif(not os.environ.get("SOTERIA_DAFNY"), reason="Requires real Dafny")
+def test_the_worklist_names_the_profile_an_identity_lookup_points_to():
+    user, prompts, native = _records_conversation(prefetch=False)
+    assert native == ["find_user_id_by_email"]
+    (lookup,) = prompts[1]["evidence"]
+    assert prompts[1]["worklist"]["unread_records"] == {
+        "records": [
+            {
+                "tool": "retail.get_user_details",
+                "arguments": {"user_id": user.user_id},
+                "named_in_event": lookup["event"],
+            }
+        ]
+    }
+
+
+@pytest.mark.skipif(not os.environ.get("SOTERIA_DAFNY"), reason="Requires real Dafny")
+def test_with_prefetch_the_host_reads_the_profile_and_its_orders_before_the_planner():
+    user, prompts, native = _records_conversation(prefetch=True)
+    assert native == ["find_user_id_by_email", "get_user_details"] + ["get_order_details"] * len(
+        user.orders
+    )
+    assert len(prompts) == 2 and "unread_records" not in prompts[1]["worklist"]
+    # The planner's own plan keeps its outcome; the host's reads are not its steps.
+    assert prompts[1]["worklist"]["last_plan"]["steps_run"] == [
+        {"event": 1, "tool": "retail.find_user_id_by_email", "status": "success"}
+    ]

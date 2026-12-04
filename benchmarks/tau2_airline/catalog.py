@@ -1,6 +1,7 @@
 """Application-owned schemas and contracts, independent of native clients."""
 
 from soteria import Effects, Primitive, RecordType, SequenceType, ToolContract, ToolDefinition
+from soteria.agent.evidence import RecordReference
 from soteria.authoring import parse_expression
 
 from .itineraries import search_structure
@@ -184,6 +185,16 @@ TOOL_LIST = (
 TOOL_MAP = {tool.id: tool for tool in TOOL_LIST}
 TOOLS = {tool.id.removeprefix("airline."): tool for tool in TOOL_LIST}
 WRITES = frozenset(name for name, tool in TOOLS.items() if tool.effects.writes)
+# Records a result names by identifier, and the read that fetches each: the
+# planner is shown which of them it has not read yet.
+REFERENCES = (
+    RecordReference(
+        "airline.get_user_details",
+        ("reservations", "*"),
+        "airline.get_reservation_details",
+        "reservation_id",
+    ),
+)
 
 
 class AirlineCatalog:

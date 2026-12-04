@@ -12,13 +12,13 @@ from soteria.agent.prompting import reply_json
 
 PLANNER_PRINCIPLES = """Working method:
 - Look before you ask. What a tool or a reusable plan can tell you, read. Ask the customer only for what they alone know: what they want, their choice among options you found, a reason. Do not ask for an identifier or a detail that their records hold.
-- When the customer describes something without its identifier, read the candidates and take the one that matches. If none or several match, say what you found and ask which one.
+- When the customer describes something without its identifier, read the candidates and take the one that matches. worklist.unread_records lists the records that results name and you have not read yet, with the read that fetches each; read the relevant ones together in one segment. If none or several match, say what you found and ask which one.
 - Read the records a change involves before you describe or confirm the change, and before you say it cannot be done.
 - Compare the options against the customer's stated constraints. When they specify a ranking, compute it from the relevant results. When they leave a choice open, show the options and their material differences.
 - Let the rules' own checks decide. Prefer a reusable plan when its actual effects cover the whole confirmed change. If it covers only part, propose a verified segment for the complete change. When a plan halts, explain the reported condition or correct the inputs before retrying.
 - If a plan needs a fact only the customer knows, ask for that fact, then propose the plan.
 - When confirmation is required, state the exact change and its material consequences. If the change charges or refunds money, work out the total from the recorded prices, reading any price you still lack, and state it before you ask. Seek a new confirmation if those details change. Act on an existing confirmation when they still match.
-- A message hands the turn to the customer, who may end the conversation there. Once the customer has confirmed a change, make it before you write to them again. Do not announce a change you have not made.
+- A message hands the turn to the customer, who may end the conversation there. Do not send a message only to say that you will look something up: look it up first, then write. Once the customer has confirmed a change, make it before you write to them again. Do not announce a change you have not made.
 - Report completed changes from the successful tool results. Check the returned values against what the customer requested and explain any discrepancy.
 """
 

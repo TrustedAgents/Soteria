@@ -44,6 +44,8 @@ def prepare(
     review=False,
     domain_name="airline",
     anchor_benchmark=None,
+    user_model=None,
+    prefetch_records=False,
 ):
     """Freeze the source, the data and the settings of a run.
 
@@ -102,6 +104,7 @@ def prepare(
         if (
             previous.get("domain", "airline") != domain_name
             or previous["model"] != model
+            or previous.get("user_model", previous["model"]) != (user_model or model)
             or previous["task_ids"] != [t["id"] for t in selected]
         ):
             raise ValueError("Continuation must retain the same model and original task order")
@@ -129,12 +132,16 @@ def prepare(
         created_at=now(),
         source_revision=revision,
         model=model,
+        # The customer simulator's model; the planner's when not given.
+        user_model=user_model or model,
         provider=provider,
         # The default endpoint; a base_url in the local settings replaces it.
         endpoint=make_transport(provider, "", save=None, model=model).endpoint,
         agent="refactored_soteria_plan_guided",
         subplans=subplans,
         review_messages=review,
+        # Whether the host reads the records that results name before the planner decides.
+        prefetch_records=prefetch_records,
         shared_engine=True,
         user_simulator="native_tau2",
         temperature=temperature,
@@ -286,6 +293,23 @@ def run_task(output, config, task, key):
         temperature=config.get("temperature", 0),
         reasoning_effort=config.get("reasoning_effort", "low"),
     )
+    user_model = config.get("user_model", config["model"])
+    # A customer simulator on another model gets its own transport and its own
+    # usage; the planner's allowance then covers the planner alone.
+    customer = (
+        model
+        if user_model == config["model"]
+        else make_transport(
+            config.get("provider", "openrouter"),
+            key,
+            save=save,
+            model=user_model,
+            token_limit=config["max_task_tokens"],
+            max_output_tokens=config["max_output_tokens"],
+            temperature=config.get("temperature", 0),
+            reasoning_effort=config.get("reasoning_effort", "low"),
+        )
+    )
     engine = shared_engine if config.get("shared_engine") else make_engine
     agent = Agent(
         domain_name=domain_name,
@@ -297,10 +321,11 @@ def run_task(output, config, task, key):
         repair_limit=config["repair_limit"],
         subplans=config.get("subplans", False),
         review=config.get("review_messages", False),
+        prefetch=config.get("prefetch_records", False),
     )
     # Neither task descriptions nor goldens are passed to the acting agent.
     user = UserSimulator(
-        llm=config["model"],
+        llm=user_model,
         instructions=str(task.user_scenario),
         tools=None,
         llm_args={"temperature": 0},
@@ -320,7 +345,7 @@ def run_task(output, config, task, key):
     result = dict(task_id=task.id, status="error", started_at=now(), provider_error=False)
     simulation = None
     try:
-        with native_user_transport(model):
+        with native_user_transport(customer):
             simulation = orchestrator.run()
         simulation.policy = env.get_policy()
         write_json(directory / "simulation.json", simulation.model_dump(mode="json"))
@@ -341,6 +366,9 @@ def run_task(output, config, task, key):
         )
         agent.bridge.checkpoint()
         write_json(directory / "usage.json", model.metrics())
+        if customer is not model:
+            write_json(directory / "user-usage.json", customer.metrics())
+            customer.close()
         model.close()
     try:
         result.update(
@@ -352,6 +380,8 @@ def run_task(output, config, task, key):
         result["evaluation_error"] = f"{type(exc).__name__}: {exc}"
         (directory / "evaluation-error.txt").write_text(traceback.format_exc())
     result["usage"] = model.metrics()
+    if customer is not model:
+        result["user_usage"] = customer.metrics()
     result["finished_at"] = now()
     write_json(directory / "result.json", result)
     return result
@@ -360,7 +390,10 @@ def run_task(output, config, task, key):
 def execute(output, key_file):
     verify_snapshot(output)
     if Path(__file__).resolve().parents[2] != output / "source":
-        raise ValueError("Execute from the frozen source directory; see documentation")
+        raise ValueError(
+            "Execute from the run's frozen source: cd RUN/source, then "
+            "PYTHONPATH=src:../native-src python -m benchmarks.tau2_airline.run .. --execute"
+        )
     config = json.loads((output / "configuration.json").read_text())
     os.environ.update(
         TAU2_DATA_DIR=str(output / "inputs"),
@@ -488,6 +521,9 @@ def main():
         "(default: $SOTERIA_SETTINGS, else the nearest .soteria/settings.json)",
     )
     parser.add_argument("--model", default="openai/gpt-5.4-mini")
+    parser.add_argument(
+        "--user-model", help="the customer simulator's model (default: the planner's --model)"
+    )
     parser.add_argument("--provider", choices=("openrouter", "portkey"), default="openrouter")
     parser.add_argument(
         "--tasks", help="comma-separated task IDs of the base split; default: entire base split"
@@ -500,6 +536,12 @@ def main():
         action="store_true",
         help="have the planner check a message before it is sent: a question against the "
         "records, a report of a write against the write's receipt",
+    )
+    parser.add_argument(
+        "--prefetch-records",
+        action="store_true",
+        help="have the host read the records that results name (a profile after an identity "
+        "lookup, the records a profile lists) before the planner decides",
     )
     parser.add_argument(
         "--uncommitted",
@@ -527,6 +569,8 @@ def main():
             domain_name=args.domain,
             anchor_benchmark=args.anchor_benchmark,
             model=args.model,
+            user_model=args.user_model,
+            prefetch_records=args.prefetch_records,
             dafny=args.dafny,
             dotnet_root=args.dotnet_root,
             continue_from=args.continue_from,

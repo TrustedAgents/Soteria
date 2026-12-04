@@ -7,6 +7,7 @@ no specification reads them.
 """
 
 from soteria import Effects, Primitive, RecordType, SequenceType, ToolContract, ToolDefinition
+from soteria.agent.evidence import RecordReference
 from soteria.authoring import parse_expression
 
 S, N, B = Primitive.STRING, Primitive.INT, Primitive.BOOL
@@ -141,6 +142,15 @@ TOOL_LIST = (
 TOOL_MAP = {tool.id: tool for tool in TOOL_LIST}
 TOOLS = {tool.id.removeprefix("retail."): tool for tool in TOOL_LIST}
 WRITES = frozenset(name for name, tool in TOOLS.items() if tool.effects.writes)
+# Records a result names by identifier, and the read that fetches each: the
+# planner is shown which of them it has not read yet.
+REFERENCES = (
+    RecordReference("retail.find_user_id_by_email", (), "retail.get_user_details", "user_id"),
+    RecordReference("retail.find_user_id_by_name_zip", (), "retail.get_user_details", "user_id"),
+    RecordReference(
+        "retail.get_user_details", ("orders", "*"), "retail.get_order_details", "order_id"
+    ),
+)
 
 
 class RetailCatalog:
