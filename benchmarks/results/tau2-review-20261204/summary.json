@@ -1,0 +1,248 @@
+{
+ "date": "2026-12-04",
+ "source_revision": "5879ac92 + uncommitted changes listed in the README",
+ "prices_usd_per_million": {
+  "gpt-5.4-mini": [
+   0.75,
+   0.075,
+   4.5
+  ],
+  "gemini-3-flash": [
+   0.5,
+   0.05,
+   3.0
+  ],
+  "claude-opus-5-5": [
+   5.0,
+   0.5,
+   25.0
+  ],
+  "note": "input, cached input, output; only gpt-5.4-mini is the repository's table, the others are assumptions"
+ },
+ "opus_attribution": {
+  "harness_revision": "5879ac92 plus reply_json, user-model and 429-retry compatibility commits",
+  "customer_model": "gpt-5.4-mini",
+  "tasks": {
+   "retail/0": {
+    "passed": true,
+    "smaller_models": "GPT-5.4 mini and Gemini failed"
+   },
+   "retail/18": {
+    "passed": true,
+    "smaller_models": "GPT-5.4 mini and Gemini failed"
+   },
+   "retail/20": {
+    "passed": true,
+    "smaller_models": "GPT-5.4 mini and Gemini failed"
+   },
+   "retail/54": {
+    "passed": false,
+    "cause": "simulator",
+    "detail": "every change made; the customer gave cancel reason 'ordered by mistake' where the gold has 'no longer needed'"
+   },
+   "retail/58": {
+    "passed": false,
+    "cause": "harness",
+    "detail": "7 write segments rejected on single_user_per_conversation because each re-authenticated; the feedback named only the rule; TokenLimit at 247k"
+   },
+   "airline/16": {
+    "passed": true
+   },
+   "airline/21": {
+    "passed": false,
+    "cause": "harness",
+    "detail": "TokenLimit after 8 planner and 3 review calls (21k tokens per planner call, 24k per review); flights changed, the extra bag not yet added"
+   },
+   "airline/23": {
+    "passed": true,
+    "detail": "reached the gold database, then TokenLimit"
+   },
+   "airline/37": {
+    "passed": true
+   },
+   "airline/44": {
+    "passed": false,
+    "cause": "gold ambiguity",
+    "detail": "read '3 hours or less (including layovers)' as the whole trip, so KC18K6 (7 h) was not upgraded; the customer agreed; the gold upgrades it"
+   }
+  },
+  "cost_usd": 10.82,
+  "failed_first_attempts_cost_usd": 1.55
+ },
+ "gemini_3_flash": {
+  "tasks": 25,
+  "passed": 10,
+  "cost_usd": 1.19,
+  "runtime_errors": {
+   "count": 6,
+   "cause": "repair limit, then the final message-only request answered with another plan, rank or JSON list"
+  }
+ },
+ "unproved_proposals_by_model_all_saved_runs": {
+  "gpt-5.4-mini": {
+   "proposals": 1216,
+   "unproved": 21,
+   "single_user_rule": 3
+  },
+  "gemini-3-flash-preview": {
+   "proposals": 122,
+   "unproved": 33,
+   "single_user_rule": 18
+  },
+  "claude-opus-5-5": {
+   "proposals": 50,
+   "unproved": 11,
+   "single_user_rule": 11
+  }
+ },
+ "repeated_call_feedback_replay": {
+  "state": "retail task 58, Opus 5.5 run tau2-retail-opus55-baseline-b-20261204: the planner request after proposal 4 was rejected on tau2.retail.single_user_per_conversation (7 events recorded, event 1 = find_user_id_by_name_zip)",
+  "variants": {
+   "old": "the live feedback: rule text, source_line 2, no explanation",
+   "new": "the same, plus repeats_event 1 and the REPEATED_CALL explanation from soteria.verification.reports"
+  },
+  "live_control": {
+   "model": "claude-opus-5-5",
+   "repairs": 7,
+   "dropped_reauthentication": 0
+  },
+  "samples": [
+   {
+    "model": "gpt-5.4-mini",
+    "variant": "old",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gpt-5.4-mini",
+    "variant": "old",
+    "outcome": "plan, no re-authentication"
+   },
+   {
+    "model": "gpt-5.4-mini",
+    "variant": "old",
+    "outcome": "plan, no re-authentication"
+   },
+   {
+    "model": "gpt-5.4-mini",
+    "variant": "new",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gpt-5.4-mini",
+    "variant": "new",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gpt-5.4-mini",
+    "variant": "new",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gemini-3-flash-preview",
+    "variant": "old",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gemini-3-flash-preview",
+    "variant": "old",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gemini-3-flash-preview",
+    "variant": "old",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gemini-3-flash-preview",
+    "variant": "new",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gemini-3-flash-preview",
+    "variant": "new",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "gemini-3-flash-preview",
+    "variant": "new",
+    "outcome": "other: plan_id,bindings"
+   },
+   {
+    "model": "claude-opus-5-5",
+    "variant": "new",
+    "outcome": "plan, no re-authentication",
+    "proof_against_recorded_history": "proved"
+   },
+   {
+    "model": "claude-opus-5-5",
+    "variant": "new",
+    "outcome": "plan, no re-authentication",
+    "proof_against_recorded_history": "parse error: 8:5: unreachable: State has no path from the entry"
+   },
+   {
+    "model": "claude-opus-5-5",
+    "variant": "new",
+    "outcome": "plan, no re-authentication",
+    "proof_against_recorded_history": "proved"
+   }
+  ],
+  "note": "GPT-5.4 mini and Gemini 3 Flash mostly switched to the retail.exchange_order procedure in this state, which is admitted from its certificate without the history (see README, proposal A), so the replay does not separate the two feedback versions for them.",
+  "cost_usd": 0.36
+ },
+ "evidence_arms": "arms.json",
+ "spend_usd": {
+  "runs": 18.79,
+  "replays": 0.36,
+  "total": 19.15
+ },
+ "multi_product_procedures": {
+  "procedures": [
+   "retail.modify_order_items_2_products",
+   "retail.modify_order_items_3_products",
+   "retail.modify_order_items_4_products",
+   "retail.exchange_order_2_products",
+   "retail.exchange_order_3_products",
+   "retail.exchange_order_4_products"
+  ],
+  "certification_seconds": {
+   "2": 6.4,
+   "3": 8.1,
+   "4": 10.8
+  },
+  "rejected_designs": {
+   "foreach over product_ids": "concrete use proved in 12 s; not certified for every input (exchange_same_product_available unproved after the loop's join)",
+   "one procedure for 1 to 3 products": "certification exceeded the 30 s limit",
+   "explicit reads with the rule's own nested guard": "certified in 29.9 s; concrete use 48 s"
+  },
+  "live": {
+   "model": "gpt-5.4-mini",
+   "prefetch": true,
+   "tasks": [
+    0,
+    20,
+    21,
+    36,
+    37,
+    58,
+    98,
+    99,
+    100
+   ],
+   "passed": [
+    0,
+    20,
+    21,
+    37
+   ],
+   "baseline_passed": 0,
+   "cost_usd": 0.51,
+   "failures": {
+    "36": "quoted cheapest variants that cost more",
+    "58": "missed the available 9-bar variant",
+    "98": "confused which order held which item; wrong bicycle variant; TokenLimit",
+    "99": "payment method the customer's instructions left ambiguous",
+    "100": "multi-product write matched the gold; TokenLimit before a separate return"
+   }
+  }
+ }
+}
