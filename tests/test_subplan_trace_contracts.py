@@ -1,4 +1,4 @@
-"""Sub-plan contracts over the tool-call trace (design D20), checked with real Dafny.
+"""Sub-plan contracts over the tool-call trace, checked with real Dafny.
 
 A certified sub-plan's calls enter its caller's trace as rows the caller knows only
 through the certificate's clauses. Each case pins a verdict that hiding those calls,

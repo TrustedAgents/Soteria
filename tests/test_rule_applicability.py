@@ -1,4 +1,4 @@
-"""A rule that a plan cannot affect is skipped, and no other rule is (design D23)."""
+"""A rule that a plan cannot affect is skipped, and no other rule is."""
 
 import os
 

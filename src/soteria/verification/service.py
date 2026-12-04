@@ -119,7 +119,7 @@ class VerificationService:
         self.runner = runner or DafnyRunner()
         self.cache_size, self.expansion_limit = cache_size, expansion_limit
         self.modular = modular
-        # Whether a certified sub-plan's calls enter its caller's trace (D20).
+        # Whether a certified sub-plan's calls enter its caller's trace.
         self.trace_contracts = trace_contracts
         self.reachability_scope = reachability_scope
         self._summaries = SummaryCache(

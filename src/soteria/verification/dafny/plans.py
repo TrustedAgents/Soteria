@@ -65,16 +65,16 @@ from soteria.verification.reports import Assumption, Obligation, VerificationPro
 
 BACKEND_VERSION = "15"
 TERMINAL = "terminal"
-# Why a rule is skipped (design D23).
+# Why a rule is skipped.
 UNREAD = "The plan calls no tool this rule reads"
 UNCONSTRAINED = "The plan calls no tool this rule constrains"
 # "graph" emits each state once (paper A.3). "paths" duplicates every suffix below a
 # join, one copy per path; it is kept only as a measurement baseline.
 ENCODINGS = ("graph", "paths")
 _APPEND = "//@append "
-# A large proof is checked in parts (design D28). One solver query for a whole
-# plan grows faster than the plan: the 422 assertions of a round-trip booking
-# took 41 s together and 17 s in parts of 20. A small proof stays in one piece,
+# A large proof is checked in parts. One solver query for a whole
+# plan grows faster than the plan: the 422 assertions of the largest procedure
+# measured took 41 s together and 17 s in parts of 20. A small proof stays in one piece,
 # since every part pays the solver's start-up.
 SPLIT_EVERY = 20
 SPLIT_ABOVE = 120
@@ -83,7 +83,7 @@ _SPLIT = "//@split"
 
 @dataclass(frozen=True, slots=True)
 class SummaryEffect:
-    """What a certified sub-plan can add to its caller's trace (design D20).
+    """What a certified sub-plan can add to its caller's trace.
 
     ``accept``, ``halt`` and ``failure`` are the frames of its three kinds of exit:
     the ``(log, tool)`` pairs that exit can append to, or ``None`` when the
@@ -522,7 +522,7 @@ class _PlanEncoder:
             spec.id: spec for policy in self.policies for spec in policy.specifications
         }
         self.skip_reasons = {}
-        # A certified sub-plan whose calls are not in this trace (the D6 baseline)
+        # A certified sub-plan whose calls are not in this trace (trace contracts off)
         # may call any tool, so no rule is known to be out of this plan's reach.
         self.hidden_calls = any(
             isinstance(transition.action, Decide)
@@ -727,7 +727,7 @@ class _PlanEncoder:
         return skip, tuple(marks)
 
     def unaffected(self, spec):
-        """Why no modeled path can change the value of ``spec``, or ``""`` (design D23).
+        """Why no modeled path can change the value of ``spec``, or ``""``.
 
         The plan's appends are its own calls, the calls of the sub-plans compiled
         into it, and the frames of the certified sub-plans it invokes; together
@@ -775,7 +775,7 @@ class _PlanEncoder:
         return UNCONSTRAINED
 
     def floors(self):
-        """Rows each log of unknown length has on every path here (design D24).
+        """Rows each log of unknown length has on every path here.
 
         Not used with sub-plan segments: the rows before a segment are handled by
         settled rows and named predicates there.

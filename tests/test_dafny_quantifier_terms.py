@@ -1,4 +1,4 @@
-"""Quantifiers over sequences of unknown length name the terms a proof needs (design D22).
+"""Quantifiers over sequences of unknown length name the terms a proof needs.
 
 Dafny's solver uses a quantified fact only at terms it already has, and it does not
 look for terms inside a nested quantifier. Each test states a fact as a hypothesis

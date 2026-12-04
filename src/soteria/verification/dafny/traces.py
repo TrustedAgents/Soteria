@@ -349,7 +349,7 @@ class TraceEncoder:
 
     @property
     def sequence_floors(self):
-        """Lower bounds on the logs whose length is unknown here (design D24)."""
+        """Lower bounds on the logs whose length is unknown here."""
         return {
             Field(Variable(log), tool): floor
             for (log, tool), floor in self.floors.items()

@@ -41,7 +41,7 @@ USES = {
     "modify_user_address": ADDRESS,
 }
 # Proved once for every input, the three with item lists of unknown length
-# included (design D22).
+# included.
 CERTIFIED = tuple(USES)
 
 
@@ -240,7 +240,7 @@ def test_a_write_before_a_join_is_proved_against_a_rule_over_its_item_list(engin
 
     At the shared return the generator no longer knows the call's item list, and
     the rule needs a witness among the replaced items. The first element of the
-    list is offered to the solver as a candidate (design D22); before that this
+    list is offered to the solver as a candidate; before that this
     correct plan was rejected.
     """
     source = ONE_CHANGE.replace("                        return True\n", "").replace(

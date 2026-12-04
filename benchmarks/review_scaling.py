@@ -1,4 +1,4 @@
-"""Deterministic sizes/counts and local timings for review performance fixes.
+"""Deterministic sizes and local timings: how plan generation, evidence and policy checks scale.
 
 Run: python -m benchmarks.review_scaling --output benchmarks/results/review-scaling.json
 No model, external tool, or verifier process is invoked. Timings are local

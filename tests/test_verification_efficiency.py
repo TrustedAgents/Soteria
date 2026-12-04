@@ -320,7 +320,7 @@ def test_a_join_keeps_only_the_facts_every_incoming_edge_agrees_on():
         short[3]["attempts", check],
         long[3]["attempts", check],
     )
-    # Every path has the lookup row; only one has the check (design D24).
+    # Every path has the lookup row; only one has the check.
     assert trace.floors["attempts", lookup] == 1
     assert trace.floors["attempts", check] == 0
     assert trace.sequence_floors == {}

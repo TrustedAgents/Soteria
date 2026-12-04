@@ -19,7 +19,7 @@ Segments:
   join before the flown check with different call counts.
 
 Segments that invoke the library's certified ``airline.cancel`` procedure are
-measured in three encodings (design D20):
+measured in three encodings:
 
 - ``invoke``: only the invocation;
 - ``invoke_then_cancel``: the invocation, then the plan's own lookup, flown check

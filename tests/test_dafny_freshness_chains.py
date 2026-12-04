@@ -1,4 +1,4 @@
-"""The freshness condition of an ``and``/``or`` chain is stated once (design D29).
+"""The freshness condition of an ``and``/``or`` chain is stated once.
 
 ``a and b and c`` is parsed into nested pairs. Written per pair, the condition
 under which the left operand is known appears twice at each level, so the text

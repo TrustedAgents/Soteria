@@ -1,4 +1,4 @@
-"""Regression cases for review C3 (alignment) and C4 (selectable evidence)."""
+"""Calls align only with a step that can come next; guidance offers only usable evidence."""
 
 from dataclasses import replace
 from types import SimpleNamespace

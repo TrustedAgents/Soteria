@@ -5,7 +5,7 @@ satisfying its precondition, against the task's policies, starting from an empty
 trace. A parent then checks the sub-plan's precondition at the call site and uses
 the certificate instead of re-verifying the body.
 
-With trace contracts (design D20, the default) the certificate describes what a
+With trace contracts (the default) the certificate describes what a
 call adds to the tool-call trace, and the parent appends that to its own trace:
 
 - Proved at every exit: the prefix-closed policies. Proved at accepting exits: the
@@ -75,9 +75,9 @@ from soteria.verification.reports import Assumption, VerificationReport
 
 SUMMARY_VERSION = "3"
 # A certificate is proved once and then admits every use, so it may take longer
-# than one proof. The largest library certificates here (round-trip booking and
-# round-trip flight change) take 12 to 14 s; the limit leaves room for a loaded
-# machine. A plan that is not certified in that time is inlined and verified for
+# than one proof. The largest certificates measured so far, procedures with two
+# itineraries of unknown length, take 12 to 14 s; the limit leaves room for a
+# loaded machine. A plan that is not certified in that time is inlined and verified for
 # each use.
 CERTIFICATION_SECONDS = 30
 # Verifier runs for one certificate: with every finish rule, then without the ones

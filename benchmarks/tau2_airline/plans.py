@@ -72,7 +72,7 @@ def _allowance(membership, cabin, passengers, indent):
     comparisons rather than one condition. Of the forms tried, this one gave the
     fastest certificate for ``update_baggages``: 2.7 s, against 5.5 s for one
     condition over everything. Before the freshness check of a chain was stated
-    once (VERIFICATION_PLAN.md, D29) that condition took over a minute.
+    once, that condition took over a minute.
     """
     lines, memberships = [], ("regular", "silver", "gold")
     cabins = ("basic_economy", "economy", "business")
