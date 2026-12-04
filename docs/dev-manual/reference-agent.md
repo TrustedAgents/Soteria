@@ -116,9 +116,15 @@ nothing completed conformantly.
 
 ## Prompting helpers
 
-`soteria.agent.prompting` holds the shared planner working method
-(`PLANNER_PRINCIPLES`), the optional message reviews used before a message is sent
-(`RECORDS_CHECK`, `MESSAGE_REVIEW`), write receipts, and `evidence_window`, which
-shows recorded results within a size budget, oldest first to go.
+`soteria.agent.prompting` reads a model's reply as one JSON object (`reply_json`;
+also inside one code fence or after a sentence, never with text after it) and
+shows a write's receipt compactly (`write_receipt`). `soteria.agent.evidence`
+ranks recorded results (`RankEvidence`) and lists the records that results name
+and no successful call has read (`unread_records` over `Session.history`, from the
+application's `RecordReference` declarations).
+
+Working-method texts, message checks and evidence views shaped by one workload
+belong to that workload's agent, not to the package: the τ² agent keeps its own in
+`benchmarks/tau2_airline/prompting.py`.
 `benchmarks/model_provider.py` is an example `DecisionProvider` for the OpenAI
 Responses API; the τ² agent in `benchmarks/tau2_airline/agent.py` is a fuller one.

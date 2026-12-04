@@ -1,8 +1,8 @@
-"""Which recorded results a planner is shown, whatever the workload."""
+"""The τ² agent's planner prompts: the evidence shown, the working method, message checks."""
 
 import json
 
-from soteria.agent.prompting import PLANNER_PRINCIPLES, evidence_window, holds
+from benchmarks.tau2_airline.prompting import PLANNER_PRINCIPLES, evidence_window, holds
 
 
 def event(number, raw, **extra):
@@ -90,7 +90,7 @@ def test_principles_are_about_the_method_and_name_no_workload():
 
 
 def test_a_review_can_correct_a_message_and_nothing_else():
-    from soteria.agent.prompting import MESSAGE_REVIEW, review_messages, reviewed_message
+    from benchmarks.tau2_airline.prompting import MESSAGE_REVIEW, review_messages, reviewed_message
 
     prompt = [{"role": "system", "content": "S"}, {"role": "user", "content": "{}"}]
     request = review_messages(prompt, '{"message":"What is your date of birth?"}')
@@ -115,7 +115,7 @@ def test_a_review_can_correct_a_message_and_nothing_else():
 
 
 def test_only_a_plan_that_has_written_calls_for_a_review():
-    from soteria.agent.prompting import reports_a_write
+    from benchmarks.tau2_airline.prompting import reports_a_write
 
     assert not reports_a_write(None)
     assert not reports_a_write({"proposed": "p", "steps_run": [{"event": 1, "status": "success"}]})
@@ -128,7 +128,7 @@ def test_only_a_plan_that_has_written_calls_for_a_review():
 
 
 def test_a_records_check_is_answered_by_the_host_and_not_by_the_reply():
-    from soteria.agent.prompting import recorded_values, records_feedback
+    from benchmarks.tau2_airline.prompting import recorded_values, records_feedback
 
     events = [event(1, {"dob": "1981-05-26", "saved": [{"dob": "1980-12-03"}], "big": "x" * 900})]
     reply = json.dumps(
@@ -184,7 +184,7 @@ def test_a_records_check_is_answered_by_the_host_and_not_by_the_reply():
 
 
 def test_reviews_read_fenced_replies_too():
-    from soteria.agent.prompting import recorded_values, reviewed_message
+    from benchmarks.tau2_airline.prompting import recorded_values, reviewed_message
 
     events = [{"event": 1, "raw": {"zip": "02139"}}]
     reply = (
