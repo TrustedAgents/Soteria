@@ -2,14 +2,27 @@
 
 import json
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
 from soteria.language.values import FrozenMap, freeze
+from soteria.runtime.events import OutcomeStatus
 
 RANK_INSTRUCTIONS = """To compare options by a numeric criterion, use a local evidence query:
 {"rank":{"sources":[{"event":1,"path":["options"],"by":["amount"]}],"limit":3}}
 Events are numbered from 1. Each path selects a list within a successful tool result. Use [] for a result that is itself a list. For each item, by selects its numeric score. A "*" array step sums the selected numbers across members, e.g. ["parts","*","amount"]. Combine sources with different shapes by giving each its own path and by. Supply sources from the relevant observations once each. Check any other constraints against the records. All supplied items are ranked together, ascending by default. Optional descending, offset and limit (1 to 10) control the page. Rows identify the original event and item path. An omitted value can be retrieved from the original result."""
+
+
+def _shape(value):
+    """What a value holds, without its contents: a record's fields, a list's length."""
+    if isinstance(value, dict):
+        return f"a record with fields {sorted(value)[:20]}"
+    if isinstance(value, list):
+        if value and isinstance(value[0], dict):
+            return f"a list of {len(value)} records with fields {sorted(value[0])[:20]}"
+        return f"a list of {len(value)}"
+    return f"a single {type(value).__name__}"
 
 
 def _at(value, path):
@@ -19,7 +32,10 @@ def _at(value, path):
         elif isinstance(value, list) and type(part) is int and 0 <= part < len(value):
             value = value[part]
         else:
-            raise ValueError(f"Missing evidence path {list(path)!r} at {part!r}")
+            # Say what is there, so a wrong step can be corrected in one try.
+            raise ValueError(
+                f"Missing evidence path {list(path)!r} at {part!r}: that place is {_shape(value)}"
+            )
     return value
 
 
@@ -115,3 +131,83 @@ class RankEvidence:
             "total": len(ranked),
             "next_offset": end if end < len(ranked) else None,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class RecordReference:
+    """Values at ``path`` in a result of ``source`` name records ``tool`` reads by ``argument``.
+
+    The application declares these links, as a schema declares a foreign key: a
+    parent record's list of child identifiers names the children that a lookup
+    tool reads by its identifier argument. A ``"*"`` step of ``path`` selects
+    every item of a list.
+    """
+
+    source: str
+    path: tuple[str, ...]
+    tool: str
+    argument: str
+
+    def __post_init__(self):
+        object.__setattr__(self, "path", tuple(self.path))
+        for name in (self.source, self.tool, self.argument, *self.path):
+            if type(name) is not str or not name:
+                raise ValueError("A record reference names its tools, argument and path")
+
+
+def _named(value, path):
+    """The values at ``path``, with ``"*"`` taking every item of a list; absent paths name none."""
+    if not path:
+        return [value]
+    step, rest = path[0], path[1:]
+    if step == "*":
+        if isinstance(value, (str, Mapping)) or not isinstance(value, Sequence):
+            return []
+        return [found for item in value for found in _named(item, rest)]
+    if isinstance(value, Mapping) and step in value:
+        return _named(value[step], rest)
+    return []
+
+
+def _identifier(value):
+    # Text and integers identify records; a truth value is not an integer here.
+    return (type(value) is str and value != "") or type(value) is int
+
+
+def unread_records(history, references, *, largest=20):
+    """Records that recorded results name and no successful call has read, in order named.
+
+    ``history`` is a session's recorded calls (``Session.history``). Each entry
+    is the read that would fetch a record and the index of the event whose
+    result named it. Only text and integer identifiers count. At most
+    ``largest`` entries are returned, with ``more`` set when others exist.
+    Nothing here calls a tool.
+    """
+    succeeded = [event for event in history if event.outcome.status is OutcomeStatus.SUCCESS]
+    read = {
+        (event.request.tool, name, value)
+        for event in succeeded
+        for name, value in event.request.arguments.items()
+        if _identifier(value)
+    }
+    unread, seen = [], set()
+    for event in succeeded:
+        for reference in references:
+            if reference.source != event.request.tool:
+                continue
+            for value in _named(event.outcome.result, reference.path):
+                key = (reference.tool, reference.argument, value)
+                if not _identifier(value) or key in read or key in seen:
+                    continue
+                seen.add(key)
+                unread.append(
+                    {
+                        "tool": reference.tool,
+                        "arguments": {reference.argument: value},
+                        "named_in_event": event.index,
+                    }
+                )
+    listing = {"records": unread[:largest]}
+    if len(unread) > largest:
+        listing["more"] = len(unread) - largest
+    return listing

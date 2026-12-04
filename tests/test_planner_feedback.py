@@ -7,9 +7,12 @@ from test_decision_validation import SPEC
 from test_iteration_compilation import TOOL
 from test_iteration_validation import BODY
 
+from soteria.agent.evidence import RankEvidence, RecordReference, unread_records
 from soteria.agent.prompting import reply_json
 from soteria.language.python_actions import action
 from soteria.language.python_expressions import PlanSyntaxError
+from soteria.language.values import freeze
+from soteria.runtime.events import CallEvent, CallRequest, OutcomeStatus, ToolOutcome
 
 
 def test_a_reply_in_one_code_fence_is_read_as_its_json():
@@ -51,6 +54,59 @@ def test_an_identifier_used_in_the_wrong_form_is_named_with_its_right_form():
         parse(f"tool('{SPEC.id}', minimum=3)")
     with pytest.raises(PlanSyntaxError, match=r"Unknown tool definition: app\.none$"):
         parse("tool('app.none')")
+
+
+def test_a_wrong_rank_path_says_what_is_there():
+    results = {1: [[{"price": 3}, {"price": 4}]]}
+    with pytest.raises(
+        ValueError, match=r"that place is a list of 2 records with fields \['price'\]"
+    ):
+        RankEvidence([{"event": 1, "path": [], "by": ["price"]}]).evaluate(results.__getitem__)
+    with pytest.raises(ValueError, match=r"that place is a record with fields \['price'\]"):
+        RankEvidence([{"event": 1, "path": [], "by": ["*", "cost"]}]).evaluate(results.__getitem__)
+
+
+PROFILE = RecordReference("app.profile", ("accounts", "*"), "app.account", "account_id")
+
+
+def call(number, tool, arguments, result, status=OutcomeStatus.SUCCESS):
+    request = CallRequest(f"c{number}", tool, freeze(arguments))
+    return CallEvent(number, request, ToolOutcome(status, result))
+
+
+def test_unread_records_are_those_named_and_not_yet_read_successfully():
+    history = [
+        call(1, "app.profile", {"user": "ada"}, {"accounts": ["a1", "a2", "a3", "a2", ""]}),
+        call(2, "app.account", {"account_id": "a2"}, {"balance": 1}),
+        call(3, "app.account", {"account_id": "a3"}, None, status=OutcomeStatus.FAILED),
+        call(4, "app.other", {"account_id": "a1"}, {}),
+    ]
+    listing = unread_records(history, (PROFILE,))
+    assert listing == {
+        "records": [
+            {"tool": "app.account", "arguments": {"account_id": "a1"}, "named_in_event": 1},
+            {"tool": "app.account", "arguments": {"account_id": "a3"}, "named_in_event": 1},
+        ]
+    }
+    assert unread_records(history, (PROFILE,), largest=1)["more"] == 1
+
+
+def test_a_failed_or_unrelated_result_names_no_records():
+    history = [
+        call(1, "app.profile", {}, None, status=OutcomeStatus.FAILED),
+        call(2, "app.profile", {}, {"accounts": "not a list"}),
+        call(3, "app.account", {"account_id": "x"}, {"accounts": ["y"]}),
+        call(4, "app.profile", {}, {"accounts": [True, 7, ""]}),
+    ]
+    # Only the integer names a record: a truth value and an empty text do not.
+    assert unread_records(history, (PROFILE,))["records"] == [
+        {"tool": "app.account", "arguments": {"account_id": 7}, "named_in_event": 4}
+    ]
+
+
+def test_a_reference_must_name_its_tools_argument_and_path():
+    with pytest.raises(ValueError):
+        RecordReference("app.profile", ("accounts", ""), "app.account", "account_id")
 
 
 def test_a_failed_precondition_is_restated_over_the_calls_own_arguments():
