@@ -5,7 +5,7 @@ plan; Soteria proves with Dafny that the plan satisfies your policies before any
 runs, then checks every actual tool call against the same policies.
 
 [Release page](https://trustedagents.github.io/Soteria/) ·
-[Paper (NeurIPS 2026)](https://github.com/TrustedAgents/Soteria/blob/dev/soteria-refactor/soteria-neurips-26.pdf)
+[Paper (NeurIPS 2026)](https://arxiv.org/abs/2611.17880)
 
 > A smoother integration API is in progress on the
 > [`dev/soteria-refactor`](https://github.com/TrustedAgents/Soteria/tree/dev/soteria-refactor)
