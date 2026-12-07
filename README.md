@@ -40,8 +40,14 @@ pip install -e .            # pip install -e ".[dev]" adds pytest
 
 ## Configure
 
+Start from the template and fill in your keys:
+
+```bash
+cp .soteria/settings.template.json .soteria/settings.json
+```
+
 Soteria reads `.soteria/settings.json`, searching upward from the current directory.
-The file is ignored by Git.
+The file is ignored by Git. It looks like this:
 
 ```json
 {
