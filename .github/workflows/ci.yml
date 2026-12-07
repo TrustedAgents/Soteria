@@ -55,13 +55,16 @@ jobs:
         with:
           submodules: recursive
 
+      # tau2-bench requires Python 3.12+. Installing it on 3.11 with
+      # --ignore-requires-python lets pip pick dependencies that no longer
+      # build there (numpy 2.5).
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
 
       - name: Install tau2-bench
-        run: pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+        run: pip install -e benchmarks/dependencies/tau2-bench
 
       - name: Install package + test dependencies
         run: pip install -e ".[dev]"
@@ -83,9 +86,12 @@ jobs:
         with:
           submodules: recursive
 
+      # tau2-bench requires Python 3.12+. Installing it on 3.11 with
+      # --ignore-requires-python lets pip pick dependencies that no longer
+      # build there (numpy 2.5).
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           cache: pip
 
       - name: Install Dafny
@@ -94,7 +100,7 @@ jobs:
           dafny-version: "4.10.0"
 
       - name: Install tau2-bench
-        run: pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+        run: pip install -e benchmarks/dependencies/tau2-bench
 
       - name: Install package + test dependencies
         run: pip install -e ".[dev]"

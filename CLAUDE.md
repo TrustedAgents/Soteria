@@ -9,7 +9,7 @@ Soteria is a framework for building **formally verified agentic systems**. An LL
 ## Commands
 
 ```bash
-# Install (Python 3.11+ required)
+# Install (Python 3.11+ required; 3.12 or 3.13 for tau2-bench)
 pip install -e .
 pip install -e ".[dev]"     # includes pytest
 
@@ -31,7 +31,7 @@ python verify_plan.py plans/airline/cancel_flight.plan --setup airline_setup --b
 
 # Benchmark setup (first time only)
 git submodule update --init --recursive
-pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+pip install -e benchmarks/dependencies/tau2-bench   # needs Python 3.12+
 export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data
 
 # Non-conversational eval (from benchmarks/tau2-bench/) — airline or retail

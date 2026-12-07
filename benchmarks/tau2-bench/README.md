@@ -8,9 +8,9 @@ Run these commands once from the **repo root**:
 # 1. Pull the tau2-bench submodule
 git submodule update --init --recursive
 
-# 2. Install tau2-bench
-#    tau2 declares Python >=3.12, but works fine on 3.11 with this flag
-.venv/bin/pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python
+# 2. Install tau2-bench (needs Python 3.12 or 3.13; with --ignore-requires-python
+#    on 3.11, pip picks dependencies that no longer build there)
+.venv/bin/pip install -e benchmarks/dependencies/tau2-bench
 
 # 3. Point tau2 at its data directory (add to your shell profile to persist)
 export TAU2_DATA_DIR=$(pwd)/benchmarks/dependencies/tau2-bench/data

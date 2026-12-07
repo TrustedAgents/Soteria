@@ -28,13 +28,13 @@ runs, then checks every actual tool call against the same policies.
 
 ## Install
 
-Needs Python 3.11+ and, for the default verifier,
+Needs Python 3.11+ (3.12 or 3.13 to run the τ² benchmark) and, for the default verifier,
 [Dafny 4.10](https://github.com/dafny-lang/dafny/releases).
 
 ```bash
 git clone https://github.com/TrustedAgents/Soteria.git
 cd Soteria
-python3.11 -m venv .venv && source .venv/bin/activate
+python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e .            # pip install -e ".[dev]" adds pytest
 ```
 
@@ -193,11 +193,11 @@ failed tool calls.
 
 ## Reproduce the paper (τ²-bench)
 
-One-time setup, from the repository root:
+One-time setup, from the repository root. τ² needs Python 3.12 or 3.13:
 
 ```bash
 git submodule update --init --recursive benchmarks/dependencies/tau2-bench
-pip install -e benchmarks/dependencies/tau2-bench --ignore-requires-python  # works on 3.11
+pip install -e benchmarks/dependencies/tau2-bench
 export TAU2_DATA_DIR=$PWD/benchmarks/dependencies/tau2-bench/data
 ```
 
