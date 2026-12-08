@@ -1,6 +1,6 @@
 # Soteria
 
-[![arXiv](https://img.shields.io/badge/arXiv-2611.17880-b31b1b.svg)](https://arxiv.org/abs/2611.17880)
+[![arXiv](site/assets/arxiv-badge.svg)](https://arxiv.org/abs/2611.17880)
 
 Soteria keeps LLM agents within their policies. For each request the agent writes a
 plan; Soteria proves with Dafny that the plan satisfies your policies before any tool
