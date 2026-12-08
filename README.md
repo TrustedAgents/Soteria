@@ -1,5 +1,7 @@
 # Soteria
 
+[![arXiv](https://img.shields.io/badge/arXiv-2611.17880-b31b1b.svg)](https://arxiv.org/abs/2611.17880)
+
 Soteria keeps LLM agents within their policies. For each request the agent writes a
 plan; Soteria proves with Dafny that the plan satisfies your policies before any tool
 runs, then checks every actual tool call against the same policies.
@@ -12,6 +14,13 @@ runs, then checks every actual tool call against the same policies.
 > branch.
 
 ## How it works
+
+![Overview of Soteria (Figure 1 of the paper)](site/assets/overview.png)
+
+*Figure 1 of the paper. Left, done once per domain: formal specifications and reusable
+sub-plans derived from the policy document and the tool list. Right, for each task: the
+planner proposes a plan, the verifier sends violations back with how to fix them, and
+every tool call the executor proposes is checked before it runs.*
 
 1. **Plan.** Soteria splits the conversation into sub-goals. For each one, an LLM
    planner writes a small plan in restricted Python: states, guarded branches, tool
